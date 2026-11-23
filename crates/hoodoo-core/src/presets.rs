@@ -16,20 +16,21 @@ fn mountain(seed: u64, res: usize, min: Vec3, size: Vec3) -> Object {
         name: format!("Terrain {seed}"),
         shape: Shape::Terrain(TerrainShape::new(f, min, size)),
         material: Material::mountain(min.y, min.y + size.y),
+        xform: None,
     }
 }
 
 /// Mountains rising out of the sea, a chrome sphere and a cloudy sky: the Bryce look.
 pub fn classic() -> Scene {
     let objects = vec![
-        Object { name: "Water".into(), shape: Shape::Plane { y: 0.0 }, material: Material::water() },
+        Object { name: "Water".into(), shape: Shape::Plane { y: 0.0 }, material: Material::water(), xform: None },
         mountain(42, 256, Vec3::new(-40.0, -4.0, 70.0), Vec3::new(140.0, 52.0, 120.0)),
         mountain(7, 192, Vec3::new(-150.0, -4.0, 30.0), Vec3::new(110.0, 34.0, 100.0)),
         mountain(99, 192, Vec3::new(60.0, -4.0, 180.0), Vec3::new(160.0, 70.0, 140.0)),
         Object {
             name: "Sphere".into(),
             shape: Shape::Sphere { center: Vec3::new(-14.0, 14.0, 30.0), radius: 7.0 },
-            material: Material::chrome(),
+            material: Material::chrome(), xform: None,
         },
     ];
     Scene {
@@ -60,21 +61,23 @@ pub fn checker() -> Scene {
                 reflection: 0.25,
                 ..Material::checker(Vec3::splat(0.92), Vec3::splat(0.08), 6.0)
             },
+            xform: None,
         },
         Object {
             name: "Chrome".into(),
             shape: Shape::Sphere { center: Vec3::new(-8.0, 6.0, 20.0), radius: 6.0 },
-            material: Material::chrome(),
+            material: Material::chrome(), xform: None,
         },
         Object {
             name: "Glass".into(),
             shape: Shape::Sphere { center: Vec3::new(7.0, 4.5, 12.0), radius: 4.5 },
-            material: Material::glass(),
+            material: Material::glass(), xform: None,
         },
         Object {
             name: "Cube".into(),
             shape: Shape::Cube { min: Vec3::new(10.0, 0.0, 34.0), max: Vec3::new(20.0, 10.0, 44.0) },
             material: stone,
+            xform: None,
         },
     ];
     Scene {

@@ -3,7 +3,7 @@
 use crate::material::Material;
 use crate::sky::Sky;
 use crate::terrain::HeightField;
-use glam::Vec3;
+use glam::{Mat3, Vec3};
 use std::sync::Arc;
 
 #[derive(Clone, Copy)]
@@ -161,30 +161,65 @@ pub enum Shape {
     /// Infinite horizontal plane (water, ground, cloud planes).
     Plane { y: f32 },
     Cube { min: Vec3, max: Vec3 },
+    /// Unit cylinder: radius 0.5 around Y, capped at y = ±0.5.
+    Cylinder,
+    /// Unit cone: base radius 0.5 at y = -0.5, apex at y = +0.5.
+    Cone,
     Terrain(TerrainShape),
+}
+
+/// Affine placement of a shape: local = to_local * (world - origin).
+#[derive(Clone, Copy)]
+pub struct Xform {
+    pub to_local: Mat3,
+    pub origin: Vec3,
+}
+
+impl Xform {
+    /// Build from Bryce's object-to-world form: world = m * local + t.
+    pub fn from_world(m: Mat3, t: Vec3) -> Option<Self> {
+        if m.determinant().abs() < 1e-12 {
+            return None;
+        }
+        Some(Xform { to_local: m.inverse(), origin: t })
+    }
 }
 
 pub struct Object {
     pub name: String,
     pub shape: Shape,
     pub material: Material,
+    pub xform: Option<Xform>,
 }
 
 impl Object {
     pub fn intersect(&self, ray: &Ray, t_max: f32) -> Option<(f32, Vec3)> {
+        match &self.xform {
+            None => self.intersect_local(ray, t_max),
+            Some(x) => {
+                // Ray parameter t is preserved because the direction is not renormalised.
+                let local = Ray { o: x.to_local * (ray.o - x.origin), d: x.to_local * ray.d };
+                let (t, n) = self.intersect_local(&local, t_max)?;
+                Some((t, (x.to_local.transpose() * n).normalize()))
+            }
+        }
+    }
+
+    fn intersect_local(&self, ray: &Ray, t_max: f32) -> Option<(f32, Vec3)> {
         match &self.shape {
             Shape::Sphere { center, radius } => {
                 let oc = ray.o - *center;
+                let a = ray.d.length_squared();
                 let b = oc.dot(ray.d);
                 let c = oc.length_squared() - radius * radius;
-                let disc = b * b - c;
+                let disc = b * b - a * c;
                 if disc < 0.0 {
                     return None;
                 }
                 let sq = disc.sqrt();
-                let mut t = -b - sq;
+                let mut t = (-b - sq) / a;
                 if t < 1e-4 {
-                    t = -b + sq;
+                    t = (-b + sq) / a;
                 }
                 if t < 1e-4 || t > t_max {
                     return None;
@@ -225,9 +260,68 @@ impl Object {
                 };
                 Some((t, n))
             }
+            Shape::Cylinder => cyl_cone(ray, t_max, false),
+            Shape::Cone => cyl_cone(ray, t_max, true),
             Shape::Terrain(ts) => ts.intersect(ray, t_max),
         }
     }
+}
+
+/// Capped cylinder or cone in the unit cube.
+fn cyl_cone(ray: &Ray, t_max: f32, cone: bool) -> Option<(f32, Vec3)> {
+    let (o, d) = (ray.o, ray.d);
+    let mut best: Option<(f32, Vec3)> = None;
+    let mut consider = |t: f32, n: Vec3| {
+        if t > 1e-4 && t < t_max && best.map_or(true, |(b, _)| t < b) {
+            best = Some((t, n));
+        }
+    };
+    // Side: x^2 + z^2 = r(y)^2, with r = 0.5 (cylinder) or r = 0.5 * (0.5 - y) (cone).
+    let (a, b, c) = if cone {
+        let k = 0.25f32; // (0.5)^2 slope factor: r = 0.5*(0.5-y)
+        let oy = 0.5 - o.y;
+        (
+            d.x * d.x + d.z * d.z - k * d.y * d.y,
+            o.x * d.x + o.z * d.z + k * oy * d.y,
+            o.x * o.x + o.z * o.z - k * oy * oy,
+        )
+    } else {
+        (d.x * d.x + d.z * d.z, o.x * d.x + o.z * d.z, o.x * o.x + o.z * o.z - 0.25)
+    };
+    if a.abs() > 1e-12 {
+        let disc = b * b - a * c;
+        if disc >= 0.0 {
+            let sq = disc.sqrt();
+            for t in [(-b - sq) / a, (-b + sq) / a] {
+                let p = o + d * t;
+                if p.y >= -0.5 && p.y <= 0.5 {
+                    let n = if cone {
+                        let r = (p.x * p.x + p.z * p.z).sqrt().max(1e-6);
+                        Vec3::new(p.x / r, 0.5, p.z / r)
+                    } else {
+                        Vec3::new(p.x, 0.0, p.z)
+                    };
+                    consider(t, n.normalize());
+                }
+            }
+        }
+    }
+    // Caps.
+    if d.y.abs() > 1e-12 {
+        let t = (-0.5 - o.y) / d.y;
+        let p = o + d * t;
+        if p.x * p.x + p.z * p.z <= 0.25 {
+            consider(t, -Vec3::Y);
+        }
+        if !cone {
+            let t = (0.5 - o.y) / d.y;
+            let p = o + d * t;
+            if p.x * p.x + p.z * p.z <= 0.25 {
+                consider(t, Vec3::Y);
+            }
+        }
+    }
+    best
 }
 
 pub struct Camera {

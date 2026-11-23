@@ -28,8 +28,12 @@ crates/
 cargo build --release
 ./target/release/hoodoo-render classic classic.png 1280 720 3
 ./target/release/hoodoo-render checker checker.png 1280 720 3
+./target/release/hoodoo-render "Calypso SpaceBase.br3" calypso.png 960 720 3
+./target/release/hoodoo-render --info "Calypso SpaceBase.br3"
 ```
-Arguments: `scene out.png width height aa` (`aa` sets n×n samples per pixel; use 3 or more for a "Fine Art"-style render).
+Arguments: `scene out.png width height aa`. `scene` is `classic`, `checker` or a path to an original `.br3` file (`aa` sets n×n samples per pixel; use 3 or more for a "Fine Art"-style render).
+
+`tools/` has the Python scripts used to reverse-engineer the format.
 
 ## Roadmap (Bryce 3D feature parity)
 
@@ -38,7 +42,10 @@ Arguments: `scene out.png width height aa` (`aa` sets n×n samples per pixel; us
 - [x] Sky: gradient dome, sun disk and glow, cloud layer, haze, ground fog, shadow intensity
 - [x] Materials: diffuse/ambient/specular/reflection/transparency/refraction/bump, altitude, checker and mottle textures
 - [x] Primitives: sphere, cube, infinite plane
-- [ ] `.br3` scene reader / writer (needs original sample scenes to study)
+- [x] `.br3` container reader: all 54 CD scenes open (see `docs/br3-format.md`)
+- [x] `.br3` import: terrains, spheres, cubes, slabs, cylinders, cones, planes, transforms, camera, sun
+- [ ] `.br3` import: materials, sky colours, groups, torus, meshes, picture objects, animation tracks
+- [ ] `.br3` writer
 - [ ] Asset loader for the user's Bryce 3D install (UI art, preset libraries)
 - [ ] Interface shell (wgpu window): Create / Edit / Sky & Fog palettes, trackball camera, nano preview
 - [ ] Terrain Editor (all filters, brushes, picture import, grid sizes)

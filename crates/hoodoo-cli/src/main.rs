@@ -1,6 +1,10 @@
-//! hoodoo-render: render a built-in scene to PNG.
-//! Usage: hoodoo-render [classic|checker] [out.png] [width] [height] [aa]
+//! hoodoo-render: render a built-in demo scene or an original Bryce 3D .br3 scene to PNG.
+//! Usage:
+//!   hoodoo-render classic|checker [out.png] [width] [height] [aa]
+//!   hoodoo-render scene.br3 [out.png] [width] [height] [aa]
+//!   hoodoo-render --info scene.br3
 
+use hoodoo_core::br3;
 use hoodoo_core::presets;
 use hoodoo_core::render::RenderSettings;
 use std::fs::File;
@@ -9,16 +13,37 @@ use std::time::Instant;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--info") {
+        let path = args.get(2).expect("usage: hoodoo-render --info scene.br3");
+        let comp = br3::Composite::parse(std::fs::read(path).expect("read file")).expect("parse");
+        for o in comp.objects() {
+            println!("{:18} {:32} {:>8} bytes", o.class, o.name, o.data.len());
+        }
+        return;
+    }
     let which = args.get(1).map(String::as_str).unwrap_or("classic");
-    let out = args.get(2).cloned().unwrap_or_else(|| format!("{which}.png"));
-    let width: usize = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(1024);
-    let height: usize = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(576);
+    let stem = std::path::Path::new(which).file_stem().unwrap().to_string_lossy().to_string();
+    let out = args.get(2).cloned().unwrap_or_else(|| format!("{stem}.png"));
+    let is_br3 = which.to_lowercase().ends_with(".br3");
+    let width: usize = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(if is_br3 { 640 } else { 1024 });
+    let height: usize = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(if is_br3 { 480 } else { 576 });
     let aa: usize = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(2);
 
     let t = Instant::now();
-    let scene = match which {
-        "checker" => presets::checker(),
-        _ => presets::classic(),
+    let scene = if is_br3 {
+        let imp = br3::import(std::fs::read(which).expect("read .br3")).unwrap_or_else(|e| {
+            eprintln!("{which}: {e}");
+            std::process::exit(1)
+        });
+        for n in &imp.notes {
+            eprintln!("  {n}");
+        }
+        imp.scene
+    } else {
+        match which {
+            "checker" => presets::checker(),
+            _ => presets::classic(),
+        }
     };
     eprintln!("scene built in {:.2?}", t.elapsed());
 
