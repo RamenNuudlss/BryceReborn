@@ -291,6 +291,12 @@ fn material_score(r: &Rec) -> i32 {
 }
 
 struct BrMaterial {
+    /// Flag word at 268; bit 0x100 marks a volume material.
+    flags: u32,
+    /// Volume parameters: density texture (HTDensity block 832), base density (860), volume colour (872).
+    density_tex: Option<u32>,
+    base_density: f32,
+    vol_c: Vec3,
     /// Runtime pointer of a procedural texture driving the diffuse colour ("brtx" block).
     diffuse_tex: Option<u32>,
     /// Texture driving the bump channel.
@@ -358,6 +364,13 @@ fn read_material(d: &[u8]) -> Option<BrMaterial> {
         Some(rd(blk + 4, tag == b"xtcp"))
     };
     Some(BrMaterial {
+        flags: {
+            let v = [d[268], d[269], d[270], d[271]];
+            if le { u32::from_le_bytes(v) } else { u32::from_be_bytes(v) }
+        },
+        density_tex: tex_ptr(832),
+        base_density: r.f32(860),
+        vol_c: r.col(872),
         diffuse_pict: pict_ptr(MAT_DIFFUSE_C - 28),
         ambient_pict: pict_ptr(MAT_AMBIENT_C - 28),
         diffuse_tex: tex_ptr(MAT_DIFFUSE_C - 28),
@@ -436,6 +449,15 @@ impl BrMaterial {
         }
         if self.transparency > 0.0 {
             m.trans_tex = bind(self.trans_tex).filter(|_| std::env::var_os("HOODOO_NOTRANSTEX").is_none());
+        }
+        if self.flags & 0x100 != 0 && std::env::var_os("HOODOO_NOVOLUME").is_none() {
+            let base = if self.base_density.is_finite() && self.base_density > 0.0 { self.base_density } else { 0.5 };
+            m.volume = Some(crate::material::Volume {
+                base,
+                color: if self.vol_c.length() > 0.01 { self.vol_c } else { self.diffuse_c },
+                density_tex: bind(self.density_tex),
+                color_tex: bind(self.diffuse_tex).filter(|t: &crate::material::TexRef| t.0.colour_known()),
+            });
         }
         if self.bump > 0.01 {
             let tex = self.bump_tex.and_then(|p| textures.get(&p)).filter(|t| t.supported()).zip(perm).map(|(t, p)| (t.clone(), p.clone(), Default::default()));

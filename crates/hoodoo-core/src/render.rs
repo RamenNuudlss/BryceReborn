@@ -56,6 +56,11 @@ impl Scene {
         let obj = &self.objects[hit.obj];
         let m = &obj.material;
         let p = ray.o + ray.d * hit.t;
+        if let Some(v) = &m.volume {
+            // Normal along the ray: we start inside the volume (camera within a cloud).
+            let inside = hit.n.dot(ray.d) > 0.0;
+            return self.trace_volume(ray, hit.obj, hit.t, inside, v, depth, max_depth);
+        }
         let mut n = hit.n;
         let inside = n.dot(ray.d) > 0.0;
         if inside {
@@ -110,6 +115,54 @@ impl Scene {
             }
         }
         self.sky.atmosphere(color, ray.o, p, hit.t)
+    }
+
+    /// March through a volume object from its entry (t0) to its exit, then continue behind it.
+    #[allow(clippy::too_many_arguments)]
+    fn trace_volume(&self, ray: &Ray, obj: usize, t0: f32, inside: bool, v: &crate::material::Volume, depth: u32, max_depth: u32) -> Vec3 {
+        let o = &self.objects[obj];
+        let (entry, exit_t) = if inside {
+            (ray.o, t0)
+        } else {
+            let e = ray.o + ray.d * t0;
+            (e, o.intersect(&Ray { o: e + ray.d * 1e-3, d: ray.d }, f32::INFINITY).map(|(t, _)| t + 1e-3).unwrap_or(0.0))
+        };
+        let len = exit_t * ray.d.length();
+        let steps = 48;
+        let dt = exit_t / steps as f32;
+        let dl = len / steps as f32;
+        let envk = |k: &str, d: f32| std::env::var(k).ok().and_then(|x| x.parse().ok()).unwrap_or(d);
+        let kd = envk("HOODOO_VOLK", 1.0);
+        let mut trans = 1.0f32;
+        let mut acc = Vec3::ZERO;
+        let light = self.sky.ambient + self.sky.sun_color * 0.6;
+        for i in 0..steps {
+            let p = entry + ray.d * (dt * (i as f32 + 0.5));
+            let tv = crate::material::Material::value_at(&v.density_tex, p, Vec3::Y).unwrap_or(1.0);
+            let dens = v.base * kd * tv.powf(envk("HOODOO_VOLG", 4.0));
+            if dens <= 0.0 {
+                continue;
+            }
+            let col = match &v.color_tex {
+                Some((tex, perm, space)) => {
+                    let (_, c) = tex.eval(perm, space.apply(p), &crate::btexture::Globals::default());
+                    Vec3::new(c[2] as f32, c[1] as f32, c[0] as f32) / 255.0
+                }
+                None => v.color,
+            };
+            let a = 1.0 - (-dens * dl).exp();
+            acc += col * light * a * trans;
+            trans *= 1.0 - a;
+            if trans < 0.01 {
+                break;
+            }
+        }
+        let behind = if trans > 0.01 && depth < max_depth + 8 {
+            self.trace(&Ray { o: entry + ray.d * (exit_t + 1e-3), d: ray.d }, depth + 1, max_depth)
+        } else {
+            Vec3::ZERO
+        };
+        acc + behind * trans
     }
 
     /// Render to 8-bit RGB.

@@ -174,8 +174,19 @@ pub struct Material {
     pub amb_val: Option<TexRef>,
     pub spec_val: Option<TexRef>,
     pub refl_val: Option<TexRef>,
+    /// Volumetric material (flag 0x100): density and colour inside the object.
+    pub volume: Option<Volume>,
     /// Picture driving the ambient (glow) colour channel.
     pub ambient_pict: Option<(Arc<crate::picture::PictTexture>, TexSpace)>,
+}
+
+/// Bryce volume material. Density per unit length = base · (texture value when textured).
+#[derive(Clone)]
+pub struct Volume {
+    pub base: f32,
+    pub color: Vec3,
+    pub density_tex: Option<TexRef>,
+    pub color_tex: Option<TexRef>,
 }
 
 /// A Bryce procedural texture bound to an object placement.
@@ -196,6 +207,11 @@ impl Material {
         }
         if let Some(Bump { tex: Some((tex, _, space)), .. }) = &mut self.bump {
             *space = TexSpace::for_object(&tex.mapping, m, t, lo, hi, shape);
+        }
+        if let Some(v) = &mut self.volume {
+            for (tex, _, space) in v.density_tex.iter_mut().chain(v.color_tex.iter_mut()) {
+                *space = TexSpace::for_object(&tex.mapping, m, t, lo, hi, shape);
+            }
         }
         if let Some((pict, space)) = &mut self.ambient_pict {
             *space = TexSpace::for_object(&pict.mapping, m, t, lo, hi, shape);
@@ -258,6 +274,7 @@ impl Material {
             ambient_tex: None,
             trans_tex: None,
             ambient_pict: None,
+            volume: None,
             diff_val: None,
             amb_val: None,
             spec_val: None,

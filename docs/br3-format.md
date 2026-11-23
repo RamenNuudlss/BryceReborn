@@ -262,3 +262,20 @@ Torus (C3dTorusType): tube radius at 0x284 and ring radius at 0x28c, in raw loca
 * Value channels (Diff 552, Amb 592, Spec 632, Refl 712) driven by a brtx texture
   (selector 0x10000000) use the texture's value output. citydesertdusklanding's glass domes
   get their glowing grid this way: ambience and specularity driven by TechnoA20, parametric.
+
+## Session 7: lighting, sky, night, volumes (calibrated against 54 reference renders)
+
+The score is the sum of structure correlations, plus the mean absolute colour error on a 64×48
+downscale (tools: /tmp/score.sh, /tmp/cmp.py).
+* Sky dome colour is the "base colour" at 368, except that atmosphere-off (mode nibble 0) uses
+  404. This includes the clouds scene's navy and black in heirspinner and movingsmoker.
+  Structure went from 8.6 to 9.6 and colour error from 58.7 to 48.2.
+* Sky ambient is the ambient colour times the intensity, with no 0.35 factor (error 48.2 to 44.3).
+* Sun below the horizon means night: the dome fades to about (0.13, 0.135, 0.19), haze darkens
+  by up to 75%, and the moon (opposite the sun, at 0.5 of the sun colour) lights the scene.
+  Structure went from 14.9 to 18.0 and colour error from 44.3 to 40.8.
+* A live camera below y = 0 means Director's view (camerascenecompleted). This is a heuristic.
+* Material flag word at 268: bit 0x100 means a volume material. Its HTDensity block (832) holds
+  the density texture, 860 the base density, and 872 the volume colour. Rendering marches 48 steps,
+  density = base · value⁴ (empirical), lit by ambient + 0.6·sun. Volume colour comes from the
+  diffuse texture when it has one.
