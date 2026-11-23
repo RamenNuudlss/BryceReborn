@@ -303,3 +303,19 @@ same framing, and the two are compared pixel by pixel.
   gradient does not change with daytime sun elevation. In this scene its colour comes mostly
   from the cloud layers ("high/low cloud texture" procedural textures, sky call site 0x592d20).
   The next step for the sky is to evaluate those cloud textures exactly.
+
+## Session 8: cloud layer (sky shader 0x592c5a, setup 0x58ff00)
+
+Runtime sky field = file offset + 88 (cover 320 ↔ +0x198, amplitude 328 ↔ +0x1a0,
+frequency 336 ↔ +0x1a8, level 272 ↔ +0x168, wind 304/312 ↔ +0x188/+0x190).
+* The setup derives these: height = level + 24.4140625; scale = frequency · 0.00256;
+  wind offset = 0.5 · wind (unless flag 0x80000); 0x510/0x518 = file 344/352 (a second octave layer).
+* Per ray (dy > 0, flag 0x10 = stratus layer): t = (height - oy)/dy;
+  X = (t·dx + ox + wx)·s; Z = (t·dz + oz + wz)·s. The texture (the first sky texture,
+  "high cloud texture") is evaluated at (X + Z/2, Z, height).
+  coverage = clamp(cover + (v - 0.5)·amp, 0, 1).
+* Hoodoo blends the cumulus colour (280) over the dome by coverage. Bryce's real colour path
+  starts from runtime 0x520 = cumulus colour (file 280), 0x52c and 0x538 = file 292 colour,
+  then applies a colour adjustment (0x61fba0) that tints the clouds (the pink of watertest).
+  That adjustment is still to be decoded. Clouds are off with the atmosphere off (heirspinner).
+  Reference structure went from 20.0 to 22.2 and colour error from 37.0 to 35.2.
