@@ -17,6 +17,7 @@ use crate::sky::Sky;
 use crate::terrain::HeightField;
 use glam::{Mat3, Vec3};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 #[derive(Debug)]
 pub struct RawObject {
@@ -263,6 +264,8 @@ fn material_score(r: &Rec) -> i32 {
 }
 
 struct BrMaterial {
+    /// Runtime pointer of a procedural texture driving the diffuse colour ("brtx" block).
+    diffuse_tex: Option<u32>,
     diffuse_c: Vec3,
     ambient_c: Vec3,
     specular_c: Vec3,
@@ -287,7 +290,25 @@ fn read_material(d: &[u8]) -> Option<BrMaterial> {
         return None;
     }
     let v = |k: usize| r.f32(MAT_VALUES + 40 * k).clamp(0.0, 4.0);
+    // Channel block: three (tag, texture pointer) slots at +0/+8/+16 and a slot selector at +24
+    // (bit 0 or bit 28 = first slot, bit 1 = second, bit 2 = third).
+    let tex_ptr = |blk: usize| {
+        let rd = |o: usize, le: bool| {
+            let v = [d[o], d[o + 1], d[o + 2], d[o + 3]];
+            if le { u32::from_le_bytes(v) } else { u32::from_be_bytes(v) }
+        };
+        let tag = &d[blk..blk + 4];
+        if tag != b"brtx" && tag != b"xtrb" {
+            return None;
+        }
+        let le = tag == b"xtrb";
+        let sel = rd(blk + 24, le);
+        let slot = if sel & 4 != 0 { 2 } else if sel & 2 != 0 { 1 } else { 0 };
+        let st = &d[blk + 8 * slot..blk + 8 * slot + 4];
+        (st == b"brtx" || st == b"xtrb").then(|| rd(blk + 8 * slot + 4, le))
+    };
     Some(BrMaterial {
+        diffuse_tex: tex_ptr(MAT_DIFFUSE_C - 28),
         diffuse_c: r.col(MAT_DIFFUSE_C),
         ambient_c: r.col(MAT_AMBIENT_C),
         specular_c: r.col(MAT_SPECULAR_C),
@@ -304,8 +325,19 @@ fn read_material(d: &[u8]) -> Option<BrMaterial> {
 }
 
 impl BrMaterial {
-    fn to_material(&self) -> Material {
+    fn to_material(&self, textures: &HashMap<u32, Arc<crate::btexture::Texture>>, perm: Option<&Arc<crate::bnoise::Perm>>) -> Material {
         let mut m = Material::matte(self.diffuse_c);
+        if let (Some(ptr), Some(perm)) = (self.diffuse_tex, perm) {
+            if std::env::var_os("HOODOO_TEXDEBUG").is_some() {
+                eprintln!("material diffuse texture {ptr:#x}: found={} supported={} colour={}", textures.contains_key(&ptr),
+                    textures.get(&ptr).is_some_and(|t| t.supported()), textures.get(&ptr).is_some_and(|t| t.colour_known()));
+            }
+            if let Some(tex) = textures.get(&ptr) {
+                if tex.supported() && std::env::var_os("HOODOO_NOTEX").is_none() {
+                    m.texture = crate::material::Texture::Bryce { tex: tex.clone(), perm: perm.clone(), fallback: self.diffuse_c };
+                }
+            }
+        }
         m.diffuse = self.diffusion;
         m.ambient = self.ambience;
         m.ambient_color = Some(self.ambient_c * self.diffuse_c.max(Vec3::splat(0.0)).lerp(Vec3::ONE, 0.5));
@@ -617,6 +649,20 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
     let mut hi = Vec3::splat(f32::MIN);
     let mut skipped: HashMap<String, usize> = HashMap::new();
     let groups = group_parents(&raw);
+    // Procedural textures by runtime pointer; Bryce's lattice table comes from the user's install.
+    let perm = crate::bnoise::Perm::locate().map(Arc::new);
+    let mut textures: HashMap<u32, Arc<crate::btexture::Texture>> = HashMap::new();
+    for o in &raw {
+        if o.class == "C3dTexture" && o.data.len() >= 4 {
+            let le = o.data[..4] != [0, 0, 0, 1];
+            if let Some(t) = crate::btexture::Texture::parse(&o.data, le) {
+                textures.insert(o.ptr, Arc::new(t));
+            }
+        }
+    }
+    if perm.is_none() {
+        notes.push("Bryce 3D.exe not found (set HOODOO_BRYCE): procedural textures use flat colours".into());
+    }
     let mut sky = Sky::default();
     let mut have_sky = false;
     let mut link_sun = false;
@@ -781,10 +827,10 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
                 let material = match material_for(o.id) {
                     Some(bm) => {
                         matched += 1;
-                        let mut mat = bm.to_material();
-                        // Terrains are almost always texture-driven; until procedural textures are
-                        // decoded, keep altitude colouring but tint it with the material colour.
-                        if c == "C3dHeightField" {
+                        let mut mat = bm.to_material(&textures, perm.as_ref());
+                        // Terrains without a decoded texture fall back to altitude colouring.
+                        let textured = matches!(mat.texture, crate::material::Texture::Bryce { .. });
+                        if c == "C3dHeightField" && !textured {
                             let y0 = t.y - m.y_axis.length() * 0.5;
                             let y1 = t.y + m.y_axis.length() * 0.5;
                             let mut mm = Material::mountain(y0, y1);

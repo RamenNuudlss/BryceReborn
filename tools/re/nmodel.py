@@ -117,3 +117,190 @@ def octaves(noise, x, y, z, mode, n, gain=2.0):
         r = r + noise(x, y, z, mode) * amp
         wsum = wsum + amp
     return r / wsum
+
+def _sm(t): return -((2 * t - 3.0) * t * t)
+def _c01(t): return 0.0 if t < 0 else (1.0 if t > 1 else t)
+
+def filt(v, ftype, n, g, b, G358=0.0, G500=0.0, G388=0.0):
+    """Bryce component filter. g, b are float32 in the original (pass rounded values)."""
+    if ftype == 0: return v
+    if ftype == 7: return _c01(g * v + b)
+    if ftype == 9: return _c01((g * G358 + b) * v)
+    if ftype == 10: return _c01((g * G500 + b) * v)
+    if ftype == 11: return _c01((g * G388 + b) * v)
+    if ftype == 1:
+        t = g * v + b
+        if n <= 0: return 1.0
+        for i in range(n):
+            if not (i / n < t): return i / n
+        return 1.0
+    if ftype == 2:
+        t = g * v + b
+        if t > 0: t = t - int(t)
+        else:
+            t = -t; i = int(t) - (1 if t < 0 else 0); t = 1.0 - (t - i)
+        return _sm(t)
+    if ftype == 3: return _c01(b - (math.sin(g * v) - (-1.0)) * (-0.5))
+    if ftype == 4:
+        t = g * v + b
+        if t < 0: t = -t
+        t = _c01(t)
+        return t * (t - (-0.5)) if t < 0.5 else t
+    if ftype == 5:
+        if g == 2.0: t = v * v + b
+        elif g == 0.5: t = math.sqrt(v) + b
+        else: t = math.exp(math.log(v) * g) + b
+        return _c01(t)
+    if ftype == 6:
+        t = (b + v) * g
+        return math.exp(-(t * t))
+    if ftype == 8:
+        s = (G500 * 1.2 - n * G358 * 0.5) * g + b * v
+        h = (G500 - 0.33) * 4.0
+        if h <= 0: return 0.0
+        if h < 1: s = s * h
+        return _c01(s)
+    if ftype == 12: return _sm(_sm(_c01(g * v + b)))
+    if ftype == 13:
+        t = g * v + b + G500
+        k = 0.9 - n * G358
+        if k < 0: k = 0.0
+        return _sm(_sm(_c01(t * k)))
+    return 0.0
+
+def octaves_buf(noise, buf, mode, n, gain=2.0):
+    """Like octaves() but scales buf (a 3-item list) in place, as the original does."""
+    r = noise(buf[0], buf[1], buf[2], mode)
+    if n == 0: return r
+    amp = 1.0; wsum = 1.0
+    for _ in range(n):
+        buf[0] *= 0.5; buf[1] *= 0.5; buf[2] *= 0.5
+        amp = amp * gain
+        r = r + noise(buf[0], buf[1], buf[2], mode) * amp
+        wsum = wsum + amp
+    return r / wsum
+
+def turbulence(p, T, noise, acc_gain, n, mode, amount):
+    """Displace point p (list) in place. T: 9 doubles row-major."""
+    if noise is None: return
+    buf = [T[0] * p[0] + T[1] * p[1] + T[2] * p[2], T[3] * p[0] + T[4] * p[1] + T[5] * p[2], T[6] * p[0] + T[7] * p[1] + T[8] * p[2]]
+    p[0] += octaves_buf(noise, buf, mode, n, acc_gain) * amount
+    if mode == 0: return
+    buf[:] = [buf[1], buf[2], buf[0]]
+    p[1] += octaves_buf(noise, buf, mode, n, acc_gain) * amount
+    if mode == 1: return
+    buf[:] = [buf[1], buf[2], buf[0]]
+    p[2] += octaves_buf(noise, buf, mode, n, acc_gain) * amount
+
+def _rot_a(b, s):
+    x, y, z = b
+    b[0] = ((425.0 - x * -0.984) - y * 0.173) * s
+    b[1] = ((x * 0.173 - y * -0.984) - -733.0) * s
+    b[2] = (z - -523.0) * s
+
+def acc6(noise, buf, mode, n):
+    """Minimum over rotated, offset octaves."""
+    r = noise(buf[0], buf[1], buf[2], mode)
+    for _ in range(max(n, 0)):
+        _rot_a(buf, 0.75)
+        v = noise(buf[0], buf[1], buf[2], mode)
+        if not (v > r): r = v
+    return r
+
+def acc5(noise, buf, mode, n):
+    """Weighted average (gain 1.8) over rotated, offset octaves (scale 0.65)."""
+    r = noise(buf[0], buf[1], buf[2], mode)
+    if n == 0: return r
+    amp = 1.0; wsum = 1.0
+    for _ in range(max(n, 0)):
+        _rot_a(buf, 0.65)
+        amp = amp * 1.8
+        r = r + noise(buf[0], buf[1], buf[2], mode) * amp
+        wsum = wsum + amp
+    return r / wsum
+
+def acc3(noise, buf, mode, n):
+    """Weighted maximum (gain 1.5), normalised by the last weight."""
+    r = noise(buf[0], buf[1], buf[2], mode)
+    if n == 0: return r
+    amp = 1.0
+    for _ in range(max(n, 0)):
+        x, y, z = buf
+        nx = (425.0 - x * -0.656) - y * 0.11533333333
+        ny = (y * 0.656 - x * -0.11533333333) - -733.0
+        buf[0], buf[1] = nx, ny
+        buf[2] = 523.0 - z * -0.6666
+        amp = amp * 1.5
+        v = noise(buf[0], buf[1], buf[2], mode) * amp
+        if r < v: r = v
+    return r / amp
+
+def _floor_div_i(v):
+    t = int(v)
+    return t - 1 if v < 0 else t
+
+def _local(p, N):
+    """Position inside a cell of size N (note: p <= 0 maps into (0, N], p = 0 gives N)."""
+    if p > 0:
+        return p - _floor_div_i(p / N) * N
+    t = -p
+    return N - (t - _floor_div_i(t / N) * N)
+
+def cellular(P, x, y, z, mode, N):
+    """Bryce cellular spot helper: exp(-distance * 9.5 / (N/2)) to the hashed feature point of the cell."""
+    hN = int(N / 2); qN = int(N / 4)
+    A = lambda i: P[i & 255] + (i >> 8)
+    off = lambda h: h % hN + qN
+    if mode == 2:
+        lx, ly, lz = _local(x, N), _local(y, N), _local(z, N)
+        ix, iy, iz = _floor_div_i(x / N), _floor_div_i(y / N), _floor_div_i(z / N)
+        a = A(ix) + iy
+        bb = P[a & 255] + (iy >> 8) + iz
+        h = P[bb & 255]
+        h2 = P[(iz + h + 1) & 255]
+        h3 = P[(h2 + 1) & 255]
+        dx, dy, dz = lx - off(h), ly - off(h2), lz - off(h3)
+        d = math.sqrt(dx * dx + dy * dy + dz * dz)
+    elif mode == 1:
+        lx, ly = _local(x, N), _local(y, N)
+        ix, iy = _floor_div_i(x / N), _floor_div_i(y / N)
+        h = P[(A(ix) + iy) & 255]
+        h2 = P[(h + 1) & 255]
+        dx, dy = lx - off(h), ly - off(h2)
+        d = math.sqrt(dx * dx + dy * dy)
+    elif mode == 0:
+        lx = _local(x, N)
+        ix = _floor_div_i(x / N)
+        h = P[A(ix) & 255]
+        d = abs(lx - off(h))
+    else:
+        return 0.0
+    return math.exp(-(d * (9.5 / hN)))
+
+def t11(P, x, y, z, mode):
+    x, y, z = x * 2.5, y * 2.5, z * 2.5
+    r = cellular(P, x, y, z, mode, 20) + cellular(P, x - -210.31, y - 210.35, z - -210.37, mode, 20)
+    return 1.0 if r > 1.0 else r
+
+def n1raw(P, x):
+    """Bryce 1D lattice noise (0..255), truncation-based lattice as in the original."""
+    i = int(x); f = x - i
+    A = lambda k: P[(P[k & 255] + (k >> 8)) & 255]
+    a, b = A(i), A(i + 1)
+    return a + (b - a) * (-((2 * f - 3.0) * f * f))
+
+def t16(P, x, y, z, mode, K=0.01176470586):
+    """Minimum of 1D noises along rotated directions, shaped by 1 - exp(-v^2)."""
+    a = x * 0.5
+    if mode == 0: m = n1raw(P, x)
+    else:
+        b = y * 0.866025
+        c = y * -0.866025
+        m = min(n1raw(P, x), n1raw(P, a - c), n1raw(P, a - b))
+        if mode == 2:
+            zc = z * 0.5
+            m = min(m, n1raw(P, z), n1raw(P, zc - c), n1raw(P, zc + c))
+        elif mode != 1:
+            return 0.0
+    v = m * K
+    return 1.0 - math.exp(-(v * v))

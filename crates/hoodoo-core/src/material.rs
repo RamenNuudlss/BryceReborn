@@ -14,6 +14,8 @@ pub enum Texture {
     Checker { a: Vec3, b: Vec3, scale: f32 },
     /// Mottled 3D noise between two colours (stone, granite).
     Mottle { a: Vec3, b: Vec3, scale: f32 },
+    /// A Bryce procedural texture evaluated exactly as the original does.
+    Bryce { tex: Arc<crate::btexture::Texture>, perm: Arc<crate::bnoise::Perm>, fallback: Vec3 },
 }
 
 #[derive(Clone)]
@@ -138,6 +140,15 @@ impl Material {
     pub fn color_at(&self, p: Vec3, n: Vec3) -> Vec3 {
         match &self.texture {
             Texture::Solid(c) => *c,
+            Texture::Bryce { tex, perm, fallback } => {
+                let g = crate::btexture::Globals { g358: (1.0 - n.y.abs() as f64).clamp(0.0, 1.0), g500: 0.0, g388: n.y.abs() as f64 };
+                let (_, col) = tex.eval(perm, [p.x as f64, p.y as f64, p.z as f64], &g);
+                if tex.colour_known() {
+                    Vec3::new(col[2] as f32, col[1] as f32, col[0] as f32) / 255.0
+                } else {
+                    *fallback
+                }
+            }
             Texture::Checker { a, b, scale } => {
                 let q = (p / *scale).floor();
                 if ((q.x as i64 + q.z as i64) & 1) == 0 { *a } else { *b }

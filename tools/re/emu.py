@@ -26,9 +26,29 @@ class Bryce:
         ftol = ks.asm('sub esp,12; fnstcw word ptr [esp]; mov ax, word ptr [esp]; or ax,0x0c00; '
                       'mov word ptr [esp+2],ax; fldcw word ptr [esp+2]; fistp qword ptr [esp+4]; '
                       'fldcw word ptr [esp]; mov eax,[esp+4]; mov edx,[esp+8]; add esp,12; ret')[0]
+        # Every import gets a trap address so unexpected calls are reported by name.
+        TRAPS = 0x31000000
+        uc.mem_map(TRAPS, 0x10000)
+        uc.mem_write(TRAPS, b'\xf4' * 0x10000)
+        self.imports = {}
+        k = 0
+        for imp in pe.DIRECTORY_ENTRY_IMPORT:
+            for it in imp.imports:
+                name = (it.name or b'ord%d' % it.ordinal).decode()
+                uc.mem_write(it.address, struct.pack('<I', TRAPS + 4 * k))
+                self.imports[TRAPS + 4 * k] = imp.dll.decode() + '!' + name
+                k += 1
         self.FTOL = STUB + 0x800
         uc.mem_write(self.FTOL, bytes(ftol))
         uc.mem_write(0x63cb88, struct.pack('<I', self.FTOL))
+        sq = ks.asm('fld qword ptr [esp+4]; fsqrt; ret')[0]
+        uc.mem_write(STUB + 0x900, bytes(sq))
+        uc.mem_write(0x63c5d8, struct.pack('<I', STUB + 0x900))   # Axiom CMath::sqrt_
+        # Axiom CImVector (packed 0x00RRGGBB): copy constructor and Set(r, g, b)
+        cp = ks.asm('mov eax,ecx; mov ecx,[esp+4]; mov edx,[ecx]; mov [eax],edx; ret 4')[0]
+        st = ks.asm('mov edx,[esp+0xc]; and edx,0xff; xor eax,eax; mov ah,[esp+4]; mov al,[esp+8]; shl eax,8; or eax,edx; mov [ecx],eax; ret 0xc')[0]
+        uc.mem_write(STUB + 0x940, bytes(cp)); uc.mem_write(0x63c3c4, struct.pack('<I', STUB + 0x940))
+        uc.mem_write(STUB + 0x980, bytes(st)); uc.mem_write(0x63c080, struct.pack('<I', STUB + 0x980))
         self.call(0x5a87c0)  # permutation table init
 
     def call(self, fn, args=(), fpu_result=False):
@@ -51,7 +71,14 @@ class Bryce:
             sp -= 4
             uc.mem_write(sp, struct.pack('<I', a & 0xffffffff))
         uc.reg_write(UC_X86_REG_ESP, sp)
-        uc.emu_start(STUB, end, count=50_000_000)
+        try:
+            uc.emu_start(STUB, end, count=50_000_000)
+        except Exception as e:
+            eip = uc.reg_read(UC_X86_REG_EIP)
+            raise RuntimeError(f'emulation stopped at {eip:#x} ({self.imports.get(eip, "?")}): {e}')
+        eip = uc.reg_read(UC_X86_REG_EIP)
+        if eip != end:
+            raise RuntimeError(f'emulation did not finish: stopped at {eip:#x} ({self.imports.get(eip, "in code")})')
         if fpu_result:
             return struct.unpack('<d', uc.mem_read(SCRATCH, 8))[0]
         return uc.reg_read(UC_X86_REG_EAX)

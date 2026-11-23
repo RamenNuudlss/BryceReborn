@@ -151,9 +151,68 @@ fn cell(v: f64) -> i32 {
     (m < 1608) as i32
 }
 
+/// 1D lattice noise with truncation-based lattice (0..255), as used by type 16.
+fn n1raw(pm: &Perm, x: f64) -> f64 {
+    let i = x as i32;
+    let f = x - i as f64;
+    let a = pm.p(pm.a(i)) as f64;
+    let b = pm.p(pm.a(i + 1)) as f64;
+    a + (b - a) * smooth(f)
+}
+
+fn floor_div_i(v: f64) -> i32 {
+    let t = v as i32;
+    if v < 0.0 { t - 1 } else { t }
+}
+
+/// Position inside a cell of size `n` (p <= 0 maps into (0, n]).
+fn cell_local(p: f64, n: f64) -> f64 {
+    if p > 0.0 {
+        p - floor_div_i(p / n) as f64 * n
+    } else {
+        let t = -p;
+        n - (t - floor_div_i(t / n) as f64 * n)
+    }
+}
+
+/// Cellular spot helper: exp(-d * 9.5 / (N/2)) to the hashed feature point of the cell.
+fn cellular(pm: &Perm, x: f64, y: f64, z: f64, mode: i32, n: i32) -> f64 {
+    let (hn, qn) = (n / 2, n / 4);
+    let nf = n as f64;
+    let off = |h: i32| (h % hn + qn) as f64;
+    let d = match mode {
+        2 => {
+            let (lx, ly, lz) = (cell_local(x, nf), cell_local(y, nf), cell_local(z, nf));
+            let (ix, iy, iz) = (floor_div_i(x / nf), floor_div_i(y / nf), floor_div_i(z / nf));
+            let a = pm.a(ix) + iy;
+            let b = pm.p(a) + (iy >> 8) + iz;
+            let h = pm.p(b);
+            let h2 = pm.p(iz + h + 1);
+            let h3 = pm.p(h2 + 1);
+            let (dx, dy, dz) = (lx - off(h), ly - off(h2), lz - off(h3));
+            (dx * dx + dy * dy + dz * dz).sqrt()
+        }
+        1 => {
+            let (lx, ly) = (cell_local(x, nf), cell_local(y, nf));
+            let (ix, iy) = (floor_div_i(x / nf), floor_div_i(y / nf));
+            let h = pm.p(pm.a(ix) + iy);
+            let h2 = pm.p(h + 1);
+            let (dx, dy) = (lx - off(h), ly - off(h2));
+            (dx * dx + dy * dy).sqrt()
+        }
+        0 => {
+            let lx = cell_local(x, nf);
+            let h = pm.p(pm.a(floor_div_i(x / nf)));
+            (lx - off(h)).abs()
+        }
+        _ => return 0.0,
+    };
+    (-(d * (9.5 / hn as f64))).exp()
+}
+
 /// Is a noise type implemented (verified) here?
 pub fn supported(t: u32) -> bool {
-    matches!(t, 0 | 1 | 2 | 5 | 6 | 10 | 25 | 26)
+    matches!(t, 0 | 1 | 2 | 5 | 6 | 10 | 11 | 16 | 25 | 26)
 }
 
 /// Evaluate Bryce noise type `t` at (x, y, z) with dimension mode 0 (1D), 1 (2D) or 2 (3D).
@@ -185,6 +244,29 @@ pub fn noise(pm: &Perm, t: u32, x: f64, y: f64, z: f64, mode: i32) -> f64 {
             let r2 = value_raw(pm, v2, u2, z * 0.25, mode, true) * K255 * -0.66666666667;
             r1 - r2
         }
+        11 => {
+            let (x, y, z) = (x * 2.5, y * 2.5, z * 2.5);
+            let r = cellular(pm, x, y, z, mode, 20) + cellular(pm, x - -210.31, y - 210.35, z - -210.37, mode, 20);
+            if r > 1.0 { 1.0 } else { r }
+        }
+        16 => {
+            let a = x * 0.5;
+            let m = match mode {
+                0 => n1raw(pm, x),
+                1 | 2 => {
+                    let (b, c) = (y * 0.866025, y * -0.866025);
+                    let mut m = n1raw(pm, x).min(n1raw(pm, a - c)).min(n1raw(pm, a - b));
+                    if mode == 2 {
+                        let zc = z * 0.5;
+                        m = m.min(n1raw(pm, z)).min(n1raw(pm, zc - c)).min(n1raw(pm, zc + c));
+                    }
+                    m
+                }
+                _ => return 0.0,
+            };
+            let v = m * 0.01176470586;
+            1.0 - (-(v * v)).exp()
+        }
         25 => {
             let r = match mode {
                 0 => x.abs(),
@@ -195,6 +277,72 @@ pub fn noise(pm: &Perm, t: u32, x: f64, y: f64, z: f64, mode: i32) -> f64 {
             r.clamp(0.0, 1.0)
         }
         _ => 0.0,
+    }
+}
+
+/// Bryce octave accumulators (the digit above the octave count in a component's noise word).
+/// `buf` is scaled/rotated in place exactly like the original, which matters for turbulence.
+pub fn accumulate(pm: &Perm, t: u32, buf: &mut [f64; 3], mode: i32, n: u32, acc: u32) -> Option<f64> {
+    let nz = |b: &[f64; 3]| noise(pm, t, b[0], b[1], b[2], mode);
+    let mut r = nz(buf);
+    match acc {
+        0 | 1 => {
+            if n == 0 {
+                return Some(r);
+            }
+            let gain = if acc == 0 { 2.0 } else { 1.8 };
+            let (mut amp, mut wsum) = (1.0, 1.0);
+            for _ in 0..n {
+                buf.iter_mut().for_each(|v| *v *= 0.5);
+                amp *= gain;
+                r += nz(buf) * amp;
+                wsum += amp;
+            }
+            Some(r / wsum)
+        }
+        5 | 6 => {
+            let s = if acc == 6 { 0.75 } else { 0.65 };
+            if acc == 5 && n == 0 {
+                return Some(r);
+            }
+            let (mut amp, mut wsum) = (1.0, 1.0);
+            for _ in 0..n {
+                let (x, y, z) = (buf[0], buf[1], buf[2]);
+                buf[0] = ((425.0 - x * -0.984) - y * 0.173) * s;
+                buf[1] = ((x * 0.173 - y * -0.984) - -733.0) * s;
+                buf[2] = (z - -523.0) * s;
+                let v = nz(buf);
+                if acc == 6 {
+                    if !(v > r) {
+                        r = v;
+                    }
+                } else {
+                    amp *= 1.8;
+                    r += v * amp;
+                    wsum += amp;
+                }
+            }
+            Some(if acc == 6 { r } else { r / wsum })
+        }
+        3 => {
+            if n == 0 {
+                return Some(r);
+            }
+            let mut amp = 1.0;
+            for _ in 0..n {
+                let (x, y, z) = (buf[0], buf[1], buf[2]);
+                buf[0] = (425.0 - x * -0.656) - y * 0.11533333333;
+                buf[1] = (y * 0.656 - x * -0.11533333333) - -733.0;
+                buf[2] = 523.0 - z * -0.6666;
+                amp *= 1.5;
+                let v = nz(buf) * amp;
+                if r < v {
+                    r = v;
+                }
+            }
+            Some(r / amp)
+        }
+        _ => None,
     }
 }
 

@@ -146,3 +146,26 @@ primitives (no "base" tag; byte order by plausibility).
 - Live camera: the C3dBaseCamera that owns the Cam_e tracks. If it is still at the factory
   pose (−10, 3, 10), the document was saved in Director's view, and the first "director"
   record renders.
+
+## Procedural textures (C3dTexture), session 4
+
+Runtime texture object = record bytes from 0x1f8. Verified against the original evaluator.
+
+- +0 component count (1..3); +4 outputs (bit 1 value, bit 2 colour, bit 4 bump);
+  +8 / +0xc blend mode A→B / →C; +0x2c texture filter (type, n, gain f32, bias f32),
+  enabled by +0x418 bit 0; +0x3c texture colour map; +0x380 last result (colour, bump, value);
+  +0x400.. operator/channel parameters.
+- Components at +0x50, +0x160, +0x270 (0x110 each): +0 flags (bit 1 = has colour),
+  +4 bump, +8 noise word, +0xc..+0x1c angles/scales (ints in the file), +0x20 turbulence noise
+  word, +0x24 turbulence amount (×0.1), +0x28..+0x38 turbulence angles/scales, +0x3c filter,
+  +0x4c colour map (mode, three 0x00RRGGBB colours at +8/+0xc/+0x10), +0x60 3×3 matrix,
+  +0xb8 turbulence matrix.
+- Noise word: bits 0–1 dimension mode, bits 2–7 noise type (27 types), (w>>8)%10 octaves,
+  (w>>8)/10 octave accumulator (13 kinds).
+- Implemented and exact: noise types 1, 2, 5, 6, 10, 11, 16, 25, 26; accumulators 0, 1, 3, 5, 6;
+  all 14 filters; turbulence; blend modes 0–18 except 14; colour maps 4, 5, 6; texture-level
+  colour (mixed 25% into the previous colour).
+- The 256-entry lattice permutation is read at runtime from the user's Bryce 3D.exe.
+
+Material channel blocks (56/40 bytes): three (tag "brtx"/"pctx", pointer) slots at +0/+8/+16,
+slot selector at +24 (bit 0 or 28 = first, bit 1 = second, bit 2 = third), value/colour at +28.
