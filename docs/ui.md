@@ -21,3 +21,8 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
   HOODOO_SNAPSHOT=out.ppm writes one frame headless.
 * Next: the wireframe view (Bryce opens in wireframe), palette tab switching (Create / Edit /
   Sky&Fog), and the control palette's camera tools.
+* The doc view opens in wireframe (hoodoo-core::wire): sphere latitude and longitude rings,
+  cube edges, cylinder and cone rings, torus rings, thinned mesh edges, terrain grids, and
+  ground planes as a magenta grid. Projection matches the renderer's camera. A render button
+  switches to the rendered image.
+* Clicking the Create / Edit / Sky&Fog labels swaps the top palette.

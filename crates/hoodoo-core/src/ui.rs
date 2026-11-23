@@ -94,6 +94,11 @@ fn strings(d: &[u8]) -> Vec<String> {
 }
 
 impl UiFile {
+    /// A file with nothing in it (placeholder while swapping palettes).
+    pub fn empty() -> UiFile {
+        UiFile { canvas: (0, 0), elements: Vec::new(), images: HashMap::new(), images_by_id: HashMap::new() }
+    }
+
     pub fn load(path: &std::path::Path) -> Result<UiFile, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let c = Composite::parse(bytes)?;

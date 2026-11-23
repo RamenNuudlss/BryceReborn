@@ -26,6 +26,8 @@ struct Palette {
 
 struct Workspace {
     palettes: Vec<Palette>,
+    /// Create / Edit / Sky&Fog palettes share the top slot (palette index 1).
+    tabs: Vec<UiFile>,
     doc: Option<Image>,
     hover: Option<(usize, usize)>,
 }
@@ -42,13 +44,30 @@ impl Workspace {
                 Err(e) => eprintln!("hoodoo: {e}"),
             }
         }
-        Workspace { palettes, doc: None, hover: None }
+        let tabs = ["editpalette.dat", "skyfogpalette.dat"].iter().filter_map(|f| UiFile::load(&data.join(f)).ok()).collect();
+        Workspace { palettes, tabs, doc: None, hover: None }
+    }
+
+    /// Show tab `t` (0 create, 1 edit, 2 sky&fog) in the top palette slot.
+    fn switch_tab(&mut self, t: usize) {
+        if self.palettes.len() < 2 {
+            return;
+        }
+        // tabs[] holds the palettes not on screen; keep the three in a fixed order.
+        let order = ["create palette", "edit palette root", "sky&fog palette"];
+        let current = std::mem::replace(&mut self.palettes[1].ui, UiFile::empty());
+        self.tabs.push(current);
+        if let Some(i) = self.tabs.iter().position(|u| u.elements.first().is_some_and(|e| order.get(t).is_some_and(|n| e.name.starts_with(n.split(' ').next().unwrap_or(""))))) {
+            self.palettes[1].ui = self.tabs.remove(i);
+        } else if let Some(cur) = self.tabs.pop() {
+            self.palettes[1].ui = cur;
+        }
     }
 
     fn element_at(&self, x: i32, y: i32) -> Option<(usize, usize)> {
         for (pi, p) in self.palettes.iter().enumerate().rev() {
             for (ei, e) in p.ui.elements.iter().enumerate().skip(1) {
-                if e.kind & 0xf != 0xe && !e.states.is_empty() && e.rect.contains(x - p.x, y - p.y) {
+                if e.kind & 0xf != 0xe && (!e.states.is_empty() || e.name.ends_with(" text")) && e.rect.contains(x - p.x, y - p.y) {
                     return Some((pi, ei));
                 }
             }
@@ -66,6 +85,12 @@ impl Workspace {
                 for x in 140..780 {
                     px[y * WS_W + x] = [210, 210, 210, 255];
                 }
+            }
+        }
+        // Status panel under the control palette (white in the original; object counts go here).
+        for y in 430..WS_H {
+            for x in 0..140 {
+                px[y * WS_W + x] = [255, 255, 255, 255];
             }
         }
         for (pi, p) in self.palettes.iter().enumerate() {
@@ -88,6 +113,8 @@ impl Workspace {
 
 struct App {
     ws: Workspace,
+    scene_data: Option<hoodoo_core::scene::Scene>,
+    rendered: bool,
     scene: Option<String>,
     window: Option<Rc<Window>>,
     surface: Option<softbuffer::Surface<Rc<Window>, Rc<Window>>>,
@@ -95,17 +122,32 @@ struct App {
 }
 
 impl App {
-    fn render_doc(&mut self) {
+    fn load_scene(&mut self) {
         let Some(path) = &self.scene else { return };
         match std::fs::read(path).map_err(|e| e.to_string()).and_then(hoodoo_core::br3::import) {
-            Ok(imp) => {
-                let (w, h) = (640, 480);
-                let rgb = imp.scene.render(&RenderSettings { width: w, height: h, aa: 1, max_depth: 5 });
-                let px = rgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect();
-                self.ws.doc = Some(Image { w, h, px });
-            }
+            Ok(imp) => self.scene_data = Some(imp.scene),
             Err(e) => eprintln!("hoodoo: {path}: {e}"),
         }
+    }
+
+    /// Bryce opens in wireframe; the render buttons replace it with the rendered image.
+    fn update_doc(&mut self) {
+        let Some(scene) = &self.scene_data else { return };
+        let (w, h) = (640, 480);
+        let px = if self.rendered {
+            let rgb = scene.render(&RenderSettings { width: w, height: h, aa: 1, max_depth: 5 });
+            rgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect()
+        } else {
+            hoodoo_core::wire::draw(scene, w, h, &hoodoo_core::wire::WireStyle::default(), None)
+        };
+        self.ws.doc = Some(Image { w, h, px });
+    }
+
+    fn render_doc(&mut self) {
+        if self.scene_data.is_none() {
+            self.load_scene();
+        }
+        self.update_doc();
     }
 
     fn redraw(&mut self) {
@@ -163,7 +205,22 @@ impl ApplicationHandler for App {
                 if let Some((pi, ei)) = self.ws.hover {
                     let name = self.ws.palettes[pi].ui.elements[ei].name.clone();
                     eprintln!("hoodoo: clicked {name}");
+                    // Palette tabs: swap the top palette.
+                    let tab = match name.as_str() {
+                        "create text" => Some(0),
+                        "edit text" => Some(1),
+                        "sky&fog text" => Some(2),
+                        _ => None,
+                    };
+                    if let Some(t) = tab {
+                        self.ws.switch_tab(t);
+                        self.ws.hover = None;
+                        if let Some(w) = &self.window {
+                            w.request_redraw();
+                        }
+                    }
                     if name.contains("render") {
+                        self.rendered = true;
                         self.render_doc();
                         if let Some(w) = &self.window {
                             w.request_redraw();
@@ -185,7 +242,7 @@ fn main() {
     let scene = std::env::args().nth(1);
     // Headless check: HOODOO_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("HOODOO_SNAPSHOT") {
-        let mut app = App { ws, scene, window: None, surface: None, cursor: (0.0, 0.0) };
+        let mut app = App { ws, scene, scene_data: None, rendered: false, window: None, surface: None, cursor: (0.0, 0.0) };
         app.render_doc();
         let frame = app.ws.draw();
         let mut ppm = format!("P6\n{WS_W} {WS_H}\n255\n").into_bytes();
@@ -196,6 +253,6 @@ fn main() {
         return;
     }
     let el = EventLoop::new().expect("event loop");
-    let mut app = App { ws, scene, window: None, surface: None, cursor: (0.0, 0.0) };
+    let mut app = App { ws, scene, scene_data: None, rendered: false, window: None, surface: None, cursor: (0.0, 0.0) };
     el.run_app(&mut app).expect("run");
 }
