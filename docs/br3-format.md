@@ -337,3 +337,17 @@ placement (M2·t1 + t2). Colour is 3 floats at 644 and intensity a double at 656
 Light_C / Light_Int tracks. Rendering: colour · intensity · 1.5 · N·L / d², with shadow rays
 (the 1.5 comes from a sweep over the references: structure 21.5 -> 23.6). Spot cones and
 falloff still have to be decoded and calibrated.
+
+## Session 10: saving placements
+
+* Hoodoo writes edited placements back into a copy of the source file ("<stem> (Hoodoo).br3").
+  For each object it keeps the record's M1/t1 (0x11c/0x164) and solves for the new
+  M2 = M·(M1·k)⁻¹ and t2 = t − M2·t1, written as columns at 0x17c and at 0x1c4. Heightfields use
+  M1 = I and k = 1.
+* Static Obj_ePosition / Obj_eScale / Obj_eOrient tracks (every key equal) override the record when
+  Bryce loads, so every key gets the new translation, column lengths and a quaternion of the
+  normalised columns. Animated tracks are left alone.
+* Objects whose placement didn't change are skipped, so an unedited save is byte-identical.
+* Checked in Bryce 3D: arrangingobjectscompleted with the Blanket dragged sideways renders with
+  the blanket in the same place as Hoodoo's render. Scaling the blanket ×1.2 about its centre sinks
+  it below the sand in both programs.

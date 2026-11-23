@@ -81,6 +81,11 @@ impl Composite {
         }
     }
 
+    /// File offset and size of a block's payload.
+    pub fn block_range(&self, id: u32) -> Option<(usize, usize)> {
+        self.blocks.get(&id).map(|&(off, size)| (off + 12, size))
+    }
+
     pub fn block(&self, id: u32) -> &[u8] {
         match self.blocks.get(&id) {
             Some(&(off, size)) => &self.data[off + 12..off + 12 + size],
@@ -202,6 +207,25 @@ pub fn record_endian(d: &[u8]) -> Option<bool> {
 pub struct Import {
     pub scene: Scene,
     pub notes: Vec<String>,
+    /// Where each scene object came from in the file, for saving edits back (same order as
+    /// scene.objects; None for objects that cannot be written back yet, e.g. grouped ones).
+    pub sources: Vec<Option<SaveInfo>>,
+}
+
+/// File locations of one object's placement: record M1/t1 (kept), M2 at 0x17c and t2 at 0x1c4,
+/// and the key-0 values of its single-key Obj_ePosition / Obj_eOrient / Obj_eScale tracks.
+#[derive(Clone, Debug)]
+pub struct SaveInfo {
+    pub record: usize,
+    pub le: bool,
+    pub m1: Mat3,
+    pub t1: Vec3,
+    /// Unit-cube factor applied after M2·M1 (2 for primitives, 1 for meshes and terrains).
+    pub k: f32,
+    /// Value offsets of every key (all keys equal: the object is not animated) and byte order.
+    pub position: Option<(Vec<usize>, bool)>,
+    pub orient: Option<(Vec<usize>, bool)>,
+    pub scale: Option<(Vec<usize>, bool)>,
 }
 
 impl<'a> Rec<'a> {
@@ -562,6 +586,24 @@ fn track_nkeys(d: &[u8]) -> usize {
     if (1..100_000).contains(&l) { l } else if (1..100_000).contains(&bnum) { bnum } else { 0 }
 }
 
+/// Offsets of every key's value in a track record (key 0 at 192, then value + 44 apart), with the
+/// value length, or None when the layout is not recognised.
+fn track_key_offsets(d: &[u8]) -> Option<(Vec<usize>, usize, bool)> {
+    let (first, le) = track_key0(d)?;
+    let n = track_nkeys(d);
+    if n <= 1 {
+        return Some((vec![192], first.len(), le));
+    }
+    let u32at = |o: usize| {
+        let b = [d[o], d[o + 1], d[o + 2], d[o + 3]];
+        if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
+    };
+    let mark = (196..d.len().saturating_sub(4)).step_by(4).find(|&p| u32at(p) == 2 && get_f64(d, p - 8, le) > 0.0)?;
+    let vlen = mark - 8 - 192;
+    let offs: Vec<usize> = (0..n).map(|k| 192 + k * (vlen + 44)).filter(|&o| o + vlen <= d.len()).collect();
+    (offs.len() == n).then_some((offs, vlen, le))
+}
+
 fn track_key0(d: &[u8]) -> Option<(&[u8], bool)> {
     if d.len() < 200 {
         return None;
@@ -830,6 +872,34 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
     let anim = comp.anim_settings();
     let now = anim.map_or(0.0, |a| a[2] as f64);
     EVAL_TIME.store(if std::env::var_os("HOODOO_TIME0").is_some() { 0f64 } else { now }.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    // Single-key Obj_e tracks right before each record (for saving edits back).
+    let mut obj_tracks: HashMap<u32, [Option<(Vec<usize>, bool)>; 3]> = HashMap::new();
+    {
+        let all = comp.objects();
+        let mut pending: [Option<(Vec<usize>, bool)>; 3] = [None, None, None];
+        for o in &all {
+            let slot = match o.class.as_str() {
+                "Obj_ePosition" => Some(0),
+                "Obj_eOrient" => Some(1),
+                "Obj_eScale" => Some(2),
+                c if c.contains("_e") || c.starts_with("Light_") => None,
+                _ => {
+                    obj_tracks.insert(o.id, std::mem::take(&mut pending));
+                    continue;
+                }
+            };
+            if let Some(k) = slot {
+                // Writable when every key holds the same value (not really animated).
+                if let (Some((off, _)), Some((keys, vlen, le))) = (comp.block_range(o.id), track_key_offsets(&o.data)) {
+                    let v0 = &o.data[keys[0]..keys[0] + vlen.min(24)];
+                    if keys.iter().all(|&kk| &o.data[kk..kk + vlen.min(24)] == v0) {
+                        pending[k] = Some((keys.iter().map(|kk| off + kk).collect(), le));
+                    }
+                }
+            }
+        }
+    }
+    let mut sources: Vec<Option<SaveInfo>> = Vec::new();
     let (raw, applied) = materialize(comp.objects());
     let mut notes = vec![format!("{applied} track values applied at time {now:.2}")];
     let mut objects = Vec::new();
@@ -1047,7 +1117,21 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
                     (m2 * m1 * k, m2 * t1 + t2)
                 };
                 // Grouped objects are stored relative to their enclosing groups.
-                let (m, t) = groups.to_world(o.ptr, m, t);
+                let (mg, tg) = groups.to_world(o.ptr, m, t);
+                let grouped = (mg - m).abs_diff_eq(Mat3::ZERO, 1e-6) == false || (tg - t).length() > 1e-6;
+                let save = (!grouped).then(|| {
+                    let tr = obj_tracks.get(&o.id).cloned().unwrap_or([None, None, None]);
+                    let (m1, t1, k) = match c {
+                        "C3dHeightField" => (Mat3::IDENTITY, Vec3::ZERO, 1.0),
+                        "C3dTriMeshType2" => (r.mat3(0x11c), r.vec3(0x164), 1.0),
+                        _ => (r.mat3(0x11c), r.vec3(0x164), std::env::var("HOODOO_PRIMK").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(2.0)),
+                    };
+                    {
+                        let [p, q, sc] = tr;
+                        SaveInfo { record: comp.block_range(o.id).map_or(0, |r| r.0), le, m1, t1, k, position: p, orient: q, scale: sc }
+                    }
+                });
+                let (m, t) = (mg, tg);
                 if std::env::var_os("HOODOO_DUMP").is_some() {
                     eprintln!("{:<20} {:<16} t {:>7.2?} rows {:>6.2?}", o.name, c, t.to_array(), [m.x_axis.to_array(), m.y_axis.to_array(), m.z_axis.to_array()]);
                 }
@@ -1139,6 +1223,7 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
                     }
                 };
                 objects.push(Object { name: o.name.clone(), shape, material, xform: Some(x) });
+                sources.push(save);
             }
             "C3dSphereLight" | "C3dConeLight" | "C3dCubeLight" if o.data.len() >= 664 => {
                 if let Some(le) = record_endian(&o.data) {
@@ -1237,7 +1322,7 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
     for (k, n) in sk {
         notes.push(format!("not yet supported: {k} ×{n}"));
     }
-    Ok(Import { scene: Scene { objects, sky, camera, lights }, notes })
+    Ok(Import { scene: Scene { objects, sky, camera, lights }, notes, sources })
 }
 
 /// Terrain record: 900-byte header then an N×N grid of 16-bit heights.
@@ -1387,4 +1472,101 @@ fn group_parents(raw: &[RawObject]) -> Groups {
         }
     }
     Groups { parent, xform }
+}
+
+/// Inverse of `quat_rows`: the (x, y, z, w) whose rotation rows give `g`.
+fn rows_quat(g: Mat3) -> [f32; 4] {
+    // quat_rows builds glam columns from the standard matrix's rows, so g is that matrix transposed.
+    let q = glam::Quat::from_mat3(&g.transpose());
+    // glam's from_mat3 expects a column-vector rotation; quat_rows' rows equal the standard
+    // matrix of (x, y, z, w), so the transpose round-trips (checked in tests).
+    [q.x, q.y, q.z, q.w]
+}
+
+/// Write edited object placements back into a copy of the original .br3 bytes (round-trip save).
+/// Each saved object gets M2 (0x17c) and t2 (0x1c4) solved from its world placement with M1/t1
+/// kept, and its single-key Obj_ePosition / Obj_eOrient / Obj_eScale tracks updated to match
+/// (tracks override records on load).
+pub fn save_edits(source: &[u8], sources: &[Option<SaveInfo>], objects: &[Object]) -> Vec<u8> {
+    let mut out = source.to_vec();
+    for (o, s) in objects.iter().zip(sources) {
+        let (Some(s), Some(x)) = (s, &o.xform) else { continue };
+        let (m, t) = (x.to_local.inverse(), x.origin);
+        let base = s.m1 * s.k;
+        if base.determinant().abs() < 1e-9 {
+            continue;
+        }
+        let m2 = m * base.inverse();
+        let t2 = t - m2 * s.t1;
+        if std::env::var_os("HOODOO_DUMP").is_some() {
+            let old = |o: usize| f64_at(source, o, s.le);
+            eprintln!("save {}: t2 {:?} (was {:?}) pos keys {:?}", o.name, t2.to_array(),
+                [old(s.record + 0x1c4), old(s.record + 0x1cc), old(s.record + 0x1d4)],
+                s.position.as_ref().map(|(v, le)| v.iter().map(|&p| [f64_at(source, p, *le), f64_at(source, p + 8, *le), f64_at(source, p + 16, *le)]).collect::<Vec<_>>()));
+        }
+        let cols = [m2.x_axis, m2.y_axis, m2.z_axis];
+        // Leave untouched objects byte-identical: f32 round-off would otherwise rewrite them.
+        let unchanged = (0..3).all(|i| {
+            (0..3).all(|j| {
+                let was = f64_at(source, s.record + 0x17c + 24 * i + 8 * j, s.le) as f32;
+                (was - cols[i][j]).abs() <= 1e-4 * was.abs().max(1.0)
+            })
+        }) && (0..3).all(|j| {
+            let was = f64_at(source, s.record + 0x1c4 + 8 * j, s.le) as f32;
+            (was - t2[j]).abs() <= 1e-4 * was.abs().max(1.0)
+        });
+        if unchanged {
+            continue;
+        }
+        for (i, c) in cols.iter().enumerate() {
+            for j in 0..3 {
+                put_f64(&mut out, s.record + 0x17c + 24 * i + 8 * j, c[j] as f64, s.le);
+            }
+        }
+        for j in 0..3 {
+            put_f64(&mut out, s.record + 0x1c4 + 8 * j, t2[j] as f64, s.le);
+        }
+        for (off, le) in s.position.iter().flat_map(|(v, le)| v.iter().map(move |o| (*o, *le))) {
+            for j in 0..3 {
+                put_f64(&mut out, off + 8 * j, t2[j] as f64, le);
+            }
+        }
+        // Columns = scale_i · rotation column i.
+        let sc = cols.map(|c| c.length());
+        for (off, le) in s.scale.iter().flat_map(|(v, le)| v.iter().map(move |o| (*o, *le))) {
+            for j in 0..3 {
+                put_f64(&mut out, off + 8 * j, sc[j] as f64, le);
+            }
+        }
+        for (off, le) in s.orient.iter().flat_map(|(v, le)| v.iter().map(move |o| (*o, *le))) {
+            if sc.iter().all(|v| *v > 1e-9) {
+                let g = Mat3::from_cols(cols[0] / sc[0], cols[1] / sc[1], cols[2] / sc[2]);
+                let q = rows_quat(g);
+                for j in 0..4 {
+                    put_f64(&mut out, off + 8 * j, q[j] as f64, le);
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod save_tests {
+    use super::*;
+    #[test]
+    fn quaternion_round_trip() {
+        for q in [[0.0f32, 0.0, 0.0, 1.0], [0.3, 0.1, -0.2, 0.927], [0.0, 0.707, 0.0, 0.707], [0.5, 0.5, 0.5, 0.5]] {
+            let n = (q.iter().map(|v| v * v).sum::<f32>()).sqrt();
+            let q = q.map(|v| v / n);
+            let g = quat_rows(q);
+            let back = quat_rows(rows_quat(g));
+            assert!((g - back).abs_diff_eq(Mat3::ZERO, 1e-4), "{q:?}: {g:?} vs {back:?}");
+        }
+    }
+}
+
+fn f64_at(b: &[u8], o: usize, le: bool) -> f64 {
+    let a: [u8; 8] = b[o..o + 8].try_into().unwrap();
+    if le { f64::from_le_bytes(a) } else { f64::from_be_bytes(a) }
 }

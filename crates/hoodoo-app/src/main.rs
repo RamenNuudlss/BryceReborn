@@ -224,6 +224,8 @@ impl Workspace {
 struct App {
     ws: Workspace,
     scene_data: Option<hoodoo_core::scene::Scene>,
+    /// Original file bytes and per-object file locations, for saving edits back.
+    source: Option<(Vec<u8>, Vec<Option<hoodoo_core::br3::SaveInfo>>)>,
     rendered: bool,
     selected: Option<usize>,
     /// View control: 0 camera, then top, bottom, front, back, left, right (orthographic), director.
@@ -242,7 +244,10 @@ impl App {
     fn load_scene(&mut self) {
         let Some(path) = &self.scene else { return };
         match std::fs::read(path).map_err(|e| e.to_string()).and_then(hoodoo_core::br3::import) {
-            Ok(imp) => self.scene_data = Some(imp.scene),
+            Ok(imp) => {
+                self.source = std::fs::read(path).ok().map(|b| (b, imp.sources.clone()));
+                self.scene_data = Some(imp.scene);
+            }
             Err(e) => eprintln!("hoodoo: {path}: {e}"),
         }
     }
@@ -483,11 +488,37 @@ impl App {
         self.refresh();
     }
 
+    /// Save: write the edited placements into a copy of the opened .br3, next to the original as
+    /// "<name> (Hoodoo).br3" (the original is never overwritten).
+    fn save(&mut self) -> Option<std::path::PathBuf> {
+        let (Some(path), Some((bytes, sources)), Some(scene)) = (&self.scene, &self.source, &self.scene_data) else {
+            eprintln!("hoodoo: nothing to save (only scenes opened from a .br3 can be saved yet)");
+            return None;
+        };
+        let n = sources.len().min(scene.objects.len());
+        let out = hoodoo_core::br3::save_edits(bytes, &sources[..n], &scene.objects[..n]);
+        let p = std::path::Path::new(path);
+        let dest = p.with_file_name(format!("{} (Hoodoo).br3", p.file_stem()?.to_string_lossy()));
+        match std::fs::write(&dest, out) {
+            Ok(()) => {
+                eprintln!("hoodoo: saved {}", dest.display());
+                Some(dest)
+            }
+            Err(e) => {
+                eprintln!("hoodoo: save failed: {e}");
+                None
+            }
+        }
+    }
+
     /// Run a menu command (four-character codes from menus.dat).
     fn command(&mut self, el: &ActiveEventLoop, cmd: &str) {
         eprintln!("hoodoo: menu command {cmd}");
         match cmd {
             "quit" => el.exit(),
+            "save" | "svas" => {
+                self.save();
+            }
             "ndoc" => {
                 self.scene_data = None;
                 self.selected = None;
@@ -693,7 +724,7 @@ fn main() {
     let scene = std::env::args().nth(1);
     // Headless check: HOODOO_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("HOODOO_SNAPSHOT") {
-        let mut app = App { ws, scene, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0) };
+        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0) };
         app.render_doc();
         // HOODOO_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
         if let Ok(script) = std::env::var("HOODOO_SCRIPT") {
@@ -711,6 +742,9 @@ fn main() {
                         app.drag_edit(op, nums[0], nums[1]);
                     }
                     "view" => app.next_view(),
+                    "save" => {
+                        app.save();
+                    }
                     "tab" => app.ws.switch_tab(nums.first().copied().unwrap_or(0) as usize),
                     "render" => {
                         app.rendered = true;
@@ -734,6 +768,6 @@ fn main() {
         return;
     }
     let el = EventLoop::new().expect("event loop");
-    let mut app = App { ws, scene, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0) };
+    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0) };
     el.run_app(&mut app).expect("run");
 }
