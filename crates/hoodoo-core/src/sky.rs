@@ -28,9 +28,19 @@ pub struct Sky {
     pub bryce: Option<BryceDome>,
 }
 
+/// Bryce 3D sky modes (low bits of the sky flags word).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SkyMode {
+    Soft,
+    Darker,
+    Custom,
+    AtmosphereOff,
+}
+
 /// Bryce 3D sky dome parameters (C3dBaseSky record).
 #[derive(Clone, Copy, Debug)]
 pub struct BryceDome {
+    pub mode: SkyMode,
     pub sky_color: Vec3,
     pub horizon_color: Vec3,
     pub haze_amount: f32,
@@ -72,13 +82,7 @@ impl Sky {
             c = self.horizon * 0.8;
         }
         if let Some(b) = &self.bryce {
-            // Sky colour, warmed toward the horizon colour near the horizon, then hazed.
-            // Haze optical depth: 0.58 * amount at the zenith, growing with the path length.
-            let s = dir.y.max(0.02);
-            let g = (1.0 - s).powi(8) * 0.55;
-            c = b.sky_color.lerp(b.horizon_color, g);
-            let tau = b.haze_amount * 0.58 / s.powf(0.6);
-            c = c.lerp(self.haze_color, 1.0 - (-tau).exp());
+            return self.bryce_dome(b, dir);
         }
 
         // Sun disk and glow.
@@ -114,13 +118,56 @@ impl Sky {
         c
     }
 
+    /// Bryce 3D sky dome, fitted to renders from the original program (default scene,
+    /// haze 0 / 0.4 / 2.9). See docs/br3-format.md "Sky model".
+    fn bryce_dome(&self, b: &BryceDome, dir: Vec3) -> Vec3 {
+        let horiz = Vec3::new(dir.x, 0.0, dir.z).normalize_or_zero();
+        let sun_h = Vec3::new(self.sun_dir.x, 0.0, self.sun_dir.z).normalize_or_zero();
+        let toward_sun = horiz.dot(sun_h);
+        let c = b.sky_color.max(Vec3::ZERO);
+        let dome = match b.mode {
+            SkyMode::Soft => Vec3::new(c.x.powf(1.6), c.y.powf(1.6), c.z.powf(1.6)) * 0.68 * (1.0 + 0.12 * toward_sun),
+            SkyMode::Darker => Vec3::new(c.x.powf(1.8), c.y.powf(1.8), c.z.powf(1.8)) * 0.62 * (1.0 + 0.08 * toward_sun),
+            SkyMode::Custom | SkyMode::AtmosphereOff => c,
+        };
+        if b.mode == SkyMode::AtmosphereOff || b.haze_amount <= 0.0 {
+            return dome;
+        }
+        // Haze over the dome, fitted to original renders (rms 0.015):
+        // f = 1 - exp(-A / (tan(elevation) + B)^0.8), A = 0.0628 a^0.652, B = 0.0048 a^2.
+        let amt = b.haze_amount;
+        let a = 0.0628 * amt.powf(0.652);
+        let bb = 0.0048 * amt * amt;
+        let y = dir.y.max(0.0);
+        let t = y / (1.0 - y * y).max(1e-6).sqrt();
+        let f = 1.0 - (-a / (t + bb).powf(0.8)).exp();
+        let haze = self.haze_color * Vec3::new(1.071 + 0.094 * amt, 1.731, 1.463);
+        dome.lerp(haze, f.clamp(0.0, 1.0)).min(Vec3::ONE)
+    }
+
     /// Apply aerial perspective (haze) and ground fog to a surface colour seen at distance `dist`.
     pub fn atmosphere(&self, color: Vec3, origin: Vec3, hit: Vec3, dist: f32) -> Vec3 {
         let mut c = color;
+        if let Some(b) = &self.bryce {
+            // Surface haze fitted to original renders (rms 0.0085):
+            // f = 1 - exp(-(0.00279 a^0.541 d)^1.017), toward (0.931, 1.185, 1.755) * haze colour.
+            if b.mode != SkyMode::AtmosphereOff && b.haze_amount > 0.0 {
+                let k = 0.00279 * b.haze_amount.powf(0.541) * dist;
+                let f = 1.0 - (-k.powf(1.017)).exp();
+                let target = self.haze_color * Vec3::new(0.931, 1.185, 1.755);
+                c = c.lerp(target, f.clamp(0.0, 1.0)).min(Vec3::ONE.max(c));
+            }
+            return self.fog(c, origin, hit, dist);
+        }
         if self.haze_density > 0.0 {
             let k = 1.0 - (-dist * self.haze_density).exp();
             c = c.lerp(self.haze_color, k);
         }
+        self.fog(c, origin, hit, dist)
+    }
+
+    fn fog(&self, color: Vec3, origin: Vec3, hit: Vec3, dist: f32) -> Vec3 {
+        let mut c = color;
         if self.fog_density > 0.0 {
             // Fraction of the path below fog height (approximation).
             let lo = origin.y.min(hit.y);

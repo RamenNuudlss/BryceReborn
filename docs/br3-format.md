@@ -114,3 +114,35 @@ Colour slots 56 bytes apart: 300 diffuse · 356 ambient · 412 specular · 468 s
 Values at 580 + 40·k (float): diffusion, ambience, specularity, transparency, reflection, bump, metallicity, (halo/density). 884 = refraction index.
 Semantics of the two floats after each value (+4, +8) are unknown; most likely texture-channel weights (A/B/C).
 **Not yet decoded:** C3dTexture procedural textures, which drive most terrain and sand looks.
+
+## Session 3 findings
+
+### Tracks override records
+Every animatable property has a track (one key if not animated), written just before its
+owner record. The time-0 key value overrides the record field; patching a record without its
+track has no effect.
+
+### Triangle meshes (C3dTriMeshType2)
+- Header at 0x280: u32 [2, nv, nn, nf]; bbox 6×f64 at 0x294.
+- From 0x35c: nv vertices (3×f64), then nn normals (3×f64), then UVs (2×f32 each,
+  count = gap / 8), then nf faces of 76 bytes ending exactly at the end of the record.
+- Face: v0 v1 v2 (u32), n0 n1 n2 (u32), uv0 uv1 uv2 (i32, -1 = none), face normal (3×f64), pad.
+- Vertices are in object space; world = M2·(M1·v + t1) + t2 (no unit-cube scaling).
+
+### Compressed terrains
+A heightfield with the tag "rle_" at 0x2e8 stores the compressed byte count at 0x2ec, the
+grid side at 0x2e0, and big-endian (count u16, height u16) runs from offset 900 (Mac byte
+order even in PC files). The run counts sum to side².
+
+### Groups
+A group entry in an object list points to a C3dObjList whose slot pointer equals the
+C3dGroupType's pointer. Members are stored group-local; world = group placement ∘ member
+placement, applied up the chain. The C3dGroupType placement uses the same offsets as
+primitives (no "base" tag; byte order by plausibility).
+
+### Camera
+- FOV spans the image diagonal (60° → horizontal half-width 0.8·tan 30° at 4:3).
+- Pan is in half-image units: (sx + pan.x·−2)·hx·zoom, (sy + pan.y·2)·hy·zoom.
+- Live camera: the C3dBaseCamera that owns the Cam_e tracks. If it is still at the factory
+  pose (−10, 3, 10), the document was saved in Director's view, and the first "director"
+  record renders.

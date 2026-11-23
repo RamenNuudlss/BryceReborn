@@ -24,6 +24,8 @@ pub struct RawObject {
     pub name: String,
     /// Block id of the record; ids follow creation order (an object's material comes right after it).
     pub id: u32,
+    /// Runtime pointer from the instance slot; object lists refer to records by it.
+    pub ptr: u32,
     pub data: Vec<u8>,
 }
 
@@ -119,7 +121,7 @@ impl Composite {
                         .then(|| String::from_utf8_lossy(&raw).into_owned())
                 };
                 let name = (data.len() > 40).then(|| pick(&data[8..40])).flatten().or_else(|| pick(&e[12..44]));
-                out.push(RawObject { class: class.clone(), name: name.unwrap_or_default(), id: ib, data: data.to_vec() });
+                out.push(RawObject { class: class.clone(), name: name.unwrap_or_default(), id: ib, ptr: be32(e, 0), data: data.to_vec() });
             }
         }
         out.sort_by_key(|o| o.id);
@@ -200,6 +202,8 @@ fn within(v: f64, lo: f64, hi: f64) -> bool {
 }
 
 // --- C3dBaseSky field offsets (see docs/br3-format.md) ---
+const SKY_FLAGS: usize = 268; // u32: low nibble = mode (3 soft, 5 darker, 9 custom, 0 off); 0x10 stratus; 0x40 cumulus; 0x200 link sun to view
+const SKY_DEFAULT_COLOR: usize = 404;
 const SKY_LEVEL: usize = 272;
 const SKY_COLOR: usize = 280;
 const SKY_CIRRUS: usize = 292;
@@ -332,22 +336,6 @@ struct BrCamera {
     pan: (f32, f32),
 }
 
-/// Value of an animation track's first keyframe (time 0): `n` doubles.
-/// Track layout: 156-byte header (key count at +8), then keys of
-/// [f64 time (absent on key 0)][u32 kind][32 bytes interpolation][value].
-fn track_key0(d: &[u8], n: usize) -> Option<Vec<f64>> {
-    if d.len() < 156 + 36 + 8 * n {
-        return None;
-    }
-    let le = {
-        let be = u32::from_be_bytes([d[8], d[9], d[10], d[11]]);
-        !(1..100_000).contains(&be)
-    };
-    let r = Rec { d, le };
-    let v: Vec<f64> = (0..n).map(|i| r.f64(156 + 36 + 8 * i)).collect();
-    v.iter().all(|x| x.is_finite()).then_some(v)
-}
-
 /// Rotation matrix (row-vector convention rows) from a quaternion (x, y, z, w).
 fn quat_rows(q: [f32; 4]) -> Mat3 {
     let [x, y, z, w] = q;
@@ -358,42 +346,299 @@ fn quat_rows(q: [f32; 4]) -> Mat3 {
     Mat3::from_cols(r0, r1, r2)
 }
 
-const PLACED: &[&str] = &["C3dSphere", "C3dCube", "C3dSlab", "C3dCylinder", "C3dCone", "C3dPlane", "C3dHeightField"];
+
+// ---------------------------------------------------------------------------
+// Time-0 materialisation: every animatable property has a track record written just before
+// its owner, and on load Bryce evaluates the tracks at time 0, overriding the record's own
+// fields. We do the same by writing each track's first key into a copy of the owner record.
+// ---------------------------------------------------------------------------
+
+fn is_track(class: &str) -> bool {
+    class.contains("_e") || class.starts_with("Light_")
+}
+
+/// Key-0 value bytes of a track and the track's byte order (true = little-endian).
+fn track_value0(d: &[u8]) -> Option<(&[u8], bool)> {
+    if d.len() < 200 {
+        return None;
+    }
+    for le in [true, false] {
+        let b = [d[8], d[9], d[10], d[11]];
+        let n = if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) } as usize;
+        if !(1..100_000).contains(&n) {
+            continue;
+        }
+        let body = d.len() as i64 - 156 - (n as i64 - 1) * 8 - n as i64 * 36;
+        if body <= 0 || body % n as i64 != 0 {
+            continue;
+        }
+        let vlen = (body / n as i64) as usize;
+        return d.get(192..192 + vlen).map(|v| (v, le));
+    }
+    None
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    D,       // one f64
+    C3,      // three f32
+    V3,      // three f64
+    F,       // one f32
+    Blk(usize, usize), // channel block (length, number of f32 values at +28)
+}
+
+fn track_target(owner: &str, track: &str) -> Option<(usize, Kind)> {
+    use Kind::*;
+    Some(match (owner, track) {
+        ("C3dBaseSky", t) => match t {
+            "Sky_eSkyLevel" => (272, D),
+            "Sky_eCumulusC" => (280, C3),
+            "Sky_eCirrusC" => (292, C3),
+            "Sky_eCover" => (320, D),
+            "Sky_eAmplitude" => (328, D),
+            "Sky_eFrequency" => (336, D),
+            "Sky_eBaseC" => (368, C3),
+            "Sky_eHorizontC" => (380, C3),
+            "Sky_eDomeC" => (392, C3),
+            "Sky_eDefaultC" => (404, C3),
+            "Sky_eShadowInt" => (416, D),
+            "Sky_eAmbientC" => (424, C3),
+            "Sky_eAmbientInt" => (436, D),
+            "Sky_eHazeC" => (444, C3),
+            "Sky_eHazeAmount" => (456, D),
+            "Sky_eFogC" => (464, C3),
+            "Sky_eFogThick" => (476, D),
+            "Sky_eFogAmount" => (484, D),
+            _ => return None,
+        },
+        ("C3dSunLight", t) => match t {
+            "SunL_eSunVctr" => (860, V3),
+            "SunL_eDiscClr" => (644, C3),
+            "SunL_eHaloClr" => (848, C3),
+            _ => return None,
+        },
+        ("C3dBaseCamera", t) => match t {
+            "Cam_eFOV" => (0x2d4, D),
+            "Cam_ePanX" => (0x2ec, D),
+            "Cam_ePanY" => (0x2f4, D),
+            "Cam_eZoomX" => (0x2fc, D),
+            "Cam_eZoomY" => (0x304, D),
+            "Cam_eCraOrient" => (0x284, V3),
+            "Cam_eBank" => (0x294, D),
+            _ => return None,
+        },
+        ("C3dBaseMaterial", t) => match t {
+            "Mat_eDiffuseC" => (272, Blk(56, 3)),
+            "Mat_eAmbientC" => (328, Blk(56, 3)),
+            "Mat_eSpecularC" => (384, Blk(56, 3)),
+            "Mat_eSpecExp" => (440, Blk(56, 3)),
+            "Mat_eTransC" => (496, Blk(56, 3)),
+            "Mat_eDiffuse" => (552, Blk(40, 1)),
+            "Mat_eAmbient" => (592, Blk(40, 1)),
+            "Mat_eSpecular" => (632, Blk(40, 1)),
+            "Mat_eTrans" => (672, Blk(40, 1)),
+            "Mat_eReflect" => (712, Blk(40, 1)),
+            "Mat_eBump" => (752, Blk(40, 1)),
+            "Mat_eMetallic" => (792, Blk(40, 1)),
+            "Mat_eHTDensity" => (832, Blk(40, 1)),
+            "Mat_eVolC" => (872, C3),
+            "Mat_eRefract" => (884, F),
+            "Mat_eHTEdge" => (888, F),
+            "Mat_eHTSharp" => (892, F),
+            "Mat_eHTQuality" => (896, F),
+            _ => return None,
+        },
+        _ => return None,
+    })
+}
+
+fn get_f64(b: &[u8], o: usize, le: bool) -> f64 {
+    let mut a = [0u8; 8];
+    a.copy_from_slice(&b[o..o + 8]);
+    if le { f64::from_le_bytes(a) } else { f64::from_be_bytes(a) }
+}
+fn get_f32(b: &[u8], o: usize, le: bool) -> f32 {
+    let a = [b[o], b[o + 1], b[o + 2], b[o + 3]];
+    if le { f32::from_le_bytes(a) } else { f32::from_be_bytes(a) }
+}
+fn put_f64(b: &mut [u8], o: usize, v: f64, le: bool) {
+    if o + 8 <= b.len() {
+        b[o..o + 8].copy_from_slice(&if le { v.to_le_bytes() } else { v.to_be_bytes() });
+    }
+}
+fn put_f32(b: &mut [u8], o: usize, v: f32, le: bool) {
+    if o + 4 <= b.len() {
+        b[o..o + 4].copy_from_slice(&if le { v.to_le_bytes() } else { v.to_be_bytes() });
+    }
+}
+
+/// Byte order of a non-track record, using the best evidence for its class.
+fn record_le(class: &str, d: &[u8]) -> bool {
+    match class {
+        "C3dBaseSky" => best_endian(d, sky_score),
+        "C3dBaseCamera" => best_endian(d, camera_score),
+        "C3dBaseMaterial" => best_endian(d, material_score),
+        "C3dGroupType" => best_endian(d, |r| {
+            if r.d.len() < 0x1dc {
+                return 0;
+            }
+            let m = r.mat3(0x11c);
+            let det = m.determinant() as f64;
+            (m.is_finite() && within(det.abs(), 1e-9, 1e9)) as i32 * 2 + r.vec3(0x1c4).is_finite() as i32
+        }),
+        "C3dSunLight" => best_endian(d, |r| {
+            let v = r.vec3(SUN_VECTOR);
+            (v.is_finite() && (v.length() - 1.0).abs() < 0.05) as i32 * 2 + unit(r.col(SUN_COLOR)) as i32
+        }),
+        _ => record_endian(d).unwrap_or(true),
+    }
+}
+
+/// Row-vector rotation rows for Bryce camera angles: rows = Rz(bank) * Rx(pitch) * Ry(yaw).
+fn camera_rows(pitch: f64, yaw: f64, bank: f64) -> [[f64; 3]; 3] {
+    let mul = |a: [[f64; 3]; 3], b: [[f64; 3]; 3]| {
+        let mut r = [[0.0; 3]; 3];
+        for i in 0..3 {
+            for j in 0..3 {
+                r[i][j] = (0..3).map(|k| a[i][k] * b[k][j]).sum();
+            }
+        }
+        r
+    };
+    let (cx, sx) = (pitch.cos(), pitch.sin());
+    let (cy, sy) = (yaw.cos(), yaw.sin());
+    let (cz, sz) = (bank.cos(), bank.sin());
+    let rx = [[1.0, 0.0, 0.0], [0.0, cx, sx], [0.0, -sx, cx]];
+    let ry = [[cy, 0.0, -sy], [0.0, 1.0, 0.0], [sy, 0.0, cy]];
+    let rz = [[cz, sz, 0.0], [-sz, cz, 0.0], [0.0, 0.0, 1.0]];
+    mul(mul(rz, rx), ry)
+}
+
+/// Apply all tracks to their owners and drop the track records.
+fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
+    let mut out = Vec::new();
+    let mut pending: Vec<RawObject> = Vec::new();
+    let mut applied = 0;
+    for mut o in raw {
+        if is_track(&o.class) {
+            pending.push(o);
+            continue;
+        }
+        let tracks = std::mem::take(&mut pending);
+        if tracks.is_empty() {
+            out.push(o);
+            continue;
+        }
+        // The live camera is the camera record that owns Cam_e tracks (saved views copy its name).
+        if o.class == "C3dBaseCamera" && tracks.iter().any(|t| t.class.starts_with("Cam_e")) {
+            o.name = format!("*{}", o.name);
+        }
+        let le = record_le(&o.class, &o.data);
+        let get = |name: &str| tracks.iter().rev().find(|t| t.class == name).and_then(|t| track_value0(&t.data));
+        let d = &mut o.data;
+        for t in &tracks {
+            let Some((off, kind)) = track_target(&o.class, &t.class) else { continue };
+            let Some((v, tle)) = track_value0(&t.data) else { continue };
+            match kind {
+                Kind::D if v.len() >= 8 => put_f64(d, off, get_f64(v, 0, tle), le),
+                Kind::V3 if v.len() >= 24 => (0..3).for_each(|i| put_f64(d, off + 8 * i, get_f64(v, 8 * i, tle), le)),
+                Kind::C3 if v.len() >= 12 => (0..3).for_each(|i| put_f32(d, off + 4 * i, get_f32(v, 4 * i, tle), le)),
+                Kind::F if v.len() >= 4 => put_f32(d, off, get_f32(v, 0, tle), le),
+                Kind::Blk(len, n) if v.len() >= len => {
+                    if tle == le && off + len <= d.len() {
+                        d[off..off + len].copy_from_slice(&v[..len]);
+                    } else {
+                        (0..n).for_each(|i| put_f32(d, off + 28 + 4 * i, get_f32(v, 28 + 4 * i, tle), le));
+                    }
+                }
+                _ => continue,
+            }
+            applied += 1;
+        }
+        // Transforms: object pose and camera orientation from Obj_e / Cam_e tracks.
+        if d.len() >= 0x1dc {
+            if let Some((p, ple)) = get("Obj_ePosition") {
+                if p.len() >= 24 {
+                    (0..3).for_each(|i| put_f64(d, 0x1c4 + 8 * i, get_f64(p, 8 * i, ple), le));
+                    applied += 1;
+                }
+            }
+            if o.class == "C3dBaseCamera" {
+                if let Some((a, ale)) = get("Cam_eCraOrient") {
+                    if a.len() >= 24 {
+                        let bank = get("Cam_eBank").map(|(b, bl)| get_f64(b, 0, bl)).unwrap_or(get_f64(a, 16, ale));
+                        let rows = camera_rows(get_f64(a, 0, ale), get_f64(a, 8, ale), bank);
+                        for (i, row) in rows.iter().enumerate() {
+                            for (j, v) in row.iter().enumerate() {
+                                put_f64(d, 0x17c + 24 * i + 8 * j, *v, le);
+                            }
+                        }
+                    }
+                }
+            } else if let (Some((q, qle)), Some((sc, sle))) = (get("Obj_eOrient"), get("Obj_eScale")) {
+                if q.len() >= 32 && sc.len() >= 24 {
+                    let rot = quat_rows([0, 1, 2, 3].map(|i| get_f64(q, 8 * i, qle) as f32));
+                    let s = [0, 1, 2].map(|i| get_f64(sc, 8 * i, sle));
+                    let cols = [rot.x_axis, rot.y_axis, rot.z_axis];
+                    // record rows = diag(S) * R ; glam column i = record row i
+                    for i in 0..3 {
+                        let row = cols[i] * s[i] as f32;
+                        for j in 0..3 {
+                            put_f64(d, 0x17c + 24 * i + 8 * j, row[j] as f64, le);
+                        }
+                    }
+                }
+            } else if let Some((sc, sle)) = get("Obj_eScale") {
+                if sc.len() >= 24 {
+                    let s = [0, 1, 2].map(|i| get_f64(sc, 8 * i, sle));
+                    for i in 0..3 {
+                        for j in 0..3 {
+                            put_f64(d, 0x17c + 24 * i + 8 * j, if i == j { s[i] } else { 0.0 }, le);
+                        }
+                    }
+                }
+            }
+        }
+        out.push(o);
+    }
+    (out, applied)
+}
+
+const PLACED: &[&str] = &["C3dSphere", "C3dCube", "C3dSlab", "C3dCylinder", "C3dCone", "C3dPlane", "C3dHeightField", "C3dTriMeshType2"];
 
 /// Build a renderable scene from a .br3 file.
 pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
     let comp = Composite::parse(bytes)?;
-    let raw = comp.objects();
-    let mut notes = Vec::new();
+    let (raw, applied) = materialize(comp.objects());
+    let mut notes = vec![format!("{applied} track values applied at time 0")];
     let mut objects = Vec::new();
     let mut cams: Vec<BrCamera> = Vec::new();
     let mut lo = Vec3::splat(f32::MAX);
     let mut hi = Vec3::splat(f32::MIN);
     let mut skipped: HashMap<String, usize> = HashMap::new();
+    let groups = group_parents(&raw);
     let mut sky = Sky::default();
     let mut have_sky = false;
+    let mut link_sun = false;
+    let mut sun_vec: Option<Vec3> = None;
 
     // Materials, by block id: an object's material is the next material record after it.
     let materials: Vec<(u32, &RawObject)> =
         raw.iter().filter(|o| o.class == "C3dBaseMaterial").map(|o| (o.id, o)).collect();
     let placed_ids: Vec<u32> = raw.iter().filter(|o| PLACED.contains(&o.class.as_str()) || o.class.starts_with("C3d") && o.class.ends_with("Type")).map(|o| o.id).collect();
+    // An object's material is written just before it (after the previous object).
     let material_for = |id: u32| -> Option<BrMaterial> {
-        let next_obj = placed_ids.iter().copied().filter(|&p| p > id).min().unwrap_or(u32::MAX);
-        materials.iter().find(|(mid, _)| *mid > id && *mid < next_obj).and_then(|(_, o)| read_material(&o.data))
+        let prev_obj = placed_ids.iter().copied().filter(|&p| p < id).max().unwrap_or(0);
+        materials.iter().rev().find(|(mid, _)| *mid < id && *mid > prev_obj).and_then(|(_, o)| read_material(&o.data))
     };
     let mut matched = 0;
 
     // Object tracks (Obj_e*) are written just before the record they animate.
-    let mut pending: HashMap<String, Vec<u8>> = HashMap::new();
-    let mut animated = 0;
+    let animated = 0;
+    let mut directors: Vec<BrCamera> = Vec::new();
     for o in &raw {
-        if o.class.starts_with("Obj_e") {
-            pending.insert(o.class.clone(), o.data.clone());
-            continue;
-        }
-        let tracks = std::mem::take(&mut pending);
         match o.class.as_str() {
-            "C3dBaseCamera" if o.data.len() >= 0x30c && std::env::var("HOODOO_CAMNAME").map_or(o.name == "perspective", |n| n == "*" || o.name == n) => {
+            "C3dBaseCamera" if o.data.len() >= 0x30c && std::env::var("HOODOO_CAMNAME").map_or(o.name.starts_with('*') || o.name == "perspective" || o.name == "director", |n| n == "*" || o.name == n) => {
                 let r = Rec { d: &o.data, le: best_endian(&o.data, camera_score) };
                 let (m, t) = r.placement();
                 let cam = BrCamera {
@@ -404,7 +649,13 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
                     zoom: (r.f64(0x2fc) as f32, r.f64(0x304) as f32),
                     pan: (r.f64(0x2ec) as f32, r.f64(0x2f4) as f32),
                 };
-                cams.push(cam);
+                if o.name == "director" {
+                    directors.push(cam);
+                } else if o.name.starts_with('*') {
+                    cams.insert(0, cam);
+                } else {
+                    cams.push(cam);
+                }
             }
             "C3dSunLight" if o.data.len() >= SUN_VECTOR + 24 => {
                 let le = best_endian(&o.data, |r| {
@@ -415,6 +666,7 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
                 let v = r.vec3(SUN_VECTOR);
                 if v.is_finite() && v.length() > 0.1 {
                     sky.sun_dir = v.normalize();
+                    sun_vec = Some(v.normalize());
                 }
                 let c = r.col(SUN_COLOR);
                 if unit(c) {
@@ -435,8 +687,26 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
                     sky.cloud_cover = (r.f64(SKY_COVER) as f32 * 0.6).clamp(0.0, 0.95);
                     let haze = r.f64(SKY_HAZE) as f32;
                     sky.haze_density = haze; // scaled by scene size below
+                    let flags = {
+                        let b = [o.data[SKY_FLAGS], o.data[SKY_FLAGS + 1], o.data[SKY_FLAGS + 2], o.data[SKY_FLAGS + 3]];
+                        if r.le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
+                    };
+                    use crate::sky::SkyMode;
+                    let mode = match flags & 0xf {
+                        3 => SkyMode::Soft,
+                        5 => SkyMode::Darker,
+                        9 => SkyMode::Custom,
+                        _ => SkyMode::AtmosphereOff,
+                    };
+                    link_sun = flags & 0x200 != 0;
+                    if flags & 0x50 == 0 {
+                        sky.cloud_cover = 0.0;
+                    }
+                    let sky_color = if mode == SkyMode::Custom { r.col(SKY_COLOR) } else { r.col(SKY_DEFAULT_COLOR) };
+                    notes.push(format!("sky mode {mode:?}, flags {flags:#x}, link sun {link_sun}"));
                     sky.bryce = Some(crate::sky::BryceDome {
-                        sky_color: r.col(SKY_COLOR),
+                        mode,
+                        sky_color,
                         horizon_color: r.col(SKY_HORIZON),
                         haze_amount: haze,
                         cloud_color: r.col(SKY_CIRRUS),
@@ -453,33 +723,37 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
                     continue;
                 }
                 let r = Rec { d: &o.data, le };
-                // World part (M2, t2): from the time-0 keyframes when the object is animated.
-                let (mut m2, mut t2) = (r.mat3(0x17c), r.vec3(0x1c4));
-                if let Some(p) = tracks.get("Obj_ePosition").and_then(|d| track_key0(d, 3)) {
-                    let q = tracks.get("Obj_eOrient").and_then(|d| track_key0(d, 4)).unwrap_or(vec![0.0, 0.0, 0.0, 1.0]);
-                    let sc = tracks.get("Obj_eScale").and_then(|d| track_key0(d, 3));
-                    if let Some(sc) = sc {
-                        let rot = quat_rows([q[0] as f32, q[1] as f32, q[2] as f32, q[3] as f32]);
-                        // rows = diag(S) * R  ->  columns scaled
-                        m2 = Mat3::from_cols(rot.x_axis * sc[0] as f32, rot.y_axis * sc[1] as f32, rot.z_axis * sc[2] as f32);
-                        t2 = Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32);
-                        animated += 1;
-                    }
-                }
+                let (m2, t2) = (r.mat3(0x17c), r.vec3(0x1c4));
                 let (m, t) = if c == "C3dHeightField" {
                     (m2, t2)
+                } else if c == "C3dTriMeshType2" {
+                    // Mesh vertices are stored in object space directly.
+                    let (m1, t1) = (r.mat3(0x11c), r.vec3(0x164));
+                    (m2 * m1, m2 * t1 + t2)
                 } else {
                     let (m1, t1) = (r.mat3(0x11c), r.vec3(0x164));
                     // Primitives are defined in a 2-unit cube [-1, 1]^3 (our shapes use [-0.5, 0.5]).
                     let k = std::env::var("HOODOO_PRIMK").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0);
                     (m2 * m1 * k, m2 * t1 + t2)
                 };
+                // Grouped objects are stored relative to their enclosing groups.
+                let (m, t) = groups.to_world(o.ptr, m, t);
+                if std::env::var_os("HOODOO_DUMP").is_some() {
+                    eprintln!("{:<20} {:<16} t {:>7.2?} rows {:>6.2?}", o.name, c, t.to_array(), [m.x_axis.to_array(), m.y_axis.to_array(), m.z_axis.to_array()]);
+                }
                 let shape = match c {
                     "C3dSphere" => Shape::Sphere { center: Vec3::ZERO, radius: 0.5 },
                     "C3dCube" | "C3dSlab" => Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) },
                     "C3dCylinder" => Shape::Cylinder,
                     "C3dCone" => Shape::Cone,
                     "C3dPlane" => Shape::Plane { y: 0.0 },
+                    "C3dTriMeshType2" => {
+                        let Some(mesh) = trimesh(&r) else {
+                            *skipped.entry("C3dTriMeshType2 (bad layout)".into()).or_default() += 1;
+                            continue;
+                        };
+                        Shape::Mesh(std::sync::Arc::new(mesh))
+                    }
                     _ => {
                         let Some(field) = heightfield(&r) else {
                             *skipped.entry("C3dHeightField (unknown grid)".into()).or_default() += 1;
@@ -489,10 +763,14 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
                     }
                 };
                 let Some(x) = Xform::from_world(m, t) else { continue };
+                let (blo, bhi) = match &shape {
+                    Shape::Mesh(ms) => ms.bounds(),
+                    _ => (Vec3::splat(-0.5), Vec3::splat(0.5)),
+                };
                 if c != "C3dPlane" {
-                    for a in [-0.5f32, 0.5] {
-                        for b in [-0.5f32, 0.5] {
-                            for e in [-0.5f32, 0.5] {
+                    for a in [blo.x, bhi.x] {
+                        for b in [blo.y, bhi.y] {
+                            for e in [blo.z, bhi.z] {
                                 let p = m * Vec3::new(a, b, e) + t;
                                 lo = lo.min(p);
                                 hi = hi.max(p);
@@ -547,6 +825,12 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
     sky.cloud_scale = extent * 6.0;
 
     // Several "perspective" records exist (live view + stored views). HOODOO_CAM picks one for testing.
+    // A live perspective camera still at Bryce's factory pose means the document was saved in
+    // Director's view: the first director record is what renders.
+    let factory = |c: &BrCamera| (c.pos - Vec3::new(-10.0, 3.0, 10.0)).length() < 1e-3;
+    if cams.first().map_or(true, factory) && !directors.is_empty() || std::env::var("HOODOO_CAMNAME").is_ok_and(|n| n == "director") {
+        cams.splice(0..0, directors.drain(..));
+    }
     let pick: usize = std::env::var("HOODOO_CAM").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
     // The rendered camera is the first "director" record; "perspective" is a fallback.
     let camera = match cams.get(pick).or(cams.first()) {
@@ -576,6 +860,17 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
             Camera::look(c + Vec3::new(0.0, extent * 0.3, -extent), c, 60.0)
         }
     };
+    if let (true, Some(v)) = (link_sun, sun_vec) {
+        // "Link Sun to View": the stored sun vector is in camera space (right, up, forward).
+        let fwd = (camera.target - camera.position).normalize();
+        let up0 = camera.up.unwrap_or(Vec3::Y);
+        let right = up0.cross(fwd).normalize();
+        let up = fwd.cross(right);
+        let w = right * v.x + up * v.y + fwd * v.z;
+        if w.is_finite() && w.length() > 0.1 {
+            sky.sun_dir = w.normalize();
+        }
+    }
     notes.push(format!("{} objects imported, {} with their own material, {} posed from keyframes", objects.len(), matched, animated));
     let mut sk: Vec<_> = skipped.into_iter().collect();
     sk.sort();
@@ -587,7 +882,41 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
 
 /// Terrain record: 900-byte header then an N×N grid of 16-bit heights.
 fn heightfield(r: &Rec) -> Option<HeightField> {
-    let n2 = (r.d.len().checked_sub(900)?) / 2;
+    if r.d.len() < 900 {
+        return None;
+    }
+    // Compressed grids: "rle_" tag at 0x2e8, compressed size at 0x2ec, grid side at 0x2e0, then
+    // big-endian (count, height) u16 runs from offset 900 (Mac byte order even in PC files).
+    if &r.d[0x2e8..0x2ec] == b"_elr" || &r.d[0x2e8..0x2ec] == b"rle_" {
+        let le = &r.d[0x2e8..0x2ec] == b"_elr";
+        let rd = Rec { d: r.d, le };
+        let u32_at = |o: usize| {
+            let b = [r.d[o], r.d[o + 1], r.d[o + 2], r.d[o + 3]];
+            if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
+        };
+        let n = u32_at(0x2e0) as usize;
+        let cs = u32_at(0x2ec) as usize;
+        if !(2..=4096).contains(&n) || 900 + cs > r.d.len() {
+            return None;
+        }
+        let _ = rd;
+        let mut f = HeightField::flat(n);
+        let mut i = 0;
+        let body = &r.d[900..900 + cs];
+        for run in body.chunks_exact(4) {
+            let c = u16::from_be_bytes([run[0], run[1]]) as usize;
+            let v = u16::from_be_bytes([run[2], run[3]]) as f32 / 65535.0;
+            for _ in 0..c.min(n * n - i) {
+                f.h[i] = v;
+                i += 1;
+            }
+            if i >= n * n {
+                break;
+            }
+        }
+        return (i == n * n).then_some(f);
+    }
+    let n2 = (r.d.len() - 900) / 2;
     let n = (n2 as f64).sqrt() as usize;
     if n < 2 || n * n != n2 || (r.d.len() - 900) % 2 != 0 {
         return None;
@@ -597,4 +926,105 @@ fn heightfield(r: &Rec) -> Option<HeightField> {
         f.h[i] = r.u16(900 + 2 * i) as f32 / 65535.0;
     }
     Some(f)
+}
+
+/// Decode a C3dTriMeshType2 record: header (2, nv, nn, nf) at 0x280, vertices then normals
+/// (f64 triples) from 0x35c, then UVs (f32 pairs), then 76-byte faces at the end of the record.
+fn trimesh(r: &Rec) -> Option<crate::mesh::MeshShape> {
+    let u32_at = |o: usize| -> u32 {
+        let b = [r.d[o], r.d[o + 1], r.d[o + 2], r.d[o + 3]];
+        if r.le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
+    };
+    if r.d.len() < 0x35c {
+        return None;
+    }
+    let (nv, nn, nf) = (u32_at(0x284) as usize, u32_at(0x288) as usize, u32_at(0x28c) as usize);
+    let vend = 0x35c + 24 * (nv.checked_add(nn)?);
+    let fstart = r.d.len().checked_sub(nf.checked_mul(76)?)?;
+    if fstart < vend || (fstart - vend) % 8 != 0 {
+        return None;
+    }
+    let verts: Vec<Vec3> = (0..nv).map(|i| r.vec3(0x35c + 24 * i)).collect();
+    let normals: Vec<Vec3> = (0..nn).map(|i| r.vec3(0x35c + 24 * (nv + i))).collect();
+    let nuv = (fstart - vend) / 8;
+    let uvs: Vec<glam::Vec2> = (0..nuv).map(|i| glam::Vec2::new(r.f32(vend + 8 * i), r.f32(vend + 8 * i + 4))).collect();
+    let mut tris = Vec::with_capacity(nf);
+    for k in 0..nf {
+        let o = fstart + 76 * k;
+        let v = [u32_at(o), u32_at(o + 4), u32_at(o + 8)];
+        if v.iter().any(|&i| i as usize >= nv) {
+            return None;
+        }
+        let n = [u32_at(o + 12), u32_at(o + 16), u32_at(o + 20)];
+        let uv = [u32_at(o + 24) as i32, u32_at(o + 28) as i32, u32_at(o + 32) as i32];
+        tris.push(crate::mesh::Tri { v, n, uv });
+    }
+    Some(crate::mesh::MeshShape::new(verts, normals, uvs, tris))
+}
+
+/// Group membership: child pointer -> parent group pointer, and each group's own placement.
+struct Groups {
+    parent: HashMap<u32, u32>,
+    xform: HashMap<u32, (glam::Mat3, Vec3)>,
+}
+
+impl Groups {
+    fn to_world(&self, ptr: u32, mut m: glam::Mat3, mut t: Vec3) -> (glam::Mat3, Vec3) {
+        let mut p = ptr;
+        for _ in 0..64 {
+            let Some(&g) = self.parent.get(&p) else { break };
+            if let Some(&(gm, gt)) = self.xform.get(&g) {
+                m = gm * m;
+                t = gm * t + gt;
+            }
+            p = g;
+        }
+        (m, t)
+    }
+}
+
+/// Decode an object list (count at +8, then 16-byte entries: 8-char tag, pointer). The tag
+/// tells the byte order: "3dob"/"lght"/"camr" read forwards in big-endian records.
+fn object_list(d: &[u8]) -> Vec<u32> {
+    if d.len() < 12 {
+        return Vec::new();
+    }
+    let le = if d.len() >= 16 {
+        let tag = &d[12..16];
+        !(tag.iter().all(|c| c.is_ascii_alphanumeric()) && (tag == b"3dob" || tag == b"lght" || tag == b"camr" || tag.starts_with(b"3d")))
+    } else {
+        false
+    };
+    let rd = |o: usize| {
+        let b = [d[o], d[o + 1], d[o + 2], d[o + 3]];
+        if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
+    };
+    let n = rd(8) as usize;
+    (0..n).map(|k| 12 + 16 * k).filter(|o| o + 16 <= d.len()).map(|o| rd(o + 8)).collect()
+}
+
+fn group_parents(raw: &[RawObject]) -> Groups {
+    let mut parent = HashMap::new();
+    let mut xform = HashMap::new();
+    for o in raw {
+        match o.class.as_str() {
+            // A group's member list shares the group's runtime pointer.
+            "C3dObjList" => {
+                for c in object_list(&o.data) {
+                    if c != 0 && c != o.ptr {
+                        parent.insert(c, o.ptr);
+                    }
+                }
+            }
+            "C3dGroupType" if o.data.len() >= 0x1dc => {
+                let r = Rec { d: &o.data, le: record_le(&o.class, &o.data) };
+                let (m, t) = r.placement();
+                if m.is_finite() && t.is_finite() && m.determinant().abs() > 1e-12 {
+                    xform.insert(o.ptr, (m, t));
+                }
+            }
+            _ => {}
+        }
+    }
+    Groups { parent, xform }
 }

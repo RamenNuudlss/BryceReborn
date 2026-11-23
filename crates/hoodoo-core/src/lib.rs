@@ -5,6 +5,7 @@
 
 pub mod br3;
 pub mod material;
+pub mod mesh;
 pub mod noise;
 pub mod render;
 pub mod scene;

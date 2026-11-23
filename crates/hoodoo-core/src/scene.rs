@@ -166,6 +166,7 @@ pub enum Shape {
     /// Unit cone: base radius 0.5 at y = -0.5, apex at y = +0.5.
     Cone,
     Terrain(TerrainShape),
+    Mesh(std::sync::Arc<crate::mesh::MeshShape>),
 }
 
 /// Affine placement of a shape: local = to_local * (world - origin).
@@ -263,6 +264,7 @@ impl Object {
             Shape::Cylinder => cyl_cone(ray, t_max, false),
             Shape::Cone => cyl_cone(ray, t_max, true),
             Shape::Terrain(ts) => ts.intersect(ray, t_max),
+            Shape::Mesh(m) => m.intersect(ray, t_max),
         }
     }
 }
@@ -339,6 +341,7 @@ pub struct Camera {
     pub target: Vec3,
     pub fov_deg: f32,
     /// true: `fov_deg` spans the image width (Bryce); false: the image height.
+    /// True: `fov_deg` spans the image diagonal (Bryce). False: it spans the image height.
     pub fov_horizontal: bool,
     /// Explicit up vector (camera bank); None = world up.
     pub up: Option<Vec3>,
@@ -359,7 +362,14 @@ impl Camera {
         let right = up0.cross(fwd).normalize();
         let up = fwd.cross(right);
         let t = (self.fov_deg.to_radians() * 0.5).tan();
-        let (mut hx, mut hy) = if self.fov_horizontal { (t, t / aspect) } else { (t * aspect, t) };
+        // Bryce measures its field of view across the image diagonal (fitted against original
+        // renders: a 60 degree camera spans 0.8 * tan(30 deg) horizontally at 4:3).
+        let (mut hx, mut hy) = if self.fov_horizontal {
+            let diag = (1.0 + aspect * aspect).sqrt();
+            (t * aspect / diag, t / diag)
+        } else {
+            (t * aspect, t)
+        };
         if let Some(k) = std::env::var("HOODOO_HXK").ok().and_then(|v| v.parse::<f32>().ok()) {
             hx *= k;
             hy *= k;
@@ -367,8 +377,9 @@ impl Camera {
         // Bryce's 2D zoom scales the image plane (a zoom below 1 narrows the view). Pan is in
         // half-image units with X mirrored; both were fitted against original Bryce renders.
         let (kx, ky) = pan_k();
-        let px = (sx * hx + self.pan.0 * kx) * self.zoom.0;
-        let py = (sy * hy + self.pan.1 * ky) * self.zoom.1;
+        // Pan is measured in half-image units.
+        let px = (sx + self.pan.0 * kx) * hx * self.zoom.0;
+        let py = (sy + self.pan.1 * ky) * hy * self.zoom.1;
         let d = (fwd + right * px + up * py).normalize();
         Ray { o: self.position, d }
     }
