@@ -1,6 +1,7 @@
 //! The raytracer: shading, shadows, reflection, refraction and antialiasing.
 
 use crate::scene::{Ray, Scene};
+use crate::material::Material;
 use glam::Vec3;
 use rayon::prelude::*;
 
@@ -68,17 +69,20 @@ impl Scene {
         let ndotl = ns.dot(l).max(0.0);
         let vis = if ndotl > 0.0 { self.sun_visibility(p, n) } else { 0.0 };
         let shadow = 1.0 - self.sky.shadow_intensity * (1.0 - vis);
-        let ambient = self.sky.ambient * m.ambient * m.ambient_at(p, ns).or(m.ambient_color).unwrap_or(base);
-        let diffuse = base * m.diffuse * ndotl * self.sky.sun_color * shadow;
+        let amb_k = Material::value_at(&m.amb_val, p, ns).unwrap_or(m.ambient);
+        let diff_k = Material::value_at(&m.diff_val, p, ns).unwrap_or(m.diffuse);
+        let spec_k = Material::value_at(&m.spec_val, p, ns).unwrap_or(m.specular);
+        let ambient = self.sky.ambient * amb_k * m.ambient_at(p, ns).or(m.ambient_color).unwrap_or(base);
+        let diffuse = base * diff_k * ndotl * self.sky.sun_color * shadow;
         let h = (l - ray.d).normalize();
-        let spec = if m.specular > 0.0 && ndotl > 0.0 {
-            m.specular_color * m.specular * ns.dot(h).max(0.0).powf(m.shininess) * vis * self.sky.sun_color
+        let spec = if spec_k > 0.0 && ndotl > 0.0 {
+            m.specular_color * spec_k * ns.dot(h).max(0.0).powf(m.shininess) * vis * self.sky.sun_color
         } else {
             Vec3::ZERO
         };
         let local = ambient + diffuse;
 
-        let mut kr = m.reflection;
+        let mut kr = Material::value_at(&m.refl_val, p, ns).unwrap_or(m.reflection);
         let mut kt = m.trans_at(p, ns).unwrap_or(m.transparency);
         if m.fresnel {
             let f = schlick((-ray.d).dot(ns).clamp(0.0, 1.0), m.ior);

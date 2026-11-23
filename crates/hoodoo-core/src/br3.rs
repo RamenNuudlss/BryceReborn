@@ -110,6 +110,11 @@ impl Composite {
         None
     }
 
+    /// The whole file.
+    pub fn raw(&self) -> &[u8] {
+        &self.data
+    }
+
     /// (class name, meta block id, list block id)
     pub fn classes(&self) -> Vec<(String, u32, u32)> {
         let b = self.block(REGISTRY_BLOCK);
@@ -292,6 +297,13 @@ struct BrMaterial {
     bump_tex: Option<u32>,
     ambient_tex: Option<u32>,
     trans_tex: Option<u32>,
+    diff_val_tex: Option<u32>,
+    amb_val_tex: Option<u32>,
+    spec_val_tex: Option<u32>,
+    refl_val_tex: Option<u32>,
+    /// Picture textures ("pctx" slot) driving the diffuse and ambient colours.
+    diffuse_pict: Option<u32>,
+    ambient_pict: Option<u32>,
     diffuse_c: Vec3,
     ambient_c: Vec3,
     specular_c: Vec3,
@@ -333,11 +345,29 @@ fn read_material(d: &[u8]) -> Option<BrMaterial> {
         let st = &d[blk + 8 * slot..blk + 8 * slot + 4];
         (st == b"brtx" || st == b"xtrb").then(|| rd(blk + 8 * slot + 4, le))
     };
+    // Same slot layout, but for "pctx" (picture texture) tags.
+    let pict_ptr = |blk: usize| {
+        let rd = |o: usize, le: bool| {
+            let v = [d[o], d[o + 1], d[o + 2], d[o + 3]];
+            if le { u32::from_le_bytes(v) } else { u32::from_be_bytes(v) }
+        };
+        let tag = &d[blk..blk + 4];
+        if tag != b"pctx" && tag != b"xtcp" {
+            return None;
+        }
+        Some(rd(blk + 4, tag == b"xtcp"))
+    };
     Some(BrMaterial {
+        diffuse_pict: pict_ptr(MAT_DIFFUSE_C - 28),
+        ambient_pict: pict_ptr(MAT_AMBIENT_C - 28),
         diffuse_tex: tex_ptr(MAT_DIFFUSE_C - 28),
         bump_tex: tex_ptr(MAT_VALUES + 40 * 5 - 28),
         ambient_tex: tex_ptr(MAT_AMBIENT_C - 28),
         trans_tex: tex_ptr(MAT_VALUES + 40 * 3 - 28),
+        diff_val_tex: tex_ptr(MAT_VALUES - 28),
+        amb_val_tex: tex_ptr(MAT_VALUES + 40 - 28),
+        spec_val_tex: tex_ptr(MAT_VALUES + 40 * 2 - 28),
+        refl_val_tex: tex_ptr(MAT_VALUES + 40 * 4 - 28),
         diffuse_c: r.col(MAT_DIFFUSE_C),
         ambient_c: r.col(MAT_AMBIENT_C),
         specular_c: r.col(MAT_SPECULAR_C),
@@ -354,8 +384,13 @@ fn read_material(d: &[u8]) -> Option<BrMaterial> {
 }
 
 impl BrMaterial {
-    fn to_material(&self, textures: &HashMap<u32, Arc<crate::btexture::Texture>>, perm: Option<&Arc<crate::bnoise::Perm>>) -> Material {
+    fn to_material(&self, textures: &HashMap<u32, Arc<crate::btexture::Texture>>, perm: Option<&Arc<crate::bnoise::Perm>>, picts: &HashMap<u32, Arc<crate::picture::PictTexture>>) -> Material {
         let mut m = Material::matte(self.diffuse_c);
+        if let Some(pict) = self.diffuse_pict.and_then(|p| picts.get(&p)) {
+            if std::env::var_os("HOODOO_NOPICT").is_none() {
+                m.texture = crate::material::Texture::Picture { pict: pict.clone(), space: Default::default() };
+            }
+        }
         if let (Some(ptr), Some(perm)) = (self.diffuse_tex, perm) {
             if std::env::var_os("HOODOO_TEXDEBUG").is_some() {
                 eprintln!("material diffuse texture {ptr:#x}: found={} supported={} colour={}", textures.contains_key(&ptr),
@@ -376,10 +411,15 @@ impl BrMaterial {
         m.reflection = self.reflection.min(1.0);
         m.transparency = self.transparency.min(1.0);
         m.metallic = self.metallicity.min(1.0);
+        if std::env::var_os("HOODOO_NOPICT").is_none() {
+            m.ambient_pict = self.ambient_pict.and_then(|p| picts.get(&p)).map(|p| (p.clone(), Default::default()));
+        }
         if self.transparency > 0.0 {
             m.ior = if self.refraction >= 1.0 && self.refraction < 3.0 { self.refraction } else { 1.0 };
-            // Transparent light is filtered by the transparent colour.
-            m.texture = crate::material::Texture::Solid(self.trans_c.lerp(self.diffuse_c, 1.0 - self.transparency));
+            // Transparent light is filtered by the transparent colour (untextured surfaces only).
+            if matches!(m.texture, crate::material::Texture::Solid(_)) {
+                m.texture = crate::material::Texture::Solid(self.trans_c.lerp(self.diffuse_c, 1.0 - self.transparency));
+            }
         }
         let bind = |p: Option<u32>| {
             p.and_then(|p| textures.get(&p)).filter(|t| t.supported() && std::env::var_os("HOODOO_NOTEX").is_none())
@@ -388,6 +428,12 @@ impl BrMaterial {
         m.ambient_tex = bind(self.ambient_tex).filter(|t: &crate::material::TexRef| t.0.colour_known() && std::env::var_os("HOODOO_AMBTEX").is_some());
         // Ambient-channel textures are opt-in: with the channel selector's meaning (0x10000000 in
         // nearly every material) not yet decoded, applying them lowers the reference score (8.47 -> 7.56).
+        if std::env::var_os("HOODOO_NOVALTEX").is_none() {
+            m.diff_val = bind(self.diff_val_tex);
+            m.amb_val = bind(self.amb_val_tex);
+            m.spec_val = bind(self.spec_val_tex);
+            m.refl_val = bind(self.refl_val_tex);
+        }
         if self.transparency > 0.0 {
             m.trans_tex = bind(self.trans_tex).filter(|_| std::env::var_os("HOODOO_NOTRANSTEX").is_none());
         }
@@ -751,6 +797,48 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
             }
         }
     }
+    // Picture textures: rle2 images (sized by the file's "imge" headers) and their placements.
+    let headers = crate::picture::image_headers(comp.raw());
+    let mut used = vec![false; headers.len()];
+    let mut images: HashMap<u32, Arc<crate::picture::Image>> = HashMap::new();
+    for o in raw.iter().filter(|o| o.class == "C3dCImage") {
+        let Some(n) = crate::picture::rle2_pixels(&o.data) else { continue };
+        let pick = headers.iter().enumerate().find(|(i, (w, h))| !used[*i] && w * h == n).map(|(i, &wh)| (i, wh));
+        let (w, h) = match pick {
+            Some((i, wh)) => {
+                used[i] = true;
+                wh
+            }
+            None => {
+                let s = (n as f64).sqrt() as usize;
+                if s * s != n {
+                    continue;
+                }
+                (s, s)
+            }
+        };
+        if let Some(img) = crate::picture::decode_rle2(&o.data, w, h) {
+            images.insert(o.ptr, Arc::new(img));
+        }
+    }
+    let mut picts: HashMap<u32, Arc<crate::picture::PictTexture>> = HashMap::new();
+    for o in raw.iter().filter(|o| o.class == "CPictTexture" && o.data.len() >= 0x200) {
+        let le = o.data[4] == 1;
+        let ip = {
+            let b = [o.data[0x1f8], o.data[0x1f9], o.data[0x1fa], o.data[0x1fb]];
+            if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
+        };
+        if std::env::var_os("HOODOO_TEXDEBUG").is_some() {
+            eprintln!("pict {:#x} -> image {ip:#x} found={} (images {:x?})", o.ptr, images.contains_key(&ip), images.keys().collect::<Vec<_>>());
+        }
+        if let Some(img) = images.get(&ip) {
+            let mapping = crate::btexture::Mapping::parse(&o.data, le, true);
+            picts.insert(o.ptr, Arc::new(crate::picture::PictTexture { mapping, image: img.clone() }));
+        }
+    }
+    if !images.is_empty() {
+        notes.push(format!("{} images, {} picture textures", images.len(), picts.len()));
+    }
     if perm.is_none() {
         notes.push("Bryce 3D.exe not found (set HOODOO_BRYCE): procedural textures use flat colours".into());
     }
@@ -928,7 +1016,7 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
                 let material = match material_for(o.id) {
                     Some(bm) => {
                         matched += 1;
-                        let mut mat = bm.to_material(&textures, perm.as_ref());
+                        let mut mat = bm.to_material(&textures, perm.as_ref(), &picts);
                         use crate::material::ParamShape as P;
                         let ps = match c {
                             "C3dSphere" => P::Sphere,
@@ -938,6 +1026,13 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
                             _ => P::Other,
                         };
                         mat.place_textures(m, t, blo, bhi, ps);
+                        if std::env::var_os("HOODOO_MATDEBUG").is_some() {
+                            let md = |p: Option<u32>| p.and_then(|p| textures.get(&p)).map(|t| (t.mapping.mode, t.supported(), t.colour_known()));
+                            eprintln!("{} ({c}): diff {:?} amb {:?} trans {:?} bump {:?} t={} a={} d={} refl={}", o.name, md(bm.diffuse_tex), md(bm.ambient_tex), md(bm.trans_tex), md(bm.bump_tex), bm.transparency, bm.ambience, bm.diffusion, bm.reflection);
+                        }
+                        if std::env::var_os("HOODOO_TEXDEBUG").is_some() && (bm.diffuse_pict.is_some() || bm.ambient_pict.is_some()) {
+                            eprintln!("picture material on {} ({c}): diffuse {:?} ambient {:?} trans {}", o.name, bm.diffuse_pict, bm.ambient_pict, bm.transparency);
+                        }
                         // Terrains without a decoded texture fall back to altitude colouring.
                         let textured = matches!(mat.texture, crate::material::Texture::Bryce { .. });
                         if c == "C3dHeightField" && !textured {

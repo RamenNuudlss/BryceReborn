@@ -80,12 +80,27 @@ pub struct Mapping {
     pub offset: [f64; 3],
     /// Rotation quaternion (x, y, z, w); w == 0 disables it.
     pub quat: [f64; 4],
+    /// Picture textures (CPictTexture) use 1 - s instead of the procedural 17 s + 1.
+    pub picture: bool,
 }
 
 impl Mapping {
+    /// Placement fields at 0x10c.. of a C3dTexture or CPictTexture record.
+    pub fn parse(rec: &[u8], le: bool, picture: bool) -> Mapping {
+        let m = R { d: rec, le };
+        Mapping {
+            mode: m.i(0x10c),
+            flags: m.i(0x110) as u32,
+            scale: [m.d(0x114), m.d(0x11c), m.d(0x124)],
+            offset: [m.d(0x12c), m.d(0x134), m.d(0x13c)],
+            quat: [m.d(0x144), m.d(0x14c), m.d(0x154), m.d(0x15c)],
+            picture,
+        }
+    }
+
     /// Per-axis frequency the renderer applies before the mode-specific factor.
     pub fn freq(&self) -> [f64; 3] {
-        self.scale.map(|s| if self.flags & 2 != 0 { 1.0 - s } else { s * 17.0 + 1.0 })
+        self.scale.map(|s| if self.picture || self.flags & 2 != 0 { 1.0 - s } else { s * 17.0 + 1.0 })
     }
     /// Rotation as rows for p' = p * R (row-vector, as the original's matrices).
     pub fn rotation(&self) -> [[f64; 3]; 3] {
@@ -178,16 +193,7 @@ impl Texture {
             colour: r.cmap(0x3c),
             stored_colour: r.col(0x380),
             comps,
-            mapping: {
-                let m = R { d: rec, le };
-                Mapping {
-                    mode: m.i(0x10c),
-                    flags: m.i(0x110) as u32,
-                    scale: [m.d(0x114), m.d(0x11c), m.d(0x124)],
-                    offset: [m.d(0x12c), m.d(0x134), m.d(0x13c)],
-                    quat: [m.d(0x144), m.d(0x14c), m.d(0x154), m.d(0x15c)],
-                }
-            },
+            mapping: Mapping::parse(rec, le, false),
         })
     }
 

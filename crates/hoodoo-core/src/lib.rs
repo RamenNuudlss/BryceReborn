@@ -8,6 +8,7 @@ pub mod material;
 pub mod mesh;
 pub mod bnoise;
 pub mod btexture;
+pub mod picture;
 pub mod noise;
 pub mod render;
 pub mod scene;

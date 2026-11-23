@@ -244,3 +244,21 @@ Torus (C3dTorusType): tube radius at 0x284 and ring radius at 0x28c, in raw loca
 * Mode 2 parametric mapping is implemented with provisional (u, v) conventions: sphere
   azimuth/polar, cylinder azimuth/height, cube per-face, plane x/z. citydesertdusklanding's
   dome grids are picture textures (pctx), which are not decoded yet.
+
+## Session 6: picture textures
+
+* C3dCImage records hold "rle2" images (decoder at Axiom.dll 0x100744e0). The first 64 bytes
+  are a header, then four channel planes of w·h bytes each. Plane k fills byte 3-k of each
+  little-endian 0xAARRGGBB dword. Codes: n < 0x80 means n copies of the next byte; 0x80|n means
+  n literal bytes. Afterwards blue and green are stored as offsets from red (byte 0 += byte 2,
+  byte 1 += byte 2). Dimensions come from an "imge" "iv32" header elsewhere in the file:
+  channels, width, row bytes = 4·w, height. Hoodoo matches header to image by pixel count.
+* CPictTexture: the placement uses the same offsets as C3dTexture (0x10c mode, 0x114 scale, ...),
+  and the image's runtime pointer is at 0x1f8. Picture frequency is 1 - s, not 17 s + 1.
+* Material slots tagged "pctx" point at CPictTexture records.
+* Mapping mode 9, Object Top (0x560a1e): above a threshold (bounding-box bottom, or a sphere's
+  middle) the local (x, z) goes through R·diag(f) + offset. It is then normalised to the local
+  box and clamped to [0, 1]. Below the threshold the point is the bare offset.
+* Value channels (Diff 552, Amb 592, Spec 632, Refl 712) driven by a brtx texture
+  (selector 0x10000000) use the texture's value output. citydesertdusklanding's glass domes
+  get their glowing grid this way: ambience and specularity driven by TechnoA20, parametric.
