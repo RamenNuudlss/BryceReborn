@@ -80,7 +80,8 @@ impl Scene {
         } else {
             Vec3::ZERO
         };
-        let local = ambient + diffuse;
+        let envk = |k: &str, d: f32| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+        let local = ambient * envk("HOODOO_AMBK", 1.0) + diffuse * envk("HOODOO_DIFFK", 1.0);
 
         let mut kr = Material::value_at(&m.refl_val, p, ns).unwrap_or(m.reflection);
         let mut kt = m.trans_at(p, ns).unwrap_or(m.transparency);

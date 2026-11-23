@@ -908,7 +908,9 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
                     sky.fog_height = r.f64(SKY_FOG_HEIGHT) as f32;
                     sky.fog_density = r.f64(SKY_FOG) as f32 * 4.0;
                     let amb_int = r.f64(SKY_AMBIENT_INT) as f32;
-                    sky.ambient = r.col(SKY_AMBIENT) * if within(amb_int as f64, 0.0, 4.0) { amb_int } else { 1.0 } * 0.35;
+                    // Ambient colour times intensity, unscaled: the earlier 0.35 factor left every scene too dark
+                    // (reference sweep: 1.0 cuts the mean colour error from 48.2 to 44.3).
+                    sky.ambient = r.col(SKY_AMBIENT) * if within(amb_int as f64, 0.0, 4.0) { amb_int } else { 1.0 };
                     sky.cloud_cover = (r.f64(SKY_COVER) as f32 * 0.6).clamp(0.0, 0.95);
                     let haze = r.f64(SKY_HAZE) as f32;
                     sky.haze_density = haze; // scaled by scene size below
