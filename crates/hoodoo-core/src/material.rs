@@ -177,6 +177,8 @@ pub struct Material {
     pub amb_val: Option<TexRef>,
     pub spec_val: Option<TexRef>,
     pub refl_val: Option<TexRef>,
+    /// Bryce's transparent colour: filters light passing through the surface.
+    pub trans_color: Vec3,
     /// Volumetric material (flag 0x100): density and colour inside the object.
     pub volume: Option<Volume>,
     /// Picture driving the ambient (glow) colour channel.
@@ -278,6 +280,7 @@ impl Material {
             trans_tex: None,
             ambient_pict: None,
             volume: None,
+            trans_color: Vec3::ONE,
             diff_val: None,
             amb_val: None,
             spec_val: None,

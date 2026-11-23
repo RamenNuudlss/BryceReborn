@@ -319,3 +319,13 @@ frequency 336 ↔ +0x1a8, level 272 ↔ +0x168, wind 304/312 ↔ +0x188/+0x190).
   then applies a colour adjustment (0x61fba0) that tints the clouds (the pink of watertest).
   That adjustment is still to be decoded. Clouds are off with the atmosphere off (heirspinner).
   Reference structure went from 20.0 to 22.2 and colour error from 37.0 to 35.2.
+* Picture textures in world mode: world point times the frequency (1 - s), without the 0.5 and
+  1/20.48 factors (fitted on the beach towel stripes). Picture textures now also stay on terrains.
+* Refracting transparent surfaces (ior > 1) reflect by Fresnel, with the reflection value as the
+  floor. Transmitted light is filtered by the transparent colour (524), not the diffuse colour.
+* The Bryce dome draws a sun disc (about 2.2°) with a halo.
+* Open: watertest's sky. Bryce shows an almost structureless lavender dome under coverage near
+  0.5, while our cloud texture values vary widely at every scale tried (HOODOO_CLOUDK sweep).
+  The cloud colour path (0x58fa58: lerps between the time-of-day colour tables at runtime
+  0x360 and 0x3d0, then a 0x61fba0 colour transform) needs emulating rather than fitting.
+  "Link sun to view" vectors also place the sun too high (watertest).

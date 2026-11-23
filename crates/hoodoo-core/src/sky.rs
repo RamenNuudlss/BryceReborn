@@ -124,6 +124,15 @@ impl Sky {
         }
         if let Some(b) = &self.bryce {
             let mut c = self.bryce_dome(b, dir);
+            // Sun disc (about 2.2° radius in reference renders) with a soft halo.
+            if b.mode != SkyMode::AtmosphereOff && self.night == 0.0 && std::env::var_os("HOODOO_NOSUNDISC").is_none() {
+                let cs = dir.dot(self.sun_dir);
+                if cs > 0.99925 {
+                    c = self.sun_color.min(Vec3::ONE) * 1.2;
+                } else if cs > 0.0 {
+                    c += self.sun_color * (cs.powf(800.0) * 0.6 + cs.powf(40.0) * 0.12);
+                }
+            }
             if let Some(cl) = &self.bryce_clouds {
                 if let Some(k) = cl.coverage(origin, dir) {
                     c = c.lerp(cl.color * (1.0 - 0.75 * self.night), k);

@@ -119,7 +119,7 @@ impl Scene {
                 let eta = if inside { m.ior } else { 1.0 / m.ior };
                 if let Some(td) = refract(ray.d, ns, eta) {
                     let t = self.trace(&Ray { o: p - n * 1e-3, d: td.normalize() }, depth + 1, max_depth);
-                    color += t * kt * base;
+                    color += t * kt * if std::env::var_os("HOODOO_OLDTRANS").is_some() { base } else { m.trans_color };
                 }
             }
         }

@@ -429,8 +429,16 @@ impl BrMaterial {
         if std::env::var_os("HOODOO_NOPICT").is_none() {
             m.ambient_pict = self.ambient_pict.and_then(|p| picts.get(&p)).map(|p| (p.clone(), Default::default()));
         }
+        m.trans_color = self.trans_c;
         if self.transparency > 0.0 {
             m.ior = if self.refraction >= 1.0 && self.refraction < 3.0 { self.refraction } else { 1.0 };
+            // Refracting transparent surfaces reflect by Fresnel (water reads as a mirror at grazing
+            // angles even with reflection near 0).
+            if m.ior > 1.0 && std::env::var_os("HOODOO_NOFRESNEL").is_none() {
+                m.fresnel = true;
+                m.min_reflect = self.reflection.min(1.0);
+                m.reflection = 1.0;
+            }
             // Transparent light is filtered by the transparent colour (untextured surfaces only).
             if matches!(m.texture, crate::material::Texture::Solid(_)) && std::env::var_os("HOODOO_OLDTRANS").is_some() {
                 m.texture = crate::material::Texture::Solid(self.trans_c.lerp(self.diffuse_c, 1.0 - self.transparency));
@@ -979,7 +987,7 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
                                 tex: tex.clone(),
                                 perm: perm.clone(),
                                 height: r.f64(SKY_LEVEL) + 24.4140625,
-                                scale: r.f64(SKY_FREQUENCY) * 0.00256,
+                                scale: r.f64(SKY_FREQUENCY) * 0.00256 * std::env::var("HOODOO_CLOUDK").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(1.0),
                                 wind: (r.f64(304) * 0.5, r.f64(312) * 0.5),
                                 cover: r.f64(SKY_COVER),
                                 amp: r.f64(SKY_AMPLITUDE),
