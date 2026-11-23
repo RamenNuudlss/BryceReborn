@@ -1103,7 +1103,7 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
                             eprintln!("picture material on {} ({c}): diffuse {:?} ambient {:?} trans {}", o.name, bm.diffuse_pict, bm.ambient_pict, bm.transparency);
                         }
                         // Terrains without a decoded texture fall back to altitude colouring.
-                        let textured = matches!(mat.texture, crate::material::Texture::Bryce { .. });
+                        let textured = matches!(mat.texture, crate::material::Texture::Bryce { .. } | crate::material::Texture::Picture { .. });
                         if c == "C3dHeightField" && !textured {
                             let y0 = t.y - m.y_axis.length() * 0.5;
                             let y1 = t.y + m.y_axis.length() * 0.5;

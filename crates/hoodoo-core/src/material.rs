@@ -108,6 +108,9 @@ impl TexSpace {
             mode => {
                 // World space: scene units are 20.48 of the renderer's world units (empirical; unconfirmed).
                 let k: f64 = std::env::var("HOODOO_TEXK").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0 / 20.48);
+                // Picture textures: world point times the frequency, without the 0.5 and 1/20.48 factors
+                // (fitted on the beach towel stripes: k = 2 cancels the 0.5).
+                let k = if map.picture { std::env::var("HOODOO_PICTK").ok().and_then(|v| v.parse().ok()).unwrap_or(2.0) } else { k };
                 let s = glam::DMat3::from_diagonal(f * 0.5 * k);
                 TexSpace { a: s * rot, b: off, flat: mode == 4, param: None, top: None }
             }
