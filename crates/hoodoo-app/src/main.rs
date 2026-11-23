@@ -115,6 +115,9 @@ struct App {
     ws: Workspace,
     scene_data: Option<hoodoo_core::scene::Scene>,
     rendered: bool,
+    selected: Option<usize>,
+    /// Element being dragged (palette, element) and the last workspace cursor position.
+    drag: Option<((usize, usize), (i32, i32))>,
     scene: Option<String>,
     window: Option<Rc<Window>>,
     surface: Option<softbuffer::Surface<Rc<Window>, Rc<Window>>>,
@@ -138,9 +141,122 @@ impl App {
             let rgb = scene.render(&RenderSettings { width: w, height: h, aa: 1, max_depth: 5 });
             rgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect()
         } else {
-            hoodoo_core::wire::draw(scene, w, h, &hoodoo_core::wire::WireStyle::default(), None)
+            hoodoo_core::wire::draw(scene, w, h, &hoodoo_core::wire::WireStyle::default(), self.selected)
         };
         self.ws.doc = Some(Image { w, h, px });
+    }
+
+    fn ws_cursor(&self) -> (i32, i32) {
+        let Some(win) = &self.window else { return (0, 0) };
+        let s = win.inner_size();
+        ((self.cursor.0 * WS_W as f64 / s.width.max(1) as f64) as i32, (self.cursor.1 * WS_H as f64 / s.height.max(1) as f64) as i32)
+    }
+
+    fn refresh(&mut self) {
+        self.update_doc();
+        if let Some(w) = &self.window {
+            w.request_redraw();
+        }
+    }
+
+    /// Pick the object under a doc-view pixel.
+    fn pick(&mut self, x: i32, y: i32) {
+        let Some(scene) = &self.scene_data else { return };
+        let (u, v) = ((x - 140) as f32 / 640.0 * 2.0 - 1.0, 1.0 - (y - 80) as f32 / 480.0 * 2.0);
+        let ray = scene.camera.ray(u, v, 640.0 / 480.0);
+        self.selected = scene.intersect(&ray).map(|h| h.obj);
+        if let Some(i) = self.selected {
+            eprintln!("hoodoo: selected {}", scene.objects[i].name);
+        }
+        self.rendered = false;
+        self.refresh();
+    }
+
+    /// Create palette: add a primitive at the origin, resting on the ground, as Bryce does.
+    fn create(&mut self, name: &str) -> bool {
+        use hoodoo_core::glam::{Mat3, Vec3};
+        use hoodoo_core::scene::{Object, Shape, Xform};
+        let (shape, scale) = match name {
+            "sphere" => (Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, Vec3::splat(2.0)),
+            "ellipsoid" => (Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, Vec3::new(4.0, 2.0, 2.0)),
+            "squashed sphere" => (Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, Vec3::new(2.0, 1.0, 2.0)),
+            "cube" => (Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) }, Vec3::splat(2.0)),
+            "brickoid" | "stretched cube" => (Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) }, Vec3::new(4.0, 2.0, 2.0)),
+            "cylinder" => (Shape::Cylinder, Vec3::splat(2.0)),
+            "squashed cylinder" => (Shape::Cylinder, Vec3::new(2.0, 1.0, 2.0)),
+            "stretched cylinder" => (Shape::Cylinder, Vec3::new(2.0, 4.0, 2.0)),
+            "cone" => (Shape::Cone, Vec3::splat(2.0)),
+            "squashed cone" => (Shape::Cone, Vec3::new(2.0, 1.0, 2.0)),
+            "stretched cone" => (Shape::Cone, Vec3::new(2.0, 4.0, 2.0)),
+            "torus" => (Shape::Torus { ring: 0.36, tube: 0.14 }, Vec3::splat(2.0)),
+            "tuboid" => (Shape::Torus { ring: 0.4, tube: 0.1 }, Vec3::splat(2.0)),
+            "ground plane" | "water plane" | "cloud plane" => (Shape::Plane { y: 0.0 }, Vec3::ONE),
+            _ => return false,
+        };
+        if self.scene_data.is_none() {
+            // New document: Bryce's factory camera at (-10, 3, 10), level, facing the origin.
+            let mut sc = hoodoo_core::presets::classic();
+            sc.objects.clear();
+            let pos = Vec3::new(-10.0, 3.0, 10.0);
+            sc.camera = hoodoo_core::scene::Camera::look(pos, pos + Vec3::new(1.0, 0.0, -1.0).normalize(), 60.0);
+            sc.camera.fov_horizontal = true;
+            self.scene_data = Some(sc);
+        }
+        let scene = self.scene_data.as_mut().unwrap();
+        let y = match name {
+            "water plane" => 0.2,
+            "cloud plane" => 12.0,
+            _ if matches!(shape, Shape::Plane { .. }) => 0.0,
+            _ => scale.y * 0.5,
+        };
+        let n = scene.objects.iter().filter(|o| o.name.starts_with(name)).count() + 1;
+        scene.objects.push(Object {
+            name: format!("{name} {n}"),
+            shape,
+            material: hoodoo_core::material::Material::matte(Vec3::splat(0.5)),
+            xform: Xform::from_world(Mat3::from_diagonal(scale), Vec3::new(0.0, y, 0.0)),
+        });
+        self.selected = Some(scene.objects.len() - 1);
+        self.rendered = false;
+        self.refresh();
+        true
+    }
+
+    /// Camera tools on the control palette: trackball orbits, the cross controls move the camera.
+    fn drag_camera(&mut self, el: &str, dx: i32, dy: i32) {
+        use hoodoo_core::glam::{Mat3, Vec3};
+        let Some(scene) = &mut self.scene_data else { return };
+        let cam = &mut scene.camera;
+        let fwd = (cam.target - cam.position).normalize();
+        let right = Vec3::Y.cross(fwd).normalize();
+        let up = fwd.cross(right);
+        let k = 0.05 * (cam.target - cam.position).length().max(1.0);
+        match el {
+            "trackball control" => {
+                // Orbit the camera around its target.
+                let off = cam.position - cam.target;
+                let rot = Mat3::from_rotation_y(-dx as f32 * 0.01) * Mat3::from_axis_angle(right, -dy as f32 * 0.01);
+                cam.position = cam.target + rot * off;
+            }
+            "camera XY control" => {
+                let d = right * (dx as f32 * k * 0.05) - up * (dy as f32 * k * 0.05);
+                cam.position += d;
+                cam.target += d;
+            }
+            "camera XZ control" => {
+                let d = right * (dx as f32 * k * 0.05) - fwd * (dy as f32 * k * 0.05);
+                cam.position += d;
+                cam.target += d;
+            }
+            "camera YZ control" => {
+                let d = fwd * (dx as f32 * k * 0.05) - Vec3::Y * (dy as f32 * k * 0.05);
+                cam.position += d;
+                cam.target += d;
+            }
+            _ => return,
+        }
+        self.rendered = false;
+        self.refresh();
     }
 
     fn render_doc(&mut self) {
@@ -190,6 +306,13 @@ impl ApplicationHandler for App {
             WindowEvent::RedrawRequested => self.redraw(),
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = (position.x, position.y);
+                if let Some(((pi, ei), last)) = self.drag {
+                    let now = self.ws_cursor();
+                    let name = self.ws.palettes[pi].ui.elements[ei].name.clone();
+                    self.drag = Some(((pi, ei), now));
+                    self.drag_camera(&name, now.0 - last.0, now.1 - last.1);
+                    return;
+                }
                 if let Some(win) = &self.window {
                     let s = win.inner_size();
                     let x = (position.x * WS_W as f64 / s.width.max(1) as f64) as i32;
@@ -201,8 +324,22 @@ impl ApplicationHandler for App {
                     }
                 }
             }
+            WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } => {
+                self.drag = None;
+            }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
+                let (cx, cy) = self.ws_cursor();
+                if self.ws.hover.is_none() && (140..780).contains(&cx) && (80..560).contains(&cy) {
+                    self.pick(cx, cy);
+                }
+                if let Some(h) = self.ws.hover {
+                    self.drag = Some((h, (cx, cy)));
+                }
                 if let Some((pi, ei)) = self.ws.hover {
+                    let name = self.ws.palettes[pi].ui.elements[ei].name.clone();
+                    if self.create(&name) {
+                        return;
+                    }
                     let name = self.ws.palettes[pi].ui.elements[ei].name.clone();
                     eprintln!("hoodoo: clicked {name}");
                     // Palette tabs: swap the top palette.
@@ -242,8 +379,29 @@ fn main() {
     let scene = std::env::args().nth(1);
     // Headless check: HOODOO_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("HOODOO_SNAPSHOT") {
-        let mut app = App { ws, scene, scene_data: None, rendered: false, window: None, surface: None, cursor: (0.0, 0.0) };
+        let mut app = App { ws, scene, scene_data: None, rendered: false, selected: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0) };
         app.render_doc();
+        // HOODOO_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
+        if let Ok(script) = std::env::var("HOODOO_SCRIPT") {
+            for cmd in script.split(';') {
+                let (op, arg) = cmd.split_once(':').unwrap_or((cmd, ""));
+                let nums: Vec<i32> = arg.split(',').filter_map(|v| v.parse().ok()).collect();
+                match op {
+                    "create" => {
+                        app.create(arg);
+                    }
+                    "pick" if nums.len() == 2 => app.pick(nums[0], nums[1]),
+                    "orbit" if nums.len() == 2 => app.drag_camera("trackball control", nums[0], nums[1]),
+                    "pan" if nums.len() == 2 => app.drag_camera("camera XY control", nums[0], nums[1]),
+                    "tab" => app.ws.switch_tab(nums.first().copied().unwrap_or(0) as usize),
+                    "render" => {
+                        app.rendered = true;
+                        app.update_doc();
+                    }
+                    _ => eprintln!("hoodoo: unknown script step {cmd}"),
+                }
+            }
+        }
         let frame = app.ws.draw();
         let mut ppm = format!("P6\n{WS_W} {WS_H}\n255\n").into_bytes();
         for p in frame {
@@ -253,6 +411,6 @@ fn main() {
         return;
     }
     let el = EventLoop::new().expect("event loop");
-    let mut app = App { ws, scene, scene_data: None, rendered: false, window: None, surface: None, cursor: (0.0, 0.0) };
+    let mut app = App { ws, scene, scene_data: None, rendered: false, selected: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0) };
     el.run_app(&mut app).expect("run");
 }

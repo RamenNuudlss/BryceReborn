@@ -26,3 +26,12 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
   ground planes as a magenta grid. Projection matches the renderer's camera. A render button
   switches to the rendered image.
 * Clicking the Create / Edit / Sky&Fog labels swaps the top palette.
+* Interaction:
+  * Clicking in the doc view selects the object under the cursor (drawn red).
+  * The create buttons add primitives at the origin, resting on the ground: sphere, ellipsoid,
+    squashed sphere, cube, brickoid, cylinder, cone and their variants, torus, tuboid, and the
+    ground, water and cloud planes. A new document uses Bryce's factory camera, at (-10, 3, 10)
+    looking level toward the origin.
+  * Dragging the trackball orbits the camera; the XY, XZ and YZ cross controls move it.
+  * HOODOO_SCRIPT ("create:sphere;pick:460,320;orbit:40,0;pan:5,5;tab:2;render") drives these
+    steps headless together with HOODOO_SNAPSHOT.
