@@ -66,6 +66,39 @@ pub struct Texture {
     pub colour: ColourMap,
     pub stored_colour: [u8; 3],
     pub comps: Vec<Component>,
+    /// How hit points are placed into texture space (Materials Lab mapping).
+    pub mapping: Mapping,
+}
+
+/// Texture placement stored ahead of the evaluator block (renderer routine 0x55f440).
+#[derive(Clone, Copy, Debug)]
+pub struct Mapping {
+    /// 0 object space (bbox-normalised), 1 world space, 2 parametric, 4 world top, 6/7 other, 8 random.
+    pub mode: i32,
+    pub flags: u32,
+    pub scale: [f64; 3],
+    pub offset: [f64; 3],
+    /// Rotation quaternion (x, y, z, w); w == 0 disables it.
+    pub quat: [f64; 4],
+}
+
+impl Mapping {
+    /// Per-axis frequency the renderer applies before the mode-specific factor.
+    pub fn freq(&self) -> [f64; 3] {
+        self.scale.map(|s| if self.flags & 2 != 0 { 1.0 - s } else { s * 17.0 + 1.0 })
+    }
+    /// Rotation as rows for p' = p * R (row-vector, as the original's matrices).
+    pub fn rotation(&self) -> [[f64; 3]; 3] {
+        let [x, y, z, w] = self.quat;
+        if w == 0.0 {
+            return [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        }
+        let (x2, y2, z2) = (x + x, y + y, z + z);
+        let (xx, yy, zz) = (x * x2, y * y2, z * z2);
+        let (xy, xz, yz) = (x * y2, x * z2, y * z2);
+        let (wx, wy, wz) = (w * x2, w * y2, w * z2);
+        [[1.0 - (yy + zz), xy + wz, xz - wy], [xy - wz, 1.0 - (xx + zz), yz + wx], [xz + wy, yz - wx, 1.0 - (xx + yy)]]
+    }
 }
 
 struct R<'a> {
@@ -145,6 +178,16 @@ impl Texture {
             colour: r.cmap(0x3c),
             stored_colour: r.col(0x380),
             comps,
+            mapping: {
+                let m = R { d: rec, le };
+                Mapping {
+                    mode: m.i(0x10c),
+                    flags: m.i(0x110) as u32,
+                    scale: [m.d(0x114), m.d(0x11c), m.d(0x124)],
+                    offset: [m.d(0x12c), m.d(0x134), m.d(0x13c)],
+                    quat: [m.d(0x144), m.d(0x14c), m.d(0x154), m.d(0x15c)],
+                }
+            },
         })
     }
 

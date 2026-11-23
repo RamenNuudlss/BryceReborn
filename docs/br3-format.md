@@ -169,3 +169,33 @@ Runtime texture object = record bytes from 0x1f8. Verified against the original 
 
 Material channel blocks (56/40 bytes): three (tag "brtx"/"pctx", pointer) slots at +0/+8/+16,
 slot selector at +24 (bit 0 or 28 = first, bit 1 = second, bit 2 = third), value/colour at +28.
+
+## Session 5: texture placement (renderer routine 0x55f440)
+
+The material shader (0x561a30) maps each hit into texture space with 0x55f440 before
+calling the texture's virtual evaluator (vtable 0x62bc78, slot 0x8c → 0x5b10c0 → 0x5a8170).
+The placement lives in the C3dTexture record ahead of the evaluator block:
+
+| file offset | field |
+|---|---|
+| 0x10c | mapping mode (i32) |
+| 0x110 | flags (bit 0 mirror/abs, bit 1 inverted scale) |
+| 0x114 | scale x, y, z (f64, packed) |
+| 0x12c | offset x, y, z |
+| 0x144 | rotation quaternion x, y, z, w (w = 0 disables) |
+
+Frequency per axis: `17·s + 1` (or `1 − s` with flag bit 1); picture textures use `s` directly.
+Point = p·R·diag(f·k) + offset, row-vector form. Modes:
+
+* 0 Object space: object-local point, k = 1 / local bounding-box extent.
+* 1 World space: world hit point, k = 0.5.
+* 4 World Top: as world space, then (x, z, 1).
+* 8 Random: 2-D point from noise (0x5acfb0, type 2) of 10·hit+0x18. Not ported.
+* 2, 6, 7: not decoded yet (rendered as world space).
+
+Usage counts across the sample scenes: 8 (882), 1 (843), 4 (443), 7 (441), 0 (303), 2 (29), 6 (8).
+
+Open question: matching the reference renders needs the world hit point scaled by about
+1/20.48 (Bryce's 20.48 units per scene unit) before the 0.5 factor. This is empirical and
+not yet confirmed in the code (HOODOO_TEXK overrides it).
+The approximate bump uses a texture-space gradient; HOODOO_BUMPK defaults to 0.3.

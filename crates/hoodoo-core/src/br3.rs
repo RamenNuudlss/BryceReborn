@@ -266,6 +266,8 @@ fn material_score(r: &Rec) -> i32 {
 struct BrMaterial {
     /// Runtime pointer of a procedural texture driving the diffuse colour ("brtx" block).
     diffuse_tex: Option<u32>,
+    /// Texture driving the bump channel.
+    bump_tex: Option<u32>,
     diffuse_c: Vec3,
     ambient_c: Vec3,
     specular_c: Vec3,
@@ -309,6 +311,7 @@ fn read_material(d: &[u8]) -> Option<BrMaterial> {
     };
     Some(BrMaterial {
         diffuse_tex: tex_ptr(MAT_DIFFUSE_C - 28),
+        bump_tex: tex_ptr(MAT_VALUES + 40 * 5 - 28),
         diffuse_c: r.col(MAT_DIFFUSE_C),
         ambient_c: r.col(MAT_AMBIENT_C),
         specular_c: r.col(MAT_SPECULAR_C),
@@ -334,7 +337,7 @@ impl BrMaterial {
             }
             if let Some(tex) = textures.get(&ptr) {
                 if tex.supported() && std::env::var_os("HOODOO_NOTEX").is_none() {
-                    m.texture = crate::material::Texture::Bryce { tex: tex.clone(), perm: perm.clone(), fallback: self.diffuse_c };
+                    m.texture = crate::material::Texture::Bryce { tex: tex.clone(), perm: perm.clone(), fallback: self.diffuse_c, space: Default::default() };
                 }
             }
         }
@@ -353,7 +356,10 @@ impl BrMaterial {
             m.texture = crate::material::Texture::Solid(self.trans_c.lerp(self.diffuse_c, 1.0 - self.transparency));
         }
         if self.bump > 0.01 {
-            m.bump = Some(crate::material::Bump { amount: (self.bump * 0.15).min(0.6), scale: 1.0 });
+            let tex = self.bump_tex.and_then(|p| textures.get(&p)).filter(|t| t.supported()).zip(perm).map(|(t, p)| (t.clone(), p.clone(), Default::default()));
+            let k: f32 = std::env::var("HOODOO_BUMPK").ok().and_then(|v| v.parse().ok()).unwrap_or(0.3);
+            let amount = if tex.is_some() { self.bump * k } else { (self.bump * 0.15).min(0.6) };
+            m.bump = Some(crate::material::Bump { amount, scale: 1.0, tex });
         }
         m
     }
@@ -828,6 +834,7 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
                     Some(bm) => {
                         matched += 1;
                         let mut mat = bm.to_material(&textures, perm.as_ref());
+                        mat.place_textures(m, t, blo, bhi);
                         // Terrains without a decoded texture fall back to altitude colouring.
                         let textured = matches!(mat.texture, crate::material::Texture::Bryce { .. });
                         if c == "C3dHeightField" && !textured {

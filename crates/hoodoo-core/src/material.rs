@@ -15,13 +15,63 @@ pub enum Texture {
     /// Mottled 3D noise between two colours (stone, granite).
     Mottle { a: Vec3, b: Vec3, scale: f32 },
     /// A Bryce procedural texture evaluated exactly as the original does.
-    Bryce { tex: Arc<crate::btexture::Texture>, perm: Arc<crate::bnoise::Perm>, fallback: Vec3 },
+    Bryce { tex: Arc<crate::btexture::Texture>, perm: Arc<crate::bnoise::Perm>, fallback: Vec3, space: TexSpace },
+}
+
+/// Affine map from a world-space hit point into a texture's evaluation space.
+#[derive(Clone, Copy, Debug)]
+pub struct TexSpace {
+    pub a: glam::DMat3,
+    pub b: glam::DVec3,
+    /// World Top style mappings flatten to (x, z, 1).
+    pub flat: bool,
+}
+
+impl Default for TexSpace {
+    fn default() -> Self {
+        TexSpace { a: glam::DMat3::IDENTITY, b: glam::DVec3::ZERO, flat: false }
+    }
+}
+
+impl TexSpace {
+    /// Build the placement the original renderer uses for this texture on an object
+    /// with world = m * local + t and local bounds lo..hi.
+    pub fn for_object(map: &crate::btexture::Mapping, m: glam::Mat3, t: Vec3, lo: Vec3, hi: Vec3) -> Self {
+        let r = map.rotation();
+        let rot = glam::DMat3::from_cols(r[0].into(), r[1].into(), r[2].into());
+        let f = glam::DVec3::from(map.freq());
+        let off = glam::DVec3::from(map.offset);
+        match map.mode {
+            0 => {
+                // Object space: local point normalised by the local bounding box.
+                let ext = (hi - lo).as_dvec3();
+                let inv = |e: f64| if e == 0.0 { 1.0 } else { 1.0 / e };
+                let s = glam::DMat3::from_diagonal(f * glam::DVec3::new(inv(ext.x), inv(ext.y), inv(ext.z)));
+                let to_local = m.as_dmat3().inverse();
+                let a = s * rot * to_local;
+                TexSpace { a, b: off - a * t.as_dvec3(), flat: false }
+            }
+            mode => {
+                // World space: scene units are 20.48 of the renderer's world units (empirical; unconfirmed).
+                let k: f64 = std::env::var("HOODOO_TEXK").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0 / 20.48);
+                let s = glam::DMat3::from_diagonal(f * 0.5 * k);
+                TexSpace { a: s * rot, b: off, flat: mode == 4 }
+            }
+        }
+    }
+
+    pub fn apply(&self, p: Vec3) -> [f64; 3] {
+        let q = self.a * p.as_dvec3() + self.b;
+        if self.flat { [q.x, q.z, 1.0] } else { q.to_array() }
+    }
 }
 
 #[derive(Clone)]
 pub struct Bump {
     pub amount: f32,
     pub scale: f32,
+    /// Bryce texture driving the bump channel (gradient of its value; approximate for now).
+    pub tex: Option<(Arc<crate::btexture::Texture>, Arc<crate::bnoise::Perm>, TexSpace)>,
 }
 
 #[derive(Clone)]
@@ -48,6 +98,16 @@ pub struct Material {
 }
 
 impl Material {
+    /// Place this material's Bryce textures on an object (see `TexSpace::for_object`).
+    pub fn place_textures(&mut self, m: glam::Mat3, t: Vec3, lo: Vec3, hi: Vec3) {
+        if let Texture::Bryce { tex, space, .. } = &mut self.texture {
+            *space = TexSpace::for_object(&tex.mapping, m, t, lo, hi);
+        }
+        if let Some(Bump { tex: Some((tex, _, space)), .. }) = &mut self.bump {
+            *space = TexSpace::for_object(&tex.mapping, m, t, lo, hi);
+        }
+    }
+
     fn base(texture: Texture) -> Self {
         Material {
             texture,
@@ -107,7 +167,7 @@ impl Material {
             transparency: 0.0,
             ior: 1.33,
             fresnel: true,
-            bump: Some(Bump { amount: 0.05, scale: 6.0 }),
+            bump: Some(Bump { amount: 0.05, scale: 6.0, tex: None }),
             min_reflect: 0.35,
             ..Self::base(Texture::Solid(Vec3::new(0.02, 0.10, 0.16)))
         }
@@ -119,7 +179,7 @@ impl Material {
 
     pub fn mountain(min_y: f32, max_y: f32) -> Self {
         Material {
-            bump: Some(Bump { amount: 0.25, scale: 3.0 }),
+            bump: Some(Bump { amount: 0.25, scale: 3.0, tex: None }),
             ..Self::base(Texture::Altitude {
                 stops: vec![
                     (0.00, Vec3::new(0.62, 0.55, 0.40)),
@@ -140,9 +200,9 @@ impl Material {
     pub fn color_at(&self, p: Vec3, n: Vec3) -> Vec3 {
         match &self.texture {
             Texture::Solid(c) => *c,
-            Texture::Bryce { tex, perm, fallback } => {
+            Texture::Bryce { tex, perm, fallback, space } => {
                 let g = crate::btexture::Globals { g358: (1.0 - n.y.abs() as f64).clamp(0.0, 1.0), g500: 0.0, g388: n.y.abs() as f64 };
-                let (_, col) = tex.eval(perm, [p.x as f64, p.y as f64, p.z as f64], &g);
+                let (_, col) = tex.eval(perm, space.apply(p), &g);
                 if tex.colour_known() {
                     Vec3::new(col[2] as f32, col[1] as f32, col[0] as f32) / 255.0
                 } else {
@@ -185,6 +245,15 @@ impl Material {
     /// Perturb the shading normal with noise, like the Bump channel.
     pub fn bumped_normal(&self, p: Vec3, n: Vec3) -> Vec3 {
         let Some(b) = &self.bump else { return n };
+        if let Some((tex, perm, space)) = &b.tex {
+            let g0 = crate::btexture::Globals::default();
+            let v = |q: Vec3| tex.eval(perm, space.apply(q), &g0).0 as f32;
+            let e = 0.002;
+            let base = v(p);
+            let g = Vec3::new(v(p + Vec3::X * e) - base, v(p + Vec3::Y * e) - base, v(p + Vec3::Z * e) - base) / e;
+            let g_t = g - n * g.dot(n);
+            return (n - g_t * b.amount).normalize_or_zero();
+        }
         let e = 0.01 * b.scale;
         let q = p / b.scale;
         let f = |v: Vec3| self.noise.fbm(v, 4, 2.0, 0.5);
