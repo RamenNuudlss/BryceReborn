@@ -970,6 +970,24 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
                     if flags & 0x50 == 0 {
                         sky.cloud_cover = 0.0;
                     }
+                    // Exact cloud layer (flag 0x10): level + 24.414 high, frequency · 0.00256, wind · 0.5.
+                    if flags & 0x10 != 0 && mode != SkyMode::AtmosphereOff && std::env::var_os("HOODOO_NOCLOUDS").is_none() {
+                        let name = std::env::var("HOODOO_CLOUDTEX").unwrap_or_else(|_| "high cloud texture".into());
+                        let tex = raw.iter().find(|t| t.class == "C3dTexture" && t.name == name).and_then(|t| textures.get(&t.ptr));
+                        if let (Some(tex), Some(perm)) = (tex, perm.as_ref()) {
+                            sky.bryce_clouds = Some(crate::sky::BryceClouds {
+                                tex: tex.clone(),
+                                perm: perm.clone(),
+                                height: r.f64(SKY_LEVEL) + 24.4140625,
+                                scale: r.f64(SKY_FREQUENCY) * 0.00256,
+                                wind: (r.f64(304) * 0.5, r.f64(312) * 0.5),
+                                cover: r.f64(SKY_COVER),
+                                amp: r.f64(SKY_AMPLITUDE),
+                                color: r.col(SKY_COLOR),
+                            });
+                            sky.cloud_cover = 0.0;
+                        }
+                    }
                     // Sky dome colour: the "base colour" at 368 (randomspheres' lavender, earth's black).
                     // With the atmosphere off Bryce draws the 404 colour (black in every sample).
                     let sky_color = if std::env::var_os("HOODOO_SKYOLD").is_some() {

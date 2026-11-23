@@ -28,6 +28,8 @@ pub struct Sky {
     pub noise: Noise,
     /// Sky dome parameters read from a Bryce scene; when set, the dome uses Bryce's model.
     pub bryce: Option<BryceDome>,
+    /// Exact Bryce cloud layer, when the scene has one.
+    pub bryce_clouds: Option<BryceClouds>,
     /// 0..1: how far the sun is below the horizon (Bryce then shows a night sky lit by the moon).
     pub night: f32,
 }
@@ -39,6 +41,38 @@ pub enum SkyMode {
     Darker,
     Custom,
     AtmosphereOff,
+}
+
+/// Bryce cloud layer (sky shader 0x592c5a): a horizontal plane at `height`, sampled by a procedural
+/// texture at ((x + wx)·s + ½(z + wz)·s, (z + wz)·s, height); coverage = cover + (v - ½)·amp, clamped.
+#[derive(Clone)]
+pub struct BryceClouds {
+    pub tex: std::sync::Arc<crate::btexture::Texture>,
+    pub perm: std::sync::Arc<crate::bnoise::Perm>,
+    pub height: f64,
+    pub scale: f64,
+    pub wind: (f64, f64),
+    pub cover: f64,
+    pub amp: f64,
+    pub color: Vec3,
+}
+
+impl BryceClouds {
+    /// Coverage 0..1 seen along `dir` from `origin`, or None when the ray misses the layer.
+    pub fn coverage(&self, origin: Vec3, dir: Vec3) -> Option<f32> {
+        if dir.y <= 0.0 {
+            return None;
+        }
+        let (o, d) = (origin.as_dvec3(), dir.as_dvec3());
+        let t = (self.height - o.y) / d.y;
+        if t <= 0.0 {
+            return None;
+        }
+        let x = (t * d.x + o.x + self.wind.0) * self.scale;
+        let z = (t * d.z + o.z + self.wind.1) * self.scale;
+        let (v, _) = self.tex.eval(&self.perm, [x - z * -0.5, z, self.height], &crate::btexture::Globals::default());
+        Some((self.cover + (v - 0.5) * self.amp).clamp(0.0, 1.0) as f32)
+    }
 }
 
 /// Bryce 3D sky dome parameters (C3dBaseSky record).
@@ -73,6 +107,7 @@ impl Default for Sky {
             noise: Noise::new(1999),
             bryce: None,
             night: 0.0,
+            bryce_clouds: None,
         }
     }
 }
@@ -88,7 +123,13 @@ impl Sky {
             c = self.horizon * 0.8;
         }
         if let Some(b) = &self.bryce {
-            return self.bryce_dome(b, dir);
+            let mut c = self.bryce_dome(b, dir);
+            if let Some(cl) = &self.bryce_clouds {
+                if let Some(k) = cl.coverage(origin, dir) {
+                    c = c.lerp(cl.color * (1.0 - 0.75 * self.night), k);
+                }
+            }
+            return c;
         }
 
         // Sun disk and glow.
