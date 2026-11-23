@@ -214,3 +214,17 @@ default slots (Nothing, TurbuCloud, Nacra, fuzzy), so the modes that matter are 
 Hit record: +0 is the world point, +0x18 the object-local point, +0x30 a direction,
 +0x50 the surface (u, v), +0x90/+0x94 the object.
 The approximate bump uses a texture-space gradient; HOODOO_BUMPK defaults to 0.3.
+
+## Session 5: animation time on load
+
+The document has an unnamed 416-byte block that starts 0x1e0 0x168 0xf0 0xb4. It holds f32s at
+0x3c: duration, frames per second, current time, range start, range end. Bryce opens a scene
+at its saved current time. torusballet (current time 10.04 = end) has its camera record equal
+to the last key, and duck (no block, time 0) matches key 0. Track key layout: key 0's value is
+at 192. Key k's value is at 192 + k·(vlen + 44), and its time is the f64 just before it, at
++vlen of key k-1, followed by an interpolation word (2 in every sample). Position values are
+48 bytes (value plus tangent). Hoodoo currently holds the latest key at or before the current
+time; Bryce's spline interpolation is not ported yet. HOODOO_TIME0 forces time 0.
+
+Torus (C3dTorusType): tube radius at 0x284 and ring radius at 0x28c, in raw local units
+(the sum is 4 in every sample).

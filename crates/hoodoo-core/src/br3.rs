@@ -88,6 +88,28 @@ impl Composite {
         }
     }
 
+    /// Animation settings: the document block that starts 0x1e0, 0x168, 0xf0, 0xb4 (416 bytes).
+    /// f32 fields at 0x3c: duration, frames per second, current time, range start, range end.
+    pub fn anim_settings(&self) -> Option<[f32; 5]> {
+        let sig = [0x1e0u32, 0x168, 0xf0, 0xb4];
+        for &(off, size) in self.blocks.values() {
+            if size != 416 {
+                continue;
+            }
+            let d = &self.data[off + 12..off + 12 + size];
+            for le in [false, true] {
+                let w = |o: usize| {
+                    let b = [d[o], d[o + 1], d[o + 2], d[o + 3]];
+                    if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
+                };
+                if (0..4).all(|i| w(4 * i) == sig[i]) {
+                    return Some(std::array::from_fn(|i| f32::from_bits(w(0x3c + 4 * i))));
+                }
+            }
+        }
+        None
+    }
+
     /// (class name, meta block id, list block id)
     pub fn classes(&self) -> Vec<(String, u32, u32)> {
         let b = self.block(REGISTRY_BLOCK);
@@ -395,8 +417,50 @@ fn is_track(class: &str) -> bool {
     class.contains("_e") || class.starts_with("Light_")
 }
 
-/// Key-0 value bytes of a track and the track's byte order (true = little-endian).
+/// Scene time the tracks are evaluated at on load (the document's saved current time).
+static EVAL_TIME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Value bytes of a track's key in effect at the document's current time.
+/// Keys after the first are laid out at a stride of value + 44 bytes; the time of key k (k >= 1)
+/// is the f64 right after key k-1's value, followed by an interpolation word (2 in every sample).
+/// The held key is used (no interpolation yet): saved scenes sit at time 0 or at the end.
 fn track_value0(d: &[u8]) -> Option<(&[u8], bool)> {
+    let t = f64::from_bits(EVAL_TIME.load(std::sync::atomic::Ordering::Relaxed));
+    let first = track_key0(d)?;
+    if t <= 0.0 || d.len() < 240 {
+        return Some(first);
+    }
+    let le = first.1;
+    let u32at = |o: usize| {
+        let b = [d[o], d[o + 1], d[o + 2], d[o + 3]];
+        if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
+    };
+    let n = u32at(8) as usize;
+    if n < 2 {
+        return Some(first);
+    }
+    let f64at = |o: usize| get_f64(d, o, le);
+    let mark = (196..d.len().saturating_sub(4)).step_by(4).find(|&p| u32at(p) == 2 && f64at(p - 8) > 0.0)?;
+    let vlen = mark - 8 - 192;
+    let stride = vlen + 44;
+    let mut key = 0;
+    for k in 1..n {
+        let at = 192 + k * stride;
+        if at + vlen > d.len() {
+            break;
+        }
+        if f64at(at - 44) <= t + 1e-6 {
+            key = k;
+        } else {
+            break;
+        }
+    }
+    let at = 192 + key * stride;
+    Some((&d[at..at + vlen.min(first.0.len()).max(vlen)], le))
+}
+
+/// Key-0 value bytes of a track and the track's byte order (true = little-endian).
+fn track_key0(d: &[u8]) -> Option<(&[u8], bool)> {
     if d.len() < 200 {
         return None;
     }
@@ -571,6 +635,10 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
         if o.class == "C3dBaseCamera" && tracks.iter().any(|t| t.class.starts_with("Cam_e")) {
             o.name = format!("*{}", o.name);
         }
+        if std::env::var_os("HOODOO_NOTRACK").is_some() {
+            out.push(o);
+            continue;
+        }
         let le = record_le(&o.class, &o.data);
         let get = |name: &str| tracks.iter().rev().find(|t| t.class == name).and_then(|t| track_value0(&t.data));
         let d = &mut o.data;
@@ -642,13 +710,16 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
     (out, applied)
 }
 
-const PLACED: &[&str] = &["C3dSphere", "C3dCube", "C3dSlab", "C3dCylinder", "C3dCone", "C3dPlane", "C3dHeightField", "C3dTriMeshType2"];
+const PLACED: &[&str] = &["C3dTorusType", "C3dSphere", "C3dCube", "C3dSlab", "C3dCylinder", "C3dCone", "C3dPlane", "C3dHeightField", "C3dTriMeshType2"];
 
 /// Build a renderable scene from a .br3 file.
 pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
     let comp = Composite::parse(bytes)?;
+    let anim = comp.anim_settings();
+    let now = anim.map_or(0.0, |a| a[2] as f64);
+    EVAL_TIME.store(if std::env::var_os("HOODOO_TIME0").is_some() { 0f64 } else { now }.to_bits(), std::sync::atomic::Ordering::Relaxed);
     let (raw, applied) = materialize(comp.objects());
-    let mut notes = vec![format!("{applied} track values applied at time 0")];
+    let mut notes = vec![format!("{applied} track values applied at time {now:.2}")];
     let mut objects = Vec::new();
     let mut cams: Vec<BrCamera> = Vec::new();
     let mut lo = Vec3::splat(f32::MAX);
@@ -798,6 +869,13 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
                     "C3dCube" | "C3dSlab" => Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) },
                     "C3dCylinder" => Shape::Cylinder,
                     "C3dCone" => Shape::Cone,
+                    "C3dTorusType" => {
+                        // Tube and ring radii at 0x284/0x28c, in raw local units (they sum to 4
+                        // in every sample, so the torus is not normalised to the unit box).
+                        let (a, b) = (r.f64(0x284) as f32, r.f64(0x28c) as f32);
+                        let k = std::env::var("HOODOO_TORUSK").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0f32);
+                        Shape::Torus { ring: b * k, tube: a * k }
+                    }
                     "C3dPlane" => Shape::Plane { y: 0.0 },
                     "C3dTriMeshType2" => {
                         let Some(mesh) = trimesh(&r) else {
@@ -817,6 +895,7 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
                 let Some(x) = Xform::from_world(m, t) else { continue };
                 let (blo, bhi) = match &shape {
                     Shape::Mesh(ms) => ms.bounds(),
+                    Shape::Torus { ring, tube } => (Vec3::new(-ring - tube, -tube, -ring - tube), Vec3::new(ring + tube, *tube, ring + tube)),
                     _ => (Vec3::splat(-0.5), Vec3::splat(0.5)),
                 };
                 if c != "C3dPlane" {

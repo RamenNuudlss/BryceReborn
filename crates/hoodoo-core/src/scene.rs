@@ -165,6 +165,8 @@ pub enum Shape {
     Cylinder,
     /// Unit cone: base radius 0.5 at y = -0.5, apex at y = +0.5.
     Cone,
+    /// Ring around Y in the XZ plane: ring radius `ring`, tube radius `tube` (local units).
+    Torus { ring: f32, tube: f32 },
     Terrain(TerrainShape),
     Mesh(std::sync::Arc<crate::mesh::MeshShape>),
 }
@@ -263,10 +265,55 @@ impl Object {
             }
             Shape::Cylinder => cyl_cone(ray, t_max, false),
             Shape::Cone => cyl_cone(ray, t_max, true),
+            Shape::Torus { ring, tube } => torus(ray, t_max, *ring as f64, *tube as f64),
             Shape::Terrain(ts) => ts.intersect(ray, t_max),
             Shape::Mesh(m) => m.intersect(ray, t_max),
         }
     }
+}
+
+/// Ray/torus by bracketing sign changes of the implicit function inside the bounding box,
+/// refined by bisection (robust where the quartic's closed form loses precision).
+fn torus(ray: &Ray, t_max: f32, rr: f64, r: f64) -> Option<(f32, Vec3)> {
+    use glam::DVec3;
+    let (o, d) = (ray.o.as_dvec3(), ray.d.as_dvec3());
+    let ext = DVec3::new(rr + r, r, rr + r) * (1.0 + 1e-6);
+    // Clip the ray to the bounding box.
+    let inv = d.recip();
+    let t0 = (-ext - o) * inv;
+    let t1 = (ext - o) * inv;
+    let (mut a, b) = (t0.min(t1).max_element().max(1e-4), t0.max(t1).min_element().min(t_max as f64));
+    if a >= b {
+        return None;
+    }
+    let f = |t: f64| {
+        let p = o + d * t;
+        let q = p.length_squared() + rr * rr - r * r;
+        q * q - 4.0 * rr * rr * (p.x * p.x + p.z * p.z)
+    };
+    // Step no larger than a fraction of the tube so thin rings are not skipped.
+    let len = d.length();
+    let step = (r * 0.25 / len).max((b - a) / 4096.0);
+    let mut fa = f(a);
+    while a < b {
+        let nb = (a + step).min(b);
+        let fb = f(nb);
+        if fa.signum() != fb.signum() {
+            let (mut lo, mut hi) = (a, nb);
+            for _ in 0..60 {
+                let m = 0.5 * (lo + hi);
+                if f(m).signum() == fa.signum() { lo = m } else { hi = m }
+            }
+            let t = 0.5 * (lo + hi);
+            let p = o + d * t;
+            let k = p.length_squared() - rr * rr - r * r;
+            let n = DVec3::new(4.0 * p.x * k, 4.0 * p.y * (k + 2.0 * rr * rr), 4.0 * p.z * k).normalize();
+            return Some((t as f32, n.as_vec3()));
+        }
+        a = nb;
+        fa = fb;
+    }
+    None
 }
 
 /// Capped cylinder or cone in the unit cube.
