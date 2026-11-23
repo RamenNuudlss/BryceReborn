@@ -324,20 +324,52 @@ fn cyl_cone(ray: &Ray, t_max: f32, cone: bool) -> Option<(f32, Vec3)> {
     best
 }
 
+fn pan_k() -> (f32, f32) {
+    std::env::var("HOODOO_PANK")
+        .ok()
+        .and_then(|v| {
+            let mut it = v.split(',').map(|x| x.parse::<f32>().ok());
+            Some((it.next()??, it.next()??))
+        })
+        .unwrap_or((-2.0, 2.0))
+}
+
 pub struct Camera {
     pub position: Vec3,
     pub target: Vec3,
     pub fov_deg: f32,
+    /// true: `fov_deg` spans the image width (Bryce); false: the image height.
+    pub fov_horizontal: bool,
+    /// Explicit up vector (camera bank); None = world up.
+    pub up: Option<Vec3>,
+    /// Bryce 2D zoom (x, y) and pan (x, y) applied on the image plane.
+    pub zoom: (f32, f32),
+    pub pan: (f32, f32),
 }
 
 impl Camera {
+    pub fn look(position: Vec3, target: Vec3, fov_deg: f32) -> Self {
+        Camera { position, target, fov_deg, fov_horizontal: false, up: None, zoom: (1.0, 1.0), pan: (0.0, 0.0) }
+    }
+
     /// Ray through normalised screen coords (sx, sy in [-1,1], y up).
     pub fn ray(&self, sx: f32, sy: f32, aspect: f32) -> Ray {
         let fwd = (self.target - self.position).normalize();
-        let right = Vec3::Y.cross(fwd).normalize();
+        let up0 = self.up.unwrap_or(Vec3::Y);
+        let right = up0.cross(fwd).normalize();
         let up = fwd.cross(right);
-        let h = (self.fov_deg.to_radians() * 0.5).tan();
-        let d = (fwd + right * sx * h * aspect + up * sy * h).normalize();
+        let t = (self.fov_deg.to_radians() * 0.5).tan();
+        let (mut hx, mut hy) = if self.fov_horizontal { (t, t / aspect) } else { (t * aspect, t) };
+        if let Some(k) = std::env::var("HOODOO_HXK").ok().and_then(|v| v.parse::<f32>().ok()) {
+            hx *= k;
+            hy *= k;
+        }
+        // Bryce's 2D zoom scales the image plane (a zoom below 1 narrows the view). Pan is in
+        // half-image units with X mirrored; both were fitted against original Bryce renders.
+        let (kx, ky) = pan_k();
+        let px = (sx * hx + self.pan.0 * kx) * self.zoom.0;
+        let py = (sy * hy + self.pan.1 * ky) * self.zoom.1;
+        let d = (fwd + right * px + up * py).normalize();
         Ray { o: self.position, d }
     }
 }

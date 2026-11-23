@@ -24,6 +24,17 @@ pub struct Sky {
     /// 0..1, Bryce's "Shadows" slider.
     pub shadow_intensity: f32,
     pub noise: Noise,
+    /// Sky dome parameters read from a Bryce scene; when set, the dome uses Bryce's model.
+    pub bryce: Option<BryceDome>,
+}
+
+/// Bryce 3D sky dome parameters (C3dBaseSky record).
+#[derive(Clone, Copy, Debug)]
+pub struct BryceDome {
+    pub sky_color: Vec3,
+    pub horizon_color: Vec3,
+    pub haze_amount: f32,
+    pub cloud_color: Vec3,
 }
 
 impl Default for Sky {
@@ -45,6 +56,7 @@ impl Default for Sky {
             fog_color: Vec3::new(0.85, 0.87, 0.9),
             shadow_intensity: 0.85,
             noise: Noise::new(1999),
+            bryce: None,
         }
     }
 }
@@ -58,6 +70,15 @@ impl Sky {
         if dir.y < 0.0 {
             // Below the horizon with no ground: fade to a darker haze.
             c = self.horizon * 0.8;
+        }
+        if let Some(b) = &self.bryce {
+            // Sky colour, warmed toward the horizon colour near the horizon, then hazed.
+            // Haze optical depth: 0.58 * amount at the zenith, growing with the path length.
+            let s = dir.y.max(0.02);
+            let g = (1.0 - s).powi(8) * 0.55;
+            c = b.sky_color.lerp(b.horizon_color, g);
+            let tau = b.haze_amount * 0.58 / s.powf(0.6);
+            c = c.lerp(self.haze_color, 1.0 - (-tau).exp());
         }
 
         // Sun disk and glow.
@@ -83,7 +104,8 @@ impl Sky {
                 let ps = q + Vec3::new(self.sun_dir.x, 0.0, self.sun_dir.z) * 0.04;
                 let ns = self.noise.fbm(Vec3::new(ps.x, 0.0, ps.z), 7, 2.1, 0.5) * 0.5 + 0.5;
                 let shade = 1.0 - ((ns - threshold) / (1.0 - threshold + 1e-4)).clamp(0.0, 1.0) * 0.45;
-                let cloud = Vec3::new(1.0, 1.0, 1.0) * shade * 1.05 + self.sun_color * 0.08;
+                let base = self.bryce.map_or(Vec3::ONE, |b| b.cloud_color);
+                let cloud = base * shade * 1.05 + self.sun_color * 0.08;
                 // Distant clouds melt into the horizon.
                 let fade = (dir.y * 6.0).clamp(0.0, 1.0);
                 c = c.lerp(cloud, density * fade);

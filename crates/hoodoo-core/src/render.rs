@@ -68,7 +68,7 @@ impl Scene {
         let ndotl = ns.dot(l).max(0.0);
         let vis = if ndotl > 0.0 { self.sun_visibility(p, n) } else { 0.0 };
         let shadow = 1.0 - self.sky.shadow_intensity * (1.0 - vis);
-        let ambient = self.sky.ambient * m.ambient * base;
+        let ambient = self.sky.ambient * m.ambient * m.ambient_color.unwrap_or(base);
         let diffuse = base * m.diffuse * ndotl * self.sky.sun_color * shadow;
         let h = (l - ray.d).normalize();
         let spec = if m.specular > 0.0 && ndotl > 0.0 {
@@ -93,7 +93,7 @@ impl Scene {
             if kr > 0.005 {
                 let rd = reflect(ray.d, ns).normalize();
                 let r = self.trace(&Ray { o: p + n * 1e-3, d: rd }, depth + 1, max_depth);
-                let tint = if m.fresnel { Vec3::ONE } else { base.lerp(Vec3::ONE, 0.25) };
+                let tint = if m.fresnel { Vec3::ONE } else { Vec3::ONE.lerp(base, m.metallic) };
                 color += r * kr * tint;
             }
             if kt > 0.005 {

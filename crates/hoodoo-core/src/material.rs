@@ -39,6 +39,10 @@ pub struct Material {
     pub min_reflect: f32,
     pub bump: Option<Bump>,
     pub noise: Arc<Noise>,
+    /// Bryce's separate Ambient Color; when unset the surface colour is used.
+    pub ambient_color: Option<Vec3>,
+    /// Bryce's Metallicity: tints reflections by the diffuse colour.
+    pub metallic: f32,
 }
 
 impl Material {
@@ -57,6 +61,8 @@ impl Material {
             min_reflect: 0.0,
             bump: None,
             noise: Arc::new(Noise::new(7)),
+            ambient_color: None,
+            metallic: 0.0,
         }
     }
 

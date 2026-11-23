@@ -36,7 +36,7 @@ pub fn classic() -> Scene {
     Scene {
         objects,
         sky: Sky::default(),
-        camera: Camera { position: Vec3::new(0.0, 9.0, -45.0), target: Vec3::new(-5.0, 14.0, 60.0), fov_deg: 50.0 },
+        camera: Camera::look(Vec3::new(0.0, 9.0, -45.0), Vec3::new(-5.0, 14.0, 60.0), 50.0),
     }
 }
 
@@ -83,6 +83,6 @@ pub fn checker() -> Scene {
     Scene {
         objects,
         sky,
-        camera: Camera { position: Vec3::new(0.0, 7.0, -14.0), target: Vec3::new(0.0, 4.0, 25.0), fov_deg: 55.0 },
+        camera: Camera::look(Vec3::new(0.0, 7.0, -14.0), Vec3::new(0.0, 4.0, 25.0), 55.0),
     }
 }

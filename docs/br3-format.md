@@ -67,3 +67,50 @@ Placement as above. M2 rows are right/up/forward, and t2 is the position. 0x2d4 
 * Animation tracks: the `Obj_e*`, `Cam_e*`, `Sky_e*` and `Mat_e*` classes (keyframed properties)
 * C3dGroupType, C3dTorusType, C3dTriMeshType2, C3dCImage (picture objects), CPictTexture
 * `brycedocset` (document / render settings)
+
+---
+
+## Session 2 findings (verified against the original Bryce 3D running under Wine)
+
+### Getting the original running (tools/)
+* `is3.py` + `blast.py` extract the InstallShield 3 `data.1` archive (PKWARE DCL implode). All 93 program files decompress with matching sizes.
+* Bryce 3D 1997 runs under Wine 9 (32-bit prefix). Launch it with a clean environment (`tools/reference/w.sh`); a large environment overflows the 32-bit startup stack.
+* The registration screen checks for the CD: Bryce looks for `D:\Onyx\Cocos.dxf` on a CD-type drive. Mapping the user's CD files as drive D: (type cdrom) passes it.
+* `tools/reference/bryce_render.sh` drives File → Render to Disk with xdotool. `compare.py` and `geocmp.py` build side-by-side and edge-correlation comparisons against those references.
+
+### Container (corrections)
+* Block tables are a **linked list**: the table at 0x290 has header (alloc, size, next-table offset). Table n, entry j describes block id `128·n + j + 1`. Big scenes chain 4 or more tables.
+* Slot names in instance lists can be stale. Use the name inside the record (offset 8). Accept a slot when its pointer is non-zero and its ids are in range.
+* Slot word 0 is the object's runtime pointer. `C3dObjList` / `C3dRootObjList` records list children as (8-char tag such as `3dobsphr` or `lghtcone`, pointer). Resolving those pointers through the slots gives the scene hierarchy and group membership.
+* Block ids follow creation order. An object's **tracks come immediately before** its record, and its **material immediately after**.
+
+### Byte order is per record
+Mac scenes re-saved on a PC mix byte orders: objects can be little-endian while the sky stays big-endian. Detect it per record by scoring field plausibility.
+
+### Animation tracks (`Obj_e*`, `Cam_e*`, `Sky_e*`, `Mat_e*`)
+Layout: 156-byte header (key count at +8), then keys of `[f64 time (absent on key 0)][u32 kind][32 bytes interpolation][value]`.
+Values: Position = 3 doubles, Orient = quaternion (x, y, z, w), Scale = 3 doubles, Cam_eCraOrient = (pitch, yaw, bank).
+On load Bryce evaluates keyframes at time 0. The record holds the pose at whatever time was current when saved.
+**Verified:** world-matrix rows = diag(Scale) · R(quaternion); t2 = Position (error 0.0 against records).
+
+### Camera
+* The render camera is the first `perspective` record. 0x284 / 0x28c / 0x294 = pitch / yaw / bank. 0x2d4 = FOV (rad).
+  0x2fc / 0x304 = 2D zoom (multiplies the image plane). 0x2ec / 0x2f4 = 2D pan (half-image units, X mirrored), fitted to references.
+* Remaining discrepancy: an FOV scale of about 0.7 fits *old canyon* best. Calypso (800×460) is still unresolved.
+
+### Sky (C3dBaseSky), values confirmed by matching tracks
+272 level · **280 sky colour** (used in custom mode; "Soft Sky" seems to use 404) · 292 cirrus/cloud colour · 320 cover · 328 amplitude ·
+336 frequency · 368 base colour · 380 horizon colour · 392 dome colour · 404 default sky colour · 416 shadow intensity ·
+424 ambient colour · 436 ambient intensity · 444 haze colour · 456 haze amount · 464 fog colour · 476 fog height · 484 fog amount ·
+680+ moon, rings, rainbow, wind. Colours are 3 floats; scalars are doubles.
+Haze model fitted to references: zenith haze fraction is about 1 − e^(−0.58·amount).
+**Unknown:** the sky-mode field (Soft / Darker / Custom / Atmosphere Off), which decides whether 280 or 404 is the sky colour.
+
+### Sun (C3dSunLight)
+860 = f64[3] direction · 644 = 3f sun (light) colour · 848 = 3f halo colour.
+
+### Material (C3dBaseMaterial, 976 bytes; same layout on PC and Mac)
+Colour slots 56 bytes apart: 300 diffuse · 356 ambient · 412 specular · 468 specular halo · 524 transparent · 872 volume.
+Values at 580 + 40·k (float): diffusion, ambience, specularity, transparency, reflection, bump, metallicity, (halo/density). 884 = refraction index.
+Semantics of the two floats after each value (+4, +8) are unknown; most likely texture-channel weights (A/B/C).
+**Not yet decoded:** C3dTexture procedural textures, which drive most terrain and sand looks.
