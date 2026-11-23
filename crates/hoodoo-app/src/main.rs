@@ -202,6 +202,23 @@ impl App {
             "torus" => (Shape::Torus { ring: 0.36, tube: 0.14 }, Vec3::splat(2.0)),
             "tuboid" => (Shape::Torus { ring: 0.4, tube: 0.1 }, Vec3::splat(2.0)),
             "ground plane" | "water plane" | "cloud plane" => (Shape::Plane { y: 0.0 }, Vec3::ONE),
+            "terrain" => {
+                let seed = self.scene_data.as_ref().map_or(1, |s| s.objects.len() as u64 + 1);
+                let field = hoodoo_core::terrain::HeightField::fractal(128, seed, 0.4, 3.0);
+                (Shape::Terrain(hoodoo_core::scene::TerrainShape::new(field, Vec3::splat(-0.5), Vec3::ONE)), Vec3::new(8.0, 3.0, 8.0))
+            }
+            "pyramid" | "squashed pyramid" | "stretched pyramid" => {
+                // Square pyramid in the unit cube.
+                let v = vec![Vec3::new(-0.5, -0.5, -0.5), Vec3::new(0.5, -0.5, -0.5), Vec3::new(0.5, -0.5, 0.5), Vec3::new(-0.5, -0.5, 0.5), Vec3::new(0.0, 0.5, 0.0)];
+                let faces = [[0u32, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4], [0, 2, 1], [0, 3, 2]];
+                let tris = faces.iter().map(|f| hoodoo_core::mesh::Tri { v: *f, n: [u32::MAX; 3], uv: [-1; 3] }).collect();
+                let sc = match name {
+                    "squashed pyramid" => Vec3::new(2.0, 1.0, 2.0),
+                    "stretched pyramid" => Vec3::new(2.0, 4.0, 2.0),
+                    _ => Vec3::splat(2.0),
+                };
+                (Shape::Mesh(std::sync::Arc::new(hoodoo_core::mesh::MeshShape::new(v, Vec::new(), Vec::new(), tris))), sc)
+            }
             _ => return false,
         };
         if self.scene_data.is_none() {
