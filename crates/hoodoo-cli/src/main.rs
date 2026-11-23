@@ -12,7 +12,12 @@ use std::io::BufWriter;
 use std::time::Instant;
 
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
+    let mut args: Vec<String> = std::env::args().collect();
+    if let Some(i) = args.iter().position(|a| a == "--info") {
+        // Accept `--info` anywhere: `hoodoo-render scene.br3 --info` too.
+        let flag = args.remove(i);
+        args.insert(1, flag);
+    }
     if args.get(1).map(String::as_str) == Some("--info") {
         let path = args.get(2).expect("usage: hoodoo-render --info scene.br3");
         let comp = br3::Composite::parse(std::fs::read(path).expect("read file")).expect("parse");

@@ -195,7 +195,22 @@ Point = p·R·diag(f·k) + offset, row-vector form. Modes:
 
 Usage counts across the sample scenes: 8 (882), 1 (843), 4 (443), 7 (441), 0 (303), 2 (29), 6 (8).
 
-Open question: matching the reference renders needs the world hit point scaled by about
-1/20.48 (Bryce's 20.48 units per scene unit) before the 0.5 factor. This is empirical and
-not yet confirmed in the code (HOODOO_TEXK overrides it).
+World-space scale: the world hit point is effectively scaled by 1/20.48 before the 0.5 factor.
+Evidence: duck.br3 rendered by Bryce with every world-mapped texture's x offset shifted by +1.0
+(tools/re/patchoff.py). Our renders correlate with both Bryce renders, original and shifted,
+only at k = 1/20.48 (0.104 / 0.102, against at most 0.09 at 1/40.96, 1/10.24, 1 and the
+mismatched pairs). The constant itself is not yet located in the code; HOODOO_TEXK overrides it.
+
+Mode usage, corrected: modes 4, 7 and 8 occur exactly 441 times each. They are the per-scene
+default slots (Nothing, TurbuCloud, Nacra, fuzzy), so the modes that matter are 0, 1 and 2
+(parametric), plus 6 (WavesBump only).
+* 2 Parametric: (u, v, 1) from the hit's surface parameters (hit+0x50, hit+0x58), times R·diag(f), plus offset.
+  This needs Bryce's per-primitive (u, v) conventions; not ported yet.
+* 5: normalised object-local point mapped spherically. 6: cylindrical, using the local bounding box.
+* 7: spherical angles of the unit vector at hit+0x30, u = atan(−x/z)/2π (+π when z < 0),
+  v = (π − atan(√(1−y²)/y) (+π when y < 0)) / π.
+* 9, 10: check for the 'sphr' object type and use the bounding box; probably the "top" variants.
+
+Hit record: +0 is the world point, +0x18 the object-local point, +0x30 a direction,
++0x50 the surface (u, v), +0x90/+0x94 the object.
 The approximate bump uses a texture-space gradient; HOODOO_BUMPK defaults to 0.3.
