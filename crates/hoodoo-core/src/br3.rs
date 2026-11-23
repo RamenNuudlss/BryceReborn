@@ -1088,7 +1088,9 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
     // Several "perspective" records exist (live view + stored views). HOODOO_CAM picks one for testing.
     // A live perspective camera still at Bryce's factory pose means the document was saved in
     // Director's view: the first director record is what renders.
-    let factory = |c: &BrCamera| (c.pos - Vec3::new(-10.0, 3.0, 10.0)).length() < 1e-3;
+    // Heuristic (the stored view mode is not decoded yet): a live camera below the ground plane
+    // means the document was saved in Director's view (camerascenecompleted).
+    let factory = |c: &BrCamera| (c.pos - Vec3::new(-10.0, 3.0, 10.0)).length() < 1e-3 || c.pos.y < 0.0;
     if cams.first().map_or(true, factory) && !directors.is_empty() || std::env::var("HOODOO_CAMNAME").is_ok_and(|n| n == "director") {
         cams.splice(0..0, directors.drain(..));
     }
