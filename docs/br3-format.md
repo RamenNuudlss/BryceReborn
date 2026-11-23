@@ -329,3 +329,11 @@ frequency 336 ↔ +0x1a8, level 272 ↔ +0x168, wind 304/312 ↔ +0x188/+0x190).
   The cloud colour path (0x58fa58: lerps between the time-of-day colour tables at runtime
   0x360 and 0x3d0, then a 0x61fba0 colour transform) needs emulating rather than fitting.
   "Link sun to view" vectors also place the sun too high (watertest).
+
+## Session 9: light objects
+
+C3dSphereLight (radial), C3dConeLight (spot) and C3dCubeLight (square spot) use the object
+placement (M2·t1 + t2). Colour is 3 floats at 644 and intensity a double at 656, matching the
+Light_C / Light_Int tracks. Rendering: colour · intensity · 1.5 · N·L / d², with shadow rays
+(the 1.5 comes from a sweep over the references: structure 21.5 -> 23.6). Spot cones and
+falloff still have to be decoded and calibrated.

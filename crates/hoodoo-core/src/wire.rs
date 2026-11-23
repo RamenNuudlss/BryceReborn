@@ -218,5 +218,13 @@ pub fn draw(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected: Opti
             }
         }
     }
+    // Lights: a small six-armed star, as Bryce marks them.
+    for l in &scene.lights {
+        for d in [Vec3::X, Vec3::Y, Vec3::Z] {
+            if let Some((a, b)) = pr.segment(l.position - d * 0.3, l.position + d * 0.3) {
+                line(&mut px, w, h, a, b, [200, 160, 0, 255]);
+            }
+        }
+    }
     px
 }

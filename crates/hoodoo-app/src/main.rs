@@ -176,6 +176,17 @@ impl App {
     fn create(&mut self, name: &str) -> bool {
         use hoodoo_core::glam::{Mat3, Vec3};
         use hoodoo_core::scene::{Object, Shape, Xform};
+        if matches!(name, "radial light" | "spotlight" | "square spotlight") {
+            if self.scene_data.is_none() {
+                self.create("ground plane");
+            }
+            let scene = self.scene_data.as_mut().unwrap();
+            // Bryce places new lights above the origin, white, intensity 5.
+            scene.lights.push(hoodoo_core::scene::Light { position: Vec3::new(0.0, 3.0, 0.0), color: Vec3::ONE, intensity: 5.0 });
+            self.rendered = false;
+            self.refresh();
+            return true;
+        }
         let (shape, scale) = match name {
             "sphere" => (Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, Vec3::splat(2.0)),
             "ellipsoid" => (Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, Vec3::new(4.0, 2.0, 2.0)),
@@ -217,6 +228,42 @@ impl App {
             xform: Xform::from_world(Mat3::from_diagonal(scale), Vec3::new(0.0, y, 0.0)),
         });
         self.selected = Some(scene.objects.len() - 1);
+        self.rendered = false;
+        self.refresh();
+        true
+    }
+
+    /// Edit palette tools on the selected object: resize (drag up/right grows), rotate (about Y,
+    /// or X with vertical drags), reposition (X/Z with horizontal/vertical drags; Y with shift-less
+    /// vertical drags on the y arrows is not split out yet).
+    fn drag_edit(&mut self, el: &str, dx: i32, dy: i32) -> bool {
+        use hoodoo_core::glam::{Mat3, Vec3};
+        use hoodoo_core::scene::Xform;
+        let (Some(scene), Some(sel)) = (&mut self.scene_data, self.selected) else { return false };
+        let Some(obj) = scene.objects.get_mut(sel) else { return false };
+        let (m, t) = match &obj.xform {
+            Some(x) => (x.to_local.inverse(), x.origin),
+            None => (Mat3::IDENTITY, Vec3::ZERO),
+        };
+        let (m, t) = match el {
+            "resize" => {
+                let k = (1.0 + (dx - dy) as f32 * 0.01).clamp(0.5, 2.0);
+                (m * Mat3::from_diagonal(Vec3::splat(k)), t)
+            }
+            "rotate" => (Mat3::from_rotation_y(dx as f32 * 0.02) * Mat3::from_rotation_x(dy as f32 * 0.02) * m, t),
+            "reposition" => {
+                let cam = &scene.camera;
+                let fwd = (cam.target - cam.position).normalize();
+                let right = Vec3::Y.cross(fwd).normalize();
+                let flat = Vec3::new(fwd.x, 0.0, fwd.z).normalize_or_zero();
+                let k = 0.002 * (cam.position - t).length().max(1.0);
+                (m, t + right * (dx as f32 * k) - flat * (dy as f32 * k))
+            }
+            _ => return false,
+        };
+        if let Some(x) = Xform::from_world(m, t) {
+            obj.xform = Some(x);
+        }
         self.rendered = false;
         self.refresh();
         true
@@ -310,7 +357,9 @@ impl ApplicationHandler for App {
                     let now = self.ws_cursor();
                     let name = self.ws.palettes[pi].ui.elements[ei].name.clone();
                     self.drag = Some(((pi, ei), now));
-                    self.drag_camera(&name, now.0 - last.0, now.1 - last.1);
+                    if !self.drag_edit(&name, now.0 - last.0, now.1 - last.1) {
+                        self.drag_camera(&name, now.0 - last.0, now.1 - last.1);
+                    }
                     return;
                 }
                 if let Some(win) = &self.window {
@@ -393,6 +442,9 @@ fn main() {
                     "pick" if nums.len() == 2 => app.pick(nums[0], nums[1]),
                     "orbit" if nums.len() == 2 => app.drag_camera("trackball control", nums[0], nums[1]),
                     "pan" if nums.len() == 2 => app.drag_camera("camera XY control", nums[0], nums[1]),
+                    "resize" | "rotate" | "reposition" if nums.len() == 2 => {
+                        app.drag_edit(op, nums[0], nums[1]);
+                    }
                     "tab" => app.ws.switch_tab(nums.first().copied().unwrap_or(0) as usize),
                     "render" => {
                         app.rendered = true;

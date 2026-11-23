@@ -93,7 +93,24 @@ impl Scene {
             Vec3::ZERO
         };
         let envk = |k: &str, d: f32| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
-        let local = ambient * envk("HOODOO_AMBK", 1.0) + diffuse * envk("HOODOO_DIFFK", 1.0);
+        // Light objects: colour · intensity · k / d², shadowed (k fitted on reference renders).
+        let mut lit = Vec3::ZERO;
+        let lk = envk("HOODOO_LIGHTK", 1.5);
+        for l in &self.lights {
+            let to = l.position - p;
+            let d2 = to.length_squared().max(1e-4);
+            let ld = to / d2.sqrt();
+            let nl = ns.dot(ld);
+            if nl <= 0.0 {
+                continue;
+            }
+            let shadow_ray = Ray { o: p + n * 1e-3, d: ld };
+            let blocked = self.intersect(&shadow_ray).is_some_and(|h| h.t * h.t < d2 && self.objects[h.obj].material.transparency < 0.5);
+            if !blocked {
+                lit += l.color * (l.intensity * lk * nl / d2);
+            }
+        }
+        let local = ambient * envk("HOODOO_AMBK", 1.0) + diffuse * envk("HOODOO_DIFFK", 1.0) + base * diff_k * lit;
 
         let mut kr = Material::value_at(&m.refl_val, p, ns).unwrap_or(m.reflection);
         let mut kt = m.trans_at(p, ns).unwrap_or(m.transparency);

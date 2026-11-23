@@ -621,6 +621,11 @@ fn track_target(owner: &str, track: &str) -> Option<(usize, Kind)> {
             "SunL_eHaloClr" => (848, C3),
             _ => return None,
         },
+        ("C3dSphereLight" | "C3dConeLight" | "C3dCubeLight" | "C3dParallelLight", t) => match t {
+            "Light_C" => (644, C3),
+            "Light_Int" => (656, D),
+            _ => return None,
+        },
         ("C3dBaseCamera", t) => match t {
             "Cam_eFOV" => (0x2d4, D),
             "Cam_ePanX" => (0x2ec, D),
@@ -828,6 +833,7 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
     let (raw, applied) = materialize(comp.objects());
     let mut notes = vec![format!("{applied} track values applied at time {now:.2}")];
     let mut objects = Vec::new();
+    let mut lights: Vec<crate::scene::Light> = Vec::new();
     let mut cams: Vec<BrCamera> = Vec::new();
     let mut lo = Vec3::splat(f32::MAX);
     let mut hi = Vec3::splat(f32::MIN);
@@ -1134,6 +1140,19 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
                 };
                 objects.push(Object { name: o.name.clone(), shape, material, xform: Some(x) });
             }
+            "C3dSphereLight" | "C3dConeLight" | "C3dCubeLight" if o.data.len() >= 664 => {
+                if let Some(le) = record_endian(&o.data) {
+                    let r = Rec { d: &o.data, le };
+                    let (m2, t2) = (r.mat3(0x17c), r.vec3(0x1c4));
+                    let t1 = r.vec3(0x164);
+                    let (_, pos) = groups.to_world(o.ptr, m2, m2 * t1 + t2);
+                    let color = r.col(644);
+                    let intensity = r.f64(656) as f32;
+                    if pos.is_finite() && intensity.is_finite() && intensity > 0.0 && intensity < 1000.0 {
+                        lights.push(crate::scene::Light { position: pos, color, intensity });
+                    }
+                }
+            }
             "C3dBaseCamera" | "C3dSunLight" | "C3dTexture" | "C3dBaseMaterial" | "C3dBaseSky" | "C3dObjList"
             | "C3dRootObjList" | "brycedocset" => {}
             other if other.contains("_e") || other.starts_with("Light_") => {}
@@ -1210,13 +1229,14 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
         sky.sun_color *= envk("HOODOO_MOONK", 0.5);
         notes.push(format!("night: moon light from {:.2?}", sky.sun_dir.to_array()));
     }
+    notes.push(format!("{} lights: {:?}", lights.len(), lights.iter().map(|l| (l.position.to_array().map(|v| (v * 100.0).round() / 100.0), l.intensity)).collect::<Vec<_>>()));
     notes.push(format!("{} objects imported, {} with their own material, {} posed from keyframes", objects.len(), matched, animated));
     let mut sk: Vec<_> = skipped.into_iter().collect();
     sk.sort();
     for (k, n) in sk {
         notes.push(format!("not yet supported: {k} ×{n}"));
     }
-    Ok(Import { scene: Scene { objects, sky, camera }, notes })
+    Ok(Import { scene: Scene { objects, sky, camera, lights }, notes })
 }
 
 /// Terrain record: 900-byte header then an N×N grid of 16-bit heights.

@@ -432,10 +432,19 @@ impl Camera {
     }
 }
 
+/// Bryce light object (radial, spot, square spot): colour (record 644) times intensity (656).
+#[derive(Clone, Copy, Debug)]
+pub struct Light {
+    pub position: Vec3,
+    pub color: Vec3,
+    pub intensity: f32,
+}
+
 pub struct Scene {
     pub objects: Vec<Object>,
     pub sky: Sky,
     pub camera: Camera,
+    pub lights: Vec<Light>,
 }
 
 impl Scene {
