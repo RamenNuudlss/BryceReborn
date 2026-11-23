@@ -1,0 +1,23 @@
+# Interface resources (Bryce 3D Data/*.dat)
+
+Hoodoo draws Bryce's interface from the user's own install at runtime. Set HOODOO_BRYCE to the
+folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository.
+
+* Data/*.dat are CCmF composites, the same container as scenes. Classes:
+  * ImageIV32ARGB: rle2 images, decoded like C3dCImage. The size comes from an "imge" "iv32"
+    header: in the record's meta block, or matched by pixel count.
+  * elem (472 bytes): Mac Rect at 0x180 (top, left, bottom, right), flags at 0x1cc, kind at
+    0x1d4. Kind low nibble 0xe marks pop-up menu items.
+  * ixim: state image names for an element (normal / hilited / selected ...). Same resource id
+    as its elem.
+  * canv: the palette canvas, height at 0x20 and width at 0x24.
+  * imel, ixtx, txel, fost, menu, hoca, eset, coel, imca: not decoded yet.
+* Workspace (measured by template matching on a screenshot of the original): 800×600 with the
+  control palette at (0,0), create/edit/sky tabs at (140,0), time palette at (300,560), display
+  palette at (780,200), doc view 640×480 at (140,80).
+* Tools: `hoodoo-ui-dump <file.dat> [out.png]` lists elements and composes a palette.
+  `hoodoo [scene.br3]` opens the workspace window (winit + softbuffer). It shows hover states
+  and renders the scene into the doc view; render buttons re-render.
+  HOODOO_SNAPSHOT=out.ppm writes one frame headless.
+* Next: the wireframe view (Bryce opens in wireframe), palette tab switching (Create / Edit /
+  Sky&Fog), and the control palette's camera tools.

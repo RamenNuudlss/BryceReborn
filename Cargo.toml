@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/hoodoo-core", "crates/hoodoo-cli"]
+members = ["crates/hoodoo-core", "crates/hoodoo-cli", "crates/hoodoo-app"]
 
 [profile.release]
 opt-level = 3
