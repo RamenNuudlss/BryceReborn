@@ -542,6 +542,16 @@ fn track_value0(d: &[u8]) -> Option<(&[u8], bool)> {
 }
 
 /// Key-0 value bytes of a track and the track's byte order (true = little-endian).
+/// Number of keys in a track record.
+fn track_nkeys(d: &[u8]) -> usize {
+    if d.len() < 12 {
+        return 0;
+    }
+    let b = [d[8], d[9], d[10], d[11]];
+    let (l, bnum) = (u32::from_le_bytes(b) as usize, u32::from_be_bytes(b) as usize);
+    if (1..100_000).contains(&l) { l } else if (1..100_000).contains(&bnum) { bnum } else { 0 }
+}
+
 fn track_key0(d: &[u8]) -> Option<(&[u8], bool)> {
     if d.len() < 200 {
         return None;
@@ -708,7 +718,12 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
             pending.push(o);
             continue;
         }
-        let tracks = std::mem::take(&mut pending);
+        let mut tracks = std::mem::take(&mut pending);
+        // Camera tracks with a single key are stale: moving the camera without animating it updates
+        // the record only (earth, lighttut, spacestation). Animated camera tracks are evaluated.
+        if o.class == "C3dBaseCamera" && std::env::var("HOODOO_CAMRULE").map_or(true, |v| v != "all") {
+            tracks.retain(|t| track_nkeys(&t.data) >= 2);
+        }
         if tracks.is_empty() {
             out.push(o);
             continue;
@@ -717,7 +732,7 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
         if o.class == "C3dBaseCamera" && tracks.iter().any(|t| t.class.starts_with("Cam_e")) {
             o.name = format!("*{}", o.name);
         }
-        if std::env::var_os("HOODOO_NOTRACK").is_some() {
+        if std::env::var_os("HOODOO_NOTRACK").is_some() || (o.class == "C3dBaseCamera" && std::env::var_os("HOODOO_NOCAMTRACK").is_some()) {
             out.push(o);
             continue;
         }
@@ -745,13 +760,13 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
         }
         // Transforms: object pose and camera orientation from Obj_e / Cam_e tracks.
         if d.len() >= 0x1dc {
-            if let Some((p, ple)) = get("Obj_ePosition") {
+            if let Some((p, ple)) = get("Obj_ePosition").filter(|_| !(o.class == "C3dBaseCamera" && std::env::var_os("HOODOO_NOCAMPOS").is_some())) {
                 if p.len() >= 24 {
                     (0..3).for_each(|i| put_f64(d, 0x1c4 + 8 * i, get_f64(p, 8 * i, ple), le));
                     applied += 1;
                 }
             }
-            if o.class == "C3dBaseCamera" {
+            if o.class == "C3dBaseCamera" && std::env::var_os("HOODOO_NOCAMORIENT").is_none() {
                 if let Some((a, ale)) = get("Cam_eCraOrient") {
                     if a.len() >= 24 {
                         let bank = get("Cam_eBank").map(|(b, bl)| get_f64(b, 0, bl)).unwrap_or(get_f64(a, 16, ale));
