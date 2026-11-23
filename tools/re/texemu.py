@@ -43,3 +43,18 @@ if __name__ == '__main__':
         print('        file matrix', [round(v, 3) for v in struct.unpack_from('<9d', rec, BASE + c + 0x60)])
     out = evaluate(b, 0.3, 0.2, 0.1)
     print(out.hex())
+
+def be_to_le(rec):
+    """Byte-swap a big-endian (Mac) C3dTexture record into the PC layout."""
+    out = bytearray(rec)
+    dbl = set()
+    for c in COMPS:
+        for k in range(9):
+            dbl.add(BASE + c + 0x60 + 8 * k); dbl.add(BASE + c + 0xb8 + 8 * k)
+    for o in range(0x388, 0x3a8, 8): dbl.add(BASE + o)
+    o = 0
+    while o + 4 <= len(rec):
+        if o in dbl:
+            out[o:o + 8] = rec[o:o + 8][::-1]; o += 8; continue
+        out[o:o + 4] = rec[o:o + 4][::-1]; o += 4
+    return bytes(out)

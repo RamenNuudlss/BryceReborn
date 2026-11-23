@@ -11,6 +11,8 @@ use crate::bnoise::{accumulate, supported, Perm};
 /// Runtime offset 0 of the texture object inside a C3dTexture record.
 const BASE: usize = 0x1f8;
 const COMPS: [usize; 3] = [0x50, 0x160, 0x270];
+/// Octave accumulators implemented (and verified) in bnoise::accumulate.
+const ACC_OK: [u32; 9] = [0, 1, 2, 3, 4, 5, 6, 9, 10];
 
 /// Per-shading-point globals Bryce feeds into filters and blends (slope-, altitude- and
 /// orientation-like quantities; zero where unknown).
@@ -150,12 +152,11 @@ impl Texture {
     pub fn supported(&self) -> bool {
         self.comps[..self.ncomp].iter().all(|c| {
             supported(c.ntype)
-                && matches!(c.acc, 0 | 1 | 3 | 5 | 6)
-                && (c.turb == 0.0 || c.t_type == 0 || (supported(c.t_type) && c.t_acc <= 1))
-                && (c.colour.mode == 0 || !c.has_colour || matches!(c.colour.mode, 4 | 5 | 6))
-        }) && self.ops.iter().take(self.ncomp.saturating_sub(1)).all(|&o| o == 0)
-            && self.blend.iter().take(self.ncomp.saturating_sub(1)).all(|&b| b != 14)
-            && matches!(self.colour.mode, 0 | 4 | 5 | 6)
+                && ACC_OK.contains(&c.acc)
+                && (c.turb == 0.0 || c.t_type == 0 || (supported(c.t_type) && ACC_OK.contains(&c.t_acc)))
+                && (c.colour.mode == 0 || !c.has_colour || matches!(c.colour.mode, 4 | 5 | 6 | 7))
+        }) && self.blend.iter().take(self.ncomp.saturating_sub(1)).all(|&b| b != 14)
+            && matches!(self.colour.mode, 0 | 4 | 5 | 6 | 7)
     }
 
     /// Does evaluation produce a colour (rather than leaving the stored one)?
@@ -164,6 +165,11 @@ impl Texture {
     }
 
     fn comp_value(&self, c: &Component, pm: &Perm, p: [f64; 3], g: &Globals) -> f64 {
+        self.comp_value_q(c, pm, p, g).0
+    }
+
+    /// Component value and the point buffer as the accumulator leaves it (used by colour mode 7).
+    fn comp_value_q(&self, c: &Component, pm: &Perm, p: [f64; 3], g: &Globals) -> (f64, [f64; 3]) {
         let m = &c.m;
         let mut q = [
             m[0] * p[0] + m[1] * p[1] + m[2] * p[2],
@@ -174,16 +180,16 @@ impl Texture {
             turbulence(&mut q, c, pm);
         }
         let raw = accumulate(pm, c.ntype, &mut q, c.mode, c.octaves, c.acc).unwrap_or(0.0);
-        filter(raw, &c.filter, g)
+        (filter(raw, &c.filter, g), q)
     }
 
     /// Scalar texture value and colour ([b, g, r]) at `p`.
     pub fn eval(&self, pm: &Perm, p: [f64; 3], g: &Globals) -> (f64, [u8; 3]) {
         let mut col = self.stored_colour;
         let a = &self.comps[0];
-        let mut v = self.comp_value(a, pm, p, g);
+        let (mut v, qa) = self.comp_value_q(a, pm, p, g);
         if a.has_colour {
-            if let Some(c) = lookup(&a.colour, v) {
+            if let Some(c) = lookup(&a.colour, v, pm, qa) {
                 col = c;
             }
         }
@@ -195,7 +201,7 @@ impl Texture {
             v = filter(v, f, g);
         }
         if self.outputs & 2 != 0 && self.colour.mode != 0 {
-            if let Some(ct) = lookup(&self.colour, v) {
+            if let Some(ct) = lookup(&self.colour, v, pm, qa) {
                 col = mix(col, ct, 0.25);
             }
         }
@@ -366,13 +372,26 @@ fn grad(c: &[[u8; 3]; 3], t: f64, smooth: bool) -> [u8; 3] {
     std::array::from_fn(|k| (a[k] as i32 + trunc_i((b[k] as i32 - a[k] as i32) as f64 * s)) as u8)
 }
 
-fn lookup(m: &ColourMap, t: f64) -> Option<[u8; 3]> {
+fn lookup(m: &ColourMap, t: f64, pm: &Perm, q: [f64; 3]) -> Option<[u8; 3]> {
     match m.mode {
+        7 => Some(jitter(pm, grad(&m.c, t, false), q)),
         4 => Some(grad(&m.c, t, true)),
         6 => Some(grad(&m.c, t, false)),
-        5 => Some(std::array::from_fn(|k| (m.c[0][k] as i32 + trunc_i((m.c[1][k] as i32 - m.c[0][k] as i32) as f64 * t)) as u8)),
+        5 => Some(std::array::from_fn(|k| trunc_i(m.c[0][k] as f64 + (m.c[1][k] as i32 - m.c[0][k] as i32) as f64 * t) as u8)),
         _ => None,
     }
+}
+
+/// Colour mode 7's jitter: per-channel value-noise offsets (one extra octave, gain 1.8) at
+/// component A's point as the accumulator left it.
+fn jitter(pm: &Perm, col: [u8; 3], q: [f64; 3]) -> [u8; 3] {
+    let n = |a: f64, b: f64, c: f64| {
+        let mut buf = [a, b, c];
+        accumulate(pm, 6, &mut buf, 2, 1, 1).unwrap_or(0.5) - 0.5
+    };
+    let [x, y, z] = q;
+    let d = [n(y, z, x), n(z, x, y), n(x, y, z)]; // b, g, r
+    std::array::from_fn(|k| (trunc_i(col[k] as f64 - d[k] * -127.0)).clamp(0, 255) as u8)
 }
 
 fn mix(a: [u8; 3], b: [u8; 3], w: f64) -> [u8; 3] {
@@ -419,5 +438,25 @@ mod tests {
         eprintln!("btexture: {n} samples, max value error {worst:e}, colour mismatches {col_bad}");
         assert!(worst < 1e-9);
         assert!(col_bad * 50 <= n);
+    }
+
+    /// The same texture saved on PC (little-endian) and Mac (big-endian) must evaluate the same.
+    #[test]
+    fn byte_orders_agree() {
+        let (Some(pm), Ok(v)) = (Perm::locate(), std::env::var("HOODOO_TEX_PAIRS")) else { return };
+        let hex = |s: &str| -> Vec<u8> { (0..s.len() / 2).map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap()).collect() };
+        for l in std::fs::read_to_string(v).unwrap().lines() {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            let (a, b) = (Texture::parse(&hex(f[1]), true).unwrap(), Texture::parse(&hex(f[2]), false).unwrap());
+            let mut worst = 0f64;
+            for k in 0..200 {
+                let p = [(k as f64 * 0.731).sin() * 5.0, (k as f64 * 1.37).cos() * 5.0, k as f64 * 0.05 - 5.0];
+                let g = Globals { g358: 0.3, g500: 0.6, g388: 0.2 };
+                let ((va, _), (vb, _)) = (a.eval(&pm, p, &g), b.eval(&pm, p, &g));
+                worst = worst.max((va - vb).abs());
+            }
+            eprintln!("pair {}: supported {} / {}, max diff {worst:e}", f[0], a.supported(), b.supported());
+            assert!(worst < 1e-9, "{} differs", f[0]);
+        }
     }
 }

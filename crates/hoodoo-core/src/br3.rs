@@ -654,7 +654,7 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
     let mut textures: HashMap<u32, Arc<crate::btexture::Texture>> = HashMap::new();
     for o in &raw {
         if o.class == "C3dTexture" && o.data.len() >= 4 {
-            let le = o.data[..4] != [0, 0, 0, 1];
+            let le = o.data[0] == 1;
             if let Some(t) = crate::btexture::Texture::parse(&o.data, le) {
                 textures.insert(o.ptr, Arc::new(t));
             }

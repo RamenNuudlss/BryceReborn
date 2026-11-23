@@ -14,9 +14,10 @@ const WARP_K: f64 = 0.001953125;
 const WARP_CY: f64 = -125.37;
 const WARP_CX: f64 = -205.55;
 
-/// Lattice permutation (values 0..=255, all distinct).
+/// Bryce's runtime noise data: the lattice permutation (values 0..=255, all distinct) and the
+/// six ripple centres used by noise type 17 (x, y and z arrays).
 #[derive(Clone)]
-pub struct Perm(pub [i32; 256]);
+pub struct Perm(pub [i32; 256], pub [[f64; 6]; 3]);
 
 impl Perm {
     /// Locate the permutation initialiser in a Bryce 3D executable image (raw file bytes): 256
@@ -51,7 +52,26 @@ impl Perm {
                 if p.iter().all(|&v| v >= 0) {
                     p.iter().for_each(|&v| seen[v as usize] = true);
                     if seen.iter().all(|&s| s) {
-                        return Some(Perm(p));
+                        // The ripple-centre doubles are stored by the same routine, 0x240 bytes
+                        // below the permutation: x[6], y[6], z[6].
+                        let cbase = base.wrapping_sub(0x240);
+                        let mut words = [None::<u32>; 36];
+                        let mut o = i;
+                        while o < end {
+                            if is_store(o) {
+                                let a = rd(o + 2).wrapping_sub(cbase);
+                                if a % 4 == 0 && a / 4 < 36 {
+                                    words[(a / 4) as usize] = Some(rd(o + 6));
+                                }
+                            }
+                            o += 1;
+                        }
+                        let mut c = [[0.0; 6]; 3];
+                        for (k, v) in c.iter_mut().flatten().enumerate() {
+                            let (lo, hi) = (words[2 * k].unwrap_or(0) as u64, words[2 * k + 1].unwrap_or(0) as u64);
+                            *v = f64::from_bits(hi << 32 | lo);
+                        }
+                        return Some(Perm(p, c));
                     }
                 }
                 i += 80;
@@ -210,9 +230,152 @@ fn cellular(pm: &Perm, x: f64, y: f64, z: f64, mode: i32, n: i32) -> f64 {
     (-(d * (9.5 / hn as f64))).exp()
 }
 
+/// Blocky cell noise (type 4): unscaled lattice hash, no interpolation.
+fn cell_noise(pm: &Perm, x: f64, y: f64, z: f64, mode: i32) -> f64 {
+    const KA: f64 = 0.31830988618;
+    const KB: f64 = -0.31830988618;
+    match mode {
+        0 => {
+            let ix = (x * KA) as i32;
+            pm.p(pm.a(ix)) as f64 * K255
+        }
+        1 => {
+            let (ix, iy) = ((x * KA) as i32, (y * KB) as i32);
+            pm.p(pm.p(ix) - iy + (ix >> 8)) as f64 * K255
+        }
+        2 => {
+            let (ix, iy, iz) = ((x * KA) as i32, (y * KA) as i32, (z * KB) as i32);
+            let h = pm.p(pm.a(ix) + iy);
+            pm.p(h - iz + (iy >> 8)) as f64 * K255
+        }
+        _ => 0.0,
+    }
+}
+
+/// Triangle wave of period 2*pi, 0..1 (types 7 and 19).
+fn tri(v: f64) -> f64 {
+    const TWO_PI: f64 = 6.2831853072;
+    const INV: f64 = 0.15915494309137826;
+    let w = if v > 0.0 {
+        v - floor_div_i(v * INV) as f64 * TWO_PI
+    } else {
+        let t = -v;
+        TWO_PI - (t - floor_div_i(t * INV) as f64 * TWO_PI)
+    };
+    let u = w * 0.31830988618;
+    if w > 3.141592653589763 { 2.0 - u } else { u }
+}
+
+fn fold(f: f64) -> f64 {
+    if f > 0.5 { 1.0 - f } else { f }
+}
+
+/// Recursive tile-edge distance (types 24 and 17 helper).
+fn tiles(pm: &Perm, x: f64, y: f64, z: f64, mode: i32, depth: i32) -> f64 {
+    let ix = floor_div_i(x);
+    let fx = fold(x - ix as f64);
+    if mode == 0 {
+        if pm.p(pm.a(ix)) > 128 && depth < 3 {
+            return tiles(pm, x + x, y + y, z + z, 0, depth + 1);
+        }
+        return fx;
+    }
+    let iy = floor_div_i(y);
+    if mode == 1 {
+        if pm.p(pm.a(ix) + iy) > 128 && depth < 3 {
+            return tiles(pm, x + x, y + y, z + z, 1, depth + 1);
+        }
+        let fy = fold(y - iy as f64);
+        return if fx < fy { fx } else { fy };
+    }
+    let iz = floor_div_i(z);
+    if pm.p(pm.p(pm.a(ix) + iy) + (iy >> 8) + iz) > 128 && depth < 3 {
+        return tiles(pm, x + x, y + y, z + z, 2, depth + 1);
+    }
+    let (fy, fz) = (fold(y - iy as f64), fold(z - iz as f64));
+    let m = if fx < fy { fx } else { fy };
+    if m < fz { m } else { fz }
+}
+
+fn frac_fold(v: f64) -> f64 {
+    let f = v - -0.5;
+    let f = f - floor_div_i(f) as f64;
+    if f > 0.5 { 1.0 - f } else { f }
+}
+
+/// Leopard spot helper (type 23): jittered cells, every other cell empty, soft round spots.
+fn spots(pm: &Perm, x: f64, y: f64, z: f64, mode: i32) -> f64 {
+    let (h, d2) = match mode {
+        2 => {
+            let (ix, iy, iz) = (floor_div_i(x * 0.5), floor_div_i(y * 0.5), floor_div_i(z * 0.5));
+            let (a, b) = (iz ^ ix, ix ^ iy);
+            let off = pm.p(42i32.wrapping_mul(b).wrapping_sub(107i32.wrapping_mul(a))) as f64 * 0.00390625;
+            let (x, y, z) = (x - off, y - off, z - off);
+            let (jx, jy, jz) = (floor_div_i(x), floor_div_i(y), floor_div_i(z));
+            if (jx | jy | jz) & 1 != 0 {
+                return 0.0;
+            }
+            let h = pm.p(pm.p(pm.a(jx) + jy) + (jy >> 8) + jz);
+            let (fx, fy, fz) = (frac_fold(x), frac_fold(y), frac_fold(z));
+            (h, (fz * fz + fy * fy + fx * fx) * 4.0)
+        }
+        1 => {
+            let (ix, iy) = (floor_div_i(x * 0.5), floor_div_i(y * 0.5));
+            let off = pm.p(42i32.wrapping_mul(iy ^ ix)) as f64 * 0.00390625;
+            let (x, y) = (x - off, y - off);
+            let (jx, jy) = (floor_div_i(x), floor_div_i(y));
+            if (jx | jy) & 1 != 0 {
+                return 0.0;
+            }
+            let h = pm.p(pm.a(jx) + jy);
+            let (fx, fy) = (frac_fold(x), frac_fold(y));
+            (h, (fy * fy + fx * fx) * 4.0)
+        }
+        0 => {
+            let ix = floor_div_i(x * 0.5);
+            let x = x - pm.p(pm.a(ix)) as f64 * 0.00390625;
+            let jx = floor_div_i(x);
+            if jx & 1 != 0 {
+                return 0.0;
+            }
+            let fx = frac_fold(x);
+            (pm.p(pm.a(jx)), fx * fx * 4.0)
+        }
+        _ => return 0.0,
+    };
+    let s = 0.5 - h as f64 * -0.001953125;
+    if !(d2 < 1.0) {
+        return 0.0;
+    }
+    let mut r = (1.0 - d2).sqrt();
+    if r < 0.5 {
+        r *= r - -0.5;
+    }
+    r * s
+}
+
+/// Two-stage swirl of the point by value-noise angles (type 23).
+fn swirl(pm: &Perm, x: f64, y: f64, z: f64) -> (f64, f64, f64) {
+    const TWO_PI: f64 = 6.2831853072;
+    let a = value_raw(pm, x * 0.125, y * 0.125, z * 0.125, 2, true) * K255 * TWO_PI;
+    let (x, y) = (x + a.cos(), y - a.sin());
+    let b = value_raw(pm, x * 0.06, y * 0.06, z * 0.06, 2, true) * K255 * TWO_PI;
+    (x + b.cos(), y - b.sin(), z)
+}
+
+fn c01(t: f64) -> f64 {
+    if t < 0.0 {
+        0.0
+    } else if t > 1.0 {
+        1.0
+    } else {
+        t
+    }
+}
+
 /// Is a noise type implemented (verified) here?
 pub fn supported(t: u32) -> bool {
-    matches!(t, 0 | 1 | 2 | 5 | 6 | 10 | 11 | 16 | 25 | 26)
+    matches!(t, 0 | 1 | 2 | 4 | 5 | 6 | 7 | 9 | 10 | 11 | 12 | 15 | 16 | 17 | 19 | 20 | 23 | 24 | 25 | 26)
 }
 
 /// Evaluate Bryce noise type `t` at (x, y, z) with dimension mode 0 (1D), 1 (2D) or 2 (3D).
@@ -267,6 +430,105 @@ pub fn noise(pm: &Perm, t: u32, x: f64, y: f64, z: f64, mode: i32) -> f64 {
             let v = m * 0.01176470586;
             1.0 - (-(v * v)).exp()
         }
+        4 => cell_noise(pm, x, y, z, mode),
+        7 => {
+            const K: f64 = -0.03137254902;
+            let s = match mode {
+                0 => x - n1raw(pm, x) * K,
+                1 => (x - (n1raw(pm, x) + n1raw(pm, y)) * K) + y,
+                2 => ((x - (n1raw(pm, x) + n1raw(pm, y) + n1raw(pm, z)) * K) + y) + z,
+                _ => return 0.0,
+            };
+            tri(s)
+        }
+        9 => {
+            let v = |a: f64, b: f64, c: f64| value_raw(pm, a, b, c, mode, true) * K255;
+            let mut r = v(2.0 * x, 2.0 * y, 2.0 * z) * 0.06666666667;
+            r -= v(0.5 * x - (-0.866025) * y, 0.5 * y - 0.866025 * x, z) * -0.13333333333;
+            r -= v(x * -0.25 - y * -0.433, y * -0.25 - x * 0.433, z * 0.5) * -0.26666666667;
+            r -= v(x * -0.17675 - y * 0.17675, x * 0.17675 - y * 0.17675, z * 0.25) * -0.53333333333;
+            r
+        }
+        12 => {
+            let (mut a, mut b, mut c) = ((x - -1.0) * 0.5, (y - -1.0) * 0.5, (z - -1.0) * 0.5);
+            for th in [0.1, 0.6, 0.9] {
+                if !(cell_noise(pm, a, b, c, mode) > th) {
+                    break;
+                }
+                a += a;
+                b += b;
+                c += c;
+            }
+            let r = match mode {
+                0 => a.sin(),
+                1 => a.sin() * b.sin(),
+                2 => a.sin() * c.sin() * b.sin(),
+                _ => return 0.0,
+            };
+            r.abs()
+        }
+        15 => {
+            let v = |a: f64, b: f64, c: f64| value_raw(pm, a, b, c, mode, true) * K255;
+            let a = v(x * 0.25, y * 0.25, z * 0.25);
+            let b = v(x, y, z);
+            let mut s = c01(b * 0.4 - a * -1.5 - 0.5);
+            s = smooth(smooth(smooth(s)));
+            s = ((s - 0.5) * 2.3).abs();
+            smooth(smooth(c01(s)))
+        }
+        17 => {
+            let [cx, cy, cz] = &pm.1;
+            let (mut s, mut amp, mut f) = (0.0, 0.2, 0.7);
+            for k in 0..6 {
+                let d = match mode {
+                    0 => ((x - cx[k]) * (x - cx[k])).sqrt(),
+                    1 => {
+                        let (dx, dy) = (x - cx[k], y - cy[k]);
+                        (dx * dx + dy * dy).sqrt()
+                    }
+                    2 => {
+                        let (dx, dy, dz) = (x - cx[k], y - cy[k], z - cz[k]);
+                        (dx * dx + dy * dy + dz * dz).sqrt()
+                    }
+                    _ => return 0.0,
+                };
+                s += ((d * f).sin() - -1.0) * amp;
+                f *= 1.4285714285714286;
+                amp *= 0.7;
+            }
+            if s > 1.0 { 1.0 } else { s }
+        }
+        19 => match mode {
+            0 => tri(x),
+            1 => tri(x) * tri(y),
+            2 => tri(x) * tri(y) * tri(z),
+            _ => 0.0,
+        },
+        20 => {
+            let v = |a: f64, b: f64, c: f64| value_raw(pm, a, b, c, mode, true) * K255;
+            let a = v(x * 0.25, y * 0.25, z * 0.25) * 1.5;
+            let b = v(x, y, z) * -0.5;
+            smooth(smooth(smooth(c01(a - b - 0.5))))
+        }
+        23 => {
+            let s = |ox: f64, oy: f64, oz: f64| {
+                let (a, b, c) = swirl(pm, x - ox, y - oy, z - oz);
+                spots(pm, a, b, c, mode)
+            };
+            let mut r = s(0.0, 0.0, 0.0);
+            let mut take = |v: f64| {
+                if r < v {
+                    r = v;
+                }
+            };
+            take(s(-9.0, -120.0, -332.0));
+            if mode >= 2 {
+                take(s(-822.5, -821.5, -441.0));
+                take(s(-321.5, -555.5, -842.5));
+            }
+            r
+        }
+        24 => tiles(pm, 0.5 - x * -0.25, 0.5 - y * -0.25, 0.875 - z * -0.25, mode, 1) * 2.0,
         25 => {
             let r = match mode {
                 0 => x.abs(),
@@ -284,13 +546,13 @@ pub fn noise(pm: &Perm, t: u32, x: f64, y: f64, z: f64, mode: i32) -> f64 {
 /// `buf` is scaled/rotated in place exactly like the original, which matters for turbulence.
 pub fn accumulate(pm: &Perm, t: u32, buf: &mut [f64; 3], mode: i32, n: u32, acc: u32) -> Option<f64> {
     let nz = |b: &[f64; 3]| noise(pm, t, b[0], b[1], b[2], mode);
-    let mut r = nz(buf);
+    let mut r = if matches!(acc, 4 | 9 | 10) { 0.0 } else { nz(buf) };
     match acc {
-        0 | 1 => {
+        0 | 1 | 2 => {
             if n == 0 {
                 return Some(r);
             }
-            let gain = if acc == 0 { 2.0 } else { 1.8 };
+            let gain = [2.0, 1.8, 1.5][acc as usize];
             let (mut amp, mut wsum) = (1.0, 1.0);
             for _ in 0..n {
                 buf.iter_mut().for_each(|v| *v *= 0.5);
@@ -342,6 +604,57 @@ pub fn accumulate(pm: &Perm, t: u32, buf: &mut [f64; 3], mode: i32, n: u32, acc:
             }
             Some(r / amp)
         }
+        4 => {
+            // Multifractal: each octave term = noise * (previous term + 0.1) * 0.65^k.
+            // The original evaluates (and discards) the unscaled point first.
+            let first = nz(buf);
+            if n == 0 {
+                return Some(first);
+            }
+            let mut s = 0.5;
+            for _ in 2..n {
+                s *= 0.5;
+            }
+            buf.iter_mut().for_each(|v| *v *= s);
+            let mut prev = nz(buf);
+            r = prev;
+            let (mut k, mut wsum) = (1.0, 1.0);
+            for _ in 0..n {
+                let (x, y) = (buf[0], buf[1]);
+                buf[0] = (x * 0.9396 - y * 0.342) * 2.0;
+                buf[1] = (y * 0.9396 - x * -0.342) * 2.0;
+                buf[2] *= 2.0;
+                k *= 0.65;
+                let t = nz(buf) * (prev - -0.1) * k;
+                prev = t;
+                r += t;
+                wsum += k;
+            }
+            Some(r / wsum)
+        }
+        9 | 10 => {
+            // Extreme (9: max, 10: min) over the point and two swizzles; from n >= 3 a second
+            // group at half scale is averaged in. Octaves are capped at 5.
+            let max = acc == 9;
+            let n = n.min(5);
+            let group = |b: [f64; 3], count: u32| {
+                let mut cur = nz(&b);
+                let sw = [[-b[2], b[1], b[0]], if mode == 0 { [-b[1], b[0], b[2]] } else { [b[0], b[2], b[1]] }];
+                for q in sw.iter().take(count as usize) {
+                    let v = nz(q);
+                    if if max { !(v < cur) } else { !(v > cur) } {
+                        cur = v;
+                    }
+                }
+                cur
+            };
+            let r1 = group(*buf, n.min(2));
+            if n <= 2 {
+                return Some(r1);
+            }
+            let r2 = group([buf[0] * 0.5, buf[1] * 0.5, buf[2] * 0.5], n - 3);
+            Some((r1 + r2) * 0.5)
+        }
         _ => None,
     }
 }
@@ -384,6 +697,11 @@ mod tests {
                 "o" => {
                     let gain = if f[1] == "0" { 2.0 } else { 1.8 };
                     (octaves(&pm, f[2].parse().unwrap(), num(5), num(6), num(7), f[3].parse().unwrap(), f[4].parse().unwrap(), gain), num(8))
+                }
+                "a" => {
+                    let mut buf = [num(5), num(6), num(7)];
+                    let acc: u32 = f[1].parse().unwrap();
+                    (accumulate(&pm, f[2].parse().unwrap(), &mut buf, f[3].parse().unwrap(), f[4].parse().unwrap(), acc).unwrap(), num(8))
                 }
                 _ => continue,
             };

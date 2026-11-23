@@ -1,13 +1,17 @@
 import sys,struct,glob,random; sys.path.insert(0,'/home/claude/re')
-from texemu import Bryce, load_record, evaluate, TEX
+from texemu import Bryce, load_record, evaluate, TEX, be_to_le
 from br3py import Comp
 from texmodel import Tex, value
 from nmodel import VNoise
 b=Bryce(); vs=VNoise(b.table()); vl=VNoise(b.table(),linear=True)
+import texmodel
+rd=lambda a: list(struct.unpack('<6d',b.uc.mem_read(a,48)))
+texmodel.CENTRES=(rd(0x6372c8),rd(0x6372f8),rd(0x637328))
 seen=set(); tested=ok=0; worst=0; skipped=0; shown=0
 for f in sorted(glob.glob('/home/claude/wineprefix/drive_c/scenes/*.br3')):
     for cl,n,m,d in Comp(f).objects():
-        if cl!='C3dTexture' or d[:4]!=b'\x01\0\0\0' or d in seen: continue
+        if cl!='C3dTexture' or d in seen: continue
+        if d[0]!=1: d=be_to_le(d)
         seen.add(d); t=Tex(d)
         random.seed(len(seen)); pts=[tuple(random.uniform(-3,3) for _ in range(3)) for _ in range(6)]; Gs=[tuple(random.uniform(0,1) for _ in range(3)) for _ in range(6)]
         if value(t,pts[0],vs,vl) is None: skipped+=1; continue

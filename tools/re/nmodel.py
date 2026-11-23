@@ -149,7 +149,10 @@ def filt(v, ftype, n, g, b, G358=0.0, G500=0.0, G388=0.0):
     if ftype == 5:
         if g == 2.0: t = v * v + b
         elif g == 0.5: t = math.sqrt(v) + b
-        else: t = math.exp(math.log(v) * g) + b
+        else:
+            lv = math.log(v) if v > 0 else (float('-inf') if v == 0 else float('nan'))
+            try: t = math.exp(lv * g) + b
+            except OverflowError: t = float('inf')
         return _c01(t)
     if ftype == 6:
         t = (b + v) * g
@@ -304,3 +307,219 @@ def t16(P, x, y, z, mode, K=0.01176470586):
             return 0.0
     v = m * K
     return 1.0 - math.exp(-(v * v))
+
+def acc4(noise, buf, mode, n):
+    """Multifractal: each octave term = noise * (previous term + 0.1) * 0.65^k."""
+    r = noise(buf[0], buf[1], buf[2], mode)
+    if n == 0: return r
+    s = 0.5
+    for _ in range(n - 2): s = s * 0.5
+    buf[0] *= s; buf[1] *= s; buf[2] *= s
+    prev = r = noise(buf[0], buf[1], buf[2], mode)
+    k = 1.0; wsum = 1.0
+    for _ in range(n):
+        x, y = buf[0], buf[1]
+        buf[0] = (x * 0.9396 - y * 0.342) * 2
+        buf[1] = (y * 0.9396 - x * -0.342) * 2
+        buf[2] = buf[2] * 2
+        k = k * 0.65
+        t = noise(buf[0], buf[1], buf[2], mode) * (prev - -0.1) * k
+        prev = t; r = r + t; wsum = wsum + k
+    return r / wsum
+
+def acc_swz(noise, buf, mode, n, pick_max):
+    """Accumulators 9 (max) / 10 (min): base point and two swizzles, a second group at half
+    scale from n >= 3 (averaged with the first); octaves capped at 5."""
+    def better(v, cur): return not (v < cur) if pick_max else not (v > cur)
+    def group(b, count):
+        cur = noise(b[0], b[1], b[2], mode)
+        sw = [(-b[2], b[1], b[0]), (-b[1], b[0], b[2]) if mode == 0 else (b[0], b[2], b[1])]
+        for q in sw[:count]:
+            v = noise(q[0], q[1], q[2], mode)
+            if better(v, cur): cur = v
+        return cur
+    n = min(n, 5)
+    r1 = group(buf, min(n, 2))
+    if n <= 2: return r1
+    r2 = group([buf[0] * 0.5, buf[1] * 0.5, buf[2] * 0.5], n - 3)
+    return (r1 + r2) * 0.5
+
+def t15(v6, x, y, z, mode):
+    a = v6(x * 0.25, y * 0.25, z * 0.25, mode)
+    b = v6(x, y, z, mode)
+    s = _c01(b * 0.4 - a * -1.5 - 0.5)
+    s = _sm(_sm(_sm(s)))
+    s = abs((s - 0.5) * 2.3)
+    return _sm(_sm(_c01(s)))
+
+def t9(v6, x, y, z, m):
+    """Four rotated octaves of value noise weighted 1/15, 2/15, 4/15, 8/15."""
+    r = v6(2 * x, 2 * y, 2 * z, m) * 0.06666666667
+    r = r - v6(0.5 * x - (-0.866025) * y, 0.5 * y - 0.866025 * x, z, m) * -0.13333333333
+    r = r - v6(x * -0.25 - y * -0.433, y * -0.25 - x * 0.433, z * 0.5, m) * -0.26666666667
+    r = r - v6(x * -0.17675 - y * 0.17675, x * 0.17675 - y * 0.17675, z * 0.25, m) * -0.53333333333
+    return r
+
+def t4(P, x, y, z, mode, KA=None, KB=None):
+    K = 0.003921568627
+    if mode == 0:
+        ix = int(x * KA)
+        return P[(P[ix & 255] + (ix >> 8)) & 255] * K
+    if mode == 1:
+        ix = int(x * KA); iy = int(y * KB)
+        return P[(P[ix & 255] - iy + (ix >> 8)) & 255] * K
+    if mode == 2:
+        ix = int(x * KA); iy = int(y * KA); iz = int(z * KB)
+        h = (P[ix & 255] + (ix >> 8) + iy) & 255
+        return P[(P[h] - iz + (iy >> 8)) & 255] * K
+    return 0.0
+
+def t12(P, x, y, z, mode, KA, KB):
+    a, b, c = (x - -1.0) * 0.5, (y - -1.0) * 0.5, (z - -1.0) * 0.5
+    for th in (0.1, 0.6, 0.9):
+        if not (t4(P, a, b, c, mode, KA, KB) > th): break
+        a, b, c = a + a, b + b, c + c
+    if mode == 0: r = math.sin(a)
+    elif mode == 1: r = math.sin(a) * math.sin(b)
+    elif mode == 2: r = math.sin(a) * math.sin(c) * math.sin(b)
+    else: return 0.0
+    return -r if r < 0 else r
+
+def _tri(v):
+    TWO_PI = 6.2831853072; INV = 0.15915494309137826
+    if v > 0:
+        w = v - _floor_div_i(v * INV) * TWO_PI
+    else:
+        t = -v
+        w = TWO_PI - (t - _floor_div_i(t * INV) * TWO_PI)
+    u = w * 0.31830988618
+    if w > 3.141592653589763: u = 2.0 - u
+    return u
+
+def t19(x, y, z, mode):
+    if mode == 0: return _tri(x)
+    if mode == 1: return _tri(x) * _tri(y)
+    if mode == 2: return _tri(x) * _tri(y) * _tri(z)
+    return 0.0
+
+def t7(P, x, y, z, mode):
+    K = -0.03137254902
+    if mode == 0: s = x - n1raw(P, x) * K
+    elif mode == 1: s = (x - (n1raw(P, x) + n1raw(P, y)) * K) + y
+    elif mode == 2: s = ((x - (n1raw(P, x) + n1raw(P, y) + n1raw(P, z)) * K) + y) + z
+    else: return 0.0
+    return _tri(s)
+
+def _fold(f): return 1.0 - f if f > 0.5 else f
+
+def tiles(P, x, y, z, mode, depth, rec_mode=None):
+    """Recursive tile edge distance (helper used by noise types 17 and 24)."""
+    ix = _floor_div_i(x); fx = _fold(x - ix)
+    A = lambda i: P[i & 255] + (i >> 8)
+    if mode == 0:
+        h = P[A(ix) & 255]
+        if h > 128 and depth < 3: return tiles(P, x + x, y + y, z + z, 0, depth + 1)
+        return fx
+    iy = _floor_div_i(y)
+    if mode == 1:
+        h = P[(A(ix) + iy) & 255]
+        if h > 128 and depth < 3: return tiles(P, x + x, y + y, z + z, 1, depth + 1)
+        fy = _fold(y - iy)
+        return fx if fx < fy else fy
+    iz = _floor_div_i(z)
+    h = P[(P[(A(ix) + iy) & 255] + (iy >> 8) + iz) & 255]
+    if h > 128 and depth < 3: return tiles(P, x + x, y + y, z + z, 2, depth + 1)
+    fy = _fold(y - iy); fz = _fold(z - iz)
+    m = fx if fx < fy else fy
+    return m if m < fz else fz
+
+def t17(C, x, y, z, mode):
+    """Ripples: sum over six centres of (sin(d * f) + 1) * a; f *= 1/0.7, a *= 0.7; capped at 1."""
+    cx, cy, cz = C
+    s = 0.0; amp = 0.2; f = 0.7
+    for k in range(6):
+        if mode == 0: d = math.sqrt((x - cx[k]) ** 2)
+        elif mode == 1:
+            dx, dy = x - cx[k], y - cy[k]; d = math.sqrt(dx * dx + dy * dy)
+        elif mode == 2:
+            dx, dy, dz = x - cx[k], y - cy[k], z - cz[k]; d = math.sqrt(dx * dx + dy * dy + dz * dz)
+        else: return 0.0
+        s = s + (math.sin(d * f) - -1.0) * amp
+        f = f * 1.4285714285714286; amp = amp * 0.7
+    return 1.0 if s > 1.0 else s
+
+def t24(P, x, y, z, mode):
+    return tiles(P, 0.5 - x * -0.25, 0.5 - y * -0.25, 0.875 - z * -0.25, mode, 1) * 2
+
+def t20(v6, x, y, z, mode):
+    a = v6(x * 0.25, y * 0.25, z * 0.25, mode) * 1.5
+    b = v6(x, y, z, mode) * -0.5
+    return _sm(_sm(_sm(_c01(a - b - 0.5))))
+
+def swirl23(v6, x, y, z):
+    TWO_PI = 6.2831853072
+    a = v6(x * 0.125, y * 0.125, z * 0.125, 2) * TWO_PI
+    x = x + math.cos(a); y = y - math.sin(a)
+    b = v6(x * 0.06, y * 0.06, z * 0.06, 2) * TWO_PI
+    return x + math.cos(b), y - math.sin(b), z
+
+def _frac_fold(v):
+    f = v - -0.5
+    f = f - _floor_div_i(f)
+    return 1.0 - f if f > 0.5 else f
+
+def spots23(P, x, y, z, mode):
+    """Leopard spot helper: jittered cells, every other cell empty, soft round spots."""
+    A = lambda i: P[i & 255] + (i >> 8)
+    if mode == 2:
+        ix, iy, iz = _floor_div_i(x * 0.5), _floor_div_i(y * 0.5), _floor_div_i(z * 0.5)
+        a = iz ^ ix; bb = ix ^ iy
+        off = P[(42 * bb - 107 * a) & 255] * 0.00390625
+        x, y, z = x - off, y - off, z - off
+        jx, jy, jz = _floor_div_i(x), _floor_div_i(y), _floor_div_i(z)
+        if (jx & 1) or (jy & 1) or (jz & 1): return 0.0
+        h = P[(P[(A(jx) + jy) & 255] + (jy >> 8) + jz) & 255]
+        fx, fy, fz = _frac_fold(x), _frac_fold(y), _frac_fold(z)
+        d2 = (fz * fz + fy * fy + fx * fx) * 4.0
+    elif mode == 1:
+        ix, iy = _floor_div_i(x * 0.5), _floor_div_i(y * 0.5)
+        a = iy ^ ix
+        off = P[(42 * a) & 255] * 0.00390625
+        x, y = x - off, y - off
+        jx, jy = _floor_div_i(x), _floor_div_i(y)
+        if (jx & 1) or (jy & 1): return 0.0
+        h = P[(A(jx) + jy) & 255]
+        fx, fy = _frac_fold(x), _frac_fold(y)
+        d2 = (fy * fy + fx * fx) * 4.0
+    elif mode == 0:
+        ix = _floor_div_i(x * 0.5)
+        off = P[A(ix) & 255] * 0.00390625
+        x = x - off
+        jx = _floor_div_i(x)
+        if jx & 1: return 0.0
+        h = P[A(jx) & 255]
+        fx = _frac_fold(x)
+        d2 = fx * fx * 4.0
+    else:
+        return 0.0
+    s = 0.5 - h * -0.001953125
+    if not (d2 < 1.0): return 0.0
+    r = math.sqrt(1.0 - d2)
+    if r < 0.5: r = r * (r - -0.5)
+    return r * s
+
+def t23(v6, x, y, z, mode):
+    """Leopard: max of spot samples at the swirled point and offset copies (four in 3D)."""
+    P = v6.P
+    def s(ox, oy, oz):
+        a, b, c = swirl23(v6, x - ox, y - oy, z - oz)
+        return spots23(P, a, b, c, mode)
+    r = s(0.0, 0.0, 0.0)
+    v = s(-9.0, -120.0, -332.0)
+    if r < v: r = v
+    if mode >= 2:
+        v = s(-822.5, -821.5, -441.0)
+        if r < v: r = v
+        v = s(-321.5, -555.5, -842.5)
+        if r < v: r = v
+    return r

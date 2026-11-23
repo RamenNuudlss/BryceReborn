@@ -1,6 +1,7 @@
 """Independent model of Bryce's texture evaluator, built up stage by stage against texemu.py."""
 import struct, math
-from nmodel import VNoise, filt, octaves, octaves_buf, t1, t2, t10, t11, t16, t25, turbulence, acc3, acc5, acc6
+from nmodel import *
+import nmodel
 
 BASE = 0x1f8
 COMPS = (0x50, 0x160, 0x270)
@@ -35,19 +36,33 @@ def noise_fn(vs, vl, t):
     if t == 10: return lambda x, y, z, m: t10(vs, x, y, z, m)
     if t == 11: return lambda x, y, z, m: t11(vs.P, x, y, z, m)
     if t == 16: return lambda x, y, z, m: t16(vs.P, x, y, z, m)
+    if t == 4: return lambda x, y, z, m: t4(vs.P, x, y, z, m, 0.31830988618, -0.31830988618)
+    if t == 7: return lambda x, y, z, m: t7(vs.P, x, y, z, m)
+    if t == 9: return lambda x, y, z, m: t9(vs, x, y, z, m)
+    if t == 12: return lambda x, y, z, m: t12(vs.P, x, y, z, m, 0.31830988618, -0.31830988618)
+    if t == 15: return lambda x, y, z, m: t15(vs, x, y, z, m)
+    if t == 17: return lambda x, y, z, m: t17(CENTRES, x, y, z, m)
+    if t == 19: return t19
+    if t == 24: return lambda x, y, z, m: t24(vs.P, x, y, z, m)
     return None
 
-ACC_OK = (0, 1, 3, 5, 6)
+CENTRES = None
+
+ACC_OK = (0, 1, 2, 3, 4, 5, 6, 9, 10)
 
 def accumulate(nf, buf, mode, n, acc):
     if acc == 0: return octaves_buf(nf, buf, mode, n, 2.0)
     if acc == 1: return octaves_buf(nf, buf, mode, n, 1.8)
+    if acc == 2: return octaves_buf(nf, buf, mode, n, 1.5)
+    if acc == 4: return acc4(nf, buf, mode, n)
+    if acc == 9: return acc_swz(nf, buf, mode, n, True)
+    if acc == 10: return acc_swz(nf, buf, mode, n, False)
     if acc == 3: return acc3(nf, buf, mode, n)
     if acc == 5: return acc5(nf, buf, mode, n)
     if acc == 6: return acc6(nf, buf, mode, n)
     raise ValueError(acc)
 
-def comp_value(c, p, vs, vl, G=(0, 0, 0)):
+def comp_value(c, p, vs, vl, G=(0, 0, 0), out_q=None):
     M = c['M']
     q = [M[0] * p[0] + M[1] * p[1] + M[2] * p[2], M[3] * p[0] + M[4] * p[1] + M[5] * p[2], M[6] * p[0] + M[7] * p[1] + M[8] * p[2]]
     nf = noise_fn(vs, vl, c['ntype'])
@@ -55,9 +70,11 @@ def comp_value(c, p, vs, vl, G=(0, 0, 0)):
     if c['turb'] != 0:
         tw = c['tword']; tt = (tw >> 2) & 63; tacc = (tw >> 8) // 10
         tn = noise_fn(vs, vl, tt) if tt else None
-        if tt and (tn is None or tacc > 1): return None
-        turbulence(q, c['T'], tn, 2.0 if tacc == 0 else 1.8, (tw >> 8) % 10, tw & 3, c['turb'])
-    raw = accumulate(nf, list(q), c['mode'], c['oct'], c['acc'])
+        if tt and (tn is None or tacc not in ACC_OK): return None
+        if tt: turbulence_acc(q, c['T'], tn, tacc, (tw >> 8) % 10, tw & 3, c['turb'])
+    buf = list(q)
+    raw = accumulate(nf, buf, c['mode'], c['oct'], c['acc'])
+    if out_q is not None: out_q[:] = buf   # the shared point buffer, as left by the accumulator
     return filt(raw, *c['filt'], *G)
 
 def _c01(t): return 0.0 if t < 0 else (1.0 if t > 1 else t)
@@ -98,7 +115,7 @@ def value(t, p, vs, vl, G=(0, 0, 0)):
     if v is None: return None
     for k in range(1, t.ncomp):
         o = t.o
-        if struct.unpack_from('<i', o, 0x400 + 4 * (k - 1))[0] != 0: return None   # colour operator path
+        pass   # operator (0x400) affects colour only
         if struct.unpack_from('<i', o, 0x410 + 4 * (k - 1))[0] not in (0,): return None
         vb = comp_value(t.comps[k], p, vs, vl, G)
         if vb is None: return None
@@ -121,13 +138,25 @@ def _grad(c0, c1, c2, t, smooth):
 
 def _bytes(o, off): return tuple(o[off:off + 3])
 
-def colour_lookup(o, sbase, t):
+JITTER_VS = None
+
+def jitter(col, q):
+    """Colour mode 7 post-step: per-channel value-noise offsets at component A's point."""
+    v = JITTER_VS
+    n = lambda a, b, c: octaves_buf(v, [a, b, c], 2, 1, 1.8) - 0.5
+    x, y, z = q
+    dr, dg, db = n(x, y, z), n(z, x, y), n(y, z, x)
+    cl = lambda k: max(0, min(255, int(k)))
+    return (cl(col[0] - db * -127.0), cl(col[1] - dg * -127.0), cl(col[2] - dr * -127.0))
+
+def colour_lookup(o, sbase, t, q=None):
     """Colour struct at runtime offset sbase: mode (int) then colours at +8, +0xc, +0x10."""
     mode = struct.unpack_from('<i', o, sbase)[0]
     c0, c1, c2 = _bytes(o, sbase + 8), _bytes(o, sbase + 0xc), _bytes(o, sbase + 0x10)
     if mode == 4: return _grad(c0, c1, c2, t, True)
     if mode == 6: return _grad(c0, c1, c2, t, False)
-    if mode == 5: return tuple((c0[k] + _ftol((c1[k] - c0[k]) * t)) & 0xff for k in (0, 1, 2))
+    if mode == 7: return jitter(_grad(c0, c1, c2, t, False), q)
+    if mode == 5: return tuple(_ftol(c0[k] + (c1[k] - c0[k]) * t) & 0xff for k in (0, 1, 2))
     return None
 
 def mix(a, b, w):
@@ -140,16 +169,26 @@ class ColourState:
     def __init__(self, t): self.c = tuple(t.o[0x380:0x383])
 
 def colour(t, st, p, vs, vl, G=(0, 0, 0)):
-    vA = comp_value(t.comps[0], p, vs, vl, G)
+    qa = [0, 0, 0]
+    vA = comp_value(t.comps[0], p, vs, vl, G, qa)
     if vA is None: return None
     o = t.o
     if o[COMPS[0]] & 2:
-        c = colour_lookup(o, COMPS[0] + 0x4c, vA)
+        c = colour_lookup(o, COMPS[0] + 0x4c, vA, qa)
         if c is not None: st.c = c
     v = value(t, p, vs, vl, G)
     if v is None: return None
     if (t.outputs & 2) and struct.unpack_from('<i', o, 0x3c)[0] != 0:
-        ct = colour_lookup(o, 0x3c, v)
+        ct = colour_lookup(o, 0x3c, v, qa)
         if ct is None: return None
         st.c = mix(st.c, ct, 0.25)
     return st.c
+
+
+def turbulence_acc(p, T, noise, acc, n, mode, amount):
+    buf = [T[0] * p[0] + T[1] * p[1] + T[2] * p[2], T[3] * p[0] + T[4] * p[1] + T[5] * p[2], T[6] * p[0] + T[7] * p[1] + T[8] * p[2]]
+    for axis in range(3):
+        if axis > 0:
+            if mode < axis: break
+            buf[:] = [buf[1], buf[2], buf[0]]
+        p[axis] += accumulate(noise, buf, mode, n, acc) * amount
