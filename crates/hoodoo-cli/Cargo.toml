@@ -10,3 +10,7 @@ png = "0.18.1"
 [[bin]]
 name = "hoodoo-render"
 path = "src/main.rs"
+
+[[bin]]
+name = "hoodoo-ui-dump"
+path = "src/uidump.rs"

@@ -1,0 +1,34 @@
+//! hoodoo-ui-dump <Data/file.dat> [out.png]
+//! Lists a Bryce interface resource file's elements and composes its palette from the user's
+//! own install (for checking the UI decoder; nothing is redistributed).
+use hoodoo_core::ui::UiFile;
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() < 2 {
+        eprintln!("usage: hoodoo-ui-dump <file.dat> [out.png]");
+        std::process::exit(2);
+    }
+    let ui = match UiFile::load(std::path::Path::new(&args[1])) {
+        Ok(u) => u,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    };
+    println!("{} elements, {} images", ui.elements.len(), ui.images.len());
+    for e in &ui.elements {
+        let r = e.rect;
+        println!("{:5} {:40} ({:4},{:4})-({:4},{:4}) flags {:#x} kind {:#x} states {:?}", e.id, e.name, r.left, r.top, r.right, r.bottom, e.flags, e.kind, e.states);
+    }
+    if let (Some(out), Some(img)) = (args.get(2), ui.compose()) {
+        let f = std::fs::File::create(out).expect("create");
+        let mut enc = png::Encoder::new(std::io::BufWriter::new(f), img.w as u32, img.h as u32);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut wr = enc.write_header().expect("png");
+        let data: Vec<u8> = img.px.iter().flat_map(|p| *p).collect();
+        wr.write_image_data(&data).expect("png");
+        println!("wrote {out} ({}x{})", img.w, img.h);
+    }
+}
