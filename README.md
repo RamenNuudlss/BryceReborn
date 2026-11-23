@@ -19,10 +19,23 @@ of Daz 3D, and this project is not affiliated with or endorsed by Daz 3D.
 ```
 crates/
   hoodoo-core/   scene model, terrains, materials, sky, raytracer (no UI, no platform code)
-  hoodoo-cli/    hoodoo-render: renders a scene to PNG
+  hoodoo-cli/    hoodoo-render: renders a scene to PNG; hoodoo-ui-dump: inspects Data/*.dat
+  hoodoo-app/    hoodoo: the Bryce workspace (palettes, menus, wireframe view, create/edit tools)
 ```
 
 ## Build & run
+
+On Windows: install Rust from https://rustup.rs, then in this folder run
+`cargo build --release`. Point Hoodoo at your Bryce 3D folder (the one containing
+`Bryce 3D.exe` and `Data`), for example in PowerShell:
+
+```
+$env:HOODOO_BRYCE = "C:\Program Files\Bryce 3D"
+.\target\release\hoodoo.exe "C:\path\to\scene.br3"
+```
+
+The workspace window opens in wireframe; the menu bar appears when the cursor touches the top
+edge. Render, create, select, edit (resize/rotate/reposition) and camera trackball work so far.
 
 ```
 cargo build --release
