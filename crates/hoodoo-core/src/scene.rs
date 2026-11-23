@@ -385,6 +385,7 @@ pub(crate) fn pan_k() -> (f32, f32) {
         .unwrap_or((-2.0, 2.0))
 }
 
+#[derive(Clone)]
 pub struct Camera {
     pub position: Vec3,
     pub target: Vec3,
@@ -397,11 +398,13 @@ pub struct Camera {
     /// Bryce 2D zoom (x, y) and pan (x, y) applied on the image plane.
     pub zoom: (f32, f32),
     pub pan: (f32, f32),
+    /// Orthographic view (Bryce's top/front/side views): half the image height in world units.
+    pub ortho: Option<f32>,
 }
 
 impl Camera {
     pub fn look(position: Vec3, target: Vec3, fov_deg: f32) -> Self {
-        Camera { position, target, fov_deg, fov_horizontal: false, up: None, zoom: (1.0, 1.0), pan: (0.0, 0.0) }
+        Camera { position, target, fov_deg, fov_horizontal: false, up: None, zoom: (1.0, 1.0), pan: (0.0, 0.0), ortho: None }
     }
 
     /// Ray through normalised screen coords (sx, sy in [-1,1], y up).
@@ -429,6 +432,10 @@ impl Camera {
         // Pan is measured in half-image units.
         let px = (sx + self.pan.0 * kx) * hx * self.zoom.0;
         let py = (sy + self.pan.1 * ky) * hy * self.zoom.1;
+        if let Some(hh) = self.ortho {
+            let o = self.position + right * (sx * hh * aspect) + up * (sy * hh);
+            return Ray { o, d: fwd };
+        }
         let d = (fwd + right * px + up * py).normalize();
         Ray { o: self.position, d }
     }

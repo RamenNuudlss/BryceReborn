@@ -226,6 +226,10 @@ struct App {
     scene_data: Option<hoodoo_core::scene::Scene>,
     rendered: bool,
     selected: Option<usize>,
+    /// View control: 0 camera, then top, bottom, front, back, left, right (orthographic), director.
+    view: usize,
+    /// The document camera, kept while an orthographic view is shown.
+    doc_camera: Option<hoodoo_core::scene::Camera>,
     /// Element being dragged (palette, element) and the last workspace cursor position.
     drag: Option<((usize, usize), (i32, i32))>,
     scene: Option<String>,
@@ -446,6 +450,39 @@ impl App {
         self.refresh();
     }
 
+    /// Cycle the view control: camera view, then the orthographic top/bottom/front/back/left/right.
+    fn next_view(&mut self) {
+        use hoodoo_core::glam::Vec3;
+        let Some(scene) = &mut self.scene_data else { return };
+        if self.doc_camera.is_none() {
+            self.doc_camera = Some(scene.camera.clone());
+        }
+        self.view = (self.view + 1) % 7;
+        let base = self.doc_camera.clone().unwrap();
+        // Frame the scene: half-height from the extent of object origins.
+        let ext = scene.objects.iter().filter_map(|o| o.xform.map(|x| x.origin.length())).fold(5.0f32, f32::max) * 1.2;
+        let (dir, up) = match self.view {
+            1 => (Vec3::NEG_Y, Vec3::NEG_Z),
+            2 => (Vec3::Y, Vec3::Z),
+            3 => (Vec3::Z, Vec3::Y),
+            4 => (Vec3::NEG_Z, Vec3::Y),
+            5 => (Vec3::X, Vec3::Y),
+            6 => (Vec3::NEG_X, Vec3::Y),
+            _ => {
+                scene.camera = base;
+                self.rendered = false;
+                self.refresh();
+                return;
+            }
+        };
+        let mut cam = hoodoo_core::scene::Camera::look(-dir * 100.0, Vec3::ZERO, 60.0);
+        cam.up = Some(up);
+        cam.ortho = Some(ext);
+        scene.camera = cam;
+        self.rendered = false;
+        self.refresh();
+    }
+
     /// Run a menu command (four-character codes from menus.dat).
     fn command(&mut self, el: &ActiveEventLoop, cmd: &str) {
         eprintln!("hoodoo: menu command {cmd}");
@@ -613,6 +650,10 @@ impl ApplicationHandler for App {
                     if self.create(&name) {
                         return;
                     }
+                    if name == "view control" {
+                        self.next_view();
+                        return;
+                    }
                     let name = self.ws.palettes[pi].ui.elements[ei].name.clone();
                     eprintln!("hoodoo: clicked {name}");
                     // Palette tabs: swap the top palette.
@@ -652,7 +693,7 @@ fn main() {
     let scene = std::env::args().nth(1);
     // Headless check: HOODOO_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("HOODOO_SNAPSHOT") {
-        let mut app = App { ws, scene, scene_data: None, rendered: false, selected: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0) };
+        let mut app = App { ws, scene, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0) };
         app.render_doc();
         // HOODOO_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
         if let Ok(script) = std::env::var("HOODOO_SCRIPT") {
@@ -669,6 +710,7 @@ fn main() {
                     "resize" | "rotate" | "reposition" if nums.len() == 2 => {
                         app.drag_edit(op, nums[0], nums[1]);
                     }
+                    "view" => app.next_view(),
                     "tab" => app.ws.switch_tab(nums.first().copied().unwrap_or(0) as usize),
                     "render" => {
                         app.rendered = true;
@@ -692,6 +734,6 @@ fn main() {
         return;
     }
     let el = EventLoop::new().expect("event loop");
-    let mut app = App { ws, scene, scene_data: None, rendered: false, selected: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0) };
+    let mut app = App { ws, scene, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0) };
     el.run_app(&mut app).expect("run");
 }

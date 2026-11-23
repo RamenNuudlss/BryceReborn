@@ -41,3 +41,7 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
   copies. The bar appears when the cursor reaches the top edge, as in Bryce.
   Commands wired so far: New Document, Render, Clear and Render, Clear/Cut (delete selected),
   Duplicate, Quit. Menu text uses the public-domain font8x8 glyphs, not Bryce's fonts.
+* View control: clicking cycles camera view → top, bottom, front, back, left, right (orthographic;
+  Camera::ortho holds the half-height), then back to the document camera.
+* Nano preview: an 80×60 render of the current view in the control palette's preview box.
+* Status: object count, polygon count (meshes plus terrain triangles) and the time readout.

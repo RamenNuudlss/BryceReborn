@@ -1201,6 +1201,7 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
                 up: c.up.is_finite().then_some(c.up),
                 zoom,
                 pan,
+                ortho: None,
             }
         }
         _ => {

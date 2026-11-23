@@ -29,6 +29,7 @@ pub struct Projector {
     pan: (f32, f32),
     w: f32,
     h: f32,
+    ortho: Option<f32>,
 }
 
 impl Projector {
@@ -56,6 +57,7 @@ impl Projector {
             pan: (cam.pan.0 * kx, cam.pan.1 * ky),
             w: w as f32,
             h: h as f32,
+            ortho: cam.ortho,
         }
     }
 
@@ -66,6 +68,11 @@ impl Projector {
     }
 
     fn screen(&self, c: Vec3) -> (f32, f32) {
+        if let Some(hh) = self.ortho {
+            let sx = c.x / (hh * self.w / self.h);
+            let sy = c.y / hh;
+            return ((sx + 1.0) * 0.5 * self.w, (1.0 - sy) * 0.5 * self.h);
+        }
         let sx = c.x / c.z / self.hx - self.pan.0;
         let sy = c.y / c.z / self.hy - self.pan.1;
         ((sx + 1.0) * 0.5 * self.w, (1.0 - sy) * 0.5 * self.h)
@@ -74,6 +81,9 @@ impl Projector {
     /// Project a world segment, clipped against the near plane.
     pub fn segment(&self, a: Vec3, b: Vec3) -> Option<((f32, f32), (f32, f32))> {
         let (mut ca, mut cb) = (self.cam(a), self.cam(b));
+        if self.ortho.is_some() {
+            return Some((self.screen(ca), self.screen(cb)));
+        }
         let near = 0.01;
         if ca.z < near && cb.z < near {
             return None;
