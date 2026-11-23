@@ -1,0 +1,85 @@
+//! Built-in demo scenes until the .br3 reader exists.
+
+use crate::material::{Material, Texture};
+use crate::scene::{Camera, Object, Scene, Shape, TerrainShape};
+use crate::sky::Sky;
+use crate::terrain::HeightField;
+use glam::Vec3;
+
+fn mountain(seed: u64, res: usize, min: Vec3, size: Vec3) -> Object {
+    let mut f = HeightField::fractal(res, seed, 0.7, 3.0);
+    f.erode(res * res / 3, seed + 1);
+    f.smooth(1);
+    f.edge_falloff(0.22);
+    f.normalize();
+    Object {
+        name: format!("Terrain {seed}"),
+        shape: Shape::Terrain(TerrainShape::new(f, min, size)),
+        material: Material::mountain(min.y, min.y + size.y),
+    }
+}
+
+/// Mountains rising out of the sea, a chrome sphere and a cloudy sky: the Bryce look.
+pub fn classic() -> Scene {
+    let objects = vec![
+        Object { name: "Water".into(), shape: Shape::Plane { y: 0.0 }, material: Material::water() },
+        mountain(42, 256, Vec3::new(-40.0, -4.0, 70.0), Vec3::new(140.0, 52.0, 120.0)),
+        mountain(7, 192, Vec3::new(-150.0, -4.0, 30.0), Vec3::new(110.0, 34.0, 100.0)),
+        mountain(99, 192, Vec3::new(60.0, -4.0, 180.0), Vec3::new(160.0, 70.0, 140.0)),
+        Object {
+            name: "Sphere".into(),
+            shape: Shape::Sphere { center: Vec3::new(-14.0, 14.0, 30.0), radius: 7.0 },
+            material: Material::chrome(),
+        },
+    ];
+    Scene {
+        objects,
+        sky: Sky::default(),
+        camera: Camera { position: Vec3::new(0.0, 9.0, -45.0), target: Vec3::new(-5.0, 14.0, 60.0), fov_deg: 50.0 },
+    }
+}
+
+/// The other Bryce cliché: an endless checkerboard with chrome and glass.
+pub fn checker() -> Scene {
+    let mut sky = Sky::default();
+    sky.zenith = Vec3::new(0.05, 0.02, 0.20);
+    sky.horizon = Vec3::new(0.95, 0.55, 0.35);
+    sky.sun_dir = Vec3::new(0.4, 0.18, 0.9).normalize();
+    sky.sun_color = Vec3::new(1.0, 0.8, 0.6) * 1.2;
+    sky.ambient = Vec3::new(0.5, 0.4, 0.5);
+    sky.haze_color = Vec3::new(0.9, 0.6, 0.45);
+    sky.haze_density = 0.004;
+    sky.cloud_cover = 0.25;
+    let mut stone = Material::matte(Vec3::ONE);
+    stone.texture = Texture::Mottle { a: Vec3::new(0.55, 0.2, 0.15), b: Vec3::new(0.9, 0.75, 0.5), scale: 1.5 };
+    let objects = vec![
+        Object {
+            name: "Ground".into(),
+            shape: Shape::Plane { y: 0.0 },
+            material: Material {
+                reflection: 0.25,
+                ..Material::checker(Vec3::splat(0.92), Vec3::splat(0.08), 6.0)
+            },
+        },
+        Object {
+            name: "Chrome".into(),
+            shape: Shape::Sphere { center: Vec3::new(-8.0, 6.0, 20.0), radius: 6.0 },
+            material: Material::chrome(),
+        },
+        Object {
+            name: "Glass".into(),
+            shape: Shape::Sphere { center: Vec3::new(7.0, 4.5, 12.0), radius: 4.5 },
+            material: Material::glass(),
+        },
+        Object {
+            name: "Cube".into(),
+            shape: Shape::Cube { min: Vec3::new(10.0, 0.0, 34.0), max: Vec3::new(20.0, 10.0, 44.0) },
+            material: stone,
+        },
+    ];
+    Scene {
+        objects,
+        sky,
+        camera: Camera { position: Vec3::new(0.0, 7.0, -14.0), target: Vec3::new(0.0, 4.0, 25.0), fov_deg: 55.0 },
+    }
+}

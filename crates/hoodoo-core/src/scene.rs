@@ -1,0 +1,269 @@
+//! Scene objects and ray intersection.
+
+use crate::material::Material;
+use crate::sky::Sky;
+use crate::terrain::HeightField;
+use glam::Vec3;
+use std::sync::Arc;
+
+#[derive(Clone, Copy)]
+pub struct Ray {
+    pub o: Vec3,
+    pub d: Vec3,
+}
+
+#[derive(Clone, Copy)]
+pub struct Hit {
+    pub t: f32,
+    pub n: Vec3,
+    pub obj: usize,
+}
+
+pub struct TerrainShape {
+    pub field: Arc<HeightField>,
+    /// Corner of the terrain's bounding box with the smallest coordinates.
+    pub min: Vec3,
+    /// Box extents; heights 0..1 map to min.y..min.y+size.y.
+    pub size: Vec3,
+    normals: Vec<Vec3>,
+}
+
+impl TerrainShape {
+    pub fn new(field: HeightField, min: Vec3, size: Vec3) -> Self {
+        let n = field.res;
+        let mut normals = Vec::with_capacity(n * n);
+        for z in 0..n {
+            for x in 0..n {
+                normals.push(field.local_normal(x, z));
+            }
+        }
+        TerrainShape { field: Arc::new(field), min, size, normals }
+    }
+
+    fn vnormal(&self, x: usize, z: usize) -> Vec3 {
+        self.normals[z * self.field.res + x]
+    }
+
+    /// Intersect a world ray: walk the grid cells the ray crosses (2D DDA) and
+    /// test the two triangles in each.
+    fn intersect(&self, ray: &Ray, t_max: f32) -> Option<(f32, Vec3)> {
+        let n = self.field.res;
+        let s = (n - 1) as f32;
+        let scale = Vec3::new(s / self.size.x, 1.0 / self.size.y, s / self.size.z);
+        let o = (ray.o - self.min) * scale;
+        let d = ray.d * scale;
+
+        // Clip to the box [0,s] x [0,1] x [0,s].
+        let hi = Vec3::new(s, 1.0, s);
+        let inv = d.recip();
+        let t0 = (Vec3::ZERO - o) * inv;
+        let t1 = (hi - o) * inv;
+        let tmin = t0.min(t1).max_element().max(1e-4);
+        let tmax = t0.max(t1).min_element().min(t_max);
+        if tmin > tmax {
+            return None;
+        }
+
+        let start = o + d * tmin;
+        let mut cx = (start.x.floor() as i64).clamp(0, n as i64 - 2);
+        let mut cz = (start.z.floor() as i64).clamp(0, n as i64 - 2);
+        let step_x: i64 = if d.x >= 0.0 { 1 } else { -1 };
+        let step_z: i64 = if d.z >= 0.0 { 1 } else { -1 };
+        let dt_x = if d.x.abs() > 1e-12 { (1.0 / d.x).abs() } else { f32::INFINITY };
+        let dt_z = if d.z.abs() > 1e-12 { (1.0 / d.z).abs() } else { f32::INFINITY };
+        let next_bx = if step_x > 0 { cx as f32 + 1.0 } else { cx as f32 };
+        let next_bz = if step_z > 0 { cz as f32 + 1.0 } else { cz as f32 };
+        let mut tx = if d.x.abs() > 1e-12 { (next_bx - o.x) / d.x } else { f32::INFINITY };
+        let mut tz = if d.z.abs() > 1e-12 { (next_bz - o.z) / d.z } else { f32::INFINITY };
+        let mut t_enter = tmin;
+
+        loop {
+            let t_exit = tx.min(tz).min(tmax);
+            let (ux, uz) = (cx as usize, cz as usize);
+            let h00 = self.field.get(ux, uz);
+            let h10 = self.field.get(ux + 1, uz);
+            let h01 = self.field.get(ux, uz + 1);
+            let h11 = self.field.get(ux + 1, uz + 1);
+            let cell_max = h00.max(h10).max(h01).max(h11);
+            let y_a = o.y + d.y * t_enter;
+            let y_b = o.y + d.y * t_exit;
+            if y_a.min(y_b) <= cell_max + 1e-4 {
+                let (fx, fz) = (cx as f32, cz as f32);
+                let p00 = Vec3::new(fx, h00, fz);
+                let p10 = Vec3::new(fx + 1.0, h10, fz);
+                let p01 = Vec3::new(fx, h01, fz + 1.0);
+                let p11 = Vec3::new(fx + 1.0, h11, fz + 1.0);
+                let mut best: Option<(f32, Vec3)> = None;
+                let tris = [
+                    (p00, p10, p11, (ux, uz), (ux + 1, uz), (ux + 1, uz + 1)),
+                    (p00, p11, p01, (ux, uz), (ux + 1, uz + 1), (ux, uz + 1)),
+                ];
+                for (a, b, c, ia, ib, ic) in tris {
+                    if let Some((t, u, v)) = tri_hit(o, d, a, b, c) {
+                        if t > 1e-4 && t <= tmax + 1e-3 && best.map_or(true, |(bt, _)| t < bt) {
+                            let nl = self.vnormal(ia.0, ia.1) * (1.0 - u - v)
+                                + self.vnormal(ib.0, ib.1) * u
+                                + self.vnormal(ic.0, ic.1) * v;
+                            // Local normal -> world (inverse-transpose of the box scale).
+                            let nw = Vec3::new(nl.x / self.size.x, nl.y / self.size.y, nl.z / self.size.z)
+                                .normalize();
+                            best = Some((t, nw));
+                        }
+                    }
+                }
+                if best.is_some() {
+                    return best;
+                }
+            }
+            if t_exit >= tmax {
+                return None;
+            }
+            if tx < tz {
+                cx += step_x;
+                t_enter = tx;
+                tx += dt_x;
+            } else {
+                cz += step_z;
+                t_enter = tz;
+                tz += dt_z;
+            }
+            if cx < 0 || cz < 0 || cx > n as i64 - 2 || cz > n as i64 - 2 {
+                return None;
+            }
+        }
+    }
+}
+
+fn tri_hit(o: Vec3, d: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<(f32, f32, f32)> {
+    let e1 = b - a;
+    let e2 = c - a;
+    let p = d.cross(e2);
+    let det = e1.dot(p);
+    if det.abs() < 1e-12 {
+        return None;
+    }
+    let inv = 1.0 / det;
+    let s = o - a;
+    let u = s.dot(p) * inv;
+    if !(-1e-5..=1.0 + 1e-5).contains(&u) {
+        return None;
+    }
+    let q = s.cross(e1);
+    let v = d.dot(q) * inv;
+    if v < -1e-5 || u + v > 1.0 + 1e-5 {
+        return None;
+    }
+    Some((e2.dot(q) * inv, u, v))
+}
+
+pub enum Shape {
+    Sphere { center: Vec3, radius: f32 },
+    /// Infinite horizontal plane (water, ground, cloud planes).
+    Plane { y: f32 },
+    Cube { min: Vec3, max: Vec3 },
+    Terrain(TerrainShape),
+}
+
+pub struct Object {
+    pub name: String,
+    pub shape: Shape,
+    pub material: Material,
+}
+
+impl Object {
+    pub fn intersect(&self, ray: &Ray, t_max: f32) -> Option<(f32, Vec3)> {
+        match &self.shape {
+            Shape::Sphere { center, radius } => {
+                let oc = ray.o - *center;
+                let b = oc.dot(ray.d);
+                let c = oc.length_squared() - radius * radius;
+                let disc = b * b - c;
+                if disc < 0.0 {
+                    return None;
+                }
+                let sq = disc.sqrt();
+                let mut t = -b - sq;
+                if t < 1e-4 {
+                    t = -b + sq;
+                }
+                if t < 1e-4 || t > t_max {
+                    return None;
+                }
+                Some((t, (ray.o + ray.d * t - *center) / *radius))
+            }
+            Shape::Plane { y } => {
+                if ray.d.y.abs() < 1e-8 {
+                    return None;
+                }
+                let t = (y - ray.o.y) / ray.d.y;
+                if t < 1e-4 || t > t_max {
+                    return None;
+                }
+                Some((t, Vec3::Y))
+            }
+            Shape::Cube { min, max } => {
+                let inv = ray.d.recip();
+                let t0 = (*min - ray.o) * inv;
+                let t1 = (*max - ray.o) * inv;
+                let tn = t0.min(t1);
+                let tf = t0.max(t1);
+                let t_near = tn.max_element();
+                let t_far = tf.min_element();
+                if t_near > t_far || t_far < 1e-4 {
+                    return None;
+                }
+                let (t, tv) = if t_near > 1e-4 { (t_near, tn) } else { (t_far, tf) };
+                if t > t_max {
+                    return None;
+                }
+                let n = if tv.x == t {
+                    Vec3::new(-ray.d.x.signum(), 0.0, 0.0)
+                } else if tv.y == t {
+                    Vec3::new(0.0, -ray.d.y.signum(), 0.0)
+                } else {
+                    Vec3::new(0.0, 0.0, -ray.d.z.signum())
+                };
+                Some((t, n))
+            }
+            Shape::Terrain(ts) => ts.intersect(ray, t_max),
+        }
+    }
+}
+
+pub struct Camera {
+    pub position: Vec3,
+    pub target: Vec3,
+    pub fov_deg: f32,
+}
+
+impl Camera {
+    /// Ray through normalised screen coords (sx, sy in [-1,1], y up).
+    pub fn ray(&self, sx: f32, sy: f32, aspect: f32) -> Ray {
+        let fwd = (self.target - self.position).normalize();
+        let right = Vec3::Y.cross(fwd).normalize();
+        let up = fwd.cross(right);
+        let h = (self.fov_deg.to_radians() * 0.5).tan();
+        let d = (fwd + right * sx * h * aspect + up * sy * h).normalize();
+        Ray { o: self.position, d }
+    }
+}
+
+pub struct Scene {
+    pub objects: Vec<Object>,
+    pub sky: Sky,
+    pub camera: Camera,
+}
+
+impl Scene {
+    pub fn intersect(&self, ray: &Ray) -> Option<Hit> {
+        let mut best: Option<Hit> = None;
+        let mut t_max = f32::INFINITY;
+        for (i, obj) in self.objects.iter().enumerate() {
+            if let Some((t, n)) = obj.intersect(ray, t_max) {
+                t_max = t;
+                best = Some(Hit { t, n, obj: i });
+            }
+        }
+        best
+    }
+}

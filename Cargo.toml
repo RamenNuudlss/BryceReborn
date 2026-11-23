@@ -1,0 +1,10 @@
+[workspace]
+resolver = "3"
+members = ["crates/hoodoo-core", "crates/hoodoo-cli"]
+
+[profile.release]
+opt-level = 3
+debug = false
+
+[profile.dev]
+opt-level = 2
