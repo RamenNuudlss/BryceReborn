@@ -927,7 +927,15 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
                     if flags & 0x50 == 0 {
                         sky.cloud_cover = 0.0;
                     }
-                    let sky_color = if mode == SkyMode::Custom { r.col(SKY_COLOR) } else { r.col(SKY_DEFAULT_COLOR) };
+                    // Sky dome colour: the "base colour" at 368 (randomspheres' lavender, earth's black).
+                    // With the atmosphere off Bryce draws the 404 colour (black in every sample).
+                    let sky_color = if std::env::var_os("HOODOO_SKYOLD").is_some() {
+                        if mode == SkyMode::Custom { r.col(SKY_COLOR) } else { r.col(SKY_DEFAULT_COLOR) }
+                    } else if mode == SkyMode::AtmosphereOff {
+                        r.col(SKY_DEFAULT_COLOR)
+                    } else {
+                        r.col(368)
+                    };
                     notes.push(format!("sky mode {mode:?}, flags {flags:#x}, link sun {link_sun}"));
                     sky.bryce = Some(crate::sky::BryceDome {
                         mode,
