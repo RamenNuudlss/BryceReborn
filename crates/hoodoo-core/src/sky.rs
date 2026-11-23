@@ -26,6 +26,8 @@ pub struct Sky {
     pub noise: Noise,
     /// Sky dome parameters read from a Bryce scene; when set, the dome uses Bryce's model.
     pub bryce: Option<BryceDome>,
+    /// 0..1: how far the sun is below the horizon (Bryce then shows a night sky lit by the moon).
+    pub night: f32,
 }
 
 /// Bryce 3D sky modes (low bits of the sky flags word).
@@ -67,6 +69,7 @@ impl Default for Sky {
             shadow_intensity: 0.85,
             noise: Noise::new(1999),
             bryce: None,
+            night: 0.0,
         }
     }
 }
@@ -130,6 +133,9 @@ impl Sky {
             SkyMode::Darker => Vec3::new(c.x.powf(1.8), c.y.powf(1.8), c.z.powf(1.8)) * 0.62 * (1.0 + 0.08 * toward_sun),
             SkyMode::Custom | SkyMode::AtmosphereOff => c,
         };
+        // Sun below the horizon: night dome (references: about (0.13, 0.13, 0.18) at the zenith).
+        let night_col = Vec3::new(0.13, 0.135, 0.19);
+        let dome = dome.lerp(night_col, self.night);
         if b.mode == SkyMode::AtmosphereOff || b.haze_amount <= 0.0 {
             return dome;
         }
@@ -141,7 +147,7 @@ impl Sky {
         let y = dir.y.max(0.0);
         let t = y / (1.0 - y * y).max(1e-6).sqrt();
         let f = 1.0 - (-a / (t + bb).powf(0.8)).exp();
-        let haze = self.haze_color * Vec3::new(1.071 + 0.094 * amt, 1.731, 1.463);
+        let haze = self.haze_color * Vec3::new(1.071 + 0.094 * amt, 1.731, 1.463) * (1.0 - 0.75 * self.night);
         dome.lerp(haze, f.clamp(0.0, 1.0)).min(Vec3::ONE)
     }
 
@@ -154,7 +160,7 @@ impl Sky {
             if b.mode != SkyMode::AtmosphereOff && b.haze_amount > 0.0 {
                 let k = 0.00279 * b.haze_amount.powf(0.541) * dist;
                 let f = 1.0 - (-k.powf(1.017)).exp();
-                let target = self.haze_color * Vec3::new(0.931, 1.185, 1.755);
+                let target = self.haze_color * Vec3::new(0.931, 1.185, 1.755) * (1.0 - 0.75 * self.night);
                 c = c.lerp(target, f.clamp(0.0, 1.0)).min(Vec3::ONE.max(c));
             }
             return self.fog(c, origin, hit, dist);

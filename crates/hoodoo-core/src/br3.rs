@@ -1132,6 +1132,15 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
             sky.sun_dir = w.normalize();
         }
     }
+    notes.push(format!("sun direction {:.2?} (elevation {:.1}°)", sky.sun_dir.to_array(), sky.sun_dir.y.clamp(-1.0, 1.0).asin().to_degrees()));
+    // Sun below the horizon: Bryce switches to night; the moon (opposite the sun) lights the scene.
+    if sky.sun_dir.y < 0.0 && sky.bryce.is_some_and(|b| b.mode != crate::sky::SkyMode::AtmosphereOff) && std::env::var_os("HOODOO_NONIGHT").is_none() {
+        let envk = |k: &str, d: f32| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+        sky.night = (-sky.sun_dir.y * envk("HOODOO_NIGHTK", 4.0)).clamp(0.0, 1.0);
+        sky.sun_dir = -sky.sun_dir;
+        sky.sun_color *= envk("HOODOO_MOONK", 0.5);
+        notes.push(format!("night: moon light from {:.2?}", sky.sun_dir.to_array()));
+    }
     notes.push(format!("{} objects imported, {} with their own material, {} posed from keyframes", objects.len(), matched, animated));
     let mut sk: Vec<_> = skipped.into_iter().collect();
     sk.sort();
