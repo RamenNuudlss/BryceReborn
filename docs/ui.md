@@ -35,3 +35,9 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
   * Dragging the trackball orbits the camera; the XY, XZ and YZ cross controls move it.
   * HOODOO_SCRIPT ("create:sphere;pick:460,320;orbit:40,0;pan:5,5;tab:2;render") drives these
     steps headless together with HOODOO_SNAPSHOT.
+* Menus come from Data/menus.dat "menu" records: 40-byte items holding a 32-byte name, flags,
+  the key equivalent at 33, a modifier at 35 and a four-character command at 36 ("sepr" is a
+  separator). Ids below 100 are the Windows menus (File, Edit, Objects, Help); 1xx are the Mac
+  copies. The bar appears when the cursor reaches the top edge, as in Bryce.
+  Commands wired so far: New Document, Render, Clear and Render, Clear/Cut (delete selected),
+  Duplicate, Quit. Menu text uses the public-domain font8x8 glyphs, not Bryce's fonts.

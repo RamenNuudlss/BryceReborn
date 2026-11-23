@@ -213,3 +213,42 @@ pub fn blit(dst: &mut [[u8; 4]], w: usize, h: usize, img: &Image, x: i32, y: i32
         }
     }
 }
+
+/// One menu item from menus.dat: 40-byte records with a 32-byte name, flags, key equivalent,
+/// modifier byte and a four-character command code ("rndr", "quit", "sepr" for separators).
+#[derive(Clone, Debug)]
+pub struct MenuItem {
+    pub name: String,
+    pub key: char,
+    pub command: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Menu {
+    pub id: u32,
+    pub title: String,
+    pub items: Vec<MenuItem>,
+}
+
+/// Read the menu bar from Data/menus.dat (ids below 100; the 1xx copies are the Mac variants).
+pub fn load_menus(path: &std::path::Path) -> Result<Vec<Menu>, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let c = Composite::parse(bytes)?;
+    let mut menus: Vec<Menu> = records(&c, "menu")
+        .into_iter()
+        .filter(|(id, _, _, _)| *id < 100)
+        .map(|(id, title, _, d)| {
+            let items = d
+                .chunks_exact(40)
+                .map(|it| MenuItem {
+                    name: cstr(&it[..32]),
+                    key: (it[33] as char),
+                    command: String::from_utf8_lossy(&it[36..40]).into_owned(),
+                })
+                .collect();
+            Menu { id, title, items }
+        })
+        .collect();
+    menus.sort_by_key(|m| m.id);
+    Ok(menus)
+}

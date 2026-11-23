@@ -19,6 +19,7 @@ pub struct Hit {
     pub obj: usize,
 }
 
+#[derive(Clone)]
 pub struct TerrainShape {
     pub field: Arc<HeightField>,
     /// Corner of the terrain's bounding box with the smallest coordinates.
@@ -156,6 +157,7 @@ fn tri_hit(o: Vec3, d: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<(f32, f32, f32
     Some((e2.dot(q) * inv, u, v))
 }
 
+#[derive(Clone)]
 pub enum Shape {
     Sphere { center: Vec3, radius: f32 },
     /// Infinite horizontal plane (water, ground, cloud planes).

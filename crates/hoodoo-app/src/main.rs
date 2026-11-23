@@ -24,8 +24,56 @@ struct Palette {
     y: i32,
 }
 
+/// Draw 8×8 text (public-domain font8x8 glyphs) into the workspace buffer.
+fn text(px: &mut [[u8; 4]], x: i32, y: i32, s: &str, c: [u8; 4]) {
+    use font8x8::UnicodeFonts;
+    let mut cx = x;
+    for ch in s.chars() {
+        if let Some(g) = font8x8::BASIC_FONTS.get(ch) {
+            for (row, bits) in g.iter().enumerate() {
+                for col in 0..8 {
+                    if bits & (1 << col) != 0 {
+                        let (xx, yy) = (cx + col, y + row as i32);
+                        if xx >= 0 && yy >= 0 && (xx as usize) < WS_W && (yy as usize) < WS_H {
+                            px[yy as usize * WS_W + xx as usize] = c;
+                        }
+                    }
+                }
+            }
+        }
+        cx += 7;
+    }
+}
+
+fn fill(px: &mut [[u8; 4]], x0: i32, y0: i32, x1: i32, y1: i32, c: [u8; 4]) {
+    for y in y0.max(0)..y1.min(WS_H as i32) {
+        for x in x0.max(0)..x1.min(WS_W as i32) {
+            px[y as usize * WS_W + x as usize] = c;
+        }
+    }
+}
+
+/// Menu bar layout: title x positions.
+fn menu_titles(menus: &[hoodoo_core::ui::Menu]) -> Vec<(i32, i32)> {
+    let mut x = 8;
+    menus
+        .iter()
+        .map(|m| {
+            let w = m.title.len() as i32 * 7 + 14;
+            let r = (x, x + w);
+            x += w;
+            r
+        })
+        .collect()
+}
+
 struct Workspace {
     palettes: Vec<Palette>,
+    menus: Vec<hoodoo_core::ui::Menu>,
+    /// Menu bar visible (cursor at the top edge, as in Bryce) and the open menu.
+    menubar: bool,
+    open_menu: Option<usize>,
+    menu_hover: Option<usize>,
     /// Create / Edit / Sky&Fog palettes share the top slot (palette index 1).
     tabs: Vec<UiFile>,
     doc: Option<Image>,
@@ -45,7 +93,8 @@ impl Workspace {
             }
         }
         let tabs = ["editpalette.dat", "skyfogpalette.dat"].iter().filter_map(|f| UiFile::load(&data.join(f)).ok()).collect();
-        Workspace { palettes, tabs, doc: None, hover: None }
+        let menus = hoodoo_core::ui::load_menus(&data.join("menus.dat")).unwrap_or_default();
+        Workspace { palettes, menus, menubar: false, open_menu: None, menu_hover: None, tabs, doc: None, hover: None }
     }
 
     /// Show tab `t` (0 create, 1 edit, 2 sky&fog) in the top palette slot.
@@ -107,7 +156,54 @@ impl Workspace {
                 }
             }
         }
+        // Menu bar (Bryce shows it when the cursor reaches the top edge).
+        if self.menubar || self.open_menu.is_some() {
+            fill(&mut px, 0, 0, WS_W as i32, 14, [235, 235, 235, 255]);
+            for (i, ((x0, _), m)) in menu_titles(&self.menus).iter().zip(&self.menus).enumerate() {
+                let open = self.open_menu == Some(i);
+                if open {
+                    fill(&mut px, *x0, 0, x0 + m.title.len() as i32 * 7 + 14, 14, [40, 40, 40, 255]);
+                }
+                text(&mut px, x0 + 7, 3, &m.title, if open { [255, 255, 255, 255] } else { [0, 0, 0, 255] });
+            }
+            if let Some(i) = self.open_menu {
+                let (x0, _) = menu_titles(&self.menus)[i];
+                let m = &self.menus[i];
+                let w = m.items.iter().map(|it| it.name.len()).max().unwrap_or(4) as i32 * 7 + 40;
+                let h = m.items.len() as i32 * 14 + 4;
+                fill(&mut px, x0, 14, x0 + w, 14 + h, [245, 245, 245, 255]);
+                for (k, it) in m.items.iter().enumerate() {
+                    let y = 16 + k as i32 * 14;
+                    if it.command == "sepr" {
+                        fill(&mut px, x0 + 4, y + 6, x0 + w - 4, y + 7, [160, 160, 160, 255]);
+                        continue;
+                    }
+                    let hot = self.menu_hover == Some(k);
+                    if hot {
+                        fill(&mut px, x0, y, x0 + w, y + 14, [40, 40, 40, 255]);
+                    }
+                    let c = if hot { [255, 255, 255, 255] } else { [0, 0, 0, 255] };
+                    text(&mut px, x0 + 8, y + 3, &it.name, c);
+                    if it.key.is_ascii_alphanumeric() && it.key != 'n' {
+                        text(&mut px, x0 + w - 28, y + 3, &format!("^{}", it.key.to_ascii_uppercase()), c);
+                    }
+                }
+            }
+        }
         px
+    }
+
+    /// Menu item under (x, y) in the open menu.
+    fn menu_item_at(&self, x: i32, y: i32) -> Option<usize> {
+        let i = self.open_menu?;
+        let (x0, _) = menu_titles(&self.menus)[i];
+        let m = &self.menus[i];
+        let w = m.items.iter().map(|it| it.name.len()).max().unwrap_or(4) as i32 * 7 + 40;
+        if x < x0 || x >= x0 + w || y < 16 {
+            return None;
+        }
+        let k = ((y - 16) / 14) as usize;
+        (k < m.items.len() && m.items[k].command != "sepr").then_some(k)
     }
 }
 
@@ -323,6 +419,51 @@ impl App {
         self.refresh();
     }
 
+    /// Run a menu command (four-character codes from menus.dat).
+    fn command(&mut self, el: &ActiveEventLoop, cmd: &str) {
+        eprintln!("hoodoo: menu command {cmd}");
+        match cmd {
+            "quit" => el.exit(),
+            "ndoc" => {
+                self.scene_data = None;
+                self.selected = None;
+                self.ws.doc = None;
+                self.create("ground plane");
+                self.selected = None;
+                self.refresh();
+            }
+            "rndr" | "crnd" => {
+                self.rendered = true;
+                self.render_doc();
+                if let Some(w) = &self.window {
+                    w.request_redraw();
+                }
+            }
+            "cler" | "cut " => {
+                if let (Some(sc), Some(i)) = (&mut self.scene_data, self.selected) {
+                    if i < sc.objects.len() {
+                        sc.objects.remove(i);
+                    }
+                    self.selected = None;
+                    self.rendered = false;
+                    self.refresh();
+                }
+            }
+            "dupl" => {
+                if let (Some(sc), Some(i)) = (&mut self.scene_data, self.selected) {
+                    if let Some(o) = sc.objects.get(i) {
+                        let copy = hoodoo_core::scene::Object { name: format!("{} copy", o.name), shape: o.shape.clone(), material: o.material.clone(), xform: o.xform };
+                        sc.objects.push(copy);
+                        self.selected = Some(sc.objects.len() - 1);
+                        self.rendered = false;
+                        self.refresh();
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn render_doc(&mut self) {
         if self.scene_data.is_none() {
             self.load_scene();
@@ -370,6 +511,21 @@ impl ApplicationHandler for App {
             WindowEvent::RedrawRequested => self.redraw(),
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = (position.x, position.y);
+                {
+                    let (cx, cy) = self.ws_cursor();
+                    let bar = cy < 14;
+                    let mh = self.ws.menu_item_at(cx, cy);
+                    if bar != self.ws.menubar || mh != self.ws.menu_hover {
+                        self.ws.menubar = bar;
+                        self.ws.menu_hover = mh;
+                        if let Some(w) = &self.window {
+                            w.request_redraw();
+                        }
+                    }
+                    if self.ws.open_menu.is_some() {
+                        return;
+                    }
+                }
                 if let Some(((pi, ei), last)) = self.drag {
                     let now = self.ws_cursor();
                     let name = self.ws.palettes[pi].ui.elements[ei].name.clone();
@@ -395,6 +551,30 @@ impl ApplicationHandler for App {
             }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
                 let (cx, cy) = self.ws_cursor();
+                // Menus first.
+                if let Some(k) = self.ws.menu_item_at(cx, cy) {
+                    let cmd = self.ws.menus[self.ws.open_menu.unwrap()].items[k].command.clone();
+                    self.ws.open_menu = None;
+                    self.command(el, &cmd);
+                    if let Some(w) = &self.window {
+                        w.request_redraw();
+                    }
+                    return;
+                }
+                if cy < 14 {
+                    let hit = menu_titles(&self.ws.menus).iter().position(|(a, b)| cx >= *a && cx < *b);
+                    self.ws.open_menu = if hit == self.ws.open_menu { None } else { hit };
+                    if let Some(w) = &self.window {
+                        w.request_redraw();
+                    }
+                    return;
+                }
+                if self.ws.open_menu.take().is_some() {
+                    if let Some(w) = &self.window {
+                        w.request_redraw();
+                    }
+                    return;
+                }
                 if self.ws.hover.is_none() && (140..780).contains(&cx) && (80..560).contains(&cy) {
                     self.pick(cx, cy);
                 }
@@ -466,6 +646,11 @@ fn main() {
                     "render" => {
                         app.rendered = true;
                         app.update_doc();
+                    }
+                    "menu" => {
+                        app.ws.menubar = true;
+                        app.ws.open_menu = nums.first().map(|&n| n as usize);
+                        app.ws.menu_hover = nums.get(1).map(|&n| n as usize);
                     }
                     _ => eprintln!("hoodoo: unknown script step {cmd}"),
                 }

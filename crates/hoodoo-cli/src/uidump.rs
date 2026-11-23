@@ -9,6 +9,12 @@ fn main() {
         eprintln!("usage: hoodoo-ui-dump <file.dat> [out.png]");
         std::process::exit(2);
     }
+    if args[1].ends_with("menus.dat") {
+        for m in hoodoo_core::ui::load_menus(std::path::Path::new(&args[1])).unwrap_or_default() {
+            println!("{} {}: {:?}", m.id, m.title, m.items.iter().map(|i| format!("{} [{}]", i.name, i.command)).collect::<Vec<_>>());
+        }
+        return;
+    }
     let ui = match UiFile::load(std::path::Path::new(&args[1])) {
         Ok(u) => u,
         Err(e) => {

@@ -7,6 +7,7 @@ edition = "2024"
 hoodoo-core = { path = "../hoodoo-core" }
 winit = "0.30"
 softbuffer = "0.4"
+font8x8 = "0.3"
 
 [[bin]]
 name = "hoodoo"
