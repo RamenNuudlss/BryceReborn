@@ -77,6 +77,10 @@ struct Workspace {
     /// Create / Edit / Sky&Fog palettes share the top slot (palette index 1).
     tabs: Vec<UiFile>,
     doc: Option<Image>,
+    /// Nano preview: a small render shown in the control palette's preview box.
+    nano: Option<Image>,
+    /// Status lines under the control palette ("5 objects", "2324 polygons", time).
+    status: Vec<String>,
     hover: Option<(usize, usize)>,
 }
 
@@ -94,7 +98,7 @@ impl Workspace {
         }
         let tabs = ["editpalette.dat", "skyfogpalette.dat"].iter().filter_map(|f| UiFile::load(&data.join(f)).ok()).collect();
         let menus = hoodoo_core::ui::load_menus(&data.join("menus.dat")).unwrap_or_default();
-        Workspace { palettes, menus, menubar: false, open_menu: None, menu_hover: None, tabs, doc: None, hover: None }
+        Workspace { palettes, menus, menubar: false, open_menu: None, menu_hover: None, tabs, doc: None, nano: None, status: Vec::new(), hover: None }
     }
 
     /// Show tab `t` (0 create, 1 edit, 2 sky&fog) in the top palette slot.
@@ -142,9 +146,19 @@ impl Workspace {
                 px[y * WS_W + x] = [255, 255, 255, 255];
             }
         }
+        for (k, line) in self.status.iter().enumerate() {
+            let x = 70 - line.len() as i32 * 7 / 2;
+            text(&mut px, x, 548 + k as i32 * 11, line, [40, 40, 40, 255]);
+        }
         for (pi, p) in self.palettes.iter().enumerate() {
             let Some(base) = p.ui.compose() else { continue };
             blit(&mut px, WS_W, WS_H, &base, p.x, p.y);
+            // Nano preview inside the control palette.
+            if pi == 0 {
+                if let (Some(n), Some(e)) = (&self.nano, p.ui.elements.iter().find(|e| e.name == "nano preview")) {
+                    blit(&mut px, WS_W, WS_H, n, p.x + e.rect.left, p.y + e.rect.top);
+                }
+            }
             if let Some((hp, he)) = self.hover {
                 if hp == pi {
                     let e = &p.ui.elements[he];
@@ -232,6 +246,19 @@ impl App {
     /// Bryce opens in wireframe; the render buttons replace it with the rendered image.
     fn update_doc(&mut self) {
         let Some(scene) = &self.scene_data else { return };
+        let polys: usize = scene
+            .objects
+            .iter()
+            .map(|o| match &o.shape {
+                hoodoo_core::scene::Shape::Mesh(m) => m.tris.len(),
+                hoodoo_core::scene::Shape::Terrain(t) => 2 * (t.field.res - 1) * (t.field.res - 1),
+                _ => 0,
+            })
+            .sum();
+        self.ws.status = vec![format!("{} objects", scene.objects.len()), format!("{polys} polygons"), "00:00:00.00".into()];
+        // Nano preview: Bryce keeps an 80×60 render of the camera view up to date.
+        let nrgb = scene.render(&RenderSettings { width: 80, height: 60, aa: 1, max_depth: 2 });
+        self.ws.nano = Some(Image { w: 80, h: 60, px: nrgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect() });
         let (w, h) = (640, 480);
         let px = if self.rendered {
             let rgb = scene.render(&RenderSettings { width: w, height: h, aa: 1, max_depth: 5 });
