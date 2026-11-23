@@ -53,7 +53,7 @@ for idx,(ib,cl,nm,base,z) in enumerate(recs):
     print('patched material of',nm,'tracks',sorted(trk))
 def track_before(owner_idx, cls):
     j=owner_idx-1
-    while j>=0 and ('_e' in recs[j][1]):
+    while j>=0 and ('_e' in recs[j][1] or recs[j][1].startswith('Light_')):
         if recs[j][1]==cls: return recs[j]
         j-=1
     return None
@@ -66,6 +66,10 @@ if sun:
                 struct.pack_into(en+'3f',d,base+644,*sun['color'])
                 t=track_before(idx,'SunL_eDiscClr')
                 if t: struct.pack_into(en+'3f',d,t[3]+192,*sun['color'])
+            if 'vec' in sun:
+                struct.pack_into(en+'3d',d,base+860,*sun['vec'])
+                t=track_before(idx,'SunL_eSunVctr')
+                if t: struct.pack_into(en+'3d',d,t[3]+192,*sun['vec'])
             print('patched sun')
 skyc=spec.get('skycol')
 if skyc:
@@ -86,6 +90,8 @@ if sky:
             en='<' if d[base]==1 else '>'
             if 'mode' in sky:
                 fl=struct.unpack_from(en+'I',d,base+268)[0]; struct.pack_into(en+'I',d,base+268,(fl&~0xf)|sky['mode'])
+            if 'clear' in sky:
+                fl=struct.unpack_from(en+'I',d,base+268)[0]; struct.pack_into(en+'I',d,base+268,fl&~sky['clear'])
             for key,off in (('haze',456),('fog',484)):
                 if key in sky: struct.pack_into(en+'d',d,base+off,sky[key])
             print('patched sky')

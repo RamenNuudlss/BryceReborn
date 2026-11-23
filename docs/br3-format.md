@@ -299,3 +299,7 @@ same framing, and the two are compared pixel by pixel.
   included. Diffusion scales it linearly. Ambient = ambient colour · ambience · sky ambient
   colour. Transparency 0.5 leaves the surface shading at 0.97× and adds transmitted light on
   top, so transparency no longer dims the local term or replaces the surface colour.
+* Sky test grid (watertest; Soft and Custom; sun elevation 5°, 20°, 45°, 80°): Bryce's sky
+  gradient does not change with daytime sun elevation. In this scene its colour comes mostly
+  from the cloud layers ("high/low cloud texture" procedural textures, sky call site 0x592d20).
+  The next step for the sky is to evaluate those cloud textures exactly.
