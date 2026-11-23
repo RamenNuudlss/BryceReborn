@@ -279,3 +279,19 @@ downscale (tools: /tmp/score.sh, /tmp/cmp.py).
   the density texture, 860 the base density, and 872 the volume colour. Rendering marches 48 steps,
   density = base · value⁴ (empirical), lit by ambient + 0.6·sun. Volume colour comes from the
   diffuse texture when it has one.
+
+## Session 7b: lighting calibrated against Bryce renders
+
+Method: tools/calib/patchmat.py rewrites a scene's material, both the record and its Mat_e*
+track key 0, since tracks override records. Here earth.br3's sphere got plain colours with
+no textures. The patched scene is rendered by the real Bryce (worker.sh) and by Hoodoo with the
+same framing, and the two are compared pixel by pixel.
+* Diffuse (colour 0.8, diffusion 1, ambience 0): Bryce = 0.8·(0.932·N·L + 0.096), rms 3.9/255.
+  This reads as (1 - w)·N·L + w with w = 0.1, the sky record value at 416. Hoodoo applies the
+  w term inside the shadow factor, which scores best on the 54 scenes.
+* Ambient (ambience 0.25, ambient colour white): a flat +0.249 on every channel, independent of
+  the diffuse colour. Ambient = ambient colour · ambience, untinted. Ambience 1 saturates to white.
+* Specular (specularity 1): highlight area and energy match a Phong exponent of 130 at 0.6
+  strength (rms 0.9/255 on the highlight difference image).
+* Camera tracks with a single key are stale; the camera record is authoritative (earth's sphere
+  framing matches only with the record).

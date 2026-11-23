@@ -88,7 +88,7 @@ impl Scene {
         };
         let h = (l - ray.d).normalize();
         let spec = if spec_k > 0.0 && ndotl > 0.0 {
-            m.specular_color * spec_k * ns.dot(h).max(0.0).powf(m.shininess) * vis * self.sky.sun_color
+            m.specular_color * spec_k * std::env::var("HOODOO_SPECK").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.6) * ns.dot(h).max(0.0).powf(m.shininess) * vis * self.sky.sun_color
         } else {
             Vec3::ZERO
         };

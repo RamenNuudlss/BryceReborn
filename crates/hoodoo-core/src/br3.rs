@@ -422,7 +422,7 @@ impl BrMaterial {
         m.ambient_color = Some(if std::env::var_os("HOODOO_OLDAMB").is_some() { self.ambient_c * self.diffuse_c.max(Vec3::splat(0.0)).lerp(Vec3::ONE, 0.5) } else { self.ambient_c });
         m.specular = self.specularity;
         m.specular_color = self.specular_c;
-        m.shininess = 40.0;
+        m.shininess = std::env::var("HOODOO_SHINE").ok().and_then(|v| v.parse().ok()).unwrap_or(130.0);
         m.reflection = self.reflection.min(1.0);
         m.transparency = self.transparency.min(1.0);
         m.metallic = self.metallicity.min(1.0);
