@@ -78,7 +78,14 @@ impl Scene {
         let diff_k = Material::value_at(&m.diff_val, p, ns).unwrap_or(m.diffuse);
         let spec_k = Material::value_at(&m.spec_val, p, ns).unwrap_or(m.specular);
         let ambient = self.sky.ambient * amb_k * m.ambient_at(p, ns).or(m.ambient_color).unwrap_or(base);
-        let diffuse = base * diff_k * ndotl * self.sky.sun_color * shadow;
+        // Calibrated on a plain sphere rendered by Bryce: diffuse = c·d·(0.93·N·L·sun + 0.096),
+        // i.e. (1 - w)·N·L + w with w = 0.1 from the sky record.
+        let w = if std::env::var_os("HOODOO_NOFLOOR").is_some() { 0.0 } else { self.sky.diffuse_floor };
+        let diffuse = if std::env::var_os("HOODOO_FLOORLIT").is_none() {
+            base * diff_k * (ndotl * (1.0 - w) + w) * self.sky.sun_color * shadow
+        } else {
+            base * diff_k * (ndotl * self.sky.sun_color * shadow * (1.0 - w) + Vec3::splat(w))
+        };
         let h = (l - ray.d).normalize();
         let spec = if spec_k > 0.0 && ndotl > 0.0 {
             m.specular_color * spec_k * ns.dot(h).max(0.0).powf(m.shininess) * vis * self.sky.sun_color

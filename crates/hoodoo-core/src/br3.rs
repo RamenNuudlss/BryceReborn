@@ -417,7 +417,9 @@ impl BrMaterial {
         }
         m.diffuse = self.diffusion;
         m.ambient = self.ambience;
-        m.ambient_color = Some(self.ambient_c * self.diffuse_c.max(Vec3::splat(0.0)).lerp(Vec3::ONE, 0.5));
+        // Ambient light is the ambient colour itself, not tinted by the diffuse colour
+        // (calibration render: ambience 0.25 adds a flat 0.249 to every channel).
+        m.ambient_color = Some(if std::env::var_os("HOODOO_OLDAMB").is_some() { self.ambient_c * self.diffuse_c.max(Vec3::splat(0.0)).lerp(Vec3::ONE, 0.5) } else { self.ambient_c });
         m.specular = self.specularity;
         m.specular_color = self.specular_c;
         m.shininess = 40.0;
@@ -438,9 +440,9 @@ impl BrMaterial {
             p.and_then(|p| textures.get(&p)).filter(|t| t.supported() && std::env::var_os("HOODOO_NOTEX").is_none())
                 .zip(perm).map(|(t, p)| (t.clone(), p.clone(), Default::default()))
         };
-        m.ambient_tex = bind(self.ambient_tex).filter(|t: &crate::material::TexRef| t.0.colour_known() && std::env::var_os("HOODOO_AMBTEX").is_some());
-        // Ambient-channel textures are opt-in: with the channel selector's meaning (0x10000000 in
-        // nearly every material) not yet decoded, applying them lowers the reference score (8.47 -> 7.56).
+        m.ambient_tex = bind(self.ambient_tex).filter(|t: &crate::material::TexRef| t.0.colour_known() && std::env::var_os("HOODOO_NOAMBTEX").is_none());
+        // Ambient-colour textures: on, now that the ambient term uses the ambient colour untinted
+        // (calibrated); together they give the lowest reference colour error.
         if std::env::var_os("HOODOO_NOVALTEX").is_none() {
             m.diff_val = bind(self.diff_val_tex);
             m.amb_val = bind(self.amb_val_tex);
@@ -948,6 +950,8 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
                     // Ambient colour times intensity, unscaled: the earlier 0.35 factor left every scene too dark
                     // (reference sweep: 1.0 cuts the mean colour error from 48.2 to 44.3).
                     sky.ambient = r.col(SKY_AMBIENT) * if within(amb_int as f64, 0.0, 4.0) { amb_int } else { 1.0 };
+                    let floor = r.f64(SKY_SHADOW) as f32;
+                    sky.diffuse_floor = if (0.0..=1.0).contains(&floor) { floor } else { 0.1 };
                     sky.cloud_cover = (r.f64(SKY_COVER) as f32 * 0.6).clamp(0.0, 0.95);
                     let haze = r.f64(SKY_HAZE) as f32;
                     sky.haze_density = haze; // scaled by scene size below

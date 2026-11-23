@@ -23,6 +23,8 @@ pub struct Sky {
     pub fog_color: Vec3,
     /// 0..1, Bryce's "Shadows" slider.
     pub shadow_intensity: f32,
+    /// Diffuse light floor w (sky record 416, 0.1 by default): diffuse = c·d·((1-w)·N·L·sun + w).
+    pub diffuse_floor: f32,
     pub noise: Noise,
     /// Sky dome parameters read from a Bryce scene; when set, the dome uses Bryce's model.
     pub bryce: Option<BryceDome>,
@@ -67,6 +69,7 @@ impl Default for Sky {
             fog_height: 5.0,
             fog_color: Vec3::new(0.85, 0.87, 0.9),
             shadow_intensity: 0.85,
+            diffuse_floor: 0.0,
             noise: Noise::new(1999),
             bryce: None,
             night: 0.0,
