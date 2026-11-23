@@ -228,3 +228,19 @@ time; Bryce's spline interpolation is not ported yet. HOODOO_TIME0 forces time 0
 
 Torus (C3dTorusType): tube radius at 0x284 and ring radius at 0x28c, in raw local units
 (the sum is 4 in every sample).
+
+## Session 6: primitive scale, channels, parametric
+
+* Primitives use Bryce's [-1, 1] cube (k = 2 against our [-0.5, 0.5] shapes). Example:
+  discorock's sphere, scale 3.08 at y = 3.08, rests on the floor. The reference-similarity
+  total rose from 6.4 to 8.35.
+* The channel block offsets come from the Mat_e* track table: colour blocks DiffC 272,
+  AmbC 328, SpecC 384, SpecExp 440, TransC 496; value blocks Diff 552, Amb 592, Spec 632,
+  Trans 672, Refl 712, Bump 752, Metal 792, HTDensity 832.
+* Selector words seen: 0x10000000, 0x20000000 and 0x80000000 with a single brtx slot filled,
+  and 4 with three slots. Bits 28 and up are flags rather than slot indices; still undecoded.
+* A transparency-value texture (block 672) gives a small improvement (+0.17). Ambient-colour
+  textures lower the score, so they are opt-in (HOODOO_AMBTEX).
+* Mode 2 parametric mapping is implemented with provisional (u, v) conventions: sphere
+  azimuth/polar, cylinder azimuth/height, cube per-face, plane x/z. citydesertdusklanding's
+  dome grids are picture textures (pctx), which are not decoded yet.

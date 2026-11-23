@@ -290,6 +290,8 @@ struct BrMaterial {
     diffuse_tex: Option<u32>,
     /// Texture driving the bump channel.
     bump_tex: Option<u32>,
+    ambient_tex: Option<u32>,
+    trans_tex: Option<u32>,
     diffuse_c: Vec3,
     ambient_c: Vec3,
     specular_c: Vec3,
@@ -334,6 +336,8 @@ fn read_material(d: &[u8]) -> Option<BrMaterial> {
     Some(BrMaterial {
         diffuse_tex: tex_ptr(MAT_DIFFUSE_C - 28),
         bump_tex: tex_ptr(MAT_VALUES + 40 * 5 - 28),
+        ambient_tex: tex_ptr(MAT_AMBIENT_C - 28),
+        trans_tex: tex_ptr(MAT_VALUES + 40 * 3 - 28),
         diffuse_c: r.col(MAT_DIFFUSE_C),
         ambient_c: r.col(MAT_AMBIENT_C),
         specular_c: r.col(MAT_SPECULAR_C),
@@ -376,6 +380,16 @@ impl BrMaterial {
             m.ior = if self.refraction >= 1.0 && self.refraction < 3.0 { self.refraction } else { 1.0 };
             // Transparent light is filtered by the transparent colour.
             m.texture = crate::material::Texture::Solid(self.trans_c.lerp(self.diffuse_c, 1.0 - self.transparency));
+        }
+        let bind = |p: Option<u32>| {
+            p.and_then(|p| textures.get(&p)).filter(|t| t.supported() && std::env::var_os("HOODOO_NOTEX").is_none())
+                .zip(perm).map(|(t, p)| (t.clone(), p.clone(), Default::default()))
+        };
+        m.ambient_tex = bind(self.ambient_tex).filter(|t: &crate::material::TexRef| t.0.colour_known() && std::env::var_os("HOODOO_AMBTEX").is_some());
+        // Ambient-channel textures are opt-in: with the channel selector's meaning (0x10000000 in
+        // nearly every material) not yet decoded, applying them lowers the reference score (8.47 -> 7.56).
+        if self.transparency > 0.0 {
+            m.trans_tex = bind(self.trans_tex).filter(|_| std::env::var_os("HOODOO_NOTRANSTEX").is_none());
         }
         if self.bump > 0.01 {
             let tex = self.bump_tex.and_then(|p| textures.get(&p)).filter(|t| t.supported()).zip(perm).map(|(t, p)| (t.clone(), p.clone(), Default::default()));
@@ -856,7 +870,9 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
                 } else {
                     let (m1, t1) = (r.mat3(0x11c), r.vec3(0x164));
                     // Primitives are defined in a 2-unit cube [-1, 1]^3 (our shapes use [-0.5, 0.5]).
-                    let k = std::env::var("HOODOO_PRIMK").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0);
+                    // k = 2 confirmed: discorock's sphere (scale 3.08 at y 3.08) rests on the floor in
+                    // Bryce, and the reference-similarity total over 54 scenes rises from 6.4 to 8.35.
+                    let k = std::env::var("HOODOO_PRIMK").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(2.0);
                     (m2 * m1 * k, m2 * t1 + t2)
                 };
                 // Grouped objects are stored relative to their enclosing groups.
@@ -870,10 +886,10 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
                     "C3dCylinder" => Shape::Cylinder,
                     "C3dCone" => Shape::Cone,
                     "C3dTorusType" => {
-                        // Tube and ring radii at 0x284/0x28c, in raw local units (they sum to 4
-                        // in every sample, so the torus is not normalised to the unit box).
+                        // Tube and ring radii at 0x284/0x28c (they sum to 4 in every sample). Times 0.5
+                        // so that, with the 2-unit cube scale above, the outer radius is 4 object units.
                         let (a, b) = (r.f64(0x284) as f32, r.f64(0x28c) as f32);
-                        let k = std::env::var("HOODOO_TORUSK").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0f32);
+                        let k = std::env::var("HOODOO_TORUSK").ok().and_then(|v| v.parse().ok()).unwrap_or(0.5f32);
                         Shape::Torus { ring: b * k, tube: a * k }
                     }
                     "C3dPlane" => Shape::Plane { y: 0.0 },
@@ -913,7 +929,15 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
                     Some(bm) => {
                         matched += 1;
                         let mut mat = bm.to_material(&textures, perm.as_ref());
-                        mat.place_textures(m, t, blo, bhi);
+                        use crate::material::ParamShape as P;
+                        let ps = match c {
+                            "C3dSphere" => P::Sphere,
+                            "C3dCube" => P::Cube,
+                            "C3dCylinder" | "C3dCone" => P::Cylinder,
+                            "C3dPlane" | "C3dDisc" => P::Plane,
+                            _ => P::Other,
+                        };
+                        mat.place_textures(m, t, blo, bhi, ps);
                         // Terrains without a decoded texture fall back to altitude colouring.
                         let textured = matches!(mat.texture, crate::material::Texture::Bryce { .. });
                         if c == "C3dHeightField" && !textured {

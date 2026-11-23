@@ -25,18 +25,48 @@ pub struct TexSpace {
     pub b: glam::DVec3,
     /// World Top style mappings flatten to (x, z, 1).
     pub flat: bool,
+    /// Parametric mapping: surface (u, v) of this primitive, from the world point via `to_local`.
+    pub param: Option<(ParamShape, glam::DMat3, glam::DVec3)>,
+}
+
+/// Primitive kinds for parametric (u, v). Local points are in Bryce's [-1, 1] cube.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ParamShape {
+    Sphere,
+    Cube,
+    Cylinder,
+    Plane,
+    Other,
+}
+
+impl ParamShape {
+    /// Surface parameters. Conventions are provisional (checked against reference renders only).
+    pub fn uv(self, p: glam::DVec3) -> (f64, f64) {
+        use std::f64::consts::PI;
+        let azim = || p.x.atan2(p.z) / (2.0 * PI) + 0.5;
+        match self {
+            ParamShape::Sphere => (azim(), (p.y / p.length().max(1e-12)).clamp(-1.0, 1.0).acos() / PI),
+            ParamShape::Cylinder => (azim(), (p.y + 1.0) * 0.5),
+            ParamShape::Cube => {
+                let a = p.abs();
+                let (u, v) = if a.x >= a.y && a.x >= a.z { (p.z, p.y) } else if a.y >= a.z { (p.x, p.z) } else { (p.x, p.y) };
+                ((u + 1.0) * 0.5, (v + 1.0) * 0.5)
+            }
+            ParamShape::Plane | ParamShape::Other => ((p.x + 1.0) * 0.5, (p.z + 1.0) * 0.5),
+        }
+    }
 }
 
 impl Default for TexSpace {
     fn default() -> Self {
-        TexSpace { a: glam::DMat3::IDENTITY, b: glam::DVec3::ZERO, flat: false }
+        TexSpace { a: glam::DMat3::IDENTITY, b: glam::DVec3::ZERO, flat: false, param: None }
     }
 }
 
 impl TexSpace {
     /// Build the placement the original renderer uses for this texture on an object
     /// with world = m * local + t and local bounds lo..hi.
-    pub fn for_object(map: &crate::btexture::Mapping, m: glam::Mat3, t: Vec3, lo: Vec3, hi: Vec3) -> Self {
+    pub fn for_object(map: &crate::btexture::Mapping, m: glam::Mat3, t: Vec3, lo: Vec3, hi: Vec3, shape: ParamShape) -> Self {
         let r = map.rotation();
         let rot = glam::DMat3::from_cols(r[0].into(), r[1].into(), r[2].into());
         let f = glam::DVec3::from(map.freq());
@@ -49,18 +79,29 @@ impl TexSpace {
                 let s = glam::DMat3::from_diagonal(f * glam::DVec3::new(inv(ext.x), inv(ext.y), inv(ext.z)));
                 let to_local = m.as_dmat3().inverse();
                 let a = s * rot * to_local;
-                TexSpace { a, b: off - a * t.as_dvec3(), flat: false }
+                TexSpace { a, b: off - a * t.as_dvec3(), flat: false, param: None }
+            }
+            2 if std::env::var_os("HOODOO_NOPARAM").is_none() => {
+                // Parametric: (u, v, 1) · R · diag(f) + offset; our primitives are half the size of
+                // Bryce's [-1, 1] cube, hence the factor 2 on the local point.
+                let to_local = m.as_dmat3().inverse() * 2.0;
+                TexSpace { a: glam::DMat3::from_diagonal(f) * rot, b: off, flat: false, param: Some((shape, to_local, t.as_dvec3())) }
             }
             mode => {
                 // World space: scene units are 20.48 of the renderer's world units (empirical; unconfirmed).
                 let k: f64 = std::env::var("HOODOO_TEXK").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0 / 20.48);
                 let s = glam::DMat3::from_diagonal(f * 0.5 * k);
-                TexSpace { a: s * rot, b: off, flat: mode == 4 }
+                TexSpace { a: s * rot, b: off, flat: mode == 4, param: None }
             }
         }
     }
 
     pub fn apply(&self, p: Vec3) -> [f64; 3] {
+        if let Some((shape, inv, t)) = self.param {
+            let (u, v) = shape.uv(inv * (p.as_dvec3() - t));
+            let q = self.a * glam::DVec3::new(u, v, 1.0) + self.b;
+            return [q.x, q.y, 1.0];
+        }
         let q = self.a * p.as_dvec3() + self.b;
         if self.flat { [q.x, q.z, 1.0] } else { q.to_array() }
     }
@@ -95,17 +136,45 @@ pub struct Material {
     pub ambient_color: Option<Vec3>,
     /// Bryce's Metallicity: tints reflections by the diffuse colour.
     pub metallic: f32,
+    /// Texture driving the ambient (glow) colour channel.
+    pub ambient_tex: Option<TexRef>,
+    /// Texture driving the transparency value channel.
+    pub trans_tex: Option<TexRef>,
+}
+
+/// A Bryce procedural texture bound to an object placement.
+pub type TexRef = (Arc<crate::btexture::Texture>, Arc<crate::bnoise::Perm>, TexSpace);
+
+fn globals(n: Vec3) -> crate::btexture::Globals {
+    crate::btexture::Globals { g358: (1.0 - n.y.abs() as f64).clamp(0.0, 1.0), g500: 0.0, g388: n.y.abs() as f64 }
 }
 
 impl Material {
     /// Place this material's Bryce textures on an object (see `TexSpace::for_object`).
-    pub fn place_textures(&mut self, m: glam::Mat3, t: Vec3, lo: Vec3, hi: Vec3) {
+    pub fn place_textures(&mut self, m: glam::Mat3, t: Vec3, lo: Vec3, hi: Vec3, shape: ParamShape) {
         if let Texture::Bryce { tex, space, .. } = &mut self.texture {
-            *space = TexSpace::for_object(&tex.mapping, m, t, lo, hi);
+            *space = TexSpace::for_object(&tex.mapping, m, t, lo, hi, shape);
         }
         if let Some(Bump { tex: Some((tex, _, space)), .. }) = &mut self.bump {
-            *space = TexSpace::for_object(&tex.mapping, m, t, lo, hi);
+            *space = TexSpace::for_object(&tex.mapping, m, t, lo, hi, shape);
         }
+        for (tex, _, space) in self.ambient_tex.iter_mut().chain(self.trans_tex.iter_mut()) {
+            *space = TexSpace::for_object(&tex.mapping, m, t, lo, hi, shape);
+        }
+    }
+
+    /// Texture-driven ambient colour, when that channel has a texture.
+    pub fn ambient_at(&self, p: Vec3, n: Vec3) -> Option<Vec3> {
+        let (tex, perm, space) = self.ambient_tex.as_ref()?;
+        let (_, c) = tex.eval(perm, space.apply(p), &globals(n));
+        Some(Vec3::new(c[2] as f32, c[1] as f32, c[0] as f32) / 255.0)
+    }
+
+    /// Texture-driven transparency, when that channel has a texture (texture value, 0..1).
+    pub fn trans_at(&self, p: Vec3, n: Vec3) -> Option<f32> {
+        let (tex, perm, space) = self.trans_tex.as_ref()?;
+        let (v, _) = tex.eval(perm, space.apply(p), &globals(n));
+        Some((v as f32).clamp(0.0, 1.0))
     }
 
     fn base(texture: Texture) -> Self {
@@ -124,6 +193,8 @@ impl Material {
             bump: None,
             noise: Arc::new(Noise::new(7)),
             ambient_color: None,
+            ambient_tex: None,
+            trans_tex: None,
             metallic: 0.0,
         }
     }
