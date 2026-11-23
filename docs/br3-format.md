@@ -295,3 +295,7 @@ same framing, and the two are compared pixel by pixel.
   strength (rms 0.9/255 on the highlight difference image).
 * Camera tracks with a single key are stale; the camera record is authoritative (earth's sphere
   framing matches only with the record).
+* More calibration renders (c5..c9): the sun colour scales the whole diffuse term, floor
+  included. Diffusion scales it linearly. Ambient = ambient colour · ambience · sky ambient
+  colour. Transparency 0.5 leaves the surface shading at 0.97× and adds transmitted light on
+  top, so transparency no longer dims the local term or replaces the surface colour.

@@ -51,6 +51,34 @@ for idx,(ib,cl,nm,base,z) in enumerate(recs):
             d[tb+192:tb+192+size]=d[mbase+BLK[k]:mbase+BLK[k]+size]
     if 'flags' in s: struct.pack_into(en+'I',d,mbase+268,s['flags'])
     print('patched material of',nm,'tracks',sorted(trk))
+def track_before(owner_idx, cls):
+    j=owner_idx-1
+    while j>=0 and ('_e' in recs[j][1]):
+        if recs[j][1]==cls: return recs[j]
+        j-=1
+    return None
+sun=spec.get('sun')
+if sun:
+    for idx,(ib,cl,nm,base,z) in enumerate(recs):
+        if cl=='C3dSunLight':
+            en='<' if d[base]==1 else '>'
+            if 'color' in sun:
+                struct.pack_into(en+'3f',d,base+644,*sun['color'])
+                t=track_before(idx,'SunL_eDiscClr')
+                if t: struct.pack_into(en+'3f',d,t[3]+192,*sun['color'])
+            print('patched sun')
+skyc=spec.get('skycol')
+if skyc:
+    for idx,(ib,cl,nm,base,z) in enumerate(recs):
+        if cl=='C3dBaseSky':
+            en='<' if d[base]==1 else '>'
+            for key,(off,trk) in {'ambient':(424,'Sky_eAmbientC')}.items():
+                if key in skyc:
+                    struct.pack_into(en+'3f',d,base+off,*skyc[key])
+                    t=track_before(idx,trk)
+                    if t: struct.pack_into(en+'3f',d,t[3]+192,*skyc[key])
+            if 'ambint' in skyc: struct.pack_into(en+'d',d,base+436,skyc['ambint'])
+            print('patched sky colours')
 sky=spec.get('sky')
 if sky:
     for ib,cl,nm,base,z in recs:

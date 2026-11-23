@@ -103,7 +103,9 @@ impl Scene {
             kr *= f;
             kt *= 1.0 - f;
         }
-        let kl = (1.0 - kr - kt).max(0.0);
+        // Calibrated: transparency 0.5 leaves Bryce's surface shading at 0.97x (it adds the transmitted
+        // light rather than replacing the local term).
+        let kl = if std::env::var_os("HOODOO_OLDTRANS").is_some() { (1.0 - kr - kt).max(0.0) } else { (1.0 - kr).max(0.0) };
 
         let mut color = local * kl + spec;
         if depth < max_depth {

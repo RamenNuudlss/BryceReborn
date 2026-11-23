@@ -432,7 +432,7 @@ impl BrMaterial {
         if self.transparency > 0.0 {
             m.ior = if self.refraction >= 1.0 && self.refraction < 3.0 { self.refraction } else { 1.0 };
             // Transparent light is filtered by the transparent colour (untextured surfaces only).
-            if matches!(m.texture, crate::material::Texture::Solid(_)) {
+            if matches!(m.texture, crate::material::Texture::Solid(_)) && std::env::var_os("HOODOO_OLDTRANS").is_some() {
                 m.texture = crate::material::Texture::Solid(self.trans_c.lerp(self.diffuse_c, 1.0 - self.transparency));
             }
         }
