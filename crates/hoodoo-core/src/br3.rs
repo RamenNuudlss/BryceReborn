@@ -952,8 +952,8 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
                 }
             }
             if o.class == "C3dBaseCamera" && std::env::var_os("HOODOO_CAMDEBUG").is_some() {
-                for n in ["Cam_eCorpOrient", "Cam_eCraOrient", "Obj_eOrigin", "Obj_ePosition", "Cam_eBank"] {
-                    if let Some((v, l)) = get(n, 3) {
+                for n in ["Cam_eCorpOrient", "Cam_eCraOrient", "Obj_eOrigin", "Obj_ePosition", "Cam_eBank", "Obj_ePathT"] {
+                    if let Some((v, l)) = get(n, if n == "Obj_ePathT" || n == "Cam_eBank" { 1 } else { 3 }) {
                         let k = (v.len() / 8).min(3);
                         eprintln!("camval {} {n} {:?}", o.name, (0..k).map(|i| (get_f64(&v, 8 * i, l) * 100.0).round() / 100.0).collect::<Vec<_>>());
                     }
