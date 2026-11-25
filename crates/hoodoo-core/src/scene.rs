@@ -190,6 +190,7 @@ impl Xform {
     }
 }
 
+#[derive(Clone)]
 pub struct Object {
     pub name: String,
     pub shape: Shape,
@@ -449,6 +450,7 @@ pub struct Light {
     pub intensity: f32,
 }
 
+#[derive(Clone)]
 pub struct Scene {
     pub objects: Vec<Object>,
     pub sky: Sky,

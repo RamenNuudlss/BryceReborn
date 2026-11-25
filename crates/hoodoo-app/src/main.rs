@@ -255,6 +255,9 @@ struct App {
     cursor: (f64, f64),
     /// Materials Lab, when open (modal, centred on the workspace).
     matlab: Option<matlab::MatLab>,
+    /// Undo / redo stacks of whole-scene snapshots.
+    undo: Vec<Snapshot>,
+    redo: Vec<Snapshot>,
     /// Terrain Editor, when open.
     tedit: Option<tedit::TerrainEd>,
     /// Loaded objects (file index) whose terrain grid was edited.
@@ -271,6 +274,16 @@ struct App {
     orig_sky: Option<hoodoo_core::sky::SkyRaw>,
     modifiers: winit::keyboard::ModifiersState,
     bryce: std::path::PathBuf,
+}
+
+/// Everything an edit can change, for undo.
+struct Snapshot {
+    scene: Option<hoodoo_core::scene::Scene>,
+    selected: Option<usize>,
+    links: Vec<Option<usize>>,
+    deleted: Vec<u32>,
+    mat_edited: std::collections::HashSet<usize>,
+    terrain_edited: std::collections::HashSet<usize>,
 }
 
 const LAB_X: i32 = (WS_W as i32 - matlab::LAB_W) / 2;
@@ -701,7 +714,12 @@ impl App {
                     w.request_redraw();
                 }
             }
+            "undo" => self.undo(),
+            "redo" => self.redo(),
             "cler" | "cut " => {
+                if self.selected.is_some() {
+                    self.checkpoint();
+                }
                 if let (Some(sc), Some(i)) = (&mut self.scene_data, self.selected) {
                     if i < sc.objects.len() {
                         sc.objects.remove(i);
@@ -731,6 +749,9 @@ impl App {
                 }
             }
             "dupl" => {
+                if self.selected.is_some() {
+                    self.checkpoint();
+                }
                 if let (Some(sc), Some(i)) = (&mut self.scene_data, self.selected) {
                     if let Some(o) = sc.objects.get(i) {
                         let copy = hoodoo_core::scene::Object { name: format!("{} copy", o.name), shape: o.shape.clone(), material: o.material.clone(), xform: o.xform };
@@ -756,6 +777,51 @@ impl App {
         }
     }
 
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            scene: self.scene_data.clone(),
+            selected: self.selected,
+            links: self.links.clone(),
+            deleted: self.deleted.clone(),
+            mat_edited: self.mat_edited.clone(),
+            terrain_edited: self.terrain_edited.clone(),
+        }
+    }
+
+    /// Call before any edit: remembers the scene so Edit ▸ Undo can bring it back.
+    fn checkpoint(&mut self) {
+        self.undo.push(self.snapshot());
+        if self.undo.len() > 32 {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+
+    fn restore(&mut self, s: Snapshot) {
+        self.scene_data = s.scene;
+        self.selected = s.selected;
+        self.links = s.links;
+        self.deleted = s.deleted;
+        self.mat_edited = s.mat_edited;
+        self.terrain_edited = s.terrain_edited;
+        self.rendered = false;
+        self.refresh();
+    }
+
+    fn undo(&mut self) {
+        if let Some(s) = self.undo.pop() {
+            self.redo.push(self.snapshot());
+            self.restore(s);
+        }
+    }
+
+    fn redo(&mut self) {
+        if let Some(s) = self.redo.pop() {
+            self.undo.push(self.snapshot());
+            self.restore(s);
+        }
+    }
+
     /// Objects ▸ Edit Object… on a terrain: open the Terrain Editor.
     fn open_tedit(&mut self) {
         let (Some(sc), Some(i)) = (&self.scene_data, self.selected) else { return };
@@ -771,6 +837,7 @@ impl App {
         if !apply || !ed.changed() {
             return;
         }
+        self.checkpoint();
         if let (Some(sc), Some(i)) = (&mut self.scene_data, self.selected) {
             if let Some(o) = sc.objects.get_mut(i) {
                 if let hoodoo_core::scene::Shape::Terrain(t) = &o.shape {
@@ -787,6 +854,9 @@ impl App {
 
     /// Close the lab; `apply` puts the edited material on the selected object.
     fn close_matlab(&mut self, apply: bool) {
+        if apply && self.matlab.is_some() {
+            self.checkpoint();
+        }
         if let (true, Some(lab), Some(sc), Some(i)) = (apply, self.matlab.take(), &mut self.scene_data, self.selected) {
             if let Some(o) = sc.objects.get_mut(i) {
                 let mut m = lab.material();
@@ -995,6 +1065,10 @@ impl ApplicationHandler for App {
                 }
                 if let Some((pi, ei)) = self.ws.hover {
                     let name = self.ws.palettes[pi].ui.elements[ei].name.clone();
+                    // Tabs, the view control and render buttons change nothing worth undoing.
+                    if !(name.ends_with(" text") || name == "view control" || name.contains("render")) {
+                        self.checkpoint();
+                    }
                     if self.create(&name) {
                         return;
                     }
@@ -1041,7 +1115,7 @@ fn main() {
     let scene = std::env::args().nth(1);
     // Headless check: HOODOO_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("HOODOO_SNAPSHOT") {
-        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, modifiers: Default::default(), bryce: bryce.clone() };
+        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, undo: Vec::new(), redo: Vec::new(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, modifiers: Default::default(), bryce: bryce.clone() };
         app.render_doc();
         // HOODOO_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
         if let Ok(script) = std::env::var("HOODOO_SCRIPT") {
@@ -1050,12 +1124,26 @@ fn main() {
                 let nums: Vec<i32> = arg.split(',').filter_map(|v| v.parse().ok()).collect();
                 match op {
                     "create" => {
+                        app.checkpoint();
                         app.create(arg);
                     }
                     "pick" if nums.len() == 2 => app.pick(nums[0], nums[1]),
                     "orbit" if nums.len() == 2 => app.drag_camera("trackball control", nums[0], nums[1]),
                     "pan" if nums.len() == 2 => app.drag_camera("camera XY control", nums[0], nums[1]),
+                    "undo" => app.undo(),
+                    "redo" => app.redo(),
+                    "delete" => {
+                        app.checkpoint();
+                        if let (Some(sc), Some(i)) = (&mut app.scene_data, app.selected.take()) {
+                            sc.objects.remove(i);
+                            if i < app.links.len() {
+                                app.links.remove(i);
+                            }
+                        }
+                        app.update_doc();
+                    }
                     "resize" | "rotate" | "reposition" if nums.len() == 2 => {
+                        app.checkpoint();
                         app.drag_edit(op, nums[0], nums[1]);
                     }
                     "view" => app.next_view(),
@@ -1120,6 +1208,6 @@ fn main() {
         return;
     }
     let el = EventLoop::new().expect("event loop");
-    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, modifiers: Default::default(), bryce: bryce.clone() };
+    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, undo: Vec::new(), redo: Vec::new(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, modifiers: Default::default(), bryce: bryce.clone() };
     el.run_app(&mut app).expect("run");
 }
