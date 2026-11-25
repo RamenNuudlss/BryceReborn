@@ -29,6 +29,11 @@ pub struct TerrainEd {
     seed: u64,
     painting: bool,
     lowering: bool,
+    /// Elevation (0) or Filtering (1) panel, the chosen filter curve, and the panel art.
+    tab: usize,
+    filter: usize,
+    filter_bg: Option<Image>,
+    elev_bg: Option<Image>,
     /// Control being dragged: (name, last x).
     drag: Option<(String, i32, i32)>,
 }
@@ -46,7 +51,13 @@ impl TerrainEd {
                 blit(&mut bg.px, 640, 480, &opaque(i), x, y);
             }
         }
+        let filter_bg = ui.images.get("filter background").map(|i| opaque(i));
+        let elev_bg = ui.images.get("elev background").map(|i| opaque(i));
         let mut t = TerrainEd {
+            tab: 0,
+            filter: 0,
+            filter_bg,
+            elev_bg,
             ui,
             background: bg,
             field: field.clone(),
@@ -94,6 +105,32 @@ impl TerrainEd {
         let res = self.field.res;
         self.seed += 1;
         match name {
+            "elev filtering tab" => {
+                self.undo = None;
+                self.tab = 1;
+                return true;
+            }
+            "filter elevation tab" => {
+                self.undo = None;
+                self.tab = 0;
+                return true;
+            }
+            n if n.starts_with("filter ") && n[7..].parse::<usize>().is_ok() => {
+                self.undo = None;
+                self.filter = n[7..].parse().unwrap();
+                return true;
+            }
+            "filter reset" => {
+                self.undo = None;
+                self.filter = 0;
+                return true;
+            }
+            "filter smooth" => self.field.smooth(1),
+            "filter apply" => {
+                for v in &mut self.field.h {
+                    *v = filter_curve(self.filter, *v);
+                }
+            }
             "elev new" => self.field = HeightField::flat(res),
             "elev invert" => self.field.invert(),
             "elev undo" => {
@@ -155,6 +192,26 @@ impl TerrainEd {
 
     pub fn draw(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, text: &dyn Fn(&mut [[u8; 4]], i32, i32, &str, [u8; 4])) {
         blit(px, w, h, &self.background, ox, oy);
+        // Left panel: elevation or filtering.
+        if self.tab == 1 {
+            if let Some(b) = &self.filter_bg {
+                blit(px, w, h, b, ox + PANEL.0, oy + PANEL.1);
+            }
+            if let Some(e) = self.ui.elements.iter().find(|e| e.name == format!("filter {}", self.filter)) {
+                if let Some(img) = self.ui.element_image(e, 1) {
+                    blit(px, w, h, img, ox + PANEL.0 + e.rect.left, oy + PANEL.1 + e.rect.top);
+                }
+            }
+            // Source and filtered previews (128×128).
+            for (name, f) in [("filter src image", None), ("filter dest image", Some(self.filter))] {
+                if let Some(e) = self.ui.elements.iter().find(|e| e.name == name) {
+                    let img = self.preview128(f);
+                    blit(px, w, h, &img, ox + PANEL.0 + e.rect.left, oy + PANEL.1 + e.rect.top);
+                }
+            }
+        } else if let Some(b) = &self.elev_bg {
+            blit(px, w, h, b, ox + PANEL.0, oy + PANEL.1);
+        }
         blit(px, w, h, &self.view2d, ox + VIEW2D.0, oy + VIEW2D.1);
         blit(px, w, h, &self.view3d, ox + VIEW3D.0, oy + VIEW3D.1);
         // Brush controls show their value through their state images.
@@ -171,9 +228,11 @@ impl TerrainEd {
 
     fn elem_at(&self, x: i32, y: i32) -> Option<String> {
         for e in &self.ui.elements {
-            let (dx, dy) = if e.name.starts_with("elev ") { PANEL } else { (0, 0) };
-            let skip = matches!(e.name.as_str(), "terrain editor" | "terrain editor bk" | "elev background" | "elevation panel" | "filtering panel" | "pictures panel" | "gradients panel" | "time controls" | "2d preview" | "3d preview")
-                || e.name.starts_with("filter ")
+            let panel = e.name.starts_with("elev ") || e.name.starts_with("filter ");
+            let (dx, dy) = if panel { PANEL } else { (0, 0) };
+            let skip = matches!(e.name.as_str(), "terrain editor" | "terrain editor bk" | "elev background" | "filter background" | "elevation panel" | "filtering panel" | "pictures panel" | "gradients panel" | "time controls" | "2d preview" | "3d preview" | "filter src image" | "filter dest image")
+                || (e.name.starts_with("filter ") && self.tab != 1)
+                || (e.name.starts_with("elev ") && self.tab != 0)
                 || e.name.starts_with("pictures ")
                 || e.name.starts_with("image ");
             if !skip && e.rect.contains(x - dx, y - dy) {
@@ -268,6 +327,22 @@ impl TerrainEd {
         self.refresh(true);
     }
 
+    /// The terrain as a 128×128 grey image, optionally through a filter curve.
+    fn preview128(&self, filter: Option<usize>) -> Image {
+        let n = 128usize;
+        let f = &self.field;
+        let px = (0..n * n)
+            .map(|i| {
+                let (x, y) = (i % n, i / n);
+                let v = f.get(x * (f.res - 1) / (n - 1), y * (f.res - 1) / (n - 1));
+                let v = filter.map_or(v, |k| filter_curve(k, v));
+                let g = (v.clamp(0.0, 1.0) * 255.0) as u8;
+                [g, g, g, 255]
+            })
+            .collect();
+        Image { w: n, h: n, px }
+    }
+
     pub fn changed(&self) -> bool {
         self.field.h != self.original.h
     }
@@ -293,4 +368,20 @@ fn preview3d(f: &HeightField, w: usize, h: usize) -> Image {
     sc.camera = Camera::look(Vec3::new(0.0, 9.0, 13.0), Vec3::new(0.0, 0.5, 0.0), 45.0);
     let rgb = sc.render(&RenderSettings { width: w, height: h, aa: 1, max_depth: 1 });
     Image { w, h, px: rgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect() }
+}
+
+/// The Filtering tab's nine height curves (input height → output height, both 0..1).
+pub fn filter_curve(k: usize, v: f32) -> f32 {
+    let v = v.clamp(0.0, 1.0);
+    match k {
+        1 => 1.0 - v,                                        // invert
+        2 => v * v,                                          // valleys widen
+        3 => v.sqrt(),                                       // peaks widen
+        4 => v * v * (3.0 - 2.0 * v),                        // smooth step
+        5 => (v * 5.0).floor() / 5.0 + (v * 5.0).fract().powi(4) / 5.0, // terraces
+        6 => 1.0 - (2.0 * v - 1.0).abs(),                    // ridge (canyon floors rise)
+        7 => (v - 0.5).max(0.0) * 2.0,                       // plateau: lowlands flatten
+        8 => v.powi(4),                                      // spikes
+        _ => v,                                              // identity
+    }
 }

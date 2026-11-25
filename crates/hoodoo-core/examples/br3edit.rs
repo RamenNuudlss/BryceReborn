@@ -96,7 +96,9 @@ fn main() {
             let i = inst["C3dSphere"].iter().copied().find(|i| i.ptr == 0xa6ff88).unwrap();
             let rec = w.block(i.ib).to_vec();
             w.put_block(to, &rec);
-            w.put_block(i.ib, &[]);
+            if std::env::var_os("KEEPOLD").is_none() {
+                w.put_block(i.ib, &[]);
+            }
             let mut lb = w.block(i.list).to_vec();
             lb[i.at + 8..i.at + 12].copy_from_slice(&to.to_be_bytes());
             w.put_block(i.list, &lb);

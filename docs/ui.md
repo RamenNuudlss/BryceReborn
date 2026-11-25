@@ -141,3 +141,8 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
 * **Convert** swaps the selection's shape for sphere, cube, cylinder, cone, torus or plane, keeping its placement and material.
 * **Land** (script `land`) drops each selected object onto whatever lies below it, or onto the ground at y = 0.
 * All four are undoable.
+* **Terrain Editor Filtering tab** ("filter background").
+  * The nine filter buttons pick a height curve (`tedit::filter_curve`): identity, invert, square, square root, smooth step, terraces, ridge, plateau, spikes.
+  * Source and filtered previews (128×128) sit in the "filter src image" / "filter dest image" rects.
+  * Apply runs the curve over the grid; Smooth smooths it; Reset returns to the identity curve.
+  * The curve shapes are Hoodoo's own approximations of Bryce's icons; Bryce's filter is a hand-drawn curve.
