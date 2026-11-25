@@ -68,6 +68,11 @@ impl Default for TexSpace {
 }
 
 impl TexSpace {
+    /// p -> p (placed later with `Material::place_textures`).
+    pub fn identity() -> Self {
+        TexSpace { a: glam::DMat3::IDENTITY, b: glam::DVec3::ZERO, flat: false, param: None, top: None }
+    }
+
     /// Build the placement the original renderer uses for this texture on an object
     /// with world = m * local + t and local bounds lo..hi.
     pub fn for_object(map: &crate::btexture::Mapping, m: glam::Mat3, t: Vec3, lo: Vec3, hi: Vec3, shape: ParamShape) -> Self {

@@ -1373,21 +1373,24 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                 objects.push(Object { csg, name: o.name.clone(), shape, material, xform: Some(x) });
                 sources.push(save);
             }
-            "C3dSphereLight" | "C3dConeLight" | "C3dCubeLight" if o.data.len() >= 664 => {
+            "C3dSphereLight" | "C3dConeLight" | "C3dCubeLight" | "C3dParallelLight" if o.data.len() >= 664 => {
                 if let Some(le) = record_endian(&o.data) {
                     let r = Rec { d: &o.data, le };
                     let (m2, t2) = (r.mat3(0x17c), r.vec3(0x1c4));
                     let t1 = r.vec3(0x164);
                     let (mw, centre) = groups.to_world(o.ptr, m2 * r.mat3(0x11c), m2 * t1 + t2);
                     // Spotlights shine from the apex of their cone (local +Y end) down the axis.
-                    let spot = o.class != "C3dSphereLight" && mw.determinant().abs() > 1e-9;
+                    let par = o.class == "C3dParallelLight";
+                    let spot = !par && o.class != "C3dSphereLight" && mw.determinant().abs() > 1e-9;
                     let apex: f32 = std::env::var("HOODOO_SPOTAPEX").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0);
                     let pos = if spot { centre + mw * Vec3::new(0.0, apex, 0.0) } else { centre };
                     let cone = spot.then(|| (mw.inverse(), o.class == "C3dCubeLight"));
                     let color = r.col(644);
                     let intensity = r.f64(656) as f32;
                     if pos.is_finite() && intensity.is_finite() && intensity > 0.0 && intensity < 1000.0 {
-                        lights.push(crate::scene::Light { position: pos, color, intensity, cone });
+                        // Parallel lights shine down their local −Y axis everywhere, with no falloff.
+                        let parallel = par.then(|| (mw * Vec3::NEG_Y).normalize_or_zero()).filter(|d| *d != Vec3::ZERO);
+                        lights.push(crate::scene::Light { position: pos, color, intensity, cone, parallel });
                     }
                 }
             }

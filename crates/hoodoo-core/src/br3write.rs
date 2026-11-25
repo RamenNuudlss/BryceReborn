@@ -302,6 +302,8 @@ pub fn class_for(shape: &crate::scene::Shape) -> Option<&'static str> {
         Shape::Cone => "C3dCone",
         Shape::Torus { .. } => "C3dTorusType",
         Shape::Plane { .. } => "C3dPlane",
+        Shape::Disk => "C3dDisk",
+        Shape::Square => "C3dSquare",
         _ => return None,
     })
 }

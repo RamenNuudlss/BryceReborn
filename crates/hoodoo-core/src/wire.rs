@@ -145,6 +145,19 @@ fn outline(shape: &Shape) -> Vec<(Vec3, Vec3)> {
                 }
             }
         }
+        Shape::Disk => {
+            ring(&mut s, &|t| Vec3::new(t.cos() * 0.5, 0.0, t.sin() * 0.5), 32);
+            s.push((Vec3::new(-0.5, 0.0, 0.0), Vec3::new(0.5, 0.0, 0.0)));
+            s.push((Vec3::new(0.0, 0.0, -0.5), Vec3::new(0.0, 0.0, 0.5)));
+        }
+        Shape::Square => {
+            let c = [Vec3::new(-0.5, 0.0, -0.5), Vec3::new(0.5, 0.0, -0.5), Vec3::new(0.5, 0.0, 0.5), Vec3::new(-0.5, 0.0, 0.5)];
+            for k in 0..4 {
+                s.push((c[k], c[(k + 1) % 4]));
+            }
+            s.push((c[0], c[2]));
+            s.push((c[1], c[3]));
+        }
         Shape::Cylinder | Shape::Cone => {
             let top = if matches!(shape, Shape::Cone) { 0.0 } else { 0.5 };
             ring(&mut s, &|t| Vec3::new(t.cos() * 0.5, -0.5, t.sin() * 0.5), 24);

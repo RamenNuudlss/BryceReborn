@@ -159,3 +159,76 @@ impl MeshShape {
         (tt > 1e-4 && tt < t_max).then_some((tt, u, v))
     }
 }
+
+/// Create ▸ Stone: a lumpy rock, an icosphere pushed in and out by fractal noise, in the unit
+/// cube (radius 0.5) like the other created primitives.
+pub fn stone(seed: u64) -> MeshShape {
+    let noise = crate::noise::Noise::new(seed);
+    let t = (1.0 + 5f32.sqrt()) / 2.0;
+    let mut v: Vec<Vec3> = [
+        (-1.0, t, 0.0), (1.0, t, 0.0), (-1.0, -t, 0.0), (1.0, -t, 0.0), (0.0, -1.0, t), (0.0, 1.0, t),
+        (0.0, -1.0, -t), (0.0, 1.0, -t), (t, 0.0, -1.0), (t, 0.0, 1.0), (-t, 0.0, -1.0), (-t, 0.0, 1.0),
+    ]
+    .iter()
+    .map(|&(x, y, z)| Vec3::new(x, y, z).normalize())
+    .collect();
+    let mut f: Vec<[u32; 3]> = vec![
+        [0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11], [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8],
+        [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9], [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1],
+    ];
+    for _ in 0..3 {
+        let mut mid = std::collections::HashMap::new();
+        let mut nf = Vec::with_capacity(f.len() * 4);
+        let mut m = |a: u32, b: u32, v: &mut Vec<Vec3>| -> u32 {
+            *mid.entry((a.min(b), a.max(b))).or_insert_with(|| {
+                v.push(((v[a as usize] + v[b as usize]) * 0.5).normalize());
+                v.len() as u32 - 1
+            })
+        };
+        for [a, b, c] in f {
+            let (ab, bc, ca) = (m(a, b, &mut v), m(b, c, &mut v), m(c, a, &mut v));
+            nf.extend([[a, ab, ca], [b, bc, ab], [c, ca, bc], [ab, bc, ca]]);
+        }
+        f = nf;
+    }
+    for p in &mut v {
+        let k = 1.0 + 0.35 * noise.fbm(*p * 1.6, 4, 2.0, 0.5);
+        *p *= 0.5 * k.max(0.4);
+    }
+    // Refit into the unit cube.
+    let (lo, hi) = v.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(a, b), p| (a.min(*p), b.max(*p)));
+    let (c, s) = ((lo + hi) * 0.5, 1.0 / (hi - lo).max_element().max(1e-6));
+    for p in &mut v {
+        *p = (*p - c) * s;
+    }
+    let tris = f.into_iter().map(|v| Tri { v, n: [u32::MAX; 3], uv: [-1; 3] }).collect();
+    MeshShape::new(v, Vec::new(), Vec::new(), tris)
+}
+
+/// Create ▸ Symmetrical Lattice: a terrain grid mirrored about its base, so the heights rise
+/// both up and down from the middle (unit cube, base at y = 0).
+pub fn sym_lattice(field: &crate::terrain::HeightField) -> MeshShape {
+    let n = field.res;
+    let mut v = Vec::with_capacity(2 * n * n);
+    for side in [1.0f32, -1.0] {
+        for z in 0..n {
+            for x in 0..n {
+                let h = field.get(x, z) * 0.5 * side;
+                v.push(Vec3::new(x as f32 / (n - 1) as f32 - 0.5, h, z as f32 / (n - 1) as f32 - 0.5));
+            }
+        }
+    }
+    let mut tris = Vec::new();
+    for (side, base) in [(0u32, 0u32), (1, (n * n) as u32)] {
+        for z in 0..n - 1 {
+            for x in 0..n - 1 {
+                let i = base + (z * n + x) as u32;
+                let (a, b, c, d) = (i, i + 1, i + n as u32, i + n as u32 + 1);
+                let (t1, t2) = if side == 0 { ([a, c, b], [b, c, d]) } else { ([a, b, c], [b, d, c]) };
+                tris.push(Tri { v: t1, n: [u32::MAX; 3], uv: [-1; 3] });
+                tris.push(Tri { v: t2, n: [u32::MAX; 3], uv: [-1; 3] });
+            }
+        }
+    }
+    MeshShape::new(v, Vec::new(), Vec::new(), tris)
+}

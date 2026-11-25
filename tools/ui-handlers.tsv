@@ -1,0 +1,46 @@
+# file	element regex	behaviour	verified-by
+controlpalette	view control	cycles camera / top / front / side views (next_view)	script: view
+controlpalette	trackball control	drag orbits the camera round its target	script: orbit:dx,dy
+controlpalette	camera (YZ|XY|XZ) control	drag pans the camera in that plane	script: pan:dx,dy
+createpalette	(water|cloud|ground) plane	creates the infinite plane at Bryce's default height	script: create:ground plane
+createpalette	terrain	creates a terrain (fractal height field) and opens it in the Terrain Editor	script: create:terrain;terrain
+createpalette	(sphere|ellipsoid|squashed sphere|torus|tuboid|cylinder|squashed cylinder|stretched cylinder|cube|brickoid|stretched cube|pyramid|squashed pyramid|stretched pyramid|cone|squashed cone|stretched cone)	creates the primitive at Bryce's default size, sitting on the ground	script: create:<name>
+createpalette	(radial light|spotlight|square spotlight)	creates the light with its beam shape	script: create:spotlight
+editpalette	(resize|rotate|reposition)	drag scales / rotates / moves the selection	script: resize|rotate|reposition:dx,dy
+editpalette	align	aligns the selection on the chosen axis	script: align:x,center
+editpalette	align options	align popup	script: align:x,center
+editpalette	randomize	randomizes size/rotation/position of the selection	script: randomize
+skyfogpalette	(sky mode|fog height & intensity|haze intensity|cloud height|cloud cover|sun light control)	drag changes the sky setting (sky.rs SKY_CONTROLS)	script: sky:<name>,dx/dy
+timepalette	play	plays the animation in real time	manual (headless: time:t)
+displaypalette	pan	drag pans the 2D view	script: pan
+materialcomposer	(diffusion|ambience|specularity|metallicity|bump|transparency|reflection|refraction|density|edge soft|fuzziness|quality) slider	drag sets the value; driver dots pick tray A–D	script: matlab;labvalue:i,v
+materialcomposer	(slider|slider text|value sliders|scale sliders|scale slider[1-4])	slider rows of the lab (row layout in matlab.rs)	script: labvalue:i,v
+materialcomposer	(tray area|tray area mask)	trays A–D: click a thumbnail to choose the texture source	script: labsrc:row,k
+materialcomposer	standard mat	switches between surface and volume material	script: labvolume:1
+materialcomposer	(mat comp|mat comp container|grid bottom|time controls)	lab body: preview, colour and value grids	script: matlab
+colorpicker	ok|cancel	accepts / drops the picked colour	script: labcolor:i,r,g,b
+terraineditor	(elev filtering tab|filter elevation tab)	switches Elevation / Filtering tabs	script: top:tab
+terraineditor	(elev new|elev invert|elev undo)	new flat terrain / invert / undo last edit	script: top:invert
+terraineditor	filter (reset|smooth|apply)	filter curve reset / smooth / apply to the heights	script: top:filter
+terraineditor	(terrain editor|terrain editor bk|time controls)	editor body and 2D/3D views	script: terrain
+terraineditor	brush (size|hard|flow)	brush size / hardness / flow	script: tpaint:u,v
+terraineditor	resolution popup	cycles the grid resolution (resample)	script: top:res
+editobjattrs	object name	typed object name	script: attrs;attr:name,x
+editobjattrs	(neutral|positive|negative|intersect) check	boolean role of the object	script: attrrole:k
+editobjattrs	(offset|origin|size|rotate) [xyz]	typed placement values	script: attr:offset x,1
+editobjattrs	ok|cancel	apply / drop the dialog	script: attrok
+docsetup	doc (res|aspect) [xy]	document resolution and aspect (constrain proportions)	script: cmd:dset;form:doc res x,800;formok
+docsetup	doc size\d+	size presets (Default, Small, Square, film formats…)	script: formclick:doc size2
+docsetup	constrain prop|check aa( normal| fine)?|check report	constrain / antialiasing level / report flags	script: formcheck:check aa fine
+docsetup	ok|cancel	apply / drop	script: formok
+edittime	text (cur|dur) (number|hour|minute|second|frame)|text fps	current time, duration and frame rate	script: cmd:aset;form:text fps,12;formok
+edittime	check (time|frames|scale|crop|once|repeat|pendulum)	display and playback options	script: formcheck:check repeat
+edittime	ok|cancel	apply / drop	script: formok
+replicate	quanity|(offset|rotate|scale) [xyz]|scale translation check	Multi-Replicate step and count	script: cmd:mrep;form:quanity,6;formok
+replicate	ok|cancel	run / drop	script: formok
+prefs	ok button|cancel button	save preferences / drop	script: cmd:pref;formok
+createpalette	stone	creates a noise-displaced rock mesh (mesh::stone)	script: create:stone
+createpalette	sym lattice	creates a mirrored height-field lattice (mesh::sym_lattice)	script: create:sym lattice
+createpalette	2d (Hdisk|Vdisk|Hface|Vface)	creates a flat 2D disk / square, lying or standing (Shape::Disk / Shape::Square; saved as C3dDisk/C3dSquare, or a flattened cylinder/cube when no template exists)	script: create:2d Vface
+createpalette	2d pict	creates a standing 2D face and asks for a picture (BMP/PNG) mapped across it	script: create:2d pict;cmd:2dpc;browse:<file>
+createpalette	parallel light	creates a parallel (distant) light shining down; parallel lights from files are read too	script: create:parallel light

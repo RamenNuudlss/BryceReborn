@@ -503,15 +503,17 @@ impl App {
     fn create(&mut self, name: &str) -> bool {
         use hoodoo_core::glam::{Mat3, Vec3};
         use hoodoo_core::scene::{Object, Shape, Xform};
-        if matches!(name, "radial light" | "spotlight" | "square spotlight") {
+        if matches!(name, "radial light" | "spotlight" | "square spotlight" | "parallel light") {
             if self.scene_data.is_none() {
                 self.create("ground plane");
             }
             let scene = self.scene_data.as_mut().unwrap();
             // Bryce places new lights above the origin, white, intensity 5.
             // Spotlights start pointing straight down, as in Bryce.
-            let cone = (name != "radial light").then(|| (Mat3::IDENTITY, name == "square spotlight"));
-            scene.lights.push(hoodoo_core::scene::Light { position: Vec3::new(0.0, 3.0, 0.0), color: Vec3::ONE, intensity: 5.0, cone });
+            let cone = matches!(name, "spotlight" | "square spotlight").then(|| (Mat3::IDENTITY, name == "square spotlight"));
+            // Parallel lights shine straight down by default, like Bryce's.
+            let parallel = (name == "parallel light").then_some(Vec3::NEG_Y);
+            scene.lights.push(hoodoo_core::scene::Light { position: Vec3::new(0.0, 3.0, 0.0), color: Vec3::ONE, intensity: if parallel.is_some() { 0.5 } else { 5.0 }, cone, parallel });
             self.rendered = false;
             self.refresh();
             return true;
@@ -535,6 +537,22 @@ impl App {
                 let seed = self.scene_data.as_ref().map_or(1, |s| s.objects.len() as u64 + 1);
                 let field = hoodoo_core::terrain::HeightField::fractal(128, seed, 0.4, 3.0);
                 (Shape::Terrain(hoodoo_core::scene::TerrainShape::new(field, Vec3::splat(-0.5), Vec3::ONE)), Vec3::new(8.0, 3.0, 8.0))
+            }
+            "2d Hdisk" => (Shape::Disk, Vec3::new(2.0, 1.0, 2.0)),
+            "2d Hface" => (Shape::Square, Vec3::new(2.0, 1.0, 2.0)),
+            "2d Vdisk" | "2d Vface" | "2d pict" => {
+                // Standing faces: the flat shape turned up to face the default camera.
+                let sh = if name == "2d Vdisk" { Shape::Disk } else { Shape::Square };
+                (sh, Vec3::new(2.0, 1.0, 2.0))
+            }
+            "stone" => {
+                let seed = self.scene_data.as_ref().map_or(1, |s| s.objects.len() as u64 * 7919 + 3);
+                (Shape::Mesh(std::sync::Arc::new(hoodoo_core::mesh::stone(seed))), Vec3::splat(2.0))
+            }
+            "sym lattice" => {
+                let seed = self.scene_data.as_ref().map_or(1, |s| s.objects.len() as u64 + 11);
+                let field = hoodoo_core::terrain::HeightField::fractal(64, seed, 0.4, 3.0);
+                (Shape::Mesh(std::sync::Arc::new(hoodoo_core::mesh::sym_lattice(&field))), Vec3::new(8.0, 3.0, 8.0))
             }
             "pyramid" | "squashed pyramid" | "stretched pyramid" => {
                 // Square pyramid in the unit cube.
@@ -561,6 +579,9 @@ impl App {
         }
         let scene = self.scene_data.as_mut().unwrap();
         let y = match name {
+            "2d Hdisk" | "2d Hface" => 0.01,
+            "2d Vdisk" | "2d Vface" | "2d pict" => 1.0,
+            "sym lattice" => 1.5,
             "water plane" => 0.2,
             "cloud plane" => 12.0,
             _ if matches!(shape, Shape::Plane { .. }) => 0.0,
@@ -580,7 +601,7 @@ impl App {
             csg: None, name: format!("{name} {n}"),
             shape,
             material: hoodoo_core::material::Material::matte(Vec3::splat(0.5)),
-            xform: Xform::from_world(Mat3::from_diagonal(scale), at),
+            xform: Xform::from_world(if name.starts_with("2d V") || name == "2d pict" { Mat3::from_rotation_x(std::f32::consts::FRAC_PI_2) * Mat3::from_diagonal(scale) } else { Mat3::from_diagonal(scale) }, at),
         });
         self.selected = Some(scene.objects.len() - 1);
         self.also.clear();
@@ -772,6 +793,25 @@ impl App {
         };
         // New documents start from one of the user's own scenes with its objects stripped out.
         let library = hoodoo_core::br3write::library(&self.bryce);
+        // 2D disks and squares need a C3dDisk / C3dSquare to copy; without one in the file or the
+        // library they are saved as a cylinder / cube flattened to the same face.
+        let has = |c: &str| library.iter().any(|l| l.has_class(c)) || self.source.as_ref().is_some_and(|(b, _)| hoodoo_core::br3write::Writer::new(b.clone()).is_some_and(|w| w.has_class(c)));
+        let flat_disk = !has("C3dDisk");
+        let flat_square = !has("C3dSquare");
+        let mut flat = scene.clone();
+        for o in &mut flat.objects {
+            let to = match o.shape {
+                hoodoo_core::scene::Shape::Disk if flat_disk => hoodoo_core::scene::Shape::Cylinder,
+                hoodoo_core::scene::Shape::Square if flat_square => hoodoo_core::scene::Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) },
+                _ => continue,
+            };
+            o.shape = to;
+            if let Some(x) = o.xform {
+                let m = x.to_local.inverse() * Mat3::from_diagonal(Vec3::new(1.0, 0.002, 1.0));
+                o.xform = Xform::from_world(m, x.origin);
+            }
+        }
+        let scene = &flat;
         let (path, bytes, sources, fresh): (String, Vec<u8>, Vec<Option<br3::SaveInfo>>, bool) = match (&self.scene, &self.source) {
             (p, Some((b, s))) => (p.clone().unwrap_or_else(|| "untitled.br3".into()), b.clone(), s.clone(), false),
             _ => {
@@ -1006,12 +1046,13 @@ impl App {
                     w.request_redraw();
                 }
             }
-            "open" | "mrge" | "impt" | "pict" => {
+            "open" | "mrge" | "impt" | "pict" | "2dpc" => {
                 let start = self.scene.as_ref().and_then(|p| std::path::Path::new(p).parent().map(|d| d.to_path_buf())).filter(|d| d.is_dir()).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
                 let (title, exts): (&str, &[&str]) = match cmd {
                     "open" => ("Open Scene", &["br3"]),
                     "mrge" => ("Merge Scene", &["br3"]),
                     "impt" => ("Import Object", &["obj", "dxf"]),
+                    "2dpc" => ("Picture for 2D Face", &["bmp", "png"]),
                     _ => ("Open Image", &["bmp", "png"]),
                 };
                 self.browse = Some((cmd.to_string(), browser::Browser::open(title, &start, exts)));
@@ -1246,6 +1287,24 @@ impl App {
                 }
                 Err(e) => self.overlay = Some(format!("IMPORT\n{e}")),
             },
+            "2dpc" => {
+                // Create ▸ 2D Picture: the chosen image becomes the face's colour, mapped across it.
+                let img = std::fs::read(p).ok().and_then(|b| hoodoo_core::import::decode_bmp(&b).or_else(|| decode_png(&b)));
+                let (Some(img), Some(i)) = (img, self.selected) else { return };
+                let Some(o) = self.scene_data.as_mut().and_then(|s| s.objects.get_mut(i)) else { return };
+                let Some(x) = o.xform else { return };
+                let mapping = hoodoo_core::btexture::Mapping { mode: 2, flags: 0, scale: [0.0; 3], offset: [0.0; 3], quat: [0.0; 4], picture: true };
+                let pict = std::sync::Arc::new(hoodoo_core::picture::PictTexture { mapping, image: std::sync::Arc::new(img) });
+                let mut m = hoodoo_core::material::Material::matte(Vec3::ONE);
+                // One copy of the picture across the face: (u, v) from the face's own [-1, 1] square.
+                let mut space = hoodoo_core::material::TexSpace::identity();
+                space.param = Some((hoodoo_core::material::ParamShape::Plane, (x.to_local * 2.0).as_dmat3(), x.origin.as_dvec3()));
+                m.texture = hoodoo_core::material::Texture::Picture { pict, space };
+                o.material = m;
+                o.name = format!("2D picture {}", p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
+                self.rendered = false;
+                self.refresh();
+            }
             "pict" => {
                 let img = std::fs::read(p).ok().and_then(|b| hoodoo_core::import::decode_bmp(&b).or_else(|| decode_png(&b)));
                 match img {
@@ -2336,6 +2395,9 @@ impl ApplicationHandler for App {
                         return;
                     }
                     if self.create(&name) {
+                        if name == "2d pict" {
+                            self.command_core("2dpc");
+                        }
                         return;
                     }
                     if name == "view control" {

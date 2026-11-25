@@ -98,14 +98,20 @@ impl Scene {
         let lk = envk("HOODOO_LIGHTK", 1.5);
         for l in &self.lights {
             let to = l.position - p;
-            let d2 = to.length_squared().max(1e-4);
-            let ld = to / d2.sqrt();
+            // Parallel lights: a fixed direction, no distance falloff (lit as if at unit distance).
+            let (d2, ld, far) = match l.parallel {
+                Some(dir) => (1.0, -dir, true),
+                None => {
+                    let d2 = to.length_squared().max(1e-4);
+                    (d2, to / d2.sqrt(), false)
+                }
+            };
             let nl = ns.dot(ld);
             if nl <= 0.0 {
                 continue;
             }
             let shadow_ray = Ray { o: p + n * 1e-3, d: ld };
-            let blocked = self.intersect(&shadow_ray).is_some_and(|h| h.t * h.t < d2 && self.objects[h.obj].material.transparency < 0.5);
+            let blocked = self.intersect(&shadow_ray).is_some_and(|h| (far || h.t * h.t < d2) && self.objects[h.obj].material.transparency < 0.5);
             let beam = l.beam(-ld);
             if beam <= 0.0 {
                 continue;

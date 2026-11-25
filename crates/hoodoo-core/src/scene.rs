@@ -171,6 +171,10 @@ pub enum Shape {
     Torus { ring: f32, tube: f32 },
     Terrain(TerrainShape),
     Mesh(std::sync::Arc<crate::mesh::MeshShape>),
+    /// Flat 2D disk: radius 0.5 in the local XZ plane (Bryce C3dDisk).
+    Disk,
+    /// Flat 2D square: ±0.5 in the local XZ plane (Bryce C3dSquare).
+    Square,
 }
 
 /// Affine placement of a shape: local = to_local * (world - origin).
@@ -225,7 +229,7 @@ impl Object {
                 let q = (l.x * l.x + l.z * l.z).sqrt() - ring;
                 q * q + l.y * l.y < tube * tube
             }
-            Shape::Terrain(_) | Shape::Mesh(_) => false,
+            Shape::Terrain(_) | Shape::Mesh(_) | Shape::Disk | Shape::Square => false,
         }
     }
 
@@ -301,6 +305,19 @@ impl Object {
             Shape::Torus { ring, tube } => torus(ray, t_max, *ring as f64, *tube as f64),
             Shape::Terrain(ts) => ts.intersect(ray, t_max),
             Shape::Mesh(m) => m.intersect(ray, t_max),
+            Shape::Disk | Shape::Square => {
+                // Two-sided face in the local y = 0 plane.
+                if ray.d.y.abs() < 1e-9 {
+                    return None;
+                }
+                let t = -ray.o.y / ray.d.y;
+                if t <= 1e-4 || t > t_max {
+                    return None;
+                }
+                let q = ray.o + ray.d * t;
+                let inside = if matches!(self.shape, Shape::Disk) { q.x * q.x + q.z * q.z <= 0.25 } else { q.x.abs() <= 0.5 && q.z.abs() <= 0.5 };
+                inside.then(|| (t, Vec3::new(0.0, -ray.d.y.signum(), 0.0)))
+            }
         }
     }
 }
@@ -481,6 +498,8 @@ pub struct Light {
     /// Spotlights: world-to-local matrix of the light object and whether the beam is square.
     /// The beam runs down the local −Y axis; None for radial lights.
     pub cone: Option<(Mat3, bool)>,
+    /// Parallel lights: the (unit) direction the light travels; position is then only a marker.
+    pub parallel: Option<Vec3>,
 }
 
 impl Light {
