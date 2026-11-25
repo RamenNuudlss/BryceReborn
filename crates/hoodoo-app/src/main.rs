@@ -336,10 +336,35 @@ const LAB_Y: i32 = (WS_H as i32 - matlab::LAB_H) / 2;
 
 impl App {
     fn load_scene(&mut self) {
-        let Some(path) = &self.scene else { return };
-        match std::fs::read(path).map_err(|e| e.to_string()).and_then(hoodoo_core::br3::import) {
+        let Some(path) = self.scene.clone() else {
+            self.new_document();
+            return;
+        };
+        match std::fs::read(&path) {
+            Ok(b) => self.load_bytes(b),
+            Err(e) => eprintln!("hoodoo: {path}: {e}"),
+        }
+    }
+
+    /// File ▸ New Document: one of the user's own scenes with every object stripped, so the new
+    /// document has Bryce's camera, sky and settings and saves as a file Bryce opens.
+    fn new_document(&mut self) {
+        let lib = hoodoo_core::br3write::library(&self.bryce);
+        let Some(t) = lib.iter().find(|l| l.has_class("C3dRootObjList") && l.has_class("C3dBaseSky")) else {
+            eprintln!("hoodoo: no Bryce scenes found to start a new document from (set HOODOO_TEMPLATES); using a built-in empty scene that can't be saved");
+            return;
+        };
+        let Some(mut w) = hoodoo_core::br3write::Writer::new(t.serialize()) else { return };
+        hoodoo_core::br3write::strip_scene(&mut w);
+        self.scene = None;
+        self.load_bytes(w.serialize());
+        self.deleted.clear();
+    }
+
+    fn load_bytes(&mut self, bytes: Vec<u8>) {
+        match hoodoo_core::br3::import(bytes.clone()) {
             Ok(imp) => {
-                self.source = std::fs::read(path).ok().map(|b| (b, imp.sources.clone()));
+                self.source = Some((bytes, imp.sources.clone()));
                 self.orig_materials = imp.scene.objects.iter().map(|o| o.material.clone()).collect();
                 self.mat_edited.clear();
                 self.links = (0..imp.scene.objects.len()).map(Some).collect();
@@ -355,7 +380,7 @@ impl App {
                 self.deleted.clear();
                 self.scene_data = Some(imp.scene);
             }
-            Err(e) => eprintln!("hoodoo: {path}: {e}"),
+            Err(e) => eprintln!("hoodoo: {e}"),
         }
     }
 
@@ -683,16 +708,32 @@ impl App {
     /// "<name> (Hoodoo).br3" (the original is never overwritten).
     fn save(&mut self) -> Option<std::path::PathBuf> {
         use hoodoo_core::br3;
-        let (Some(path), Some((bytes, sources)), Some(scene)) = (&self.scene, &self.source, &self.scene_data) else {
-            eprintln!("hoodoo: nothing to save (new scenes need a .br3 to start from)");
+        let Some(scene) = &self.scene_data else {
+            eprintln!("hoodoo: nothing to save");
             return None;
         };
+        // New documents start from one of the user's own scenes with its objects stripped out.
+        let library = hoodoo_core::br3write::library(&self.bryce);
+        let (path, bytes, sources, fresh): (String, Vec<u8>, Vec<Option<br3::SaveInfo>>, bool) = match (&self.scene, &self.source) {
+            (p, Some((b, s))) => (p.clone().unwrap_or_else(|| "untitled.br3".into()), b.clone(), s.clone(), false),
+            _ => {
+                let Some(t) = library.iter().find(|l| l.has_class("C3dRootObjList") && l.has_class("C3dBaseSky")) else {
+                    eprintln!("hoodoo: can't save a new scene: no Bryce scene files found to start from (set HOODOO_TEMPLATES)");
+                    return None;
+                };
+                let mut t = hoodoo_core::br3write::Writer::new(t.serialize())?;
+                hoodoo_core::br3write::strip_scene(&mut t);
+                let p = self.scene.clone().unwrap_or_else(|| "untitled.br3".into());
+                (p, t.serialize(), Vec::new(), true)
+            }
+        };
+        let _ = fresh;
         let n = scene.objects.len();
-        let mut links = self.links.clone();
+        let mut links = if fresh { Vec::new() } else { self.links.clone() };
         links.resize(n, None);
         // Structural edits first: drop deleted objects, clone records for created ones.
         let mut w = hoodoo_core::br3write::Writer::new(bytes.clone())?;
-        for &b in &self.deleted {
+        for &b in self.deleted.iter().filter(|_| !fresh) {
             hoodoo_core::br3write::remove_object(&mut w, b);
         }
         let mut added: Vec<(usize, u32)> = Vec::new();
@@ -700,7 +741,7 @@ impl App {
             if links[i].is_some() {
                 continue;
             }
-            match hoodoo_core::br3write::class_for(&o.shape).and_then(|c| hoodoo_core::br3write::add_object(&mut w, c, &o.name)) {
+            match hoodoo_core::br3write::class_for(&o.shape).and_then(|c| hoodoo_core::br3write::add_object_from(&mut w, Some(&library), c, &o.name)) {
                 Some(ib) => added.push((i, ib)),
                 None => eprintln!("hoodoo: can't save {} yet (no object of its kind in the file to copy)", o.name),
             }
@@ -734,7 +775,7 @@ impl App {
         for i in 0..n {
             if let Some(k) = links[i] {
                 // Offsets move when blocks change size: take the re-imported location of the same block.
-                srcs[i] = sources.get(k).cloned().flatten().and_then(|s| by_block.get(&s.block).and_then(|&j| imp.sources[j].clone()));
+                srcs[i] = sources.get(k).cloned().flatten().and_then(|s: br3::SaveInfo| by_block.get(&s.block).and_then(|&j| imp.sources[j].clone()));
                 if self.mat_edited.contains(&k) {
                     if let Some(m) = self.orig_materials.get(k) {
                         edits_old.push((i, m.clone()));
@@ -756,7 +797,7 @@ impl App {
             // Block offsets move when the file is restructured: find the sky record again.
             br3::save_sky(&mut out, imp.sky_save, &old, &new, Some((self.orig_floor, scene.sky.diffuse_floor)));
         }
-        let p = std::path::Path::new(path);
+        let p = std::path::Path::new(&path);
         let dest = p.with_file_name(format!("{} (Hoodoo).br3", p.file_stem()?.to_string_lossy()));
         match std::fs::write(&dest, out) {
             Ok(()) => {
@@ -779,11 +820,16 @@ impl App {
                 self.save();
             }
             "ndoc" => {
+                self.checkpoint();
                 self.scene_data = None;
                 self.selected = None;
-                self.ws.doc = None;
-                self.create("ground plane");
-                self.selected = None;
+                self.also.clear();
+                self.new_document();
+                if self.scene_data.is_none() {
+                    self.create("ground plane");
+                    self.selected = None;
+                }
+                self.rendered = false;
                 self.refresh();
             }
             "rndr" | "crnd" => {

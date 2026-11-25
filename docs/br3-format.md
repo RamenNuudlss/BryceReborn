@@ -468,3 +468,10 @@ Found by attaching gdb to Bryce under Wine and breaking on Axiom.dll's exported 
   * a sphere copied with its material and tracks loads
   * a Hoodoo-created, recoloured, moved sphere renders in the same place as in Hoodoo
 * **What the earlier experiments showed.** Moving records into ids already owned by other instances "worked" or crashed depending on which neighbouring entry they landed next to.
+* **Tables, registry and new classes.**
+  * Every class list is a table whose header block is list id + 1. The header words are entry size, capacity in entries, growth step and live count: (0x3c, 0x20, 0x20, n) for class lists; (0x20, 0x30, 0x10, classes) for the registry at block 17, whose header is block 18.
+  * The "count in the first instance's header" found earlier was just this header, because Bryce lays the first instance out right after its list.
+  * A new class needs a registry slot (name, meta id, list id), an empty meta block, a list block, a header block at list + 1, and the registry count bumped.
+  * Adding or removing an instance updates count and capacity.
+* **New documents.** These start from one of the user's own scene files (HOODOO_TEMPLATES, or the scenes folder next to the Bryce install) with every shape, light and group stripped (`br3write::strip_scene`). Objects whose class the template lacks are copied from other library files (`add_object_from`), with texture slots cleared.
+* **Verified in Bryce:** a document started in Hoodoo with a sphere, cube, torus (a class the template didn't have) and a recoloured cone, saved as "untitled (Hoodoo).br3", opens and renders.

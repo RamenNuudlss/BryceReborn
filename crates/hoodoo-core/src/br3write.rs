@@ -36,7 +36,7 @@ pub struct Writer {
     ntables: usize,
     /// New blocks are laid out just before this block (records must precede the lists that point
     /// at them: Bryce resolves pointers in file order).
-    anchor: Option<u32>,
+    pub(crate) anchor: Option<u32>,
     /// Highest id allocated by this writer (the header's "last id" field must cover it).
     allocated: u32,
 }
@@ -255,18 +255,19 @@ impl Writer {
         }
     }
 
-    /// Each class's first instance header block holds the class's instance count (word 3, big-endian).
+    /// A class list's table header (0x3c, 0x20, 0x20, count, …) is the block right after the list
+    /// (Axiom indexes its directory one lower than these ids, so the registry pair names the list
+    /// data and this header). Keep its count in step with the list's live entries.
     fn bump_count(&mut self, list: u32, delta: i32) {
-        let lb = self.block(list).to_vec();
-        for e in lb.chunks_exact(60) {
-            let ia = be32(e, 4);
-            if be32(e, 0) != 0 && self.block(ia).len() >= 16 {
-                let mut h = self.block(ia).to_vec();
-                let n = (be32(&h, 12) as i32 + delta).max(0) as u32;
-                put_be32(&mut h, 12, n);
-                self.put_block(ia, &h);
-                return;
-            }
+        // Header words: entry size, capacity (entries the list block holds), growth step, count.
+        let h = self.block(list + 1).to_vec();
+        if h.len() >= 16 && (1..=0x400).contains(&be32(&h, 0)) {
+            let mut h = h;
+            let n = (be32(&h, 12) as i32 + delta).max(0) as u32;
+            put_be32(&mut h, 12, n);
+            let esize = be32(&h, 0) as usize;
+            put_be32(&mut h, 4, (self.block(list).len() / esize) as u32);
+            self.put_block(list + 1, &h);
         }
     }
 
@@ -308,71 +309,167 @@ pub fn class_for(shape: &crate::scene::Shape) -> Option<&'static str> {
 const OBJ_MATERIAL: usize = 0x118;
 const OBJ_TRACKS: usize = 0x1ec; // five pointers: position, orient, scale, shear, origin
 
-/// Add a copy of an object of class `class` named `name`; returns its record block id, or None when
-/// the file has no object of that class to copy.
+/// The class list block of `class`, adding the class to the registry (block 17) if missing.
+fn ensure_class(w: &mut Writer, class: &str) -> Option<u32> {
+    if let Some((_, l)) = w.classes().into_iter().find(|(c, _)| c == class) {
+        return Some(l);
+    }
+    let mut reg = w.block(REGISTRY_BLOCK).to_vec();
+    let slot = (0..reg.len() / 32).find(|&k| reg[32 * k] == 0)?;
+    // Registry pairs are (meta, list) on consecutive ids; the list holds 32 empty 60-byte slots.
+    let mut meta = w.alloc_id();
+    if meta % 2 == 1 {
+        meta = w.alloc_id();
+    }
+    w.put_block(meta, &[]);
+    let list = w.alloc_id();
+    w.put_block(list, &vec![0u8; 60 * 32]);
+    let hdr_id = w.alloc_id();
+    let mut hdr = vec![0u8; 32];
+    for (k, v) in [0x3cu32, 0x20, 0x20, 0].iter().enumerate() {
+        put_be32(&mut hdr, 4 * k, *v);
+    }
+    w.put_block(hdr_id, &hdr);
+    let e = &mut reg[32 * slot..32 * slot + 32];
+    e.fill(0);
+    let nb = class.as_bytes();
+    e[..nb.len().min(15)].copy_from_slice(&nb[..nb.len().min(15)]);
+    put_be32(e, 16, meta);
+    put_be32(e, 20, list);
+    w.put_block(REGISTRY_BLOCK, &reg);
+    // The registry is a table like any class list: its count lives in the block after it.
+    w.bump_count(REGISTRY_BLOCK, 1);
+    Some(list)
+}
+
+/// Add one instance of `class` to `w`: its class-list entry is shaped like `entry` (a 60-byte entry
+/// from any file), with the given pointer, record and name. Returns the record id.
+fn add_instance_like(w: &mut Writer, class: &str, entry: &[u8], ptr: u32, record: Vec<u8>, name: Option<&str>) -> Option<u32> {
+    let list = ensure_class(w, class)?;
+    if let Some(t) = w.instances().get(class).and_then(|v| v.first().copied()) {
+        let ib = w.clone_inst(&t, ptr, record, name);
+        // Keep the entry's type bytes from the source (byte 40 on).
+        let lb = w.block(list).to_vec();
+        if let Some(k) = (0..lb.len() / 60).find(|&k| be32(&lb, 60 * k + 8) == ib) {
+            let mut lb = lb;
+            lb[60 * k + 40..60 * k + 60].copy_from_slice(&entry[40..60]);
+            w.put_block(list, &lb);
+        }
+        return Some(ib);
+    }
+    // First instance of the class.
+    let mut ia = w.alloc_id();
+    if ia % 2 == 1 {
+        ia = w.alloc_id();
+    }
+    w.put_block(ia, &[]);
+    let ib = w.alloc_id();
+    w.put_block(ib, &record);
+    let _spare = w.alloc_id();
+    let mut lb = w.block(list).to_vec();
+    let mut e = entry[..60].to_vec();
+    put_be32(&mut e, 0, ptr);
+    put_be32(&mut e, 4, ia);
+    put_be32(&mut e, 8, ib);
+    if let Some(n) = name {
+        e[12..40].fill(0);
+        let b = n.as_bytes();
+        e[12..12 + b.len().min(27)].copy_from_slice(&b[..b.len().min(27)]);
+    }
+    lb[..60].copy_from_slice(&e);
+    w.put_block(list, &lb);
+    w.bump_count(list, 1);
+    Some(ib)
+}
+
+/// Add a copy of an object of class `class` named `name`, taken from `w` itself or, when the file
+/// has none, from `library` (other scene files). Returns its record block id.
 pub fn add_object(w: &mut Writer, class: &str, name: &str) -> Option<u32> {
-    let inst = w.instances();
-    let by_ptr: HashMap<u32, (String, Inst)> = inst.iter().flat_map(|(c, v)| v.iter().map(move |i| (i.ptr, (c.clone(), *i)))).collect();
-    // Prefer a template whose instance header block is empty, as Bryce's own new objects have.
-    let template = *inst.get(class)?.iter().min_by_key(|i| w.block(i.ia).len())?;
-    // Lay the new records out before the scene's object list (and any group lists) that will
-    // point at them: anchor on whichever of those comes first in the file.
-    let lists: Vec<u32> = ["C3dRootObjList", "C3dObjList"].iter().flat_map(|c| inst.get(*c).cloned().unwrap_or_default()).map(|i| i.ib).collect();
-    w.anchor = if std::env::var_os("HOODOO_NOANCHOR").is_some() {
-        None
+    add_object_from(w, None, class, name)
+}
+
+pub fn add_object_from(w: &mut Writer, library: Option<&[Writer]>, class: &str, name: &str) -> Option<u32> {
+    // Template file: this one if it has the class, else the first library file that does.
+    let own = w.instances().contains_key(class);
+    let src_owned;
+    let src: &Writer = if own {
+        src_owned = Writer { header: w.header.clone(), blocks: w.blocks.clone(), used: w.used.clone(), order: w.order.clone(), ntables: w.ntables, allocated: 0, anchor: None };
+        &src_owned
     } else {
-        w.order.iter().find_map(|c| match c {
-            Err(id) if lists.contains(id) => Some(*id),
-            _ => None,
-        })
+        library?.iter().find(|l| l.instances().contains_key(class))?
     };
-    let rec = w.block(template.ib).to_vec();
+    let sinst = src.instances();
+    let by_ptr: HashMap<u32, (String, Inst)> = sinst.iter().flat_map(|(c, v)| v.iter().map(move |i| (i.ptr, (c.clone(), *i)))).collect();
+    let entry_of = |i: &Inst| src.block(i.list)[i.at..i.at + 60].to_vec();
+    // Prefer a template whose material has no texture slots (a plain material carries over cleanly).
+    let tagged = |m: &[u8]| [b"brtx", b"xtrb", b"pctx", b"xtcp"].iter().any(|t| m.windows(4).any(|x| x == *t));
+    let cands = sinst.get(class)?;
+    let template = *cands
+        .iter()
+        .min_by_key(|i| {
+            let r = src.block(i.ib);
+            let m = (r.len() >= OBJ_MATERIAL + 4).then(|| le32(r, OBJ_MATERIAL)).and_then(|p| by_ptr.get(&p)).map(|(_, mi)| src.block(mi.ib)).unwrap_or(&[]);
+            (tagged(m) as u32, src.block(i.ia).len())
+        })?;
+    let winst = w.instances();
+    let lists: Vec<u32> = ["C3dRootObjList", "C3dObjList"].iter().flat_map(|c| winst.get(*c).cloned().unwrap_or_default()).map(|i| i.ib).collect();
+    w.anchor = w.order.iter().find_map(|c| match c {
+        Err(id) if lists.contains(id) => Some(*id),
+        _ => None,
+    });
+    let rec = src.block(template.ib).to_vec();
     if rec.len() < OBJ_TRACKS + 20 {
         return None;
     }
-    // Pointers are opaque handles; new ones just have to be unique.
-    let mut next_ptr = by_ptr.keys().copied().max().unwrap_or(0x100000).max(0x100000) + 0x100;
+    // Pointers are opaque handles; new ones just have to be unique in the target file.
+    let mut next_ptr = winst.values().flatten().map(|i| i.ptr).max().unwrap_or(0x100000).max(0x100000) + 0x100;
     let mut fresh = || {
         next_ptr += 0x100;
         next_ptr
     };
-    // Material first: an object's material is the one written just before it.
-    let mat_ptr_old = le32(&rec, OBJ_MATERIAL);
     let mut new_rec = rec.clone();
-    let skip = |k: &str| std::env::var("HOODOO_ADDSKIP").is_ok_and(|v| v.contains(k));
-    if let Some((_, mt)) = by_ptr.get(&mat_ptr_old).filter(|(c, _)| c == "C3dBaseMaterial" && !skip("mat")) {
-        let mut mrec = w.block(mt.ib).to_vec();
-        // Drop the material's animation tracks (the copy is static).
+    if let Some((c, mt)) = by_ptr.get(&le32(&rec, OBJ_MATERIAL)).filter(|(c, _)| c == "C3dBaseMaterial") {
+        let mut mrec = src.block(mt.ib).to_vec();
+        // The copy is static and untextured unless it came from this same file.
         for o in (0x380..mrec.len().min(0x3d0)).step_by(4) {
             if by_ptr.get(&le32(&mrec, o)).is_some_and(|(c, _)| c.starts_with("Mat_e")) {
                 mrec[o..o + 4].fill(0);
             }
         }
+        if !own {
+            for t in [b"brtx", b"xtrb", b"pctx", b"xtcp"] {
+                let mut k = 0;
+                while k + 8 <= mrec.len() {
+                    if &mrec[k..k + 4] == t {
+                        mrec[k + 4..k + 8].fill(0);
+                    }
+                    k += 4;
+                }
+            }
+        }
         let p = fresh();
-        w.clone_inst(mt, p, mrec, None);
+        add_instance_like(w, c, &entry_of(mt), p, mrec, None)?;
         new_rec[OBJ_MATERIAL..OBJ_MATERIAL + 4].copy_from_slice(&p.to_le_bytes());
     }
     for k in 0..5 {
         let o = OBJ_TRACKS + 4 * k;
-        if let Some((_, tt)) = by_ptr.get(&le32(&rec, o)).filter(|_| !skip("tracks")) {
-            let data = w.block(tt.ib).to_vec();
+        if let Some((c, tt)) = by_ptr.get(&le32(&rec, o)) {
+            let data = src.block(tt.ib).to_vec();
             let p = fresh();
-            w.clone_inst(tt, p, data, None);
+            add_instance_like(w, c, &entry_of(tt), p, data, None)?;
             new_rec[o..o + 4].copy_from_slice(&p.to_le_bytes());
         }
     }
-    // Name at offset 8 (32 bytes).
     new_rec[8..40].fill(0);
     let nb = name.as_bytes();
     new_rec[8..8 + nb.len().min(31)].copy_from_slice(&nb[..nb.len().min(31)]);
     let obj_ptr = fresh();
-    let ib = w.clone_inst(&template, obj_ptr, new_rec, Some(name));
-    // Root object list entry, copied from the template's entry in whichever list holds it.
-    let root = inst.get("C3dRootObjList")?.first().copied()?;
+    let ib = add_instance_like(w, class, &entry_of(&template), obj_ptr, new_rec, Some(name))?;
+    // Root object list entry (class and family tags) from wherever the template was listed.
     let mut entry = None;
     for lists in ["C3dRootObjList", "C3dObjList"] {
-        for l in inst.get(lists).into_iter().flatten() {
-            let d = w.block(l.ib);
+        for l in sinst.get(lists).into_iter().flatten() {
+            let d = src.block(l.ib);
             for k in (12..d.len().saturating_sub(15)).step_by(16) {
                 if le32(d, k + 8) == template.ptr {
                     entry = Some(d[k..k + 16].to_vec());
@@ -380,12 +477,10 @@ pub fn add_object(w: &mut Writer, class: &str, name: &str) -> Option<u32> {
             }
         }
     }
-    if skip("root") {
-        return Some(ib);
-    }
     let mut e = entry?;
     e[8..12].copy_from_slice(&obj_ptr.to_le_bytes());
     e[12..16].fill(0);
+    let root = w.instances().get("C3dRootObjList")?.first().copied()?;
     let mut rl = w.block(root.ib).to_vec();
     let n = le32(&rl, 8);
     rl[8..12].copy_from_slice(&(n + 1).to_le_bytes());
@@ -427,12 +522,9 @@ pub fn remove_object(w: &mut Writer, ib: u32) {
     // Free the class-list slot.
     if let Some(i) = inst.values().flatten().find(|i| i.ib == ib).copied() {
         let mut lb = w.block(i.list).to_vec();
-        let was_first = w.block(i.ia).len() >= 16;
         lb[i.at..i.at + 60].fill(0);
         w.put_block(i.list, &lb);
-        if !was_first {
-            w.bump_count(i.list, -1);
-        }
+        w.bump_count(i.list, -1);
     }
 }
 
@@ -458,5 +550,71 @@ mod tests {
             }
         }
         eprintln!("{n} files identical");
+    }
+}
+
+/// Empty a scene for use as a new document: every object and light leaves the scene's lists
+/// (cameras, sky, sun and document settings stay).
+pub fn strip_scene(w: &mut Writer) {
+    const GONE: &[&str] = &[
+        "C3dTorusType", "C3dSphere", "C3dCube", "C3dSlab", "C3dCylinder", "C3dCone", "C3dPlane", "C3dHeightField", "C3dTriMeshType2",
+        "C3dSphereLight", "C3dConeLight", "C3dCubeLight", "C3dParallelLight", "C3dGroupType", "C3dObjList", "C3dPyramid", "C3dDisk", "C3dSquare",
+    ];
+    let inst = w.instances();
+    // Root list keeps only the cameras.
+    if let Some(root) = inst.get("C3dRootObjList").and_then(|v| v.first().copied()) {
+        let d = w.block(root.ib).to_vec();
+        let mut out = d[..12].to_vec();
+        let mut n = 0u32;
+        for e in d[12..].chunks(16) {
+            if e.len() == 16 && (&e[..4] == b"rmac" || &e[..4] == b"camr") {
+                out.extend_from_slice(e);
+                n += 1;
+            }
+        }
+        out[8..12].copy_from_slice(&n.to_le_bytes());
+        w.put_block(root.ib, &out);
+        w.set_list_count(&root, n);
+    }
+    // Every shape, light and group instance leaves its class list (records stay as orphans).
+    for (class, list) in w.classes() {
+        if !GONE.contains(&class.as_str()) {
+            continue;
+        }
+        let mut lb = w.block(list).to_vec();
+        for e in lb.chunks_mut(60) {
+            e.fill(0);
+        }
+        w.put_block(list, &lb);
+    }
+    let _ = inst;
+}
+
+/// Scene files to borrow object templates from: HOODOO_TEMPLATES, else the "scenes" folders next
+/// to the Bryce install. Only the user's own files are read; nothing is embedded in Hoodoo.
+pub fn library(bryce: &std::path::Path) -> Vec<Writer> {
+    let mut dirs: Vec<std::path::PathBuf> = std::env::var_os("HOODOO_TEMPLATES").map(|d| vec![d.into()]).unwrap_or_default();
+    if let Some(parent) = bryce.parent() {
+        for n in ["scenes", "Scenes", "Tutorial", "Samples"] {
+            dirs.push(parent.join(n));
+        }
+    }
+    let mut out = Vec::new();
+    for d in dirs {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        let mut files: Vec<_> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("br3"))).collect();
+        files.sort();
+        for f in files.into_iter().take(80) {
+            if let Some(w) = std::fs::read(&f).ok().and_then(Writer::new) {
+                out.push(w);
+            }
+        }
+    }
+    out
+}
+
+impl Writer {
+    pub fn has_class(&self, class: &str) -> bool {
+        self.instances().contains_key(class)
     }
 }

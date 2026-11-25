@@ -7,6 +7,14 @@ fn main() {
     let inst = w.instances();
     match a[3].as_str() {
         "same" => {}
+        "strip" => strip_scene(&mut w),
+        m if m.starts_with("stripadd:") => {
+            strip_scene(&mut w);
+            let lib = library(std::path::Path::new("/home/claude/wineprefix/drive_c/Bryce3D"));
+            for c in m[9..].split(',') {
+                println!("{c}: {:?}", add_object_from(&mut w, Some(&lib), c, "new"));
+            }
+        }
         "grow" => {
             let r = inst["C3dRootObjList"][0];
             let d = w.block(r.ib).to_vec();
