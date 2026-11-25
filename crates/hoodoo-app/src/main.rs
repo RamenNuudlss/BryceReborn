@@ -1744,6 +1744,11 @@ fn main() {
                         }
                     }
                     "tok" => app.close_tedit(true),
+                    "labvolume" => {
+                        if let Some(l) = &mut app.matlab {
+                            l.set_volume(nums.first() != Some(&0));
+                        }
+                    }
                     "labok" => app.close_matlab(true),
                     "labcancel" => app.close_matlab(false),
                     "save" => {

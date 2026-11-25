@@ -147,3 +147,8 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
   * Apply runs the curve over the grid; Smooth smooths it; Reset returns to the identity curve.
   * The curve shapes are Hoodoo's own approximations of Bryce's icons; Bryce's filter is a hand-drawn curve.
 * **Terrain resolution.** The resolution control cycles the grid through 16, 32, 64, 128, 256, 512 and 1024, resampling bilinearly. Saving a resized grid hasn't been checked in Bryce yet. Run-length records store the side at 0x2e0; plain records may keep it elsewhere in the header.
+* **Materials Lab volume mode.**
+  * Clicking the surface knob beside "SURFACE" (37×37, at (183, 126)) switches to volume mode. The knob then shows the "volume pre" art.
+  * Volume mode keeps Diffusion, Ambience and Specularity and replaces the other rows with Base Density, Edge Softness, Fuzzy Factor and Quality/Speed, at the density, edge, fuzziness and quality slider rects (y 68, 86, 104, 122).
+  * Base density drives `Volume::base`. Edge softness, fuzzy factor and quality are shown but don't affect the render yet.
+  * The darkened overlay behind the volume rows is Hoodoo's stand-in for Bryce's volume panel art, whose placement isn't known yet.

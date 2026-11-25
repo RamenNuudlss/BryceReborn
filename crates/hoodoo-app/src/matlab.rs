@@ -20,6 +20,8 @@ const GRID_TOP: (i32, i32) = (295, 121); // colour rows
 const COLOR_ROW_Y: [i32; 6] = [0, 18, 36, 55, 73, 91];
 const GRID_BOTTOM: (i32, i32) = (150, 235); // value rows
 const VALUE_ROW_Y: [i32; 7] = [8, 27, 45, 64, 82, 113, 132];
+/// The surface/volume knob beside "SURFACE" (37×37 "surface pre" / "volume pre" art).
+const VOLUME_KNOB: (i32, i32) = (183, 126);
 const SLIDERS: (i32, i32) = (108, 245);
 const SLIDER_Y: [i32; 8] = [0, 18, 36, 54, 72, 104, 122, 140];
 const PREVIEW: (i32, i32) = (40, 72);
@@ -69,7 +71,9 @@ pub struct MatLab {
     background: Image,
     pub colors: [Vec3; 6],
     /// Percentages as Bryce shows them.
-    pub values: [f32; 8],
+    pub values: [f32; 12],
+    /// Volume material mode (values 8..12: base density, edge softness, fuzzy factor, quality).
+    pub volume: bool,
     preview: Option<Image>,
     /// Slider being dragged: (index, start x, start value).
     drag: Option<(usize, i32, f32)>,
@@ -149,7 +153,21 @@ impl MatLab {
             picker,
             background: bg,
             colors: [solid, m.ambient_color.unwrap_or(solid), m.specular_color, Vec3::ONE, m.trans_color, vol],
-            values: [m.diffuse * 100.0, m.ambient * 100.0, m.specular * 100.0, m.metallic * 100.0, bump * 100.0, m.transparency * 100.0, refl * 100.0, m.ior * 100.0],
+            values: [
+                m.diffuse * 100.0,
+                m.ambient * 100.0,
+                m.specular * 100.0,
+                m.metallic * 100.0,
+                bump * 100.0,
+                m.transparency * 100.0,
+                refl * 100.0,
+                m.ior * 100.0,
+                m.volume.as_ref().map_or(50.0, |v| v.base * 100.0),
+                50.0,
+                50.0,
+                50.0,
+            ],
+            volume: m.volume.is_some(),
             preview: None,
             drag: None,
             picking: None,
@@ -193,6 +211,15 @@ impl MatLab {
         m.trans_tex = slot(self.value_src[5]).and_then(|s| s.proc());
         m.refl_val = slot(self.value_src[6]).and_then(|s| s.proc());
         let bump_tex = slot(self.value_src[4]).and_then(|s| s.proc());
+        if self.volume {
+            let base = (self.values[8] / 100.0).max(0.001);
+            match &mut m.volume {
+                Some(v) => v.base = base,
+                None => m.volume = Some(hoodoo_core::material::Volume { base, color: self.colors[5], density_tex: None, color_tex: None }),
+            }
+        } else {
+            m.volume = None;
+        }
         m.ambient_color = Some(self.colors[1]);
         m.specular_color = self.colors[2];
         m.trans_color = self.colors[4];
@@ -252,8 +279,19 @@ impl MatLab {
         (GRID_TOP.0 + 2, GRID_TOP.1 + COLOR_ROW_Y[i] + 5)
     }
 
-    fn slider_rect(i: usize) -> (i32, i32, i32, i32) {
-        (SLIDERS.0, SLIDERS.1 + SLIDER_Y[i], SLIDERS.0 + 95, SLIDERS.1 + SLIDER_Y[i] + 18)
+    /// Visible value rows: (value index, slider y offset, label drawn over the panel art).
+    fn rows(&self) -> Vec<(usize, i32, Option<&'static str>)> {
+        if self.volume {
+            // The density/edge/fuzziness/quality slider rects of materialcomposer.dat.
+            vec![(0, 0, None), (1, 18, None), (2, 36, None), (8, 68, Some("BASE DENSITY")), (9, 86, Some("EDGE SOFTNESS")), (10, 104, Some("FUZZY FACTOR")), (11, 122, Some("QUALITY/SPEED"))]
+        } else {
+            (0..8).map(|i| (i, SLIDER_Y[i], None)).collect()
+        }
+    }
+
+    fn row_rect(&self, i: usize) -> (i32, i32, i32, i32) {
+        let y = self.rows().into_iter().find(|r| r.0 == i).map_or(0, |r| r.1);
+        (SLIDERS.0, SLIDERS.1 + y, SLIDERS.0 + 95, SLIDERS.1 + y + 18)
     }
 
     fn picker_rect(&self) -> Option<(i32, i32, i32, i32, &Image)> {
@@ -289,8 +327,23 @@ impl MatLab {
             }
         }
         // Value bars: the visible right-hand part of the side bar grows with the value.
-        for i in 0..8 {
-            let (x0, y0, _, _) = Self::slider_rect(i);
+        if self.volume {
+            // Volume mode: the surface knob shows the volume picture and the optics rows go dark.
+            if let Some(i) = img_of(&self.ui, "volume pre") {
+                blit(px, w, h, i, ox + VOLUME_KNOB.0, oy + VOLUME_KNOB.1);
+            }
+            for y in (oy + SLIDERS.1 + 66)..(oy + SLIDERS.1 + 160).min(h as i32) {
+                for x in (ox + SLIDERS.0)..(ox + SLIDERS.0 + 195).min(w as i32) {
+                    let p = &mut px[y as usize * w + x as usize];
+                    *p = [p[0] / 3, p[1] / 3, p[2] / 3, 255];
+                }
+            }
+        }
+        for (i, ry, label) in self.rows() {
+            let (x0, y0) = (SLIDERS.0, SLIDERS.1 + ry);
+            if let Some(l) = label {
+                text(px, ox + x0 + 100, oy + y0 + 6, l, [230, 230, 230, 255]);
+            }
             let bar = img_of(&self.ui, if i >= 5 { "green side bar" } else if self.values[i] < 0.0 { "neg orange side bar" } else { "orange side bar" });
             if let Some(b) = bar {
                 let frac = (self.values[i].abs() / 100.0).clamp(0.0, 1.0);
@@ -366,8 +419,13 @@ impl MatLab {
         if inside(CANCEL) {
             return LabResult::Cancel;
         }
-        for i in 0..8 {
-            if inside(Self::slider_rect(i)) {
+        if inside((VOLUME_KNOB.0, VOLUME_KNOB.1, VOLUME_KNOB.0 + 37, VOLUME_KNOB.1 + 37)) {
+            self.volume = !self.volume;
+            self.update_preview();
+            return LabResult::Redraw;
+        }
+        for (i, _, _) in self.rows() {
+            if inside(self.row_rect(i)) {
                 self.drag = Some((i, x, self.values[i]));
                 return LabResult::None;
             }
@@ -466,6 +524,11 @@ impl MatLab {
         } else if row - 6 < 8 {
             self.value_src[row - 6] = k;
         }
+        self.update_preview();
+    }
+
+    pub fn set_volume(&mut self, on: bool) {
+        self.volume = on;
         self.update_preview();
     }
 
