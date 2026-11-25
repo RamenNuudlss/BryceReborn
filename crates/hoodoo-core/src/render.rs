@@ -181,6 +181,9 @@ impl Scene {
         let mut trans = 1.0f32;
         let mut acc = Vec3::ZERO;
         let light = self.sky.ambient + self.sky.sun_color * 0.6;
+        if std::env::var_os("HOODOO_VOLDEBUG").is_some() {
+            eprintln!("volume base {} colour {:?} light {:?} density tex {} colour tex {}", v.base, v.color, light, v.density_tex.is_some(), v.color_tex.is_some());
+        }
         for i in 0..steps {
             let p = entry + ray.d * (dt * (i as f32 + 0.5));
             let tv = crate::material::Material::value_at(&v.density_tex, p, Vec3::Y).unwrap_or(1.0);
@@ -188,7 +191,7 @@ impl Scene {
             if dens <= 0.0 {
                 continue;
             }
-            let col = match &v.color_tex {
+            let col = match v.color_tex.as_ref().filter(|_| std::env::var_os("HOODOO_NOVOLCOL").is_none()) {
                 Some((tex, perm, space)) => {
                     let (_, c) = tex.eval(perm, space.apply(p), &crate::btexture::Globals::default());
                     Vec3::new(c[2] as f32, c[1] as f32, c[0] as f32) / 255.0

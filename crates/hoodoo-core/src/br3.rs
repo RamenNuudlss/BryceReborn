@@ -1186,6 +1186,10 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                 // The live perspective camera's flag word (0x10c) bit 29 is set when the document
                 // was saved in camera view and clear in Director's view (decoded against the view
                 // icon Bryce shows on opening each sample scene).
+                if std::env::var_os("HOODOO_CAMDEBUG").is_some() {
+                    let b = [o.data[0x10c], o.data[0x10d], o.data[0x10e], o.data[0x10f]];
+                    eprintln!("camrec {} flags {:08x} at {:.2}", o.name, if r.le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }, cam.pos);
+                }
                 if (o.name == "perspective" || o.name == "*perspective") && persp_flags.is_none() {
                     let b = [o.data[0x10c], o.data[0x10d], o.data[0x10e], o.data[0x10f]];
                     persp_flags = Some(if r.le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) });
@@ -1491,7 +1495,10 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
     if director_view && !directors.is_empty() {
         notes.push("document saved in Director's view".into());
     }
-    if (director_view || cams.first().map_or(true, factory)) && !directors.is_empty() || std::env::var("HOODOO_CAMNAME").is_ok_and(|n| n == "director") {
+    // The view flag decides when the live perspective record has one; the factory-pose
+    // heuristic is only a fallback.
+    let by_heuristic = persp_flags.is_none() && cams.first().map_or(true, factory);
+    if (director_view || by_heuristic) && !directors.is_empty() || std::env::var("HOODOO_CAMNAME").is_ok_and(|n| n == "director") {
         cams.splice(0..0, directors.drain(..));
     }
     let pick: usize = std::env::var("HOODOO_CAM").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
