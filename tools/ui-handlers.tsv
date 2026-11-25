@@ -97,7 +97,6 @@ editobjattrs	tab [123]	General / Linking / Animation tabs (tab art from the .dat
 editobjattrs	tab [123] container	tab pages	script: dlgtab:3
 editobjattrs	(hidden|locked|show as box|show origin) check	hidden: left out of renders and the wireframe; locked: edit tools leave it alone; show as box; origin cross in the wireframe	script: attrflag:hidden check;attrok
 editobjattrs	hidden grayed	greyed hidden state of the General tab	snapshot
-editobjattrs	transfer check	toggles with the other General flags (transfer of the object's role to its group)	code: attrs.rs FLAGS press
 editobjattrs	link text parent	parent object by name: moving the parent moves the child	script: tabset:link text parent,sphere 1;attrok;select:0;reposition:0,-50;dump
 editobjattrs	link check prop (offset|rotation|size|distance)|link check constrain	what the parent passes on (offset, rotation, size); distance/constrain kept with the link	code: propagate()
 editobjattrs	link text track	track object by name: the object turns to face it	code: apply_links()
