@@ -84,6 +84,8 @@ struct Workspace {
     /// Status lines under the control palette ("5 objects", "2324 polygons", time).
     status: Vec<String>,
     hover: Option<(usize, usize)>,
+    /// State image per element name in the top palette (Sky & Fog thumbnails follow the values).
+    states: std::collections::HashMap<String, usize>,
 }
 
 impl Workspace {
@@ -100,7 +102,7 @@ impl Workspace {
         }
         let tabs = ["editpalette.dat", "skyfogpalette.dat"].iter().filter_map(|f| UiFile::load(&data.join(f)).ok()).collect();
         let menus = hoodoo_core::ui::load_menus(&data.join("menus.dat")).unwrap_or_default();
-        Workspace { palettes, menus, menubar: false, open_menu: None, menu_hover: None, tabs, doc: None, nano: None, status: Vec::new(), hover: None }
+        Workspace { palettes, menus, menubar: false, open_menu: None, menu_hover: None, tabs, doc: None, nano: None, status: Vec::new(), hover: None, states: Default::default() }
     }
 
     /// Show tab `t` (0 create, 1 edit, 2 sky&fog) in the top palette slot.
@@ -155,6 +157,16 @@ impl Workspace {
         for (pi, p) in self.palettes.iter().enumerate() {
             let Some(base) = p.ui.compose() else { continue };
             blit(&mut px, WS_W, WS_H, &base, p.x, p.y);
+            // Value-driven state images (Sky & Fog thumbnails).
+            if pi == 1 {
+                for e in &p.ui.elements {
+                    if let Some(&st) = self.states.get(&e.name) {
+                        if let Some(img) = p.ui.element_image(e, st) {
+                            blit(&mut px, WS_W, WS_H, img, p.x + e.rect.left, p.y + e.rect.top);
+                        }
+                    }
+                }
+            }
             // Nano preview inside the control palette.
             if pi == 0 {
                 if let (Some(n), Some(e)) = (&self.nano, p.ui.elements.iter().find(|e| e.name == "nano preview")) {
@@ -249,6 +261,9 @@ struct App {
     links: Vec<Option<usize>>,
     /// Record blocks of loaded objects that were deleted.
     deleted: Vec<u32>,
+    /// Sky record location and its values as loaded (for saving Sky & Fog edits).
+    sky_save: Option<(usize, bool)>,
+    orig_sky: Option<hoodoo_core::sky::SkyRaw>,
     modifiers: winit::keyboard::ModifiersState,
     bryce: std::path::PathBuf,
 }
@@ -265,6 +280,8 @@ impl App {
                 self.orig_materials = imp.scene.objects.iter().map(|o| o.material.clone()).collect();
                 self.mat_edited.clear();
                 self.links = (0..imp.scene.objects.len()).map(Some).collect();
+                self.sky_save = imp.sky_save;
+                self.orig_sky = imp.scene.sky.raw;
                 self.deleted.clear();
                 self.scene_data = Some(imp.scene);
             }
@@ -274,6 +291,7 @@ impl App {
 
     /// Bryce opens in wireframe; the render buttons replace it with the rendered image.
     fn update_doc(&mut self) {
+        self.sync_sky_states();
         let Some(scene) = &self.scene_data else { return };
         let polys: usize = scene
             .objects
@@ -405,6 +423,57 @@ impl App {
     /// Edit palette tools on the selected object: resize (drag up/right grows), rotate (about Y,
     /// or X with vertical drags), reposition (X/Z with horizontal/vertical drags; Y with shift-less
     /// vertical drags on the y arrows is not split out yet).
+    /// Sky & Fog palette thumbnails: drag right/up to raise the value (fog: x intensity, y height);
+    /// the sun control turns the sun about the vertical and horizontal axes.
+    fn drag_sky(&mut self, el: &str, dx: i32, dy: i32) -> bool {
+        let Some(scene) = &mut self.scene_data else { return false };
+        let sky = &mut scene.sky;
+        match el {
+            "sun light control" => {
+                use hoodoo_core::glam::{Mat3, Vec3};
+                let d = Mat3::from_rotation_y(dx as f32 * 0.02) * sky.sun_dir;
+                let axis = Vec3::Y.cross(d).normalize_or_zero();
+                let d = if axis.length() > 0.5 { Mat3::from_axis_angle(axis, -dy as f32 * 0.02) * d } else { d };
+                sky.sun_dir = d.normalize();
+            }
+            "fog height & intensity" => {
+                let (i, h) = (sky.ui("fog intensity"), sky.ui("fog height"));
+                sky.set_ui("fog intensity", i + dx as f32 * 0.5);
+                sky.set_ui("fog height", h - dy as f32 * 0.5);
+            }
+            n if hoodoo_core::sky::SKY_CONTROLS.contains(&n) => {
+                let v = sky.ui(n);
+                sky.set_ui(n, v + (dx - dy) as f32 * 0.5);
+            }
+            _ => return false,
+        }
+        self.sync_sky_states();
+        self.rendered = false;
+        self.refresh();
+        true
+    }
+
+    /// Pick each Sky & Fog thumbnail's state image from the current values.
+    fn sync_sky_states(&mut self) {
+        let Some(scene) = &self.scene_data else { return };
+        let sky = &scene.sky;
+        let st = &mut self.ws.states;
+        for n in ["shadow intensity", "haze intensity", "cloud cover", "cloud height"] {
+            st.insert(n.to_string(), (sky.ui(n) / 5.0).round() as usize);
+        }
+        let (i, h) = (sky.ui("fog intensity"), sky.ui("fog height"));
+        st.insert("fog height & intensity".into(), ((i / 100.0 * 11.0).round() as usize) * 6 + (h / 100.0 * 5.0).round() as usize);
+        if let Some(d) = &sky.bryce {
+            let m = match d.mode {
+                hoodoo_core::sky::SkyMode::Soft => 0,
+                hoodoo_core::sky::SkyMode::Darker => 1,
+                hoodoo_core::sky::SkyMode::Custom => 2,
+                _ => 3,
+            };
+            st.insert("sky mode".into(), m);
+        }
+    }
+
     fn drag_edit(&mut self, el: &str, dx: i32, dy: i32) -> bool {
         use hoodoo_core::glam::{Mat3, Vec3};
         use hoodoo_core::scene::Xform;
@@ -571,6 +640,10 @@ impl App {
         let mut out = br3::save_edits(&data, &srcs, &scene.objects);
         let edits: Vec<_> = edits_old.iter().map(|(i, m)| (*i, m, &scene.objects[*i].material)).collect();
         br3::save_materials(&mut out, &data, &srcs, &edits);
+        if let (Some(old), Some(new)) = (self.orig_sky, scene.sky.raw) {
+            // Block offsets move when the file is restructured: find the sky record again.
+            br3::save_sky(&mut out, imp.sky_save, &old, &new);
+        }
         let p = std::path::Path::new(path);
         let dest = p.with_file_name(format!("{} (Hoodoo).br3", p.file_stem()?.to_string_lossy()));
         match std::fs::write(&dest, out) {
@@ -792,6 +865,9 @@ impl ApplicationHandler for App {
                     let now = self.ws_cursor();
                     let name = self.ws.palettes[pi].ui.elements[ei].name.clone();
                     self.drag = Some(((pi, ei), now));
+                    if self.drag_sky(&name, now.0 - last.0, now.1 - last.1) {
+                        return;
+                    }
                     if !self.drag_edit(&name, now.0 - last.0, now.1 - last.1) {
                         self.drag_camera(&name, now.0 - last.0, now.1 - last.1);
                     }
@@ -891,7 +967,7 @@ fn main() {
     let scene = std::env::args().nth(1);
     // Headless check: HOODOO_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("HOODOO_SNAPSHOT") {
-        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), modifiers: Default::default(), bryce: bryce.clone() };
+        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, modifiers: Default::default(), bryce: bryce.clone() };
         app.render_doc();
         // HOODOO_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
         if let Ok(script) = std::env::var("HOODOO_SCRIPT") {
@@ -925,6 +1001,11 @@ fn main() {
                             l.set_source(nums[0] as usize, nums.get(1).filter(|&&k| k >= 0).map(|&k| k as usize));
                         }
                     }
+                    "sky" => {
+                        let (name, v) = arg.rsplit_once(',').unwrap_or((arg, "0"));
+                        let (dx, dy) = v.split_once('/').map_or((v.parse().unwrap_or(0), 0), |(a, b)| (a.parse().unwrap_or(0), b.parse().unwrap_or(0)));
+                        app.drag_sky(name, dx, dy);
+                    }
                     "labok" => app.close_matlab(true),
                     "labcancel" => app.close_matlab(false),
                     "save" => {
@@ -953,6 +1034,6 @@ fn main() {
         return;
     }
     let el = EventLoop::new().expect("event loop");
-    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), modifiers: Default::default(), bryce: bryce.clone() };
+    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, modifiers: Default::default(), bryce: bryce.clone() };
     el.run_app(&mut app).expect("run");
 }

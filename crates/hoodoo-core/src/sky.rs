@@ -32,6 +32,88 @@ pub struct Sky {
     pub bryce_clouds: Option<BryceClouds>,
     /// 0..1: how far the sun is below the horizon (Bryce then shows a night sky lit by the moon).
     pub night: f32,
+    /// The Sky & Fog palette's values as stored in the scene's sky record, for editing.
+    pub raw: Option<SkyRaw>,
+}
+
+/// Sky record values behind the Sky & Fog palette (file units) and the scene scale the importer
+/// used to turn them into render densities.
+#[derive(Clone, Copy, Debug)]
+pub struct SkyRaw {
+    pub haze: f64,
+    pub fog: f64,
+    pub fog_height: f64,
+    pub cover: f64,
+    pub level: f64,
+    pub extent: f32,
+}
+
+/// The palette controls Hoodoo edits.
+pub const SKY_CONTROLS: [&str; 5] = ["shadow intensity", "haze intensity", "cloud cover", "cloud height", "fog intensity"];
+
+impl Sky {
+    /// A palette control's value, 0..100 as Bryce shows it.
+    pub fn ui(&self, name: &str) -> f32 {
+        let r = self.raw;
+        match name {
+            "shadow intensity" => self.shadow_intensity * 100.0,
+            "haze intensity" => r.map_or(self.haze_density * 1000.0, |r| r.haze as f32 * 10.0),
+            "cloud cover" => r.map_or(self.cloud_cover * 100.0, |r| r.cover as f32 * 100.0),
+            "cloud height" => r.map_or(self.cloud_height / 10.0, |r| r.level as f32),
+            "fog intensity" => r.map_or(0.0, |r| r.fog as f32 * 100.0),
+            "fog height" => r.map_or(self.fog_height, |r| r.fog_height as f32),
+            _ => 0.0,
+        }
+        .clamp(0.0, 100.0)
+    }
+
+    /// Set a palette control (0..100) and re-derive the render values the way the importer does.
+    pub fn set_ui(&mut self, name: &str, v: f32) {
+        let v = v.clamp(0.0, 100.0);
+        if name == "shadow intensity" {
+            self.shadow_intensity = v / 100.0;
+            return;
+        }
+        let mut r = self.raw.unwrap_or(SkyRaw { haze: 0.4, fog: 0.0, fog_height: 0.0, cover: 0.5, level: 9.57, extent: 50.0 });
+        match name {
+            "haze intensity" => r.haze = v as f64 / 10.0,
+            "cloud cover" => r.cover = v as f64 / 100.0,
+            "cloud height" => r.level = v as f64,
+            "fog intensity" => r.fog = v as f64 / 100.0,
+            "fog height" => r.fog_height = v as f64,
+            _ => return,
+        }
+        self.raw = Some(r);
+        self.apply_raw();
+    }
+
+    fn apply_raw(&mut self) {
+        let Some(r) = self.raw else { return };
+        self.haze_density = r.haze as f32 * 3.0 / r.extent;
+        if let Some(d) = &mut self.bryce {
+            d.haze_amount = r.haze as f32;
+        }
+        self.fog_density = r.fog as f32 * 4.0 / (r.extent.max(1.0) * 0.05);
+        self.fog_height = r.fog_height as f32;
+        if let Some(c) = &mut self.bryce_clouds {
+            c.cover = r.cover;
+            c.height = r.level + 24.4140625;
+        } else if self.cloud_cover > 0.0 {
+            self.cloud_cover = (r.cover as f32 * 0.6).clamp(0.0, 0.95);
+        }
+    }
+}
+
+#[cfg(test)]
+mod raw_tests {
+    #[test]
+    fn ui_round_trip() {
+        let mut s = super::Sky::default();
+        for n in super::SKY_CONTROLS {
+            s.set_ui(n, 37.0);
+            assert!((s.ui(n) - 37.0).abs() < 1e-3, "{n}");
+        }
+    }
 }
 
 /// Bryce 3D sky modes (low bits of the sky flags word).
@@ -103,6 +185,7 @@ impl Default for Sky {
             fog_height: 5.0,
             fog_color: Vec3::new(0.85, 0.87, 0.9),
             shadow_intensity: 0.85,
+            raw: None,
             diffuse_floor: 0.0,
             noise: Noise::new(1999),
             bryce: None,

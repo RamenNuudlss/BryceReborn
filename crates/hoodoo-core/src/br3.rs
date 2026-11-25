@@ -210,6 +210,8 @@ pub struct Import {
     /// Where each scene object came from in the file, for saving edits back (same order as
     /// scene.objects; None for objects that cannot be written back yet, e.g. grouped ones).
     pub sources: Vec<Option<SaveInfo>>,
+    /// Sky record (offset, little-endian), for writing Sky & Fog edits back.
+    pub sky_save: Option<(usize, bool)>,
 }
 
 /// File locations of one object's placement: record M1/t1 (kept), M2 at 0x17c and t2 at 0x1c4,
@@ -1006,6 +1008,8 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
     }
     let mut sky = Sky::default();
     let mut have_sky = false;
+    // Sky record location, for saving Sky & Fog edits.
+    let mut sky_save: Option<(usize, bool)> = None;
     let mut link_sun = false;
     let mut sun_vec: Option<Vec3> = None;
 
@@ -1078,6 +1082,15 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
                     sky.cloud_cover = (r.f64(SKY_COVER) as f32 * 0.6).clamp(0.0, 0.95);
                     let haze = r.f64(SKY_HAZE) as f32;
                     sky.haze_density = haze; // scaled by scene size below
+                    sky.raw = Some(crate::sky::SkyRaw {
+                        haze: haze as f64,
+                        fog: r.f64(SKY_FOG),
+                        fog_height: r.f64(SKY_FOG_HEIGHT),
+                        cover: r.f64(SKY_COVER),
+                        level: r.f64(SKY_LEVEL),
+                        extent: 50.0,
+                    });
+                    sky_save = comp.block_range(o.id).map(|(off, _)| (off, r.le));
                     let flags = {
                         let b = [o.data[SKY_FLAGS], o.data[SKY_FLAGS + 1], o.data[SKY_FLAGS + 2], o.data[SKY_FLAGS + 3]];
                         if r.le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
@@ -1293,6 +1306,9 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
         // Haze reaches about 1 - e^-1 of the haze colour across ~a third of the scene at amount 1.
         sky.haze_density = sky.haze_density * 3.0 / extent;
         sky.fog_density /= extent.max(1.0) * 0.05;
+        if let Some(r) = &mut sky.raw {
+            r.extent = extent;
+        }
     } else {
         sky.haze_density = 0.15 / extent;
     }
@@ -1365,7 +1381,7 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
     for (k, n) in sk {
         notes.push(format!("not yet supported: {k} ×{n}"));
     }
-    Ok(Import { scene: Scene { objects, sky, camera, lights }, notes, sources })
+    Ok(Import { scene: Scene { objects, sky, camera, lights }, notes, sources, sky_save })
 }
 
 /// Terrain record: 900-byte header then an N×N grid of 16-bit heights.
@@ -1682,6 +1698,16 @@ pub fn save_materials(out: &mut [u8], source: &[u8], sources: &[Option<SaveInfo>
                     }
                 }
             }
+        }
+    }
+}
+
+/// Write Sky & Fog edits into the sky record: only values that changed since import are written.
+pub fn save_sky(out: &mut [u8], sky_save: Option<(usize, bool)>, old: &crate::sky::SkyRaw, new: &crate::sky::SkyRaw) {
+    let Some((r, le)) = sky_save else { return };
+    for (o, a, b) in [(SKY_HAZE, old.haze, new.haze), (SKY_FOG, old.fog, new.fog), (SKY_FOG_HEIGHT, old.fog_height, new.fog_height), (SKY_COVER, old.cover, new.cover), (SKY_LEVEL, old.level, new.level)] {
+        if (a - b).abs() > 1e-9 {
+            put_f64(out, r + o, b, le);
         }
     }
 }

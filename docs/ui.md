@@ -69,3 +69,19 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
   * Tray k is drawn at (457, 42 + 98k) using the "tray" image. Its colour, alpha and bump thumbnails (44×44) sit at x 17, 65, 114, y 23.
   * The grid marks a texture-driven channel with "grid dot 6" in the slot's column (x 30, 49, 68, 87 in the row).
   * Clicking a column assigns that slot; clicking it again, or clicking the value column, clears it.
+
+## Sky & Fog palette (skyfogpalette.dat)
+
+* Each control is a 48×36 thumbnail whose state image follows its value:
+  * shadow, haze, cloud height and cloud cover: 21 states, value/5
+  * fog: 6 × 12 states, index = intensity·11/100 · 6 + height·5/100
+  * sky mode: soft / darker / custom / atmosphere off
+* Dragging right or up raises a value (0.5 per pixel). The fog control uses x for intensity and y for height. The sun control turns the sun about the vertical axis (x) and the horizontal axis (y).
+* Palette values map to sky record fields (file units):
+  * haze = record 456 × 10
+  * cloud cover = 320 × 100
+  * cloud height = level 272
+  * fog = 484 × 100
+  * fog height = 476
+* Edits re-derive the render densities the way the importer does. Saving writes only the changed fields. Checked in Bryce: haze 60 / cover 40 saved from Hoodoo renders hazier than the original.
+* Shadow intensity changes only the render for now; its record field is not known yet.
