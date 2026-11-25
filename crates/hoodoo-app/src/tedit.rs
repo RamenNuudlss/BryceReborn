@@ -126,6 +126,12 @@ impl TerrainEd {
                 return true;
             }
             "filter smooth" => self.field.smooth(1),
+            "resolution popup" => {
+                // Bryce's grid sizes, cycling upwards.
+                const SIZES: [usize; 7] = [16, 32, 64, 128, 256, 512, 1024];
+                let next = SIZES.iter().copied().find(|&n| n > res).unwrap_or(SIZES[0]);
+                self.field = self.field.resample(next);
+            }
             "filter apply" => {
                 for v in &mut self.field.h {
                     *v = filter_curve(self.filter, *v);

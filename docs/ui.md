@@ -146,3 +146,4 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
   * Source and filtered previews (128×128) sit in the "filter src image" / "filter dest image" rects.
   * Apply runs the curve over the grid; Smooth smooths it; Reset returns to the identity curve.
   * The curve shapes are Hoodoo's own approximations of Bryce's icons; Bryce's filter is a hand-drawn curve.
+* **Terrain resolution.** The resolution control cycles the grid through 16, 32, 64, 128, 256, 512 and 1024, resampling bilinearly. Saving a resized grid hasn't been checked in Bryce yet. Run-length records store the side at 0x2e0; plain records may keep it elsewhere in the header.
