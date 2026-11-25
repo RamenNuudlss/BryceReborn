@@ -291,6 +291,10 @@ struct App {
     /// Print size (Page Setup) and the overlay shown in the document (help / about).
     print_size: (usize, usize),
     overlay: Option<String>,
+    /// Motion paths made with Objects ▸ Create Path, keyed by object index (world positions).
+    paths: std::collections::HashMap<usize, Vec<Vec3>>,
+    /// Flyaround: (start, current angle) while the view circles the scene.
+    flyaround: Option<(std::time::Instant, f32)>,
     /// Open file chooser: (menu command that opened it, chooser).
     browse: Option<(String, browser::Browser)>,
     /// File ▸ Open Image: the picture being viewed.
@@ -438,7 +442,20 @@ impl App {
             let rgb = scene.render(&RenderSettings { width: w, height: h, aa: 1, max_depth: 5 });
             rgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect()
         } else {
-            hoodoo_core::wire::draw_with(scene, w, h, &hoodoo_core::wire::WireStyle::default(), &self.sel_all(), &self.as_box)
+            let paths: Vec<Vec<Vec3>> = self.paths.values().cloned().collect();
+            match self.flyaround {
+                // Flyaround: the wireframe seen from a camera circling the scene.
+                Some((_, a)) => {
+                    let mut sc = scene.clone();
+                    let c = &mut sc.camera;
+                    let centre = c.target;
+                    let r = Mat3::from_rotation_y(a);
+                    c.position = centre + r * (c.position - centre);
+                    c.up = c.up.map(|u| r * u);
+                    hoodoo_core::wire::draw_with(&sc, w, h, &hoodoo_core::wire::WireStyle::default(), &self.sel_all(), &self.as_box, &paths)
+                }
+                None => hoodoo_core::wire::draw_with(scene, w, h, &hoodoo_core::wire::WireStyle::default(), &self.sel_all(), &self.as_box, &paths),
+            }
         };
         self.ws.doc = Some(Image { w, h, px });
     }
@@ -977,6 +994,18 @@ impl App {
                 let checks = [("def state", !p.reopen_last), ("prev state", p.reopen_last), ("image with scene", p.image_with_scene), ("objs in view", p.create_in_view), ("objs in world center", !p.create_in_view), ("copy sky", p.copy_sky)];
                 self.form = form::Form::open(&self.bryce, "prefs.dat", &[], &checks, &[&["def state", "prev state"], &["objs in view", "objs in world center"]]).map(|f| (cmd.to_string(), f));
             }
+            "crep" => self.create_path(),
+            "flya" => {
+                // Flyaround toggles; any click stops it.
+                self.flyaround = match self.flyaround {
+                    Some(_) => None,
+                    None => Some((std::time::Instant::now(), 0.0)),
+                };
+                self.update_doc();
+                if let Some(w) = &self.window {
+                    w.request_redraw();
+                }
+            }
             "open" | "mrge" | "impt" | "pict" => {
                 let start = self.scene.as_ref().and_then(|p| std::path::Path::new(p).parent().map(|d| d.to_path_buf())).filter(|d| d.is_dir()).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
                 let (title, exts): (&str, &[&str]) = match cmd {
@@ -1101,6 +1130,28 @@ impl App {
             _ => {}
         }
         false
+    }
+
+    /// Objects ▸ Create Path: the selected objects' motion, sampled once per frame across the
+    /// animation, becomes a path drawn in the wireframe (objects that don't move get none).
+    fn create_path(&mut self) {
+        let sel = self.sel_all();
+        let Some((bytes, _)) = &self.source else { return };
+        let (dur, fps) = (self.anim[0].max(0.0) as f64, self.anim[1].max(1.0) as f64);
+        let n = ((dur * fps).round() as usize).clamp(1, 2000);
+        let frames: Vec<_> = (0..=n).filter_map(|k| hoodoo_core::br3::import_at(bytes.clone(), Some(k as f64 / fps)).ok()).collect();
+        for i in sel {
+            let Some(Some(k)) = self.links.get(i).copied() else { continue };
+            let pts: Vec<Vec3> = frames.iter().filter_map(|f| f.scene.objects.get(k).and_then(|o| o.xform).map(|x| x.origin)).collect();
+            let moves = pts.windows(2).any(|w| (w[0] - w[1]).length() > 1e-4);
+            if moves {
+                eprintln!("hoodoo: path for object {i}: {} points", pts.len());
+                self.paths.insert(i, pts);
+            } else {
+                self.paths.remove(&i);
+            }
+        }
+        self.refresh();
     }
 
     fn browse_result(&mut self, r: browser::BrowseResult) {
@@ -2003,6 +2054,17 @@ impl App {
 impl ApplicationHandler for App {
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         use winit::event_loop::ControlFlow;
+        if let Some((start, _)) = self.flyaround {
+            // One turn every 12 seconds.
+            let a = start.elapsed().as_secs_f32() * std::f32::consts::TAU / 12.0;
+            self.flyaround = Some((start, a));
+            self.update_doc();
+            if let Some(w) = &self.window {
+                w.request_redraw();
+            }
+            el.set_control_flow(ControlFlow::WaitUntil(std::time::Instant::now() + std::time::Duration::from_millis(40)));
+            return;
+        }
         if let Some((start, t0)) = self.playing {
             let t = t0 + start.elapsed().as_secs_f64();
             if t >= self.anim[0] as f64 {
@@ -2055,6 +2117,13 @@ impl ApplicationHandler for App {
                 let is = |n: NamedKey| *k == Key::Named(n);
                 let r = self.browse.as_mut().unwrap().1.key(is(NamedKey::ArrowUp), is(NamedKey::ArrowDown), is(NamedKey::Enter), is(NamedKey::Escape), is(NamedKey::Backspace));
                 self.browse_result(r);
+            }
+            WindowEvent::MouseInput { state: ElementState::Pressed, .. } if self.flyaround.is_some() => {
+                self.flyaround = None;
+                self.update_doc();
+                if let Some(w) = &self.window {
+                    w.request_redraw();
+                }
             }
             WindowEvent::MouseInput { state: ElementState::Pressed, .. } if self.picture.is_some() => {
                 self.picture = None;
@@ -2316,7 +2385,7 @@ fn main() {
     });
     // Headless check: HOODOO_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("HOODOO_SNAPSHOT") {
-        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
         app.render_doc();
         // HOODOO_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
         if let Ok(script) = std::env::var("HOODOO_SCRIPT") {
@@ -2363,6 +2432,13 @@ fn main() {
                         } else if let Some((_, b)) = app.browse.as_mut() {
                             let r = b.choose(arg);
                             app.browse_result(r);
+                        }
+                    }
+                    "flyangle" => {
+                        // flyangle:<degrees> — where a running flyaround has got to.
+                        if let Some((t, _)) = app.flyaround {
+                            app.flyaround = Some((t, arg.parse::<f32>().unwrap_or(0.0).to_radians()));
+                            app.update_doc();
                         }
                     }
                     "formok" => app.close_form(true),
@@ -2474,7 +2550,7 @@ fn main() {
         return;
     }
     let el = EventLoop::new().expect("event loop");
-    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
     el.run_app(&mut app).expect("run");
 }
 

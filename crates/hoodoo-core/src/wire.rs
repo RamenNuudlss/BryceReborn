@@ -200,11 +200,12 @@ fn outline(shape: &Shape) -> Vec<(Vec3, Vec3)> {
 
 /// Draw the scene as a wireframe. `selected` objects are highlighted.
 pub fn draw(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected: &[usize]) -> Vec<[u8; 4]> {
-    draw_with(scene, w, h, style, selected, &[])
+    draw_with(scene, w, h, style, selected, &[], &[])
 }
 
 /// As `draw`, with the objects in `as_box` shown as their bounding box (Objects ▸ Show Object As Box).
-pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected: &[usize], as_box: &[usize]) -> Vec<[u8; 4]> {
+/// `paths` are motion paths (Objects ▸ Create Path), drawn as polylines with a dot at each key.
+pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected: &[usize], as_box: &[usize], paths: &[Vec<Vec3>]) -> Vec<[u8; 4]> {
     let mut px = vec![style.background; w * h];
     let pr = Projector::new(&scene.camera, w, h);
     for (i, o) in scene.objects.iter().enumerate() {
@@ -231,6 +232,20 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         for (a, b) in edges {
             if let Some((sa, sb)) = pr.segment(m * a + t, m * b + t) {
                 line(&mut px, w, h, sa, sb, col);
+            }
+        }
+    }
+    for path in paths {
+        for seg in path.windows(2) {
+            if let Some((a, b)) = pr.segment(seg[0], seg[1]) {
+                line(&mut px, w, h, a, b, [0, 120, 255, 255]);
+            }
+        }
+        for p in path {
+            for d in [Vec3::X, Vec3::Y] {
+                if let Some((a, b)) = pr.segment(*p - d * 0.08, *p + d * 0.08) {
+                    line(&mut px, w, h, a, b, [0, 60, 200, 255]);
+                }
             }
         }
     }
