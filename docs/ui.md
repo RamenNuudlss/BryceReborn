@@ -45,3 +45,22 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
   Camera::ortho holds the half-height), then back to the document camera.
 * Nano preview: an 80×60 render of the current view in the control palette's preview box.
 * Status: object count, polygon count (meshes plus terrain triangles) and the time readout.
+
+## Materials Lab (materialcomposer.dat, colorpicker.dat)
+
+* A modal 640×480 panel, centred on the workspace. Element rects are relative to their group:
+  * the top bar is at (0,0)
+  * the middle panel is at (0,40)
+  * the texture trays are at (446,39)
+  * the time controls are at (0,413)
+  * the colour rows ("grid top") are at (295,121)
+  * the value/optics panel ("standard back") is at (150,235)
+  * the value sliders are at (108,245)
+  * the preview is at (40,72)
+* The panel art's alpha is a cut-out mask, so it's drawn opaque. Slider bars and dots use their alpha (drop shadows).
+* Value bars show the right-hand `12 + 47·v/100` columns of the orange (surface) or green (optics) side bar.
+* The diffusion…bump rows sit at y 8, 27, 45, 64, 82 and transparency, reflection at y 113, 132 (relative to standard back). Their first-column dot is "grid dot 1".
+* Opened from Objects ▸ Edit Material… (emat) or Ctrl+M. Behaviour:
+  * dragging a slider changes its value by 1 per pixel
+  * pressing a colour dot pops up the colour picker image and picks the colour under the cursor on release
+  * ✓/Enter applies the material, ✗/Esc cancels

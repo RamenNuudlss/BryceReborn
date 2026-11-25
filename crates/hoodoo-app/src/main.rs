@@ -3,6 +3,8 @@
 //!
 //! usage: hoodoo [scene.br3]
 
+mod matlab;
+
 use hoodoo_core::picture::Image;
 use hoodoo_core::render::RenderSettings;
 use hoodoo_core::ui::{blit, UiFile};
@@ -238,7 +240,14 @@ struct App {
     window: Option<Rc<Window>>,
     surface: Option<softbuffer::Surface<Rc<Window>, Rc<Window>>>,
     cursor: (f64, f64),
+    /// Materials Lab, when open (modal, centred on the workspace).
+    matlab: Option<matlab::MatLab>,
+    modifiers: winit::keyboard::ModifiersState,
+    bryce: std::path::PathBuf,
 }
+
+const LAB_X: i32 = (WS_W as i32 - matlab::LAB_W) / 2;
+const LAB_Y: i32 = (WS_H as i32 - matlab::LAB_H) / 2;
 
 impl App {
     fn load_scene(&mut self) {
@@ -544,6 +553,12 @@ impl App {
                     self.refresh();
                 }
             }
+            "emat" => {
+                self.open_matlab();
+                if let Some(w) = &self.window {
+                    w.request_redraw();
+                }
+            }
             "dupl" => {
                 if let (Some(sc), Some(i)) = (&mut self.scene_data, self.selected) {
                     if let Some(o) = sc.objects.get(i) {
@@ -559,6 +574,53 @@ impl App {
         }
     }
 
+    /// Objects ▸ Edit Material…: open the Materials Lab on the selected object.
+    fn open_matlab(&mut self) {
+        let (Some(sc), Some(i)) = (&self.scene_data, self.selected) else {
+            eprintln!("hoodoo: select an object to edit its material");
+            return;
+        };
+        if let Some(o) = sc.objects.get(i) {
+            self.matlab = matlab::MatLab::open(&self.bryce, &o.material);
+        }
+    }
+
+    /// Close the lab; `apply` puts the edited material on the selected object.
+    fn close_matlab(&mut self, apply: bool) {
+        if let (true, Some(lab), Some(sc), Some(i)) = (apply, self.matlab.take(), &mut self.scene_data, self.selected) {
+            if let Some(o) = sc.objects.get_mut(i) {
+                let mut m = lab.material();
+                // Re-place textures on the object as the importer does.
+                let (xm, xt) = o.xform.map_or((hoodoo_core::glam::Mat3::IDENTITY, hoodoo_core::glam::Vec3::ZERO), |x| (x.to_local.inverse(), x.origin));
+                m.place_textures(xm, xt, hoodoo_core::glam::Vec3::splat(-1.0), hoodoo_core::glam::Vec3::splat(1.0), hoodoo_core::material::ParamShape::Other);
+                o.material = m;
+            }
+        }
+        self.matlab = None;
+        self.rendered = false;
+        self.refresh();
+    }
+
+    fn lab_result(&mut self, r: matlab::LabResult) {
+        match r {
+            matlab::LabResult::Ok => self.close_matlab(true),
+            matlab::LabResult::Cancel => self.close_matlab(false),
+            matlab::LabResult::Redraw => {}
+            matlab::LabResult::None => return,
+        }
+        if let Some(w) = &self.window {
+            w.request_redraw();
+        }
+    }
+
+    fn frame(&self) -> Vec<[u8; 4]> {
+        let mut px = self.ws.draw();
+        if let Some(lab) = &self.matlab {
+            lab.draw(&mut px, WS_W, WS_H, LAB_X, LAB_Y, &|p, x, y, s, c| text(p, x, y, s, c));
+        }
+        px
+    }
+
     fn render_doc(&mut self) {
         if self.scene_data.is_none() {
             self.load_scene();
@@ -567,11 +629,11 @@ impl App {
     }
 
     fn redraw(&mut self) {
+        let frame = self.frame();
         let (Some(window), Some(surface)) = (&self.window, &mut self.surface) else { return };
         let size = window.inner_size();
         let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else { return };
         surface.resize(w, h).ok();
-        let frame = self.ws.draw();
         let Ok(mut buf) = surface.buffer_mut() else { return };
         // Nearest-neighbour scale of the 800×600 workspace to the window.
         let (ww, wh) = (size.width as usize, size.height as usize);
@@ -604,6 +666,36 @@ impl ApplicationHandler for App {
         match ev {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::RedrawRequested => self.redraw(),
+            WindowEvent::CursorMoved { position, .. } if self.matlab.is_some() => {
+                self.cursor = (position.x, position.y);
+                let (cx, cy) = self.ws_cursor();
+                let r = self.matlab.as_mut().unwrap().motion(cx - LAB_X, cy - LAB_Y);
+                self.lab_result(r);
+            }
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } if self.matlab.is_some() => {
+                let (cx, cy) = self.ws_cursor();
+                let lab = self.matlab.as_mut().unwrap();
+                let r = if state == ElementState::Pressed { lab.press(cx - LAB_X, cy - LAB_Y) } else { lab.release(cx - LAB_X, cy - LAB_Y) };
+                self.lab_result(r);
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                use winit::keyboard::{Key, NamedKey};
+                match &event.logical_key {
+                    Key::Named(NamedKey::Escape) if self.matlab.is_some() => self.close_matlab(false),
+                    Key::Named(NamedKey::Enter) if self.matlab.is_some() => self.close_matlab(true),
+                    Key::Character(c) if self.modifiers.control_key() => {
+                        let cmd = self.ws.menus.iter().flat_map(|m| m.items.iter()).find(|it| it.key.eq_ignore_ascii_case(&c.chars().next().unwrap_or(' ')) && it.command != "sepr").map(|it| it.command.clone());
+                        if let Some(cmd) = cmd {
+                            self.command(el, &cmd);
+                        }
+                    }
+                    _ => {}
+                }
+                if let Some(w) = &self.window {
+                    w.request_redraw();
+                }
+            }
+            WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = (position.x, position.y);
                 {
@@ -724,7 +816,7 @@ fn main() {
     let scene = std::env::args().nth(1);
     // Headless check: HOODOO_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("HOODOO_SNAPSHOT") {
-        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0) };
+        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, modifiers: Default::default(), bryce: bryce.clone() };
         app.render_doc();
         // HOODOO_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
         if let Ok(script) = std::env::var("HOODOO_SCRIPT") {
@@ -742,6 +834,19 @@ fn main() {
                         app.drag_edit(op, nums[0], nums[1]);
                     }
                     "view" => app.next_view(),
+                    "matlab" => app.open_matlab(),
+                    "labvalue" if nums.len() == 2 => {
+                        if let Some(l) = &mut app.matlab {
+                            l.set_value(nums[0] as usize, nums[1] as f32);
+                        }
+                    }
+                    "labcolor" if nums.len() == 4 => {
+                        if let Some(l) = &mut app.matlab {
+                            l.set_color(nums[0] as usize, hoodoo_core::glam::Vec3::new(nums[1] as f32, nums[2] as f32, nums[3] as f32) / 255.0);
+                        }
+                    }
+                    "labok" => app.close_matlab(true),
+                    "labcancel" => app.close_matlab(false),
                     "save" => {
                         app.save();
                     }
@@ -759,7 +864,7 @@ fn main() {
                 }
             }
         }
-        let frame = app.ws.draw();
+        let frame = app.frame();
         let mut ppm = format!("P6\n{WS_W} {WS_H}\n255\n").into_bytes();
         for p in frame {
             ppm.extend_from_slice(&p[..3]);
@@ -768,6 +873,6 @@ fn main() {
         return;
     }
     let el = EventLoop::new().expect("event loop");
-    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0) };
+    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, modifiers: Default::default(), bryce: bryce.clone() };
     el.run_app(&mut app).expect("run");
 }

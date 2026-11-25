@@ -1,0 +1,321 @@
+//! The Materials Lab (Objects ▸ Edit Material…). Its art and layout come from the user's own
+//! Data/materialcomposer.dat and colorpicker.dat at runtime; only the placement of the element
+//! groups (measured on the original, docs/ui.md) is written down here.
+
+use hoodoo_core::glam::{Mat3, Vec3};
+use hoodoo_core::material::{Material, Texture};
+use hoodoo_core::picture::Image;
+use hoodoo_core::render::RenderSettings;
+use hoodoo_core::ui::{blit, UiFile};
+
+pub const LAB_W: i32 = 640;
+pub const LAB_H: i32 = 480;
+
+/// Colour channels, top to bottom: diffuse, ambient, specular, specular halo, transparent, volume.
+/// Value channels: diffusion, ambience, specularity, metallicity, bump height, transparency,
+/// reflection, refraction.
+
+// Element-group origins inside the 640×480 lab (child rects in the .dat are relative to these).
+const GRID_TOP: (i32, i32) = (295, 121); // colour rows
+const COLOR_ROW_Y: [i32; 6] = [0, 18, 36, 55, 73, 91];
+const GRID_BOTTOM: (i32, i32) = (150, 235); // value rows
+const VALUE_ROW_Y: [i32; 7] = [8, 27, 45, 64, 82, 113, 132];
+const SLIDERS: (i32, i32) = (108, 245);
+const SLIDER_Y: [i32; 8] = [0, 18, 36, 54, 72, 104, 122, 140];
+const PREVIEW: (i32, i32) = (40, 72);
+const OK: (i32, i32, i32, i32) = (605, 451, 627, 473);
+const CANCEL: (i32, i32, i32, i32) = (568, 451, 590, 473);
+
+pub enum LabResult {
+    None,
+    Redraw,
+    Ok,
+    Cancel,
+}
+
+pub struct MatLab {
+    ui: UiFile,
+    picker: UiFile,
+    background: Image,
+    pub colors: [Vec3; 6],
+    /// Percentages as Bryce shows them.
+    pub values: [f32; 8],
+    preview: Option<Image>,
+    /// Slider being dragged: (index, start x, start value).
+    drag: Option<(usize, i32, f32)>,
+    /// Colour picker open for channel i at lab position (x, y).
+    picking: Option<(usize, i32, i32)>,
+    base: Material,
+}
+
+fn img_of<'a>(ui: &'a UiFile, name: &str) -> Option<&'a Image> {
+    ui.images.get(name).map(|a| a.as_ref())
+}
+
+impl MatLab {
+    pub fn open(bryce: &std::path::Path, m: &Material) -> Option<MatLab> {
+        let data = bryce.join("Data");
+        let ui = UiFile::load(&data.join("materialcomposer.dat")).map_err(|e| eprintln!("hoodoo: {e}")).ok()?;
+        let picker = UiFile::load(&data.join("colorpicker.dat")).unwrap_or_else(|_| UiFile::empty());
+        let mut bg = Image { w: LAB_W as usize, h: LAB_H as usize, px: vec![[0, 0, 0, 255]; (LAB_W * LAB_H) as usize] };
+        // Top bar, middle panel, texture trays, time controls, value/optics panel.
+        for (name, x, y) in [("time controls top", 0, 0), ("time controls middle", 0, 40), ("time controls bottom", 0, 413), ("tray area", 446, 39), ("standard back", GRID_BOTTOM.0, GRID_BOTTOM.1)] {
+            if let Some(i) = img_of(&ui, name) {
+                // Panel art is opaque: its alpha is a mask used elsewhere (the trays' cut-outs).
+                let opaque = Image { w: i.w, h: i.h, px: i.px.iter().map(|p| [p[0], p[1], p[2], 255]).collect() };
+                blit(&mut bg.px, bg.w, bg.h, &opaque, x, y);
+            }
+        }
+        let solid = match &m.texture {
+            Texture::Solid(c) => *c,
+            Texture::Bryce { fallback, .. } => *fallback,
+            _ => Vec3::splat(0.5),
+        };
+        let vol = m.volume.as_ref().map_or(Vec3::ONE, |v| v.color);
+        let refl = if m.fresnel { m.min_reflect } else { m.reflection };
+        let bump = m.bump.as_ref().map_or(0.0, |b| b.amount / 0.15);
+        let mut lab = MatLab {
+            ui,
+            picker,
+            background: bg,
+            colors: [solid, m.ambient_color.unwrap_or(solid), m.specular_color, Vec3::ONE, m.trans_color, vol],
+            values: [m.diffuse * 100.0, m.ambient * 100.0, m.specular * 100.0, m.metallic * 100.0, bump * 100.0, m.transparency * 100.0, refl * 100.0, m.ior * 100.0],
+            preview: None,
+            drag: None,
+            picking: None,
+            base: m.clone(),
+        };
+        lab.update_preview();
+        Some(lab)
+    }
+
+    /// The material as edited (textures and volume settings carried over from the original).
+    pub fn material(&self) -> Material {
+        let mut m = self.base.clone();
+        let v = |i: usize| self.values[i] / 100.0;
+        match &mut m.texture {
+            Texture::Solid(c) => *c = self.colors[0],
+            Texture::Bryce { fallback, .. } => *fallback = self.colors[0],
+            _ => {}
+        }
+        m.ambient_color = Some(self.colors[1]);
+        m.specular_color = self.colors[2];
+        m.trans_color = self.colors[4];
+        if let Some(vol) = &mut m.volume {
+            vol.color = self.colors[5];
+        }
+        m.diffuse = v(0);
+        m.ambient = v(1);
+        m.specular = v(2);
+        m.metallic = v(3).min(1.0);
+        let bump = v(4);
+        if bump > 0.01 {
+            let amount = (bump * 0.15).min(0.6);
+            match &mut m.bump {
+                Some(b) => b.amount = amount,
+                None => m.bump = Some(hoodoo_core::material::Bump { amount, scale: 1.0, tex: None }),
+            }
+        } else {
+            m.bump = None;
+        }
+        m.transparency = v(5).clamp(0.0, 1.0);
+        m.ior = v(7).max(0.01);
+        let refl = v(6).clamp(0.0, 1.0);
+        m.fresnel = m.transparency > 0.0 && m.ior > 1.0;
+        if m.fresnel {
+            m.min_reflect = refl;
+            m.reflection = 1.0;
+        } else {
+            m.reflection = refl;
+            m.min_reflect = 0.0;
+        }
+        m
+    }
+
+    /// Bryce's preview: the material on a sphere over a grey floor under a blue sky.
+    pub fn update_preview(&mut self) {
+        use hoodoo_core::scene::{Camera, Object, Shape, Xform};
+        let mut sc = hoodoo_core::presets::classic();
+        sc.objects.clear();
+        sc.lights.clear();
+        sc.objects.push(Object { name: "floor".into(), shape: Shape::Plane { y: 0.0 }, material: Material::matte(Vec3::splat(0.55)), xform: Xform::from_world(Mat3::IDENTITY, Vec3::ZERO) });
+        let mut mat = self.material();
+        mat.place_textures(Mat3::from_diagonal(Vec3::splat(2.0)), Vec3::new(0.0, 1.0, 0.0), Vec3::splat(-1.0), Vec3::splat(1.0), hoodoo_core::material::ParamShape::Sphere);
+        sc.objects.push(Object { name: "ball".into(), shape: Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, material: mat, xform: Xform::from_world(Mat3::from_diagonal(Vec3::splat(2.0)), Vec3::new(0.0, 1.0, 0.0)) });
+        // Bright blue preview sky with a pale horizon, light from the upper left.
+        sc.sky.zenith = Vec3::new(0.05, 0.25, 0.85);
+        sc.sky.horizon = Vec3::new(0.85, 0.9, 1.0);
+        sc.sky.haze_density = 0.0;
+        sc.sky.cloud_cover = 0.0;
+        sc.sky.bryce = None;
+        sc.sky.bryce_clouds = None;
+        sc.sky.night = 0.0;
+        let pos = Vec3::new(0.0, 1.9, 3.4);
+        sc.camera = Camera::look(pos, Vec3::new(0.0, 1.0, 0.0), 45.0);
+        let rgb = sc.render(&RenderSettings { width: 96, height: 96, aa: 1, max_depth: 4 });
+        self.preview = Some(Image { w: 96, h: 96, px: rgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect() });
+    }
+
+    fn color_dot(i: usize) -> (i32, i32) {
+        (GRID_TOP.0 + 2, GRID_TOP.1 + COLOR_ROW_Y[i] + 5)
+    }
+
+    fn slider_rect(i: usize) -> (i32, i32, i32, i32) {
+        (SLIDERS.0, SLIDERS.1 + SLIDER_Y[i], SLIDERS.0 + 95, SLIDERS.1 + SLIDER_Y[i] + 18)
+    }
+
+    fn picker_rect(&self) -> Option<(i32, i32, i32, i32, &Image)> {
+        let (_, x, y) = self.picking?;
+        let img = img_of(&self.picker, "color picker image")?;
+        let x0 = (x - img.w as i32 / 2).clamp(0, LAB_W - img.w as i32);
+        let y0 = (y + 10).min(LAB_H - img.h as i32);
+        Some((x0, y0, x0 + img.w as i32, y0 + img.h as i32, img))
+    }
+
+    /// Draw the lab into a w×h buffer at (ox, oy).
+    pub fn draw(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, text: &dyn Fn(&mut [[u8; 4]], i32, i32, &str, [u8; 4])) {
+        blit(px, w, h, &self.background, ox, oy);
+        if let Some(p) = &self.preview {
+            blit(px, w, h, p, ox + PREVIEW.0, oy + PREVIEW.1);
+        }
+        fn put(px: &mut [[u8; 4]], w: usize, h: usize, x: i32, y: i32, c: [u8; 4]) {
+            if x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h {
+                px[y as usize * w + x as usize] = c;
+            }
+        }
+        // Colour dots: 16×12 ellipses filled with the channel colour.
+        for (i, c) in self.colors.iter().enumerate() {
+            let (x, y) = Self::color_dot(i);
+            let rgb = [(c.x.clamp(0.0, 1.0) * 255.0) as u8, (c.y.clamp(0.0, 1.0) * 255.0) as u8, (c.z.clamp(0.0, 1.0) * 255.0) as u8, 255];
+            for dy in 0..12 {
+                for dx in 0..16 {
+                    let (u, v) = ((dx as f32 - 7.5) / 8.0, (dy as f32 - 5.5) / 6.0);
+                    if u * u + v * v <= 1.0 {
+                        put(px, w, h, ox + x + dx, oy + y + dy, rgb);
+                    }
+                }
+            }
+        }
+        // Value bars: the visible right-hand part of the side bar grows with the value.
+        for i in 0..8 {
+            let (x0, y0, _, _) = Self::slider_rect(i);
+            let bar = img_of(&self.ui, if i >= 5 { "green side bar" } else if self.values[i] < 0.0 { "neg orange side bar" } else { "orange side bar" });
+            if let Some(b) = bar {
+                let frac = (self.values[i].abs() / 100.0).clamp(0.0, 1.0);
+                let vis = (12.0 + (b.w as f32 - 12.0) * frac) as i32;
+                let skip = b.w as i32 - vis;
+                // Shift the bar right so only its last `vis` columns show (its shadow blends in).
+                let part = Image { w: vis.max(0) as usize, h: b.h, px: (0..b.h).flat_map(|y| (skip.max(0) as usize..b.w).map(move |x| (y, x))).map(|(y, x)| b.px[y * b.w + x]).collect() };
+                blit(px, w, h, &part, ox + x0 + skip.max(0), oy + y0);
+            }
+            let v = self.values[i];
+            let s = if (v - v.round()).abs() < 0.05 { format!("{}", v.round() as i32) } else { format!("{v:.1}") };
+            let tx = ox + x0 + 92 - s.len() as i32 * 7;
+            text(px, tx, oy + y0 + 6, &s, [255, 255, 255, 255]);
+        }
+        // Value rows driven by their own value show the blue dot in the first column.
+        if let Some(d) = img_of(&self.ui, "grid dot 1") {
+            for ry in VALUE_ROW_Y {
+                blit(px, w, h, d, ox + GRID_BOTTOM.0 + 148, oy + GRID_BOTTOM.1 + ry + 2);
+            }
+        }
+        // Clock in the time controls.
+        text(px, ox + 498, oy + 452, "00:00:00.00", [230, 230, 230, 255]);
+        // Refraction text: the medium Bryce names for the index.
+        let medium = match self.values[7].round() as i32 {
+            100 => "Air",
+            133 => "Water",
+            150..=152 => "Glass",
+            242 => "Diamond",
+            _ => "",
+        };
+        text(px, ox + 359 - medium.len() as i32 * 7 / 2, oy + 392, medium, [200, 200, 200, 255]);
+        if let Some((x0, y0, _, _, img)) = self.picker_rect() {
+            blit(px, w, h, img, ox + x0, oy + y0);
+        }
+    }
+
+    pub fn press(&mut self, x: i32, y: i32) -> LabResult {
+        let inside = |r: (i32, i32, i32, i32)| x >= r.0 && x < r.2 && y >= r.1 && y < r.3;
+        if inside(OK) {
+            return LabResult::Ok;
+        }
+        if inside(CANCEL) {
+            return LabResult::Cancel;
+        }
+        for i in 0..8 {
+            if inside(Self::slider_rect(i)) {
+                self.drag = Some((i, x, self.values[i]));
+                return LabResult::None;
+            }
+        }
+        for i in 0..6 {
+            let (dx, dy) = Self::color_dot(i);
+            if inside((dx - 2, dy - 2, dx + 18, dy + 14)) {
+                self.picking = Some((i, x, y));
+                return LabResult::Redraw;
+            }
+        }
+        LabResult::None
+    }
+
+    pub fn motion(&mut self, x: i32, y: i32) -> LabResult {
+        if let Some((i, x0, v0)) = self.drag {
+            // Bryce's value sliders: one unit per pixel of horizontal drag.
+            let (lo, hi) = match i {
+                4 => (-100.0, 100.0),
+                7 => (0.0, 300.0),
+                _ => (0.0, 100.0),
+            };
+            let v = (v0 + (x - x0) as f32).clamp(lo, hi);
+            if v != self.values[i] {
+                self.values[i] = v;
+                return LabResult::Redraw;
+            }
+        }
+        if let Some((i, _, _)) = self.picking {
+            if let Some(c) = self.sample_picker(x, y) {
+                self.colors[i] = c;
+                return LabResult::Redraw;
+            }
+        }
+        let _ = y;
+        LabResult::None
+    }
+
+    pub fn release(&mut self, x: i32, y: i32) -> LabResult {
+        let mut changed = self.drag.take().is_some();
+        if let Some((i, _, _)) = self.picking {
+            if let Some(c) = self.sample_picker(x, y) {
+                self.colors[i] = c;
+            }
+            self.picking = None;
+            changed = true;
+        }
+        if changed {
+            self.update_preview();
+            LabResult::Redraw
+        } else {
+            LabResult::None
+        }
+    }
+
+    fn sample_picker(&self, x: i32, y: i32) -> Option<Vec3> {
+        let (x0, y0, x1, y1, img) = self.picker_rect()?;
+        if x < x0 || x >= x1 || y < y0 || y >= y1 {
+            return None;
+        }
+        let p = img.px[(y - y0) as usize * img.w + (x - x0) as usize];
+        Some(Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32) / 255.0)
+    }
+
+    pub fn set_value(&mut self, i: usize, v: f32) {
+        self.values[i] = v;
+        self.update_preview();
+    }
+
+    pub fn set_color(&mut self, i: usize, c: Vec3) {
+        self.colors[i] = c;
+        self.update_preview();
+    }
+}
