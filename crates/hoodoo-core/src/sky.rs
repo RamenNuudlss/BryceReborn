@@ -258,6 +258,18 @@ impl Sky {
         c
     }
 
+    /// 0..1: how much sunset colour a low sun gives (1 below 6° elevation, 0 above 18°).
+    pub fn sunset(&self) -> f32 {
+        if std::env::var_os("HOODOO_NOSUNSET").is_some() {
+            return 0.0;
+        }
+        let elev = self.sun_dir.y.clamp(-1.0, 1.0).asin().to_degrees();
+        if elev < -2.0 {
+            return 0.0;
+        }
+        ((18.0 - elev) / 12.0).clamp(0.0, 1.0)
+    }
+
     /// Bryce 3D sky dome, fitted to renders from the original program (default scene,
     /// haze 0 / 0.4 / 2.9). See docs/br3-format.md "Sky model".
     fn bryce_dome(&self, b: &BryceDome, dir: Vec3) -> Vec3 {
@@ -269,6 +281,14 @@ impl Sky {
             SkyMode::Soft => Vec3::new(c.x.powf(1.6), c.y.powf(1.6), c.z.powf(1.6)) * 0.68 * (1.0 + 0.12 * toward_sun),
             SkyMode::Darker => Vec3::new(c.x.powf(1.8), c.y.powf(1.8), c.z.powf(1.8)) * 0.62 * (1.0 + 0.08 * toward_sun),
             SkyMode::Custom | SkyMode::AtmosphereOff => c,
+        };
+        // Low sun in the Soft / Darker skies: a warm sunset cast over the whole dome (fitted to
+        // reference renders with the sun 2-12° up: warmer red, less blue).
+        let dome = if matches!(b.mode, SkyMode::Soft | SkyMode::Darker) && self.night == 0.0 {
+            let s = self.sunset();
+            dome * Vec3::new(1.0, 1.0, 1.0 - 0.3 * s) + Vec3::new(0.45, 0.22, 0.02) * s
+        } else {
+            dome
         };
         // Sun below the horizon: night dome (references: about (0.13, 0.13, 0.18) at the zenith).
         let night_col = Vec3::new(0.13, 0.135, 0.19);

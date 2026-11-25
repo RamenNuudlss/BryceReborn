@@ -116,6 +116,27 @@ impl Composite {
         None
     }
 
+    /// The document settings block (416 bytes, words 0x1e0, 0x168 first) and whether it is
+    /// little-endian.
+    pub fn doc_block(&self) -> Option<(&[u8], bool)> {
+        for &(off, size) in self.blocks.values() {
+            if size != 416 {
+                continue;
+            }
+            let d = &self.data[off + 12..off + 12 + size];
+            for le in [false, true] {
+                let w = |o: usize| {
+                    let b = [d[o], d[o + 1], d[o + 2], d[o + 3]];
+                    if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
+                };
+                if w(0) == 0x1e0 && w(4) == 0x168 {
+                    return Some((d, le));
+                }
+            }
+        }
+        None
+    }
+
     /// The whole file.
     pub fn raw(&self) -> &[u8] {
         &self.data
