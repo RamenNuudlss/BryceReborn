@@ -439,3 +439,8 @@ falloff still have to be decoded and calibrated.
   * HOODOO_TRACKLERP=step|linear switches the interpolation for comparison.
 * **Open.** spacestation's two-key camera move and torusballet's camera at 4 s still differ from Bryce. Bryce may ease two-key moves or use track options not read yet.
 * Reference totals: structure 23.74 → 24.43, colour error 34.2 → 33.9.
+* **Instance counts** (found while comparing with arb.br3, the file Bryce itself grew).
+  * Each class's first instance header block (0x3c, 0x20, 0x20, count, …) holds the class's instance count. It went 11→12 for materials and position tracks, and 2→3 for spheres.
+  * br3write now updates it when adding or removing instances.
+  * On save, Bryce renumbers every block (the registry ids all shift), so a Bryce-saved file is a full re-serialisation.
+* **Still unsolved.** Moving Sphere 1's record into an id that's allocated but empty (412, within the original range) also fails. Swapping the record ids of two existing objects loads fine. Bryce therefore isn't limited by an id bound: it finds records some other way that a moved record breaks. Next step: debug the Axiom.dll reader under winedbg.

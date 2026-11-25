@@ -255,6 +255,21 @@ impl Writer {
         }
     }
 
+    /// Each class's first instance header block holds the class's instance count (word 3, big-endian).
+    fn bump_count(&mut self, list: u32, delta: i32) {
+        let lb = self.block(list).to_vec();
+        for e in lb.chunks_exact(60) {
+            let ia = be32(e, 4);
+            if be32(e, 0) != 0 && self.block(ia).len() >= 16 {
+                let mut h = self.block(ia).to_vec();
+                let n = (be32(&h, 12) as i32 + delta).max(0) as u32;
+                put_be32(&mut h, 12, n);
+                self.put_block(ia, &h);
+                return;
+            }
+        }
+    }
+
     /// Clone one instance (header block + record) under a new pointer. Returns (ptr, record id).
     pub fn clone_inst(&mut self, t: &Inst, ptr: u32, record: Vec<u8>, name: Option<&str>) -> u32 {
         // New instances start with an empty header block (Bryce's own new objects do).
@@ -267,6 +282,7 @@ impl Writer {
         let ib = self.alloc_id();
         self.put_block(ib, &record);
         self.add_instance(t, ptr, ia, ib, name);
+        self.bump_count(t.list, 1);
         ib
     }
 }
@@ -407,8 +423,12 @@ pub fn remove_object(w: &mut Writer, ib: u32) {
     // Free the class-list slot.
     if let Some(i) = inst.values().flatten().find(|i| i.ib == ib).copied() {
         let mut lb = w.block(i.list).to_vec();
+        let was_first = w.block(i.ia).len() >= 16;
         lb[i.at..i.at + 60].fill(0);
         w.put_block(i.list, &lb);
+        if !was_first {
+            w.bump_count(i.list, -1);
+        }
     }
 }
 
