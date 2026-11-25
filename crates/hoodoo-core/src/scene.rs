@@ -465,7 +465,10 @@ impl Camera {
         // Bryce measures its field of view across the image diagonal (fitted against original
         // renders: a 60 degree camera spans 0.8 * tan(30 deg) horizontally at 4:3).
         let (mut hx, mut hy) = if self.fov_horizontal {
-            let diag = (1.0 + aspect * aspect).sqrt();
+            // HOODOO_FOV43: the vertical extent is that of a 4:3 frame whatever the document's
+            // proportions (tested against square and wide documents).
+            let a = if std::env::var_os("HOODOO_FOV43").is_some() { 4.0 / 3.0 } else { aspect };
+            let diag = (1.0 + a * a).sqrt();
             (t * aspect / diag, t / diag)
         } else {
             (t * aspect, t)
