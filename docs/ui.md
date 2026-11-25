@@ -85,3 +85,16 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
   * fog height = 476
 * Edits re-derive the render densities the way the importer does. Saving writes only the changed fields. Checked in Bryce: haze 60 / cover 40 saved from Hoodoo renders hazier than the original.
 * Shadow intensity changes only the render for now; its record field is not known yet.
+
+## Terrain Editor (terraineditor.dat)
+
+* A modal 640×480 panel. Background is "terrain editor bk", with "elev background" at (14, 0); the elevation-panel element rects are relative to that panel.
+* Views:
+  * 2D height view: 256×256 at (338, 7). Painting raises the terrain; the right button or Alt lowers it.
+  * 3D preview: 256×192 at (21, 242), re-rendered after each operation or stroke.
+* Brush size, hardness and flow are drag controls whose state images follow their values.
+* Elevation buttons: New, Invert, Undo, Erode, Fractal, Eroded, Raise/Lower, Sharpening, Smoothing, the three edge shapes, the three noise kinds, and the "2" effects (spikes, mounds, dampen, equalize, posterize, sawtooth, subcontours).
+* ✓/Enter applies the edit to the terrain, ✗/Esc cancels.
+* Saving rebuilds the C3dHeightField record (`br3::heightfield_record`), keeping run-length grids run-length. All 90 terrains in the samples re-encode exactly.
+* Checked in Bryce: the inverted beach dunes drop below the water there too.
+* Opened from Objects ▸ Edit Object… (edit). Not built yet: the Filtering and Pictures tabs, resolution, and the zoom area.

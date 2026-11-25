@@ -1711,3 +1711,61 @@ pub fn save_sky(out: &mut [u8], sky_save: Option<(usize, bool)>, old: &crate::sk
         }
     }
 }
+
+/// Rebuild a C3dHeightField record around an edited grid, keeping its 900-byte header.
+/// Run-length records stay run-length (big-endian (count, height) u16 runs, side at 0x2e0,
+/// compressed size at 0x2ec); plain records are u16 heights in the record's byte order.
+pub fn heightfield_record(old: &[u8], le: bool, f: &HeightField) -> Vec<u8> {
+    let mut out = old[..900.min(old.len())].to_vec();
+    out.resize(900, 0);
+    let q = |v: f32| (v.clamp(0.0, 1.0) * 65535.0).round() as u16;
+    let tag = &old[0x2e8..0x2ec];
+    if tag == b"_elr" || tag == b"rle_" {
+        let tle = tag == b"_elr";
+        let mut body = Vec::new();
+        let mut i = 0;
+        while i < f.h.len() {
+            let v = q(f.h[i]);
+            let mut c = 1;
+            while i + c < f.h.len() && c < 0xffff && q(f.h[i + c]) == v {
+                c += 1;
+            }
+            body.extend_from_slice(&(c as u16).to_be_bytes());
+            body.extend_from_slice(&v.to_be_bytes());
+            i += c;
+        }
+        let put = |o: &mut Vec<u8>, at: usize, v: u32| o[at..at + 4].copy_from_slice(&if tle { v.to_le_bytes() } else { v.to_be_bytes() });
+        put(&mut out, 0x2e0, f.res as u32);
+        put(&mut out, 0x2ec, body.len() as u32);
+        out.extend_from_slice(&body);
+    } else {
+        for &v in &f.h {
+            out.extend_from_slice(&if le { q(v).to_le_bytes() } else { q(v).to_be_bytes() });
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod hf_tests {
+    /// Re-encoding an unedited terrain reproduces its record (HOODOO_SCENES).
+    #[test]
+    fn heightfield_round_trip() {
+        let Ok(dir) = std::env::var("HOODOO_SCENES") else { return };
+        let mut n = 0;
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let Ok(c) = super::Composite::parse(std::fs::read(e.path()).unwrap()) else { continue };
+            for o in c.objects().into_iter().filter(|o| o.class == "C3dHeightField") {
+                let Some(le) = super::record_endian(&o.data) else { continue };
+                let r = super::Rec { d: &o.data, le };
+                let Some(f) = super::heightfield(&r) else { continue };
+                let rec = super::heightfield_record(&o.data, le, &f);
+                let r2 = super::Rec { d: &rec, le };
+                let f2 = super::heightfield(&r2).unwrap();
+                assert_eq!(f.h, f2.h, "{}", e.path().display());
+                n += 1;
+            }
+        }
+        eprintln!("{n} terrains round-trip");
+    }
+}

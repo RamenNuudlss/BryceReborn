@@ -149,3 +149,111 @@ impl HeightField {
         Vec3::new(-(hr - hl) / (dx / s), 1.0, -(hu - hd) / (dz / s))
     }
 }
+
+/// Terrain Editor operations (Elevation panel and brush).
+impl HeightField {
+    /// "Invert": flip the heights.
+    pub fn invert(&mut self) {
+        for v in &mut self.h {
+            *v = 1.0 - *v;
+        }
+    }
+
+    /// "Raise/Lower": shift every height, clamped to [0, 1].
+    pub fn raise(&mut self, d: f32) {
+        for v in &mut self.h {
+            *v = (*v + d).clamp(0.0, 1.0);
+        }
+    }
+
+    /// "Sharpening": unsharp mask against a one-pass smooth.
+    pub fn sharpen(&mut self, amount: f32) {
+        let mut s = self.clone();
+        s.smooth(1);
+        for (v, b) in self.h.iter_mut().zip(&s.h) {
+            *v = (*v + (*v - b) * amount).clamp(0.0, 1.0);
+        }
+    }
+
+    /// Edge shaping: 0 gaussian, 1 square, 2 round. Lowers heights towards the border.
+    pub fn edges(&mut self, kind: u32) {
+        let n = self.res;
+        for z in 0..n {
+            for x in 0..n {
+                let (u, v) = (x as f32 / (n - 1) as f32 * 2.0 - 1.0, z as f32 / (n - 1) as f32 * 2.0 - 1.0);
+                let d = match kind {
+                    1 => u.abs().max(v.abs()),
+                    2 => (u * u + v * v).sqrt(),
+                    _ => (u * u + v * v).sqrt() * 0.9,
+                };
+                let k = match kind {
+                    0 => (-(d * d) * 2.5).exp(),
+                    _ => (1.0 - ((d - 0.75) / 0.25).clamp(0.0, 1.0)).powf(0.5),
+                };
+                let i = z * n + x;
+                self.h[i] *= k;
+            }
+        }
+    }
+
+    /// Noise: 0 basic (everywhere), 1 slope (where steep), 2 height (on high ground).
+    pub fn add_noise(&mut self, kind: u32, amount: f32, seed: u64) {
+        let noise = Noise::new(seed);
+        let n = self.res;
+        let src = self.clone();
+        for z in 0..n {
+            for x in 0..n {
+                let p = Vec3::new(x as f32 / n as f32 * 24.0, 0.0, z as f32 / n as f32 * 24.0);
+                let r = noise.fbm(p, 3, 2.0, 0.5) * amount;
+                let w = match kind {
+                    1 => {
+                        let nn = src.local_normal(x, z);
+                        (1.0 - nn.y).clamp(0.0, 1.0) * 4.0
+                    }
+                    2 => src.get(x, z),
+                    _ => 1.0,
+                };
+                self.h[z * n + x] = (src.get(x, z) + r * w).clamp(0.0, 1.0);
+            }
+        }
+    }
+
+    /// Brush stroke at (u, v) in [0, 1]²: radius in grid fractions, hardness 0..1 (edge falloff),
+    /// flow = height change at the centre. Negative flow lowers.
+    pub fn brush(&mut self, u: f32, v: f32, radius: f32, hardness: f32, flow: f32) {
+        let n = self.res;
+        let r = (radius * n as f32).max(1.0);
+        let (cx, cz) = (u * (n - 1) as f32, v * (n - 1) as f32);
+        let (x0, x1) = (((cx - r).floor().max(0.0)) as usize, ((cx + r).ceil() as usize).min(n - 1));
+        let (z0, z1) = (((cz - r).floor().max(0.0)) as usize, ((cz + r).ceil() as usize).min(n - 1));
+        for z in z0..=z1 {
+            for x in x0..=x1 {
+                let d = (((x as f32 - cx).powi(2) + (z as f32 - cz).powi(2)).sqrt() / r).min(1.0);
+                if d >= 1.0 {
+                    continue;
+                }
+                let k = if d < hardness { 1.0 } else { 0.5 + 0.5 * (std::f32::consts::PI * (d - hardness) / (1.0 - hardness).max(1e-3)).cos() };
+                let i = z * n + x;
+                self.h[i] = (self.h[i] + flow * k).clamp(0.0, 1.0);
+            }
+        }
+    }
+
+    /// Resample to a new grid side (Bryce's resolution popup).
+    pub fn resample(&self, n: usize) -> HeightField {
+        let mut out = HeightField::flat(n);
+        let s = (self.res - 1) as f32 / (n - 1).max(1) as f32;
+        for z in 0..n {
+            for x in 0..n {
+                let (fx, fz) = (x as f32 * s, z as f32 * s);
+                let (ix, iz) = (fx as usize, fz as usize);
+                let (ax, az) = (fx - ix as f32, fz - iz as f32);
+                let g = |x: usize, z: usize| self.get(x.min(self.res - 1), z.min(self.res - 1));
+                let a = g(ix, iz) * (1.0 - ax) + g(ix + 1, iz) * ax;
+                let b = g(ix, iz + 1) * (1.0 - ax) + g(ix + 1, iz + 1) * ax;
+                out.h[z * n + x] = a * (1.0 - az) + b * az;
+            }
+        }
+        out
+    }
+}
