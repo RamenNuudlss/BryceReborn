@@ -13,6 +13,9 @@ mod tabs;
 mod colordlg;
 mod lightlab;
 mod dte;
+mod qtex;
+mod pictedit;
+mod texio;
 
 use hoodoo_core::picture::Image;
 use hoodoo_core::glam::{Mat3, Vec3};
@@ -328,8 +331,14 @@ struct App {
     sel_light: Option<usize>,
     /// Terrain Editor Pictures tab: which source a picture is being loaded into.
     tpic_src: usize,
-    /// Deep Texture Editor while open.
+    /// Deep Texture Editor while open, and the Materials Lab slot it edits (None: the
+    /// selection's material).
     dte: Option<dte::Dte>,
+    dte_slot: Option<usize>,
+    /// 2D picture editor while open.
+    pictedit: Option<pictedit::PictEdit>,
+    /// Quick texture editor (edit3dtexture.dat) on a Materials Lab slot.
+    qtex: Option<(usize, qtex::QuickTex)>,
     /// The Time Room while open, and each object's velocity preset.
     timeroom: Option<timeroom::TimeRoom>,
     ease: std::collections::HashMap<usize, usize>,
@@ -1159,6 +1168,14 @@ impl App {
             }
             "crep" => self.create_path(),
             "e3dT" => self.open_dte(),
+            "e2dP" => {
+                // The selection's picture texture, if it has one, starts in the editor.
+                let cur = self.selected.and_then(|i| self.scene_data.as_ref()?.objects.get(i)).and_then(|o| match &o.material.texture {
+                    hoodoo_core::material::Texture::Picture { pict, .. } => Some((*pict.image).clone()),
+                    _ => None,
+                });
+                self.pictedit = pictedit::PictEdit::open(&self.bryce, cur, &|p| load_image(p));
+            }
             "flya" => {
                 // Flyaround toggles; any click stops it.
                 self.flyaround = match self.flyaround {
@@ -1170,7 +1187,7 @@ impl App {
                     w.request_redraw();
                 }
             }
-            "open" | "mrge" | "impt" | "pict" | "2dpc" | "gelp" | "tpic" => {
+            "open" | "mrge" | "impt" | "pict" | "2dpc" | "gelp" | "tpic" | "pe_pict" | "pe_alpha" | "pe_total" | "pe_list" => {
                 let start = self.scene.as_ref().and_then(|p| std::path::Path::new(p).parent().map(|d| d.to_path_buf())).filter(|d| d.is_dir()).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
                 let (title, exts): (&str, &[&str]) = match cmd {
                     "open" => ("Open Scene", &["br3"]),
@@ -1179,6 +1196,8 @@ impl App {
                     "2dpc" => ("Picture for 2D Face", &["bmp", "png"]),
                     "gelp" => ("Picture Gel", &["bmp", "png"]),
                     "tpic" => ("Terrain Picture Source", &["bmp", "png"]),
+                    "pe_list" => ("Open Picture List (any picture in the folder)", &["bmp", "png"]),
+                    c if c.starts_with("pe_") => ("Load Picture", &["bmp", "png"]),
                     _ => ("Open Image", &["bmp", "png"]),
                 };
                 self.browse = Some((cmd.to_string(), browser::Browser::open(title, &start, exts)));
@@ -1689,6 +1708,15 @@ impl App {
         match r {
             matlab::LabResult::None => return,
             matlab::LabResult::Redraw => {}
+            matlab::LabResult::Ok if self.dte_slot.is_some() => {
+                // Back into the Materials Lab slot it came from.
+                if let (Some(d), Some(k)) = (self.dte.take(), self.dte_slot.take()) {
+                    if let Some(l) = self.matlab.as_mut() {
+                        let space = l.slot_tex(k).map_or(hoodoo_core::material::TexSpace::identity(), |t| t.2);
+                        l.set_slot_tex(k, (std::sync::Arc::new(d.tex.clone()), std::sync::Arc::new(d.perm().clone()), space));
+                    }
+                }
+            }
             matlab::LabResult::Ok => {
                 if let (Some(d), Some(i)) = (self.dte.take(), self.selected) {
                     self.checkpoint();
@@ -1715,7 +1743,10 @@ impl App {
                     self.refresh();
                 }
             }
-            matlab::LabResult::Cancel => self.dte = None,
+            matlab::LabResult::Cancel => {
+                self.dte = None;
+                self.dte_slot = None;
+            }
         }
         if let Some(w) = &self.window {
             w.request_redraw();
@@ -1981,6 +2012,23 @@ impl App {
                 }
                 Err(e) => self.overlay = Some(format!("IMPORT\n{e}")),
             },
+            c if c.starts_with("pe_") => {
+                let which = &c[3..];
+                let Some(pe) = self.pictedit.as_mut() else { return };
+                if which == "list" {
+                    // Every picture in the chosen file's folder joins the library.
+                    let dir = p.parent().map(|d| d.to_path_buf()).unwrap_or_default();
+                    let mut files: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|f| f.extension().is_some_and(|x| x.eq_ignore_ascii_case("bmp") || x.eq_ignore_ascii_case("png"))).collect();
+                    files.sort();
+                    for f in files.into_iter().take(60) {
+                        if let Some(img) = load_image(&f) {
+                            pe.loaded("list", &f.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), img);
+                        }
+                    }
+                } else if let Some(img) = load_image(p) {
+                    pe.loaded(which, "", img);
+                }
+            }
             "tpic" => {
                 // Terrain Editor picture source: the image's brightness as heights.
                 let img = std::fs::read(p).ok().and_then(|b| hoodoo_core::import::decode_bmp(&b).or_else(|| decode_png(&b)));
@@ -2264,6 +2312,106 @@ impl App {
         };
         if let Some(o) = sc.objects.get(i) {
             self.matlab = matlab::MatLab::open(&self.bryce, &o.material);
+        }
+        // Tray name popup: saved presets, then the textures used in this scene.
+        let mut lib: Vec<(String, hoodoo_core::material::TexRef)> = Vec::new();
+        let perm = sc.objects.iter().find_map(|o| match &o.material.texture {
+            hoodoo_core::material::Texture::Bryce { perm, .. } => Some(perm.clone()),
+            _ => None,
+        });
+        let perm = perm.or_else(|| hoodoo_core::bnoise::Perm::locate().map(std::sync::Arc::new));
+        if let Some(pm) = &perm {
+            for (n, t) in texio::presets() {
+                lib.push((n, (std::sync::Arc::new(t), pm.clone(), hoodoo_core::material::TexSpace::identity())));
+            }
+        }
+        for o in &sc.objects {
+            if let hoodoo_core::material::Texture::Bryce { tex, perm, space, .. } = &o.material.texture {
+                if !lib.iter().any(|(_, t)| std::sync::Arc::ptr_eq(&t.0, tex)) && lib.len() < 30 {
+                    lib.push((o.name.clone(), (tex.clone(), perm.clone(), *space)));
+                }
+            }
+        }
+        if let Some(l) = self.matlab.as_mut() {
+            l.library = lib;
+        }
+    }
+
+    fn pictedit_result(&mut self, r: matlab::LabResult) {
+        if let Some(w) = self.pictedit.as_mut().and_then(|p| p.want_load.take()) {
+            self.command_core(&format!("pe_{w}"));
+        }
+        match r {
+            matlab::LabResult::None => return,
+            matlab::LabResult::Redraw => {}
+            matlab::LabResult::Ok => {
+                // The result becomes the selection's picture texture, once across each face.
+                if let (Some(pe), Some(i)) = (self.pictedit.take(), self.selected) {
+                    if let Some(img) = pe.total() {
+                        self.checkpoint();
+                        if let Some(o) = self.scene_data.as_mut().and_then(|s| s.objects.get_mut(i)) {
+                            let mapping = hoodoo_core::btexture::Mapping { mode: 2, flags: 0, scale: [0.0; 3], offset: [0.0; 3], quat: [0.0; 4], picture: true };
+                            let pict = std::sync::Arc::new(hoodoo_core::picture::PictTexture { mapping, image: std::sync::Arc::new(img) });
+                            let mut space = hoodoo_core::material::TexSpace::identity();
+                            if let Some(x) = o.xform {
+                                let shape = match o.shape {
+                                    hoodoo_core::scene::Shape::Sphere { .. } => hoodoo_core::material::ParamShape::Sphere,
+                                    hoodoo_core::scene::Shape::Cylinder | hoodoo_core::scene::Shape::Cone => hoodoo_core::material::ParamShape::Cylinder,
+                                    hoodoo_core::scene::Shape::Cube { .. } => hoodoo_core::material::ParamShape::Cube,
+                                    _ => hoodoo_core::material::ParamShape::Plane,
+                                };
+                                space.param = Some((shape, (x.to_local * 2.0).as_dmat3(), x.origin.as_dvec3()));
+                            }
+                            o.material.texture = hoodoo_core::material::Texture::Picture { pict, space };
+                        }
+                        if let Some(Some(k)) = self.links.get(i) {
+                            self.mat_edited.insert(*k);
+                        }
+                        self.rendered = false;
+                        self.refresh();
+                    }
+                }
+                self.pictedit = None;
+            }
+            matlab::LabResult::Cancel => self.pictedit = None,
+        }
+        if let Some(w) = &self.window {
+            w.request_redraw();
+        }
+    }
+
+    /// The Materials Lab asked for an editor on one of its texture slots.
+    fn lab_request(&mut self) {
+        let Some((k, deep)) = self.matlab.as_mut().and_then(|l| l.request.take()) else { return };
+        let Some((tex, perm, _)) = self.matlab.as_ref().and_then(|l| l.slot_tex(k)) else {
+            self.overlay = Some("TEXTURE\nPicture slots are edited with Objects > Edit 2d Pictures.".into());
+            return;
+        };
+        if deep {
+            self.dte = dte::Dte::open(&self.bryce, &tex, perm);
+            self.dte_slot = Some(k);
+        } else {
+            let name = format!("Texture {}", ["A", "B", "C", "D"][k.min(3)]);
+            self.qtex = qtex::QuickTex::open(&self.bryce, &tex, perm, &name).map(|q| (k, q));
+        }
+    }
+
+    fn qtex_result(&mut self, r: matlab::LabResult) {
+        match r {
+            matlab::LabResult::None => return,
+            matlab::LabResult::Redraw => {}
+            matlab::LabResult::Ok => {
+                if let Some((k, q)) = self.qtex.take() {
+                    let cur = self.matlab.as_ref().and_then(|l| l.slot_tex(k));
+                    if let (Some(l), Some((_, perm, space))) = (self.matlab.as_mut(), cur) {
+                        l.set_slot_tex(k, (std::sync::Arc::new(q.tex.clone()), perm, space));
+                    }
+                }
+            }
+            matlab::LabResult::Cancel => self.qtex = None,
+        }
+        if let Some(w) = &self.window {
+            w.request_redraw();
         }
     }
 
@@ -2793,6 +2941,20 @@ impl App {
                 o.csg = [None, Some(Role::Positive), Some(Role::Negative), Some(Role::Intersect)][a.role].map(|r| (g, r));
             }
         }
+        // Transfer: the same boolean role for every member of the object's group.
+        if let (true, Some(i)) = (a.transfer, self.selected) {
+            let g = self.groups.get(i).copied().unwrap_or(0);
+            let role = self.scene_data.as_ref().and_then(|s| s.objects.get(i)).and_then(|o| o.csg);
+            if g != 0 {
+                for k in 0..self.groups.len() {
+                    if self.groups[k] == g && k != i {
+                        if let Some(o) = self.scene_data.as_mut().and_then(|s| s.objects.get_mut(k)) {
+                            o.csg = role;
+                        }
+                    }
+                }
+            }
+        }
         if let Some(i) = self.selected {
             self.obj_flags.insert(i, a.flags);
             self.as_box.retain(|&k| k != i);
@@ -2999,6 +3161,12 @@ impl App {
         }
         if let Some(d) = &self.dte {
             d.draw(&mut px, WS_W, WS_H, (WS_W as i32 - dte::W) / 2, (WS_H as i32 - dte::H) / 2, &|p, x, y, s, c| text(p, x, y, s, c));
+        }
+        if let Some(pe) = &self.pictedit {
+            pe.draw(&mut px, WS_W, WS_H, (WS_W as i32 - pictedit::W) / 2, (WS_H as i32 - pictedit::H) / 2, &|p, x, y, s, c| text(p, x, y, s, c));
+        }
+        if let Some((_, q)) = &self.qtex {
+            q.draw(&mut px, WS_W, WS_H, (WS_W as i32 - qtex::W) / 2, (WS_H as i32 - qtex::H) / 2, &|p, x, y, s, c| text(p, x, y, s, c));
         }
         if let Some((_, lab)) = &self.lightlab {
             lab.draw(&mut px, WS_W, WS_H, (WS_W as i32 - lab.w) / 2, (WS_H as i32 - lab.h) / 2, &|p, x, y, s, c| text(p, x, y, s, c));
@@ -3311,13 +3479,58 @@ impl ApplicationHandler for App {
                 let r = self.matlab.as_mut().unwrap().motion(cx - LAB_X, cy - LAB_Y);
                 self.lab_result(r);
             }
-            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } if self.matlab.is_some() => {
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if self.pictedit.is_some() && self.browse.is_none() => {
+                let (cx, cy) = self.ws_cursor();
+                let r = self.pictedit.as_mut().unwrap().press(cx - (WS_W as i32 - pictedit::W) / 2, cy - (WS_H as i32 - pictedit::H) / 2);
+                self.pictedit_result(r);
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && self.pictedit.is_some() && self.browse.is_none() => {
+                use winit::keyboard::{Key, NamedKey};
+                let pe = self.pictedit.as_mut().unwrap();
+                let r = match &event.logical_key {
+                    Key::Named(NamedKey::Escape) => matlab::LabResult::Cancel,
+                    Key::Named(NamedKey::Enter) => pe.key("", true, false),
+                    Key::Named(NamedKey::Backspace) => pe.key("", false, true),
+                    _ => match &event.text {
+                        Some(t) => pe.key(t, false, false),
+                        None => matlab::LabResult::None,
+                    },
+                };
+                self.pictedit_result(r);
+            }
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if self.qtex.is_some() => {
+                let (cx, cy) = self.ws_cursor();
+                let q = &mut self.qtex.as_mut().unwrap().1;
+                let r = q.press(cx - (WS_W as i32 - qtex::W) / 2, cy - (WS_H as i32 - qtex::H) / 2);
+                self.qtex_result(r);
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && self.qtex.is_some() => {
+                use winit::keyboard::{Key, NamedKey};
+                let q = &mut self.qtex.as_mut().unwrap().1;
+                let r = match &event.logical_key {
+                    Key::Named(NamedKey::Escape) if q.sub == qtex::Sub::None && q.colordlg.is_none() => matlab::LabResult::Cancel,
+                    Key::Named(NamedKey::Escape) => {
+                        q.sub = qtex::Sub::None;
+                        q.colordlg = None;
+                        matlab::LabResult::Redraw
+                    }
+                    Key::Named(NamedKey::Enter) => q.key("", true, false),
+                    Key::Named(NamedKey::Backspace) => q.key("", false, true),
+                    _ => match &event.text {
+                        Some(t) => q.key(t, false, false),
+                        None => matlab::LabResult::None,
+                    },
+                };
+                self.qtex_result(r);
+            }
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } if self.matlab.is_some() && self.dte.is_none() => {
                 let (cx, cy) = self.ws_cursor();
                 let lab = self.matlab.as_mut().unwrap();
                 let r = if state == ElementState::Pressed { lab.press(cx - LAB_X, cy - LAB_Y) } else { lab.release(cx - LAB_X, cy - LAB_Y) };
+                self.lab_request();
                 self.lab_result(r);
             }
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && self.matlab.as_ref().is_some_and(|l| l.colordlg.is_some()) => {
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && self.matlab.as_ref().is_some_and(|l| l.colordlg.is_some() || l.typing.is_some()) && self.dte.is_none() && self.qtex.is_none() => {
                 use winit::keyboard::{Key, NamedKey};
                 let l = self.matlab.as_mut().unwrap();
                 let r = match &event.logical_key {
@@ -3550,7 +3763,7 @@ fn main() {
     });
     // Headless check: HOODOO_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("HOODOO_SNAPSHOT") {
-        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: 0, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: 0, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
         app.render_doc();
         // HOODOO_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
         if let Ok(script) = std::env::var("HOODOO_SCRIPT") {
@@ -3659,6 +3872,11 @@ fn main() {
                             }
                         }
                     }
+                    "attrtransfer" => {
+                        if let Some(a) = app.attrs.as_mut() {
+                            a.transfer = !a.transfer;
+                        }
+                    }
                     "attrflag" => {
                         // attrflag:<hidden check|locked check|show as box check|show origin check>
                         if let Some(a) = app.attrs.as_mut() {
@@ -3731,6 +3949,57 @@ fn main() {
                         }
                     }
                     "llok" => app.lightlab_result(matlab::LabResult::Ok),
+                    "labtray" => {
+                        // labtray:<slot>,<edit|deep> — a tray's edit buttons.
+                        if let (Some((k, how)), Some(l)) = (arg.split_once(','), app.matlab.as_mut()) {
+                            l.request = Some((k.parse().unwrap_or(0), how == "deep"));
+                        }
+                        app.lab_request();
+                    }
+                    "labmenu" => {
+                        // labmenu:<map|name|preview|material>,<slot>,<item>
+                        let p: Vec<&str> = arg.split(',').collect();
+                        if let (3, Some(l)) = (p.len(), app.matlab.as_mut()) {
+                            l.choose(p[0], p[1].parse().unwrap_or(0), p[2].parse().unwrap_or(0));
+                        }
+                    }
+                    "labtype" if nums.len() == 2 => {
+                        if let Some(l) = app.matlab.as_mut() {
+                            l.type_value(nums[0] as usize, &nums[1].to_string());
+                        }
+                    }
+                    "peclick" => {
+                        if let Some(pe) = app.pictedit.as_mut() {
+                            let r = pe.click(arg);
+                            app.pictedit_result(r);
+                        }
+                    }
+                    "peload" => {
+                        // peload:<pict|alpha|total|list>,<image path>
+                        if let Some((w, path)) = arg.split_once(',') {
+                            app.file_chosen(&format!("pe_{w}"), std::path::Path::new(path));
+                        }
+                    }
+                    "perename" => {
+                        if let Some(pe) = app.pictedit.as_mut() {
+                            pe.type_name(arg);
+                        }
+                    }
+                    "qtclick" => {
+                        if let Some((_, q)) = app.qtex.as_mut() {
+                            let r = q.click(arg);
+                            app.qtex_result(r);
+                        }
+                    }
+                    "qttype" => {
+                        if let Some((_, q)) = app.qtex.as_mut() {
+                            for ch in arg.chars() {
+                                q.key(&ch.to_string(), false, false);
+                            }
+                            let r = q.key("", true, false);
+                            app.qtex_result(r);
+                        }
+                    }
                     "tpicload" => {
                         // tpicload:<0|1>,<image path> — Pictures tab source from a file.
                         if let Some((k, path)) = arg.split_once(',') {
@@ -3868,7 +4137,7 @@ fn main() {
         return;
     }
     let el = EventLoop::new().expect("event loop");
-    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: 0, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: 0, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
     el.run_app(&mut app).expect("run");
 }
 
@@ -3976,4 +4245,10 @@ fn popup_box(items: &[String], x: i32, y: i32) -> (i32, i32, i32) {
     let w = items.iter().map(|s| s.len()).max().unwrap_or(4) as i32 * 8 + 14;
     let h = items.len() as i32 * 12 + 6;
     (x.min(WS_W as i32 - w).max(0), y.min(WS_H as i32 - h).max(0), w)
+}
+
+/// Read a BMP or PNG.
+fn load_image(p: &std::path::Path) -> Option<Image> {
+    let b = std::fs::read(p).ok()?;
+    hoodoo_core::import::decode_bmp(&b).or_else(|| decode_png(&b))
 }

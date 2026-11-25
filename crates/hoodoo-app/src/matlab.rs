@@ -85,6 +85,17 @@ pub struct MatLab {
     color_src: [Option<usize>; 6],
     value_src: [Option<usize>; 8],
     thumbs: Vec<[Image; 3]>,
+    /// Options popup in the lab: (kind, slot, items, x, y).
+    pub menu: Option<(String, usize, Vec<String>, i32, i32)>,
+    /// Typed value for slider i (double-click a slider).
+    pub typing: Option<(usize, String)>,
+    last_slider: Option<(usize, std::time::Instant)>,
+    /// Asks the app for an editor on slot k: (k, deep).
+    pub request: Option<(usize, bool)>,
+    /// Textures to choose from in a tray's name popup: (name, texture, noise tables).
+    pub library: Vec<(String, hoodoo_core::material::TexRef)>,
+    /// Preview shape: 0 sphere, 1 cube, 2 flat.
+    pub preview_shape: usize,
     /// Numeric colour dialog (double-click a colour dot) for channel i.
     pub colordlg: Option<(usize, crate::colordlg::ColorDialog)>,
     last_dot: Option<(usize, std::time::Instant)>,
@@ -177,6 +188,12 @@ impl MatLab {
             picking: None,
             base: m.clone(),
             colordlg: None,
+            menu: None,
+            typing: None,
+            last_slider: None,
+            request: None,
+            library: Vec::new(),
+            preview_shape: 0,
             last_dot: None,
             bryce: bryce.to_path_buf(),
         };
@@ -266,8 +283,15 @@ impl MatLab {
         sc.lights.clear();
         sc.objects.push(Object { csg: None, name: "floor".into(), shape: Shape::Plane { y: 0.0 }, material: Material::matte(Vec3::splat(0.55)), xform: Xform::from_world(Mat3::IDENTITY, Vec3::ZERO) });
         let mut mat = self.material();
-        mat.place_textures(Mat3::from_diagonal(Vec3::splat(2.0)), Vec3::new(0.0, 1.0, 0.0), Vec3::splat(-1.0), Vec3::splat(1.0), hoodoo_core::material::ParamShape::Sphere);
-        sc.objects.push(Object { csg: None, name: "ball".into(), shape: Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, material: mat, xform: Xform::from_world(Mat3::from_diagonal(Vec3::splat(2.0)), Vec3::new(0.0, 1.0, 0.0)) });
+        // Preview shape (down-arrow popup): sphere, cube or a flat square.
+        let (shape, ps) = match self.preview_shape {
+            1 => (Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) }, hoodoo_core::material::ParamShape::Cube),
+            2 => (Shape::Square, hoodoo_core::material::ParamShape::Plane),
+            _ => (Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, hoodoo_core::material::ParamShape::Sphere),
+        };
+        let m = if self.preview_shape == 2 { Mat3::from_rotation_x(std::f32::consts::FRAC_PI_2) * Mat3::from_diagonal(Vec3::splat(2.0)) } else { Mat3::from_diagonal(Vec3::splat(2.0)) };
+        mat.place_textures(m, Vec3::new(0.0, 1.0, 0.0), Vec3::splat(-1.0), Vec3::splat(1.0), ps);
+        sc.objects.push(Object { csg: None, name: "ball".into(), shape, material: mat, xform: Xform::from_world(m, Vec3::new(0.0, 1.0, 0.0)) });
         // Bright blue preview sky with a pale horizon, light from the upper left.
         sc.sky.zenith = Vec3::new(0.05, 0.25, 0.85);
         sc.sky.horizon = Vec3::new(0.85, 0.9, 1.0);
@@ -416,8 +440,112 @@ impl MatLab {
         if let Some((x0, y0, _, _, img)) = self.picker_rect() {
             blit(px, w, h, img, ox + x0, oy + y0);
         }
+        if let Some((i, t)) = &self.typing {
+            // Typed value field ("text edit popup") over the slider.
+            let r = self.row_rect(*i);
+            let (x0, y0) = (ox + r.0, oy + r.1);
+            for y in y0.max(0)..(y0 + 18).min(h as i32) {
+                for x in x0.max(0)..(x0 + 64).min(w as i32) {
+                    px[y as usize * w + x as usize] = if y == y0 || y == y0 + 17 || x == x0 || x == x0 + 63 { [0, 0, 0, 255] } else { [255, 255, 255, 255] };
+                }
+            }
+            text(px, x0 + 3, y0 + 5, &format!("{t}_"), [0, 0, 0, 255]);
+        }
+        if let Some((_, _, items, x, y)) = &self.menu {
+            let mw = items.iter().map(|s| s.len()).max().unwrap_or(4) as i32 * 8 + 12;
+            let mh = items.len() as i32 * 12 + 6;
+            for yy in (oy + y).max(0)..(oy + y + mh).min(h as i32) {
+                for xx in (ox + x).max(0)..(ox + x + mw).min(w as i32) {
+                    let edge = yy == oy + y || xx == ox + x || yy == oy + y + mh - 1 || xx == ox + x + mw - 1;
+                    px[yy as usize * w + xx as usize] = if edge { [0, 0, 0, 255] } else { [236, 233, 226, 255] };
+                }
+            }
+            for (k, it) in items.iter().enumerate() {
+                text(px, ox + x + 5, oy + y + 4 + k as i32 * 12, it, [0, 0, 0, 255]);
+            }
+        }
         if let Some((_, d)) = &self.colordlg {
             d.draw(px, w, h, ox + (LAB_W - d.w) / 2, oy + (LAB_H - d.h) / 2, text);
+        }
+    }
+
+    /// Open a lab popup.
+    fn open_menu(&mut self, kind: &str, k: usize, items: Vec<String>, x: i32, y: i32) {
+        let mw = items.iter().map(|s| s.len()).max().unwrap_or(4) as i32 * 8 + 12;
+        let mh = items.len() as i32 * 12 + 6;
+        self.menu = Some((kind.to_string(), k, items, x.min(LAB_W - mw).max(0), y.min(LAB_H - mh).max(0)));
+    }
+
+    /// Scripts: choose item `item` of the popup `kind` on slot k.
+    pub fn choose(&mut self, kind: &str, k: usize, item: usize) {
+        self.menu = None;
+        self.menu_choose(kind, k, item);
+    }
+
+    /// A tray element (relative to tray k in materialcomposer.dat) in lab coordinates.
+    fn tray_el(&self, k: usize, name: &str) -> (i32, i32, i32, i32) {
+        let Some(e) = self.ui.elements.iter().find(|e| e.name == name) else { return (0, 0, 0, 0) };
+        let (x, y) = (TRAYS.0 + 1, TRAYS.1 + TRAY_STEP * k as i32);
+        (x + e.rect.left, y + e.rect.top, x + e.rect.right, y + e.rect.bottom)
+    }
+
+    fn lab_el(&self, name: &str) -> (i32, i32, i32, i32) {
+        self.ui.elements.iter().find(|e| e.name == name).map_or((0, 0, 0, 0), |e| (e.rect.left, e.rect.top, e.rect.right, e.rect.bottom))
+    }
+
+    /// Slot k's procedural texture, if it has one.
+    pub fn slot_tex(&self, k: usize) -> Option<hoodoo_core::material::TexRef> {
+        self.slots.get(k).and_then(|s| s.proc())
+    }
+
+    /// Put a texture into slot k (a new slot when k is past the end, up to four).
+    pub fn set_slot_tex(&mut self, k: usize, t: hoodoo_core::material::TexRef) {
+        if k < self.slots.len() {
+            self.slots[k] = Slot::Proc(t);
+            self.thumbs[k] = thumbnails(&self.slots[k]);
+        } else if self.slots.len() < 4 {
+            self.slots.push(Slot::Proc(t));
+            self.thumbs.push(thumbnails(self.slots.last().unwrap()));
+        }
+        self.update_preview();
+    }
+
+    fn set_mapping(&mut self, k: usize, mode: i32) {
+        let Some(Slot::Proc((tex, perm, space))) = self.slots.get(k).cloned() else { return };
+        let mut t = (*tex).clone();
+        t.mapping.mode = mode;
+        self.set_slot_tex(k, (std::sync::Arc::new(t), perm, space));
+    }
+
+    fn menu_choose(&mut self, kind: &str, k: usize, item: usize) {
+        match kind {
+            "map" => self.set_mapping(k, [0, 1, 2, 4][item.min(3)]),
+            "name" => {
+                if let Some((_, t)) = self.library.get(item).cloned() {
+                    self.set_slot_tex(k, t);
+                }
+            }
+            "preview" => {
+                self.preview_shape = item.min(2);
+                self.update_preview();
+            }
+            "material" => match item {
+                // Reset: back to the material the lab opened with; Plain: drop every texture.
+                0 => {
+                    let b = self.base.clone();
+                    if let Some(l) = MatLab::open(&self.bryce, &b) {
+                        let lib = std::mem::take(&mut self.library);
+                        *self = l;
+                        self.library = lib;
+                    }
+                }
+                _ => {
+                    self.color_src = [None; 6];
+                    self.value_src = [None; 8];
+                    self.update_preview();
+                }
+            },
+            _ => {}
         }
     }
 
@@ -451,7 +579,37 @@ impl MatLab {
     }
 
     /// Typing into the colour dialog.
+    fn commit_typing(&mut self) {
+        if let Some((i, t)) = self.typing.take() {
+            if let Ok(v) = t.trim().parse::<f32>() {
+                let (lo, hi) = match i {
+                    4 => (-100.0, 100.0),
+                    7 => (0.0, 300.0),
+                    _ => (0.0, 100.0),
+                };
+                self.values[i] = v.clamp(lo, hi);
+                self.update_preview();
+            }
+        }
+    }
+
+    /// Scripts: type a value into slider i.
+    pub fn type_value(&mut self, i: usize, t: &str) {
+        self.typing = Some((i, t.to_string()));
+        self.commit_typing();
+    }
+
     pub fn key(&mut self, s: &str, enter: bool, backspace: bool) -> LabResult {
+        if let Some((_, t)) = &mut self.typing {
+            if enter {
+                self.commit_typing();
+            } else if backspace {
+                t.pop();
+            } else {
+                t.push_str(s);
+            }
+            return LabResult::Redraw;
+        }
         let Some((_, d)) = &mut self.colordlg else { return LabResult::None };
         let r = d.key(s, enter, backspace);
         self.dlg_result(r)
@@ -464,8 +622,56 @@ impl MatLab {
             return self.dlg_result(r);
         }
         let inside = |r: (i32, i32, i32, i32)| x >= r.0 && x < r.2 && y >= r.1 && y < r.3;
+        if let Some((kind, k, items, mx, my)) = self.menu.take() {
+            let mw = items.iter().map(|s| s.len()).max().unwrap_or(4) as i32 * 8 + 12;
+            let item = (y - my - 3) / 12;
+            if x >= mx && x < mx + mw && item >= 0 && (item as usize) < items.len() {
+                self.menu_choose(&kind, k, item as usize);
+            }
+            return LabResult::Redraw;
+        }
+        if self.typing.is_some() {
+            self.commit_typing();
+        }
         if inside(OK) {
             return LabResult::Ok;
+        }
+        for k in 0..self.slots.len() {
+            if inside(self.tray_el(k, "tray edit button")) {
+                self.request = Some((k, false));
+                return LabResult::Redraw;
+            }
+            if inside(self.tray_el(k, "tray deep edit")) {
+                self.request = Some((k, true));
+                return LabResult::Redraw;
+            }
+            if inside(self.tray_el(k, "tray name popup")) {
+                let items: Vec<String> = self.library.iter().map(|(n, _)| n.clone()).collect();
+                if !items.is_empty() {
+                    self.open_menu("name", k, items, x, y);
+                }
+                return LabResult::Redraw;
+            }
+            if inside(self.tray_el(k, "tray map popup")) {
+                self.open_menu("map", k, ["Object Space", "World Space", "Parametric", "World Top"].iter().map(|s| s.to_string()).collect(), x, y);
+                return LabResult::Redraw;
+            }
+        }
+        // Clicking a tray's thumbnail area opens the deep editor on it ("proc edit").
+        if inside(self.lab_el("proc edit")) {
+            let k = ((y - TRAYS.1) / TRAY_STEP).max(0) as usize;
+            if k < self.slots.len() {
+                self.request = Some((k, true));
+                return LabResult::Redraw;
+            }
+        }
+        if inside(self.lab_el("down arrow")) {
+            self.open_menu("preview", 0, ["Sphere", "Cube", "Flat"].iter().map(|s| s.to_string()).collect(), x, y);
+            return LabResult::Redraw;
+        }
+        if inside(self.lab_el("right arrow")) {
+            self.open_menu("material", 0, ["Reset Material", "Remove Textures"].iter().map(|s| s.to_string()).collect(), x, y);
+            return LabResult::Redraw;
         }
         if inside(CANCEL) {
             return LabResult::Cancel;
@@ -477,6 +683,13 @@ impl MatLab {
         }
         for (i, _, _) in self.rows() {
             if inside(self.row_rect(i)) {
+                // Double-click: type the value.
+                if self.last_slider.is_some_and(|(k, t)| k == i && t.elapsed().as_millis() < 450) {
+                    self.last_slider = None;
+                    self.typing = Some((i, String::new()));
+                    return LabResult::Redraw;
+                }
+                self.last_slider = Some((i, std::time::Instant::now()));
                 self.drag = Some((i, x, self.values[i]));
                 return LabResult::None;
             }

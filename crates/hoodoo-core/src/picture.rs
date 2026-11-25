@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 /// Decoded image, row-major, RGBA.
+#[derive(Clone)]
 pub struct Image {
     pub w: usize,
     pub h: usize,

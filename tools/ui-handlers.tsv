@@ -175,3 +175,26 @@ terraineditor	brush behavior (popup|text)	brush paints elevation, the filter eff
 terraineditor	on|off	brush on / off (off: the 2D view is look-only)	script: top:off
 terraineditor	color map icon	2D view in grey or terrain colours	script: top:color map icon
 terraineditor	level control	drag sets a sea level; heights below it flatten on release	code: tedit.rs release
+editobjattrs	transfer check	transfer: on OK the object's boolean role is given to every member of its group	script: attrs;attrtransfer;attrok
+materialcomposer	text edit (popup|field)	double-click a slider to type its value	script: labtype:0,70
+materialcomposer	tray edit button	opens the quick texture editor on that tray's texture	script: labtray:0,edit
+materialcomposer	proc edit	the tray's texture in the Deep Texture Editor	script: labtray:0,deep
+materialcomposer	tray name popup	choose a texture for the tray: saved presets and the scene's textures	script: labmenu:name,0,0
+materialcomposer	tray map popup	texture mapping: object space, world space, parametric, world top	script: labmenu:map,0,1
+materialcomposer	down arrow	preview shape: sphere, cube, flat	script: labmenu:preview,0,1
+materialcomposer	right arrow	reset the material, or remove its textures	script: labmenu:material,0,1
+edit3dtexture	ok|cancel	apply the quick edit to the tray / drop	script: labtray:0,edit;qtclick:ok
+edit3dtexture	save (ok|cancel|text edit)	Save sub-dialog: name the texture preset (Hoodoo/Textures/<name>.htx)	script: qtclick:texture name;qttype:My Rock
+edit3dtexture	replace (ok|cancel|info text [12])	Replace sub-dialog when the name exists: replace it, or back to naming	script: qtclick:texture name;qttype:My Rock (twice)
+picttextures	ok|cancel	put the result on the selection as a picture texture / drop	script: cmd:e2dP;peclick:ok
+picttextures	(pict|alpha|total) load	load a picture / alpha / result (BMP, PNG)	script: peload:pict,<file>
+picttextures	(pict|alpha|total) copy|(pict|alpha|total) paste	copy and paste between the three	script: peclick:pict copy
+picttextures	(pict|alpha) (black|white)|alpha invert	solid black / white, invert the alpha	script: peclick:alpha invert
+picttextures	(pict|alpha|total) preview	previews (the result is the picture times the alpha)	snapshot
+picttextures	grid \d+|pict grid	picture library: click to use a picture; an empty cell stores the result	script: peclick:grid 0
+picttextures	scroll (up arrow|down arrow|knob|bar)	scroll the library	script: peclick:scroll down arrow
+picttextures	(open|save) list	add every picture of a folder / save the library (Hoodoo/Pictures)	script: peclick:save list
+picttextures	(rename|delete) pict	rename (typed) / delete the selected library picture	script: perename:Fire
+picttextures	status text	messages	snapshot
+timepalette	time controls	time palette body: start, previous frame, play/stop, next frame, end buttons	script: time:2 (time_button start/prev/play/next/end)
+dteditors	dte background	Deep Texture Editor body (art from dteditors.dat)	snapshot

@@ -26,6 +26,8 @@ pub struct Attrs {
     pub flags: [bool; 4],
     /// Linking and Animation tabs.
     pub tabs: Tabs,
+    /// Transfer: the boolean role is passed to every member of the object's group.
+    pub transfer: bool,
 }
 
 pub const FLAGS: [&str; 4] = ["hidden check", "locked check", "show as box check", "show origin check"];
@@ -66,7 +68,7 @@ impl Attrs {
         vals[..9].copy_from_slice(&d);
         vals[9..].copy_from_slice(&d[..3]);
         let tabs = Tabs::new(&ui, la);
-        Some(Attrs { ui, background: bg, name: name.to_string(), vals, role, editing: None, flags, tabs })
+        Some(Attrs { ui, background: bg, name: name.to_string(), vals, role, editing: None, flags, tabs, transfer: false })
     }
 
     fn rect(&self, name: &str) -> Option<(i32, i32, i32, i32)> {
@@ -85,6 +87,9 @@ impl Attrs {
                 }
             }
         };
+        if let (true, Some(r)) = (self.transfer, self.rect("transfer check")) {
+            fill(px, (r.0 + 3, r.1 + 3, r.0 + 9, r.1 + 9), [20, 20, 20, 255]);
+        }
         for (k, n) in FLAGS.iter().enumerate() {
             if let (true, Some(r)) = (self.flags[k], self.rect(n)) {
                 fill(px, (r.0 + 3, r.1 + 3, r.0 + 9, r.1 + 9), [20, 20, 20, 255]);
@@ -161,6 +166,10 @@ impl Attrs {
                 self.flags[k] = !self.flags[k];
                 return LabResult::Redraw;
             }
+        }
+        if inside(self.rect("transfer check")) {
+            self.transfer = !self.transfer;
+            return LabResult::Redraw;
         }
         for (k, n) in ROLES.iter().enumerate() {
             if inside(self.rect(n)) {

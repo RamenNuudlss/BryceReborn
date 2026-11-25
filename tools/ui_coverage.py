@@ -16,7 +16,7 @@ DUMP = os.path.join(ROOT, "target/release/hoodoo-ui-dump")
 FILES = [
     "controlpalette", "createpalette", "editpalette", "skyfogpalette", "timepalette", "displaypalette",
     "materialcomposer", "colorpicker", "terraineditor", "editobjattrs", "docsetup", "edittime",
-    "replicate", "prefs", "editlight", "editcamera", "timeroom", "dteditors", "edit3dtexture",
+    "replicate", "prefs", "editlight", "editcamera", "timeroom", "dteditors", "edit3dtexture", "picttextures",
 ]
 
 LINE = re.compile(r"^\s*(\d+) (.+?)\s+\(\s*(-?\d+),\s*(-?\d+)\)-\(\s*(-?\d+),\s*(-?\d+)\) flags (0x[0-9a-f]+) kind (0x[0-9a-f]+) states \[(.*)\]")
@@ -30,9 +30,11 @@ def elements(name):
     els = []
     for i, l in enumerate(out.splitlines()):
         m = LINE.match(l)
-        if not m or i == 1:  # the first element is the dialog itself
+        if not m:
             continue
         eid, en, l_, t, r, b, flags, kind, states = m.groups()
+        if eid == "0":  # element 0 is the dialog itself
+            continue
         if int(r) - int(l_) <= 0 or int(b) - int(t) <= 0:
             continue
         flags = int(flags, 16)
