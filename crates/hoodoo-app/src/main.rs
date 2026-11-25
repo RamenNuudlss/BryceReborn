@@ -11,6 +11,7 @@ mod browser;
 mod timeroom;
 mod tabs;
 mod colordlg;
+mod lightlab;
 
 use hoodoo_core::picture::Image;
 use hoodoo_core::glam::{Mat3, Vec3};
@@ -321,6 +322,9 @@ struct App {
     obj_flags: std::collections::HashMap<usize, [bool; 4]>,
     obj_la: std::collections::HashMap<usize, tabs::LinkAnim>,
     camera_la: tabs::LinkAnim,
+    /// Light Lab while open (light index), and the light last created or picked.
+    lightlab: Option<(usize, lightlab::LightLab)>,
+    sel_light: Option<usize>,
     /// The Time Room while open, and each object's velocity preset.
     timeroom: Option<timeroom::TimeRoom>,
     ease: std::collections::HashMap<usize, usize>,
@@ -564,7 +568,8 @@ impl App {
             let cone = matches!(name, "spotlight" | "square spotlight").then(|| (Mat3::IDENTITY, name == "square spotlight"));
             // Parallel lights shine straight down by default, like Bryce's.
             let parallel = (name == "parallel light").then_some(Vec3::NEG_Y);
-            scene.lights.push(hoodoo_core::scene::Light { position: Vec3::new(0.0, 3.0, 0.0), color: Vec3::ONE, intensity: if parallel.is_some() { 0.5 } else { 5.0 }, cone, parallel });
+            self.sel_light = Some(scene.lights.len());
+            scene.lights.push(hoodoo_core::scene::Light { position: Vec3::new(0.0, 3.0, 0.0), color: Vec3::ONE, intensity: if parallel.is_some() { 0.5 } else { 5.0 }, cone, parallel, softness: 0.0, falloff: 2, gel: None });
             self.rendered = false;
             self.refresh();
             return true;
@@ -1122,13 +1127,14 @@ impl App {
                     w.request_redraw();
                 }
             }
-            "open" | "mrge" | "impt" | "pict" | "2dpc" => {
+            "open" | "mrge" | "impt" | "pict" | "2dpc" | "gelp" => {
                 let start = self.scene.as_ref().and_then(|p| std::path::Path::new(p).parent().map(|d| d.to_path_buf())).filter(|d| d.is_dir()).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
                 let (title, exts): (&str, &[&str]) = match cmd {
                     "open" => ("Open Scene", &["br3"]),
                     "mrge" => ("Merge Scene", &["br3"]),
                     "impt" => ("Import Object", &["obj", "dxf"]),
                     "2dpc" => ("Picture for 2D Face", &["bmp", "png"]),
+                    "gelp" => ("Picture Gel", &["bmp", "png"]),
                     _ => ("Open Image", &["bmp", "png"]),
                 };
                 self.browse = Some((cmd.to_string(), browser::Browser::open(title, &start, exts)));
@@ -1296,6 +1302,10 @@ impl App {
         }
         match name {
             "edit material" => self.command_core("emat"),
+            "edit object" if self.selected.is_none() && self.sel_light.is_some() => {
+                self.open_lightlab(self.sel_light.unwrap());
+                false
+            }
             "edit object" => {
                 let terrain = self.selected.and_then(|i| self.scene_data.as_ref()?.objects.get(i)).is_some_and(|o| matches!(o.shape, hoodoo_core::scene::Shape::Terrain(_)));
                 if terrain { self.open_tedit() } else { self.open_attrs() }
@@ -1577,6 +1587,40 @@ impl App {
         self.refresh();
     }
 
+    /// Light Lab on light `k`.
+    fn open_lightlab(&mut self, k: usize) {
+        let Some(l) = self.scene_data.as_ref().and_then(|s| s.lights.get(k)) else { return };
+        self.lightlab = lightlab::LightLab::open(&self.bryce, l).map(|lab| (k, lab));
+    }
+
+    fn lightlab_result(&mut self, r: matlab::LabResult) {
+        match r {
+            matlab::LabResult::None => return,
+            matlab::LabResult::Redraw => {
+                if self.lightlab.as_ref().is_some_and(|l| l.1.want_picture) {
+                    self.lightlab.as_mut().unwrap().1.want_picture = false;
+                    self.command_core("gelp");
+                }
+            }
+            matlab::LabResult::Ok => {
+                if let Some((k, lab)) = self.lightlab.take() {
+                    self.checkpoint();
+                    if let Some(l) = self.scene_data.as_mut().and_then(|s| s.lights.get_mut(k)) {
+                        let pos = (l.position, l.cone, l.parallel);
+                        *l = lab.light;
+                        (l.position, l.cone, l.parallel) = pos;
+                    }
+                    self.rendered = false;
+                    self.refresh();
+                }
+            }
+            matlab::LabResult::Cancel => self.lightlab = None,
+        }
+        if let Some(w) = &self.window {
+            w.request_redraw();
+        }
+    }
+
     /// Timepalette ▸ Time Room.
     fn open_timeroom(&mut self) {
         let dur = self.anim[0].max(1.0) as f64;
@@ -1836,6 +1880,13 @@ impl App {
                 }
                 Err(e) => self.overlay = Some(format!("IMPORT\n{e}")),
             },
+            "gelp" => {
+                // Light Lab picture gel: the image the light projects.
+                let img = std::fs::read(p).ok().and_then(|b| hoodoo_core::import::decode_bmp(&b).or_else(|| decode_png(&b)));
+                if let (Some(img), Some((_, lab))) = (img, self.lightlab.as_mut()) {
+                    lab.set_gel(1, Some(img));
+                }
+            }
             "2dpc" => {
                 // Create ▸ 2D Picture: the chosen image becomes the face's colour, mapped across it.
                 let img = std::fs::read(p).ok().and_then(|b| hoodoo_core::import::decode_bmp(&b).or_else(|| decode_png(&b)));
@@ -2817,6 +2868,9 @@ impl App {
                 }
             }
         }
+        if let Some((_, lab)) = &self.lightlab {
+            lab.draw(&mut px, WS_W, WS_H, (WS_W as i32 - lab.w) / 2, (WS_H as i32 - lab.h) / 2, &|p, x, y, s, c| text(p, x, y, s, c));
+        }
         if let Some(tr) = &self.timeroom {
             let tracks = self.tr_tracks();
             tr.draw(&mut px, WS_W, WS_H, (WS_W as i32 - timeroom::W) / 2, (WS_H as i32 - timeroom::H) / 2, &tracks, self.selected, self.time, self.anim[1] as f64, &|p, x, y, s, c| text(p, x, y, s, c));
@@ -2948,6 +3002,39 @@ impl ApplicationHandler for App {
         match ev {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::RedrawRequested => self.redraw(),
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } if self.lightlab.is_some() && self.browse.is_none() => {
+                let (cx, cy) = self.ws_cursor();
+                let lab = &mut self.lightlab.as_mut().unwrap().1;
+                let (x, y) = ((WS_W as i32 - lab.w) / 2, (WS_H as i32 - lab.h) / 2);
+                let r = if state == ElementState::Pressed { lab.press(cx - x, cy - y) } else { lab.release() };
+                self.lightlab_result(r);
+            }
+            WindowEvent::CursorMoved { position, .. } if self.lightlab.is_some() => {
+                self.cursor = (position.x, position.y);
+                let (cx, _) = self.ws_cursor();
+                let lab = &mut self.lightlab.as_mut().unwrap().1;
+                let r = lab.motion(cx - (WS_W as i32 - lab.w) / 2);
+                self.lightlab_result(r);
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && self.lightlab.is_some() && self.browse.is_none() => {
+                use winit::keyboard::{Key, NamedKey};
+                let lab = &mut self.lightlab.as_mut().unwrap().1;
+                let r = match &event.logical_key {
+                    Key::Named(NamedKey::Escape) if lab.colordlg.is_none() => matlab::LabResult::Cancel,
+                    Key::Named(NamedKey::Escape) => {
+                        lab.colordlg = None;
+                        matlab::LabResult::Redraw
+                    }
+                    Key::Named(NamedKey::Enter) if lab.colordlg.is_none() => matlab::LabResult::Ok,
+                    Key::Named(NamedKey::Enter) => lab.key("", true, false),
+                    Key::Named(NamedKey::Backspace) => lab.key("", false, true),
+                    _ => match &event.text {
+                        Some(t) => lab.key(t, false, false),
+                        None => matlab::LabResult::None,
+                    },
+                };
+                self.lightlab_result(r);
+            }
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } if self.timeroom.is_some() && self.browse.is_none() && self.form.is_none() => {
                 if state == ElementState::Pressed {
                     let (cx, cy) = self.ws_cursor();
@@ -3303,7 +3390,7 @@ fn main() {
     });
     // Headless check: HOODOO_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("HOODOO_SNAPSHOT") {
-        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
         app.render_doc();
         // HOODOO_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
         if let Ok(script) = std::env::var("HOODOO_SCRIPT") {
@@ -3459,6 +3546,31 @@ fn main() {
                             }
                         }
                     }
+                    "lightlab" => app.open_lightlab(arg.parse().unwrap_or(0)),
+                    "llset" => {
+                        // llset:<intensity|softness|falloff|texture gel|color>,<value or r g b>
+                        if let (Some((n, v)), Some((_, lab))) = (arg.split_once(','), app.lightlab.as_mut()) {
+                            let f: f32 = v.parse().unwrap_or(0.0);
+                            match n {
+                                "intensity" => lab.set_intensity01(f / 100.0),
+                                "softness" => lab.set_softness(f / 100.0),
+                                "falloff" => {
+                                    lab.light.falloff = (f as u8).min(2);
+                                    lab.update_preview();
+                                }
+                                "texture gel" => lab.set_gel(2, Some(lightlab::texture_gel())),
+                                "color" => {
+                                    let c: Vec<f32> = v.split(' ').filter_map(|x| x.parse().ok()).collect();
+                                    if c.len() == 3 {
+                                        lab.light.color = Vec3::new(c[0], c[1], c[2]) / 255.0;
+                                        lab.update_preview();
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    "llok" => app.lightlab_result(matlab::LabResult::Ok),
                     "formok" => app.close_form(true),
                     "formcancel" => app.close_form(false),
                     "cmd" => {
@@ -3568,7 +3680,7 @@ fn main() {
         return;
     }
     let el = EventLoop::new().expect("event loop");
-    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
     el.run_app(&mut app).expect("run");
 }
 

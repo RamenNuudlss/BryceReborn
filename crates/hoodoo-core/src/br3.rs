@@ -1390,7 +1390,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                     if pos.is_finite() && intensity.is_finite() && intensity > 0.0 && intensity < 1000.0 {
                         // Parallel lights shine down their local −Y axis everywhere, with no falloff.
                         let parallel = par.then(|| (mw * Vec3::NEG_Y).normalize_or_zero()).filter(|d| *d != Vec3::ZERO);
-                        lights.push(crate::scene::Light { position: pos, color, intensity, cone, parallel });
+                        lights.push(crate::scene::Light { position: pos, color, intensity, cone, parallel, softness: 0.0, falloff: 2, gel: None });
                     }
                 }
             }

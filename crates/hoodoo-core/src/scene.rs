@@ -490,7 +490,7 @@ impl Camera {
 }
 
 /// Bryce light object (radial, spot, square spot): colour (record 644) times intensity (656).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone)]
 pub struct Light {
     pub position: Vec3,
     pub color: Vec3,
@@ -500,6 +500,12 @@ pub struct Light {
     pub cone: Option<(Mat3, bool)>,
     /// Parallel lights: the (unit) direction the light travels; position is then only a marker.
     pub parallel: Option<Vec3>,
+    /// Light Lab: edge softness of a spotlight's beam (0 hard .. 1 soft).
+    pub softness: f32,
+    /// Light Lab falloff: 0 none, 1 linear, 2 squared (physical; the default).
+    pub falloff: u8,
+    /// Picture gel: the image a spotlight projects (tints the beam by it).
+    pub gel: Option<std::sync::Arc<crate::picture::Image>>,
 }
 
 impl Light {
@@ -515,8 +521,32 @@ impl Light {
         let r = if square { l.x.abs().max(l.z.abs()) } else { (l.x * l.x + l.z * l.z).sqrt() } / a;
         // The light sits at the apex of Bryce's cone object: base radius 1 at 2 units down.
         let k = env("HOODOO_SPOTK", 0.5);
-        let soft = env("HOODOO_SPOTSOFT", 0.8);
+        // Light Lab softness widens the soft edge inward (Bryce's default edge when 0).
+        let soft = env("HOODOO_SPOTSOFT", 0.8) * (1.0 - self.softness.clamp(0.0, 1.0));
         1.0 - ((r - k * soft) / (k * (1.0 - soft)).max(1e-4)).clamp(0.0, 1.0)
+    }
+
+    /// Picture gel tint in direction `d` (white without a gel or outside a spotlight).
+    pub fn gel_tint(&self, d: Vec3) -> Vec3 {
+        let (Some(img), Some((to_local, _))) = (&self.gel, self.cone) else { return Vec3::ONE };
+        let l = to_local * d;
+        if l.y >= -1e-6 {
+            return Vec3::ONE;
+        }
+        // Project across the beam: the cone's base (radius 1 at 2 units) spans the picture.
+        let (u, v) = (l.x / -l.y, l.z / -l.y);
+        let k = 0.5;
+        let c = img.sample((u / k * 0.5 + 0.5) as f64, (v / k * 0.5 + 0.5) as f64);
+        Vec3::new(c[0], c[1], c[2])
+    }
+
+    /// Distance falloff divisor for squared distance `d2`.
+    pub fn falloff(&self, d2: f32) -> f32 {
+        match self.falloff {
+            0 => 1.0,
+            1 => d2.sqrt().max(1e-2),
+            _ => d2,
+        }
     }
 }
 

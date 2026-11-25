@@ -119,3 +119,9 @@ colorpicker	(rgb|hsv|hls|cmy) button	colour model of the numeric colour dialog (
 colorpicker	bar info	component labels for the chosen model	snapshot
 colorpicker	bar text [012]	typed component values 0-255	script: cdset:20,200,220
 colorpicker	bar image [012]	drag along a bar to set that component; bars show the colours it would give	code: colordlg.rs motion
+editlight	ok|cancel	apply the Light Lab to the light / drop	script: lightlab:0;llok
+editlight	light intensity	knob: drag sets the light's intensity (21-step knob art)	script: llset:intensity,60
+editlight	light softness	knob: drag softens the spotlight's beam edge	script: llset:softness,40
+editlight	light options	popup: no / linear / squared distance falloff	script: llset:falloff,1
+editlight	texture gels	procedural texture gel projected through the beam (click again to remove)	script: llset:texture gel,1
+editlight	picttextures	picture gel: choose a BMP/PNG the spotlight projects	code: file_chosen "gelp"

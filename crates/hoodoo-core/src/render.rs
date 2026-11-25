@@ -117,7 +117,8 @@ impl Scene {
                 continue;
             }
             if !blocked {
-                lit += l.color * (l.intensity * lk * nl * beam / d2);
+                let fall = if far { 1.0 } else { l.falloff(d2) };
+                lit += l.color * l.gel_tint(-ld) * (l.intensity * lk * nl * beam / fall);
             }
         }
         let local = ambient * envk("HOODOO_AMBK", 1.0) + diffuse * envk("HOODOO_DIFFK", 1.0) + base * diff_k * lit;
