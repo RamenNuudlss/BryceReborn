@@ -5,6 +5,7 @@
 
 mod matlab;
 mod tedit;
+mod attrs;
 
 use hoodoo_core::picture::Image;
 use hoodoo_core::render::RenderSettings;
@@ -266,6 +267,8 @@ struct App {
     /// Undo / redo stacks of whole-scene snapshots.
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
+    /// Object Attributes dialog, when open.
+    attrs: Option<attrs::Attrs>,
     /// Terrain Editor, when open.
     tedit: Option<tedit::TerrainEd>,
     /// Loaded objects (file index) whose terrain grid was edited.
@@ -305,6 +308,8 @@ struct Snapshot {
     groups: Vec<u32>,
 }
 
+const ATTR_X: i32 = (WS_W as i32 - attrs::W) / 2;
+const ATTR_Y: i32 = (WS_H as i32 - attrs::H) / 2;
 const LAB_X: i32 = (WS_W as i32 - matlab::LAB_W) / 2;
 const LAB_Y: i32 = (WS_H as i32 - matlab::LAB_H) / 2;
 
@@ -798,6 +803,12 @@ impl App {
                     w.request_redraw();
                 }
             }
+            "attr" => {
+                self.open_attrs();
+                if let Some(w) = &self.window {
+                    w.request_redraw();
+                }
+            }
             "emat" => {
                 self.open_matlab();
                 if let Some(w) = &self.window {
@@ -1016,6 +1027,33 @@ impl App {
         true
     }
 
+    /// Objects ▸ Attributes…: numeric placement of the selected object.
+    fn open_attrs(&mut self) {
+        let (Some(sc), Some(i)) = (&self.scene_data, self.selected) else { return };
+        let Some(o) = sc.objects.get(i) else { return };
+        let (m, t) = o.xform.map_or((hoodoo_core::glam::Mat3::IDENTITY, hoodoo_core::glam::Vec3::ZERO), |x| (x.to_local.inverse(), x.origin));
+        self.attrs = attrs::Attrs::open(&self.bryce, &o.name, m, t);
+    }
+
+    fn close_attrs(&mut self, apply: bool) {
+        let Some(a) = self.attrs.take() else { return };
+        if !apply {
+            return;
+        }
+        self.checkpoint();
+        if let (Some(sc), Some(i)) = (&mut self.scene_data, self.selected) {
+            if let Some(o) = sc.objects.get_mut(i) {
+                let (m, t) = a.placement();
+                if let Some(x) = hoodoo_core::scene::Xform::from_world(m, t) {
+                    o.xform = Some(x);
+                }
+                o.name = a.name.clone();
+            }
+        }
+        self.rendered = false;
+        self.refresh();
+    }
+
     /// Objects ▸ Edit Object… on a terrain: open the Terrain Editor.
     fn open_tedit(&mut self) {
         let (Some(sc), Some(i)) = (&self.scene_data, self.selected) else { return };
@@ -1070,6 +1108,8 @@ impl App {
 
     fn lab_result(&mut self, r: matlab::LabResult) {
         match r {
+            matlab::LabResult::Ok if self.attrs.is_some() => self.close_attrs(true),
+            matlab::LabResult::Cancel if self.attrs.is_some() => self.close_attrs(false),
             matlab::LabResult::Ok if self.tedit.is_some() => self.close_tedit(true),
             matlab::LabResult::Cancel if self.tedit.is_some() => self.close_tedit(false),
             matlab::LabResult::Ok => self.close_matlab(true),
@@ -1086,6 +1126,9 @@ impl App {
         let mut px = self.ws.draw();
         if let Some(lab) = &self.matlab {
             lab.draw(&mut px, WS_W, WS_H, LAB_X, LAB_Y, &|p, x, y, s, c| text(p, x, y, s, c));
+        }
+        if let Some(a) = &self.attrs {
+            a.draw(&mut px, WS_W, WS_H, ATTR_X, ATTR_Y, &|p, x, y, s, c| text(p, x, y, s, c));
         }
         if let Some(ed) = &self.tedit {
             ed.draw(&mut px, WS_W, WS_H, LAB_X, LAB_Y, &|p, x, y, s, c| text(p, x, y, s, c));
@@ -1156,6 +1199,26 @@ impl ApplicationHandler for App {
         match ev {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::RedrawRequested => self.redraw(),
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if self.attrs.is_some() => {
+                let (cx, cy) = self.ws_cursor();
+                let r = self.attrs.as_mut().unwrap().press(cx - ATTR_X, cy - ATTR_Y);
+                self.lab_result(r);
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && self.attrs.is_some() => {
+                use winit::keyboard::{Key, NamedKey};
+                let a = self.attrs.as_mut().unwrap();
+                let r = match &event.logical_key {
+                    Key::Named(NamedKey::Escape) => matlab::LabResult::Cancel,
+                    Key::Named(NamedKey::Enter) => a.key("", true, false, false),
+                    Key::Named(NamedKey::Tab) => a.key("", false, true, false),
+                    Key::Named(NamedKey::Backspace) => a.key("", false, false, true),
+                    _ => match &event.text {
+                        Some(t) => a.key(t, false, false, false),
+                        None => matlab::LabResult::None,
+                    },
+                };
+                self.lab_result(r);
+            }
             WindowEvent::CursorMoved { position, .. } if self.tedit.is_some() => {
                 self.cursor = (position.x, position.y);
                 let (cx, cy) = self.ws_cursor();
@@ -1336,7 +1399,7 @@ fn main() {
     let scene = std::env::args().nth(1);
     // Headless check: HOODOO_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("HOODOO_SNAPSHOT") {
-        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
         app.render_doc();
         // HOODOO_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
         if let Ok(script) = std::env::var("HOODOO_SCRIPT") {
@@ -1389,6 +1452,13 @@ fn main() {
                         let (dx, dy) = v.split_once('/').map_or((v.parse().unwrap_or(0), 0), |(a, b)| (a.parse().unwrap_or(0), b.parse().unwrap_or(0)));
                         app.drag_sky(name, dx, dy);
                     }
+                    "attrs" => app.open_attrs(),
+                    "attr" => {
+                        if let (Some(a), Some((n, v))) = (&mut app.attrs, arg.rsplit_once(',')) {
+                            a.set_named(n, v.parse().unwrap_or(0.0));
+                        }
+                    }
+                    "attrok" => app.close_attrs(true),
                     "terrain" => app.open_tedit(),
                     "top" => {
                         if let Some(t) = &mut app.tedit {
@@ -1429,6 +1499,6 @@ fn main() {
         return;
     }
     let el = EventLoop::new().expect("event loop");
-    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
     el.run_app(&mut app).expect("run");
 }

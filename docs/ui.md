@@ -114,3 +114,14 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
 * Changing the time re-evaluates the file's tracks at that time. The app keeps its own objects, material edits and the view control's camera, and takes the animated placements, camera, sun and lights.
 * Play advances in real time at the document's frame rate until the end.
 * Not built yet: adding and removing keys, auto-key, the time room, and the guide bar's working-range handles.
+
+## Object Attributes (editobjattrs.dat)
+
+* Objects ▸ Attributes… (`attr`) opens the General tab for the selected object.
+* Fields:
+  * Name
+  * Origin / Position: the object's centre; the two move together
+  * Rotate: XYZ Euler degrees
+  * Size: world extent along each local axis, as Bryce shows for primitives
+* Click a field and type; Tab moves to the next field, Enter commits, ✓ applies (undoable) and ✗/Esc cancels.
+* Not built yet: the Neutral/Positive/Negative/Intersect boolean flags, Hidden/Locked/Show-as-box, and the Linking and Animation tabs.
