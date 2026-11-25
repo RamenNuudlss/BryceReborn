@@ -125,3 +125,6 @@ editlight	light softness	knob: drag softens the spotlight's beam edge	script: ll
 editlight	light options	popup: no / linear / squared distance falloff	script: llset:falloff,1
 editlight	texture gels	procedural texture gel projected through the beam (click again to remove)	script: llset:texture gel,1
 editlight	picttextures	picture gel: choose a BMP/PNG the spotlight projects	code: file_chosen "gelp"
+prefs	percent arrows	share of CPU cores used for rendering (10-100 %, shown as cores / threads); applies at the next launch	script: cmd:pref;formclick:percent arrows;formok
+docsetup	render res \d+	render resolution: export at 1:1, 2:1, 3:1, 4:1, 1:2, 1:4 or 1:8 of the document size	script: cmd:dset;formcheck:render res 4;formok
+edittime	text mode	switches the time display between SMPTE time code and frame numbers	script: cmd:aset;formclick:text mode;formok

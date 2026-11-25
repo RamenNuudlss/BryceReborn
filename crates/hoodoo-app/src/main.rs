@@ -339,6 +339,11 @@ struct App {
     /// Document Setup: render resolution and antialiasing (0 none, 1 normal, 2 fine).
     doc_res: (usize, usize),
     doc_aa: u32,
+    /// Document Setup: render resolution row (RENDER_RES) and Report Render Time.
+    render_res: usize,
+    report_time: bool,
+    /// Animation Setup: show time as frame numbers instead of SMPTE time code.
+    time_frames: bool,
     /// Preferences (persisted in hoodoo-prefs.txt next to the user's config).
     prefs: Prefs,
     /// Undo / redo stacks of whole-scene snapshots.
@@ -468,7 +473,7 @@ impl App {
                 _ => 0,
             })
             .sum();
-        self.ws.status = vec![format!("{} objects", scene.objects.len()), format!("{polys} polygons"), timecode(self.time, self.anim[1])];
+        self.ws.status = vec![format!("{} objects", scene.objects.len()), format!("{polys} polygons"), if self.time_frames { format!("frame {}", (self.time * self.anim[1] as f64).round() as i64) } else { timecode(self.time, self.anim[1]) }];
         if self.view == 0 && self.camera_name != "Camera" {
             self.ws.status.insert(0, self.camera_name.clone());
         }
@@ -1060,8 +1065,13 @@ impl App {
                 }
             }
             "expt" | "drnd" => {
-                let (w, h) = self.doc_res;
+                let (num, den) = RENDER_RES[self.render_res.min(RENDER_RES.len() - 1)];
+                let (w, h) = ((self.doc_res.0 * num / den).max(8), (self.doc_res.1 * num / den).max(8));
+                let t0 = std::time::Instant::now();
                 self.export_image(w, h);
+                if self.report_time {
+                    self.overlay = Some(format!("RENDER REPORT\n{w} x {h} rendered in {:.1} s", t0.elapsed().as_secs_f32()));
+                }
             }
             "mrnd" => {
                 self.render_animation(320, 240);
@@ -1083,8 +1093,21 @@ impl App {
                 let (w, h) = (self.doc_res.0 as f32, self.doc_res.1 as f32);
                 let g = gcd(self.doc_res.0, self.doc_res.1).max(1) as f32;
                 let aa = ["check aa", "check aa normal", "check aa fine"];
-                let checks: Vec<(&str, bool)> = aa.iter().enumerate().map(|(k, n)| (*n, k as u32 == self.doc_aa)).chain([("constrain prop", true), ("check report", false)]).collect();
-                self.form = form::Form::open(&self.bryce, "docsetup.dat", &[("doc res x", w), ("doc res y", h), ("doc aspect x", w / g), ("doc aspect y", h / g)], &checks, &[&aa]).map(|mut f| {
+                let res: Vec<String> = (0..RENDER_RES.len()).map(|k| format!("render res {k}")).collect();
+                let res_ref: Vec<&str> = res.iter().map(|s| s.as_str()).collect();
+                let checks: Vec<(&str, bool)> = aa
+                    .iter()
+                    .enumerate()
+                    .map(|(k, n)| (*n, k as u32 == self.doc_aa))
+                    .chain([("constrain prop", true), ("check report", self.report_time)])
+                    .chain(res_ref.iter().enumerate().map(|(k, n)| (*n, k == self.render_res)))
+                    .collect();
+                let (dw, dh) = self.doc_res;
+                self.form = form::Form::open(&self.bryce, "docsetup.dat", &[("doc res x", w), ("doc res y", h), ("doc aspect x", w / g), ("doc aspect y", h / g)], &checks, &[&aa, &res_ref]).map(|mut f| {
+                    // Render resolution: a multiple of the document size, as Bryce lists it.
+                    for (k, (num, den)) in RENDER_RES.iter().enumerate() {
+                        f.labels.push((format!("render res {k} title"), format!("{num}:{den}  ({} x {})", dw * num / den, dh * num / den)));
+                    }
                     f.actions = (0..DOC_PRESETS.len()).map(|k| format!("doc size{k}")).collect();
                     (cmd.to_string(), f)
                 });
@@ -1102,7 +1125,13 @@ impl App {
                     ("text fps", fps), ("text cur number", (self.time as f32 * fps).round()), ("text dur number", (d * fps).round()),
                 ];
                 let modes = ["check once", "check repeat", "check pendulum"];
-                self.form = form::Form::open(&self.bryce, "edittime.dat", &f, &[("check once", true), ("check repeat", false), ("check pendulum", false), ("check time", true), ("check frames", false), ("check scale", true), ("check crop", false)], &[&modes, &["check time", "check frames"], &["check scale", "check crop"]]).map(|f| (cmd.to_string(), f));
+                let tf = self.time_frames;
+                self.form = form::Form::open(&self.bryce, "edittime.dat", &f, &[("check once", true), ("check repeat", false), ("check pendulum", false), ("check time", !tf), ("check frames", tf), ("check scale", true), ("check crop", false)], &[&modes, &["check time", "check frames"], &["check scale", "check crop"]]).map(|mut f| {
+                    // "text mode" names the display mode; clicking it switches SMPTE / frames.
+                    f.labels.push(("text mode".into(), if tf { "Frames".into() } else { "SMPTE".into() }));
+                    f.actions.push("text mode".into());
+                    (cmd.to_string(), f)
+                });
             }
             "mrep" => {
                 if self.selected.is_some() {
@@ -1113,7 +1142,15 @@ impl App {
             "pref" => {
                 let p = &self.prefs;
                 let checks = [("def state", !p.reopen_last), ("prev state", p.reopen_last), ("image with scene", p.image_with_scene), ("objs in view", p.create_in_view), ("objs in world center", !p.create_in_view), ("copy sky", p.copy_sky)];
-                self.form = form::Form::open(&self.bryce, "prefs.dat", &[], &checks, &[&["def state", "prev state"], &["objs in view", "objs in world center"]]).map(|f| (cmd.to_string(), f));
+                // Memory section: Hoodoo shows the machine's cores and the share used for rendering.
+                let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+                let share = p.render_share;
+                self.form = form::Form::open(&self.bryce, "prefs.dat", &[("percent used", share as f32)], &checks, &[&["def state", "prev state"], &["objs in view", "objs in world center"]]).map(|mut f| {
+                    f.texts.push(("total ram".into(), format!("{cores} cores")));
+                    f.texts.push(("current ram".into(), format!("{} thr", render_threads(share))));
+                    f.actions.push("percent arrows".into());
+                    (cmd.to_string(), f)
+                });
             }
             "crep" => self.create_path(),
             "flya" => {
@@ -1923,6 +1960,21 @@ impl App {
     fn form_fired(&mut self) {
         let Some((cmd, f)) = self.form.as_mut() else { return };
         let Some(a) = f.fired.take() else { return };
+        if cmd == "aset" && a == "text mode" {
+            let frames = !f.check("check frames");
+            f.set_check(if frames { "check frames" } else { "check time" }, true);
+            if let Some(l) = f.labels.iter_mut().find(|l| l.0 == "text mode") {
+                l.1 = if frames { "Frames".into() } else { "SMPTE".into() };
+            }
+            return;
+        }
+        if cmd == "pref" && a == "percent arrows" {
+            let v = f.get("percent used") as i32;
+            let v = if v >= 100 { 10 } else { (v / 10 + 1) * 10 };
+            f.set("percent used", v as f32);
+            f.set_text("current ram", &format!("{} thr", render_threads(v as u32)));
+            return;
+        }
         if cmd == "dset" {
             if let Some(k) = a.strip_prefix("doc size").and_then(|k| k.parse::<usize>().ok()) {
                 if let Some(&(w, h)) = DOC_PRESETS.get(k) {
@@ -1957,12 +2009,15 @@ impl App {
                 let h = h.round().clamp(16.0, 4000.0);
                 self.doc_res = (w as usize, h as usize);
                 self.doc_aa = ["check aa", "check aa normal", "check aa fine"].iter().position(|n| f.check(n)).unwrap_or(1) as u32;
+                self.render_res = (0..RENDER_RES.len()).position(|k| f.check(&format!("render res {k}"))).unwrap_or(0);
+                self.report_time = f.check("check report");
                 eprintln!("hoodoo: document {}x{} aa {}", w, h, self.doc_aa);
             }
             "aset" => {
                 let fps = f.get("text fps").clamp(1.0, 120.0);
                 let t = |p: &str| f.get(&format!("text {p} hour")) * 3600.0 + f.get(&format!("text {p} minute")) * 60.0 + f.get(&format!("text {p} second")) + f.get(&format!("text {p} frame")) / fps;
                 self.anim = [t("dur").max(0.0), fps];
+                self.time_frames = f.check("check frames");
                 eprintln!("hoodoo: animation {}s at {} fps", self.anim[0], fps);
                 self.set_time(t("cur") as f64);
             }
@@ -2010,6 +2065,7 @@ impl App {
                 self.prefs.image_with_scene = f.check("image with scene");
                 self.prefs.create_in_view = f.check("objs in view");
                 self.prefs.copy_sky = f.check("copy sky");
+                self.prefs.render_share = (f.get("percent used").round() as u32).clamp(10, 100);
                 self.prefs.save();
             }
             _ => {}
@@ -3383,6 +3439,9 @@ fn main() {
         std::process::exit(2)
     });
     let ws = Workspace::load(&bryce);
+    // Preferences ▸ memory / render share: the renderer's thread pool size.
+    let threads = render_threads(Prefs::load().render_share);
+    hoodoo_core::rayon::ThreadPoolBuilder::new().num_threads(threads).build_global().ok();
     // Preferences ▸ Launch to previous state: with no file given, reopen the last scene.
     let scene = std::env::args().nth(1).or_else(|| {
         let p = Prefs::load();
@@ -3390,7 +3449,7 @@ fn main() {
     });
     // Headless check: HOODOO_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("HOODOO_SNAPSHOT") {
-        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: 0, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
         app.render_doc();
         // HOODOO_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
         if let Ok(script) = std::env::var("HOODOO_SCRIPT") {
@@ -3680,9 +3739,12 @@ fn main() {
         return;
     }
     let el = EventLoop::new().expect("event loop");
-    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: 0, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
     el.run_app(&mut app).expect("run");
 }
+
+/// Document Setup render resolutions: render size = document size × num / den.
+const RENDER_RES: [(usize, usize); 7] = [(1, 1), (2, 1), (3, 1), (4, 1), (1, 2), (1, 4), (1, 8)];
 
 /// Document Setup's size list (doc size0..21), top to bottom: Default, Max Recommended, Small,
 /// Square, Standard, then panorama, print and film formats at their usual aspect ratios.
@@ -3705,6 +3767,14 @@ struct Prefs {
     create_in_view: bool,
     copy_sky: bool,
     last_scene: Option<String>,
+    /// Share of the CPU cores used for rendering, percent (10-100); applies at the next launch.
+    render_share: u32,
+}
+
+/// Render threads for a share (percent) of the cores.
+fn render_threads(share: u32) -> usize {
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    ((cores * share.clamp(10, 100) as usize).div_ceil(100)).max(1)
 }
 
 impl Prefs {
@@ -3717,7 +3787,7 @@ impl Prefs {
     }
 
     fn load() -> Prefs {
-        let mut p = Prefs::default();
+        let mut p = Prefs { render_share: 100, ..Default::default() };
         let Ok(t) = std::fs::read_to_string(Self::path()) else { return p };
         for l in t.lines() {
             match l.split_once('=') {
@@ -3726,6 +3796,7 @@ impl Prefs {
                 Some(("create_in_view", v)) => p.create_in_view = v == "1",
                 Some(("copy_sky", v)) => p.copy_sky = v == "1",
                 Some(("last_scene", v)) if !v.is_empty() => p.last_scene = Some(v.to_string()),
+                Some(("render_share", v)) => p.render_share = v.parse().unwrap_or(100),
                 _ => {}
             }
         }
@@ -3735,8 +3806,8 @@ impl Prefs {
     fn save(&self) {
         let b = |v: bool| if v { "1" } else { "0" };
         let t = format!(
-            "reopen_last={}\nimage_with_scene={}\ncreate_in_view={}\ncopy_sky={}\nlast_scene={}\n",
-            b(self.reopen_last), b(self.image_with_scene), b(self.create_in_view), b(self.copy_sky), self.last_scene.clone().unwrap_or_default()
+            "reopen_last={}\nimage_with_scene={}\ncreate_in_view={}\ncopy_sky={}\nlast_scene={}\nrender_share={}\n",
+            b(self.reopen_last), b(self.image_with_scene), b(self.create_in_view), b(self.copy_sky), self.last_scene.clone().unwrap_or_default(), self.render_share
         );
         let p = Self::path();
         if let Some(d) = p.parent() {

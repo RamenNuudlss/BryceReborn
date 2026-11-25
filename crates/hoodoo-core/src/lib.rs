@@ -21,3 +21,5 @@ pub mod wire;
 
 pub mod presets;
 pub use glam;
+
+pub use rayon;

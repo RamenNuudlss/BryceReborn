@@ -14,6 +14,8 @@ pub struct Form {
     pub h: i32,
     /// Number fields: (element name, value).
     pub fields: Vec<(String, f32)>,
+    /// Labels drawn inside elements whose text the original program generated: (element, text).
+    pub labels: Vec<(String, String)>,
     /// Text fields: (element name, text).
     pub texts: Vec<(String, String)>,
     /// Check boxes / radio choices: (element name, on).
@@ -74,6 +76,7 @@ impl Form {
             h,
             fields: fields.iter().map(|(n, v)| (n.to_string(), *v)).collect(),
             texts: Vec::new(),
+            labels: Vec::new(),
             checks: checks.iter().map(|(n, v)| (n.to_string(), *v)).collect(),
             radios: radios.iter().map(|g| g.iter().map(|s| s.to_string()).collect()).collect(),
             actions: Vec::new(),
@@ -151,6 +154,11 @@ impl Form {
                 _ => t.clone(),
             };
             text(px, ox + r.0 + 2, oy + r.1 + (r.3 - r.1 - 8) / 2, &s, [0, 0, 0, 255]);
+        }
+        for (n, l) in &self.labels {
+            if let Some(r) = self.rect(n) {
+                text(px, ox + r.0 + 16, oy + r.1 + (r.3 - r.1 - 8) / 2, l, [40, 40, 40, 255]);
+            }
         }
         for (n, on) in &self.checks {
             let Some(r) = self.rect(n) else { continue };
