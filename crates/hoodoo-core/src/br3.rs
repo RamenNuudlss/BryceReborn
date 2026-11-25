@@ -217,6 +217,8 @@ pub struct Import {
 #[derive(Clone, Debug)]
 pub struct SaveInfo {
     pub record: usize,
+    /// Block id of the record (for structural edits, br3write).
+    pub block: u32,
     pub le: bool,
     pub m1: Mat3,
     pub t1: Vec3,
@@ -1169,7 +1171,7 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
                             let prev_obj = placed_ids.iter().copied().filter(|&pp| pp < o.id).max().unwrap_or(0);
                             materials.iter().rev().find(|(mid, _)| *mid < o.id && *mid > prev_obj).and_then(|(mid, _)| mat_saves.get(mid).cloned())
                         };
-                        SaveInfo { record: comp.block_range(o.id).map_or(0, |r| r.0), le, m1, t1, k, position: p, orient: q, scale: sc, material }
+                        SaveInfo { record: comp.block_range(o.id).map_or(0, |r| r.0), block: o.id, le, m1, t1, k, position: p, orient: q, scale: sc, material }
                     }
                 });
                 let (m, t) = (mg, tg);

@@ -366,3 +366,35 @@ falloff still have to be decoded and calibrated.
 * Bryce adds reflected light on top of the surface shading rather than mixing it in (the blanket
   keeps its stripes). Hoodoo now does the same for non-Fresnel surfaces. Over the 54 references,
   structure goes 23.6 → 23.9 and colour error 34.6 → 34.5. HOODOO_OLDREFL restores the old mix.
+
+## Session 12: writing the container (br3write.rs)
+
+* **Layout.** Bryce writes the file as one contiguous run: the 0x290-byte header, then the tables and blocks with no gaps.
+  * Each block is (size + 12, size, 0) followed by its payload.
+  * A table entry is (flag byte 01 + 3 zero bytes, size, offset). Flag 01 with size 0 marks an allocated but empty id.
+  * `Writer` keeps the original order and re-serialises it. All 76 sample scenes come back byte-identical (`cargo test identity` with HOODOO_SCENES).
+* **Header.**
+  * 0x24c: table bytes (12 × capacity)
+  * 0x260: id capacity (128 × tables)
+  * 0x264: last id (always the 416-byte document block in Bryce's files)
+  * 0x268: 128 (entries per table)
+* **Class-list entries** (60 bytes):
+  * bytes 0–12: ptr, header id, record id
+  * bytes 12–40: name; byte 40 holds a type code that must be kept
+  * list classes (C3dRootObjList, C3dObjList) keep their **entry count at byte 24**
+* **Object records.**
+  * 0x118: material pointer
+  * 0x1ec–0x1fc: Position, Orient, Scale, Shear and Origin track pointers
+  * 0x10c: flags (0x40 base, bit 0 selected)
+* **Root list.** A 12-byte header with the count at +8, then 16-byte entries (class tag, family tag, pointer, child-list pointer for groups).
+* **Verified loading in Bryce:**
+  * removing an object from the root list or a group list
+  * moving an object from a group to the root list
+  * orphan instances (class-list entry plus blocks, not referenced)
+* **Not working yet.** Bryce opens an empty document when a referenced record lives at a **new block id**. Even an existing sphere moved, unchanged, to a fresh id fails, whether at its old file position or at the end. All ids up to the header's last id are always in use in Bryce's files.
+* **Tried without success:**
+  * even-aligned instance pairs
+  * moving the document block to the new last id
+  * laying new blocks out before the object lists
+* **Next idea:** Bryce renumbers everything compactly on save, with each class's instances in creation order. Try renumbering the whole file the same way (remap every id in the registry and class lists) instead of appending ids.
+* Saving new objects is behind HOODOO_EXPERIMENTAL_ADD until this works. Deleting objects is saved normally.

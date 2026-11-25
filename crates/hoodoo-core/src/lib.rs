@@ -4,6 +4,7 @@
 //! presets are meant to be loaded at runtime from the user's own Bryce 3D install.
 
 pub mod br3;
+pub mod br3write;
 pub mod material;
 pub mod mesh;
 pub mod bnoise;

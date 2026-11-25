@@ -245,6 +245,10 @@ struct App {
     /// Materials as loaded and the objects whose material was edited (for saving).
     orig_materials: Vec<hoodoo_core::material::Material>,
     mat_edited: std::collections::HashSet<usize>,
+    /// For each scene object, its index in the loaded file's objects (None = created here).
+    links: Vec<Option<usize>>,
+    /// Record blocks of loaded objects that were deleted.
+    deleted: Vec<u32>,
     modifiers: winit::keyboard::ModifiersState,
     bryce: std::path::PathBuf,
 }
@@ -260,6 +264,8 @@ impl App {
                 self.source = std::fs::read(path).ok().map(|b| (b, imp.sources.clone()));
                 self.orig_materials = imp.scene.objects.iter().map(|o| o.material.clone()).collect();
                 self.mat_edited.clear();
+                self.links = (0..imp.scene.objects.len()).map(Some).collect();
+                self.deleted.clear();
                 self.scene_data = Some(imp.scene);
             }
             Err(e) => eprintln!("hoodoo: {path}: {e}"),
@@ -505,14 +511,66 @@ impl App {
     /// Save: write the edited placements into a copy of the opened .br3, next to the original as
     /// "<name> (Hoodoo).br3" (the original is never overwritten).
     fn save(&mut self) -> Option<std::path::PathBuf> {
+        use hoodoo_core::br3;
         let (Some(path), Some((bytes, sources)), Some(scene)) = (&self.scene, &self.source, &self.scene_data) else {
-            eprintln!("hoodoo: nothing to save (only scenes opened from a .br3 can be saved yet)");
+            eprintln!("hoodoo: nothing to save (new scenes need a .br3 to start from)");
             return None;
         };
-        let n = sources.len().min(scene.objects.len());
-        let mut out = hoodoo_core::br3::save_edits(bytes, &sources[..n], &scene.objects[..n]);
-        let edits: Vec<_> = self.mat_edited.iter().filter(|&&i| i < n && i < self.orig_materials.len()).map(|&i| (i, &self.orig_materials[i], &scene.objects[i].material)).collect();
-        hoodoo_core::br3::save_materials(&mut out, bytes, &sources[..n], &edits);
+        let n = scene.objects.len();
+        let mut links = self.links.clone();
+        links.resize(n, None);
+        // Structural edits first: drop deleted objects, clone records for created ones.
+        let mut w = hoodoo_core::br3write::Writer::new(bytes.clone())?;
+        for &b in &self.deleted {
+            hoodoo_core::br3write::remove_object(&mut w, b);
+        }
+        let mut added: Vec<(usize, u32)> = Vec::new();
+        for (i, o) in scene.objects.iter().enumerate() {
+            if links[i].is_some() {
+                continue;
+            }
+            // Adding objects is experimental: Bryce does not load the result yet (docs/br3-format.md).
+            if std::env::var_os("HOODOO_EXPERIMENTAL_ADD").is_none() {
+                eprintln!("hoodoo: {} not saved: saving new objects isn't finished yet", o.name);
+                continue;
+            }
+            match hoodoo_core::br3write::class_for(&o.shape).and_then(|c| hoodoo_core::br3write::add_object(&mut w, c, &o.name)) {
+                Some(ib) => added.push((i, ib)),
+                None => eprintln!("hoodoo: can't save {} yet (no object of its kind in the file to copy)", o.name),
+            }
+        }
+        let data = w.serialize();
+        // Re-import to locate the new records, then write every placement and material.
+        let imp = match br3::import(data.clone()) {
+            Ok(i) => i,
+            Err(e) => {
+                eprintln!("hoodoo: save failed: {e}");
+                return None;
+            }
+        };
+        let by_block: std::collections::HashMap<u32, usize> = imp.sources.iter().enumerate().filter_map(|(k, s)| s.as_ref().map(|s| (s.block, k))).collect();
+        let mut srcs: Vec<Option<br3::SaveInfo>> = vec![None; n];
+        let mut edits_old: Vec<(usize, hoodoo_core::material::Material)> = Vec::new();
+        for i in 0..n {
+            if let Some(k) = links[i] {
+                srcs[i] = sources.get(k).cloned().flatten();
+                if self.mat_edited.contains(&k) {
+                    if let Some(m) = self.orig_materials.get(k) {
+                        edits_old.push((i, m.clone()));
+                    }
+                }
+            }
+        }
+        for &(i, ib) in &added {
+            if let Some(&k) = by_block.get(&ib) {
+                srcs[i] = imp.sources[k].clone();
+                // New records start as copies, so diff against the copied material.
+                edits_old.push((i, imp.scene.objects[k].material.clone()));
+            }
+        }
+        let mut out = br3::save_edits(&data, &srcs, &scene.objects);
+        let edits: Vec<_> = edits_old.iter().map(|(i, m)| (*i, m, &scene.objects[*i].material)).collect();
+        br3::save_materials(&mut out, &data, &srcs, &edits);
         let p = std::path::Path::new(path);
         let dest = p.with_file_name(format!("{} (Hoodoo).br3", p.file_stem()?.to_string_lossy()));
         match std::fs::write(&dest, out) {
@@ -554,6 +612,13 @@ impl App {
                 if let (Some(sc), Some(i)) = (&mut self.scene_data, self.selected) {
                     if i < sc.objects.len() {
                         sc.objects.remove(i);
+                        if i < self.links.len() {
+                            if let Some(k) = self.links.remove(i) {
+                                if let Some(Some(si)) = self.source.as_ref().and_then(|(_, s)| s.get(k)) {
+                                    self.deleted.push(si.block);
+                                }
+                            }
+                        }
                     }
                     self.selected = None;
                     self.rendered = false;
@@ -601,7 +666,9 @@ impl App {
                 let (xm, xt) = o.xform.map_or((hoodoo_core::glam::Mat3::IDENTITY, hoodoo_core::glam::Vec3::ZERO), |x| (x.to_local.inverse(), x.origin));
                 m.place_textures(xm, xt, hoodoo_core::glam::Vec3::splat(-1.0), hoodoo_core::glam::Vec3::splat(1.0), hoodoo_core::material::ParamShape::Other);
                 o.material = m;
-                self.mat_edited.insert(i);
+                if let Some(Some(k)) = self.links.get(i) {
+                    self.mat_edited.insert(*k);
+                }
             }
         }
         self.matlab = None;
@@ -824,7 +891,7 @@ fn main() {
     let scene = std::env::args().nth(1);
     // Headless check: HOODOO_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("HOODOO_SNAPSHOT") {
-        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, orig_materials: Vec::new(), mat_edited: Default::default(), modifiers: Default::default(), bryce: bryce.clone() };
+        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), modifiers: Default::default(), bryce: bryce.clone() };
         app.render_doc();
         // HOODOO_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
         if let Ok(script) = std::env::var("HOODOO_SCRIPT") {
@@ -881,6 +948,6 @@ fn main() {
         return;
     }
     let el = EventLoop::new().expect("event loop");
-    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, orig_materials: Vec::new(), mat_edited: Default::default(), modifiers: Default::default(), bryce: bryce.clone() };
+    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), modifiers: Default::default(), bryce: bryce.clone() };
     el.run_app(&mut app).expect("run");
 }
