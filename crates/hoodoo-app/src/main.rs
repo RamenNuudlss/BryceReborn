@@ -9,6 +9,7 @@ mod attrs;
 mod form;
 mod browser;
 mod timeroom;
+mod tabs;
 
 use hoodoo_core::picture::Image;
 use hoodoo_core::glam::{Mat3, Vec3};
@@ -314,6 +315,11 @@ struct App {
     auto_key: bool,
     /// Keyframes made here: object index -> (time, placement), sorted by time.
     keys: std::collections::HashMap<usize, Vec<(f64, Mat3, Vec3)>>,
+    /// Attributes: per-object hidden / locked / show-as-box / show-origin flags and the Linking
+    /// and Animation tab options; the camera's own Linking/Animation options.
+    obj_flags: std::collections::HashMap<usize, [bool; 4]>,
+    obj_la: std::collections::HashMap<usize, tabs::LinkAnim>,
+    camera_la: tabs::LinkAnim,
     /// The Time Room while open, and each object's velocity preset.
     timeroom: Option<timeroom::TimeRoom>,
     ease: std::collections::HashMap<usize, usize>,
@@ -482,10 +488,11 @@ impl App {
         self.ws.nano = Some(Image { w: 80, h: 60, px: nrgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect() });
         let (w, h) = (640, 480);
         let px = if self.rendered {
-            let rgb = scene.render(&RenderSettings { width: w, height: h, aa: 1, max_depth: 5 });
+            let Some(vis) = self.visible_scene() else { return };
+            let rgb = vis.render(&RenderSettings { width: w, height: h, aa: 1, max_depth: 5 });
             rgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect()
         } else {
-            let paths: Vec<Vec<Vec3>> = self.paths.values().cloned().collect();
+            let paths = self.path_lines();
             match self.flyaround {
                 // Flyaround: the wireframe seen from a camera circling the scene.
                 Some((_, a)) => {
@@ -495,9 +502,9 @@ impl App {
                     let r = Mat3::from_rotation_y(a);
                     c.position = centre + r * (c.position - centre);
                     c.up = c.up.map(|u| r * u);
-                    hoodoo_core::wire::draw_with(&sc, w, h, &hoodoo_core::wire::WireStyle { depth_cue: self.depth_cue, ..Default::default() }, &self.sel_all(), &self.as_box, &paths)
+                    hoodoo_core::wire::draw_with(&sc, w, h, &self.wire_style(), &self.sel_all(), &self.as_box, &paths)
                 }
-                None => hoodoo_core::wire::draw_with(scene, w, h, &hoodoo_core::wire::WireStyle { depth_cue: self.depth_cue, ..Default::default() }, &self.sel_all(), &self.as_box, &paths),
+                None => hoodoo_core::wire::draw_with(scene, w, h, &self.wire_style(), &self.sel_all(), &self.as_box, &paths),
             }
         };
         self.ws.doc = Some(Image { w, h, px });
@@ -714,13 +721,15 @@ impl App {
         if !matches!(el, "resize" | "rotate" | "reposition") {
             return false;
         }
-        let sel = self.sel_all();
+        // Locked objects (Attributes) don't move.
+        let sel: Vec<usize> = self.sel_all().into_iter().filter(|i| !self.obj_flags.get(i).is_some_and(|f| f[1])).collect();
         let Some(scene) = &mut self.scene_data else { return false };
         let place = |o: &hoodoo_core::scene::Object| match &o.xform {
             Some(x) => (x.to_local.inverse(), x.origin),
             None => (Mat3::IDENTITY, Vec3::ZERO),
         };
         let sel: Vec<usize> = sel.into_iter().filter(|&i| i < scene.objects.len()).collect();
+        let before: Vec<(Mat3, Vec3)> = sel.iter().map(|&i| place(&scene.objects[i])).collect();
         if sel.is_empty() {
             return false;
         }
@@ -751,6 +760,13 @@ impl App {
                 obj.xform = Some(x);
             }
         }
+        // Linked children follow their parents.
+        for (k, &i) in sel.iter().enumerate() {
+            let Some(x) = self.scene_data.as_ref().and_then(|s| s.objects.get(i)?.xform) else { continue };
+            let (m0, t0) = before[k];
+            self.propagate(i, m0, t0, x.to_local.inverse(), x.origin, 0);
+        }
+        self.apply_links();
         self.rendered = false;
         self.refresh();
         true
@@ -1208,7 +1224,7 @@ impl App {
             }
             "prnt" => {
                 // Print: render at the page size to "<scene> print.png" for any printer or viewer.
-                if let Some(scene) = &self.scene_data {
+                if let Some(scene) = self.visible_scene() {
                     let (w, h) = self.print_size;
                     let rgb = scene.render(&RenderSettings { width: w, height: h, aa: 2, max_depth: 5 });
                     let out = std::path::PathBuf::from(format!("{} print.png", self.export_base().display()));
@@ -1401,6 +1417,9 @@ impl App {
         let checks: Vec<(&str, bool)> = modes.iter().enumerate().map(|(k, n)| (*n, k == self.cam_mode)).chain([("hidden check", false), ("locked check", false), ("show as box check", false), ("show origin check", false)]).collect();
         self.form = form::Form::open_skipping(&self.bryce, "editcamera.dat", &fields, &checks, &[&modes], &["tab 2", "tab 3", "link", "anim", "flags grayed", "disabled", "single tab"]).map(|mut f| {
             f.texts.push(("object name".into(), self.camera_name.clone()));
+            if let Ok(ui) = hoodoo_core::ui::UiFile::load(&self.bryce.join("Data").join("editcamera.dat")) {
+                f.tabs = Some(tabs::Tabs::new(&ui, self.camera_la.clone()));
+            }
             ("camera".to_string(), f)
         });
     }
@@ -1662,6 +1681,9 @@ impl App {
     fn keyed_at(&self, i: usize, t: f64) -> Option<(Mat3, Vec3)> {
         let ks = self.keys.get(&i)?;
         let first = ks.first()?;
+        // Animation tab: one-shot / repeat / pendulum / circular past the last key.
+        let mode = self.obj_la.get(&i).map_or(0, |v| v.play);
+        let t = tabs::play_time(mode, t, first.0, ks.last()?.0);
         if t <= first.0 || ks.len() == 1 {
             return Some((first.1, first.2));
         }
@@ -1901,6 +1923,9 @@ impl App {
                 self.multi_replicate(n, off, rot, sc, scale_offsets);
             }
             "camera" => {
+                if let Some(t) = &f.tabs {
+                    self.camera_la = t.v.clone();
+                }
                 let n = f.text("object name");
                 if !n.trim().is_empty() {
                     self.camera_name = n;
@@ -2229,7 +2254,36 @@ impl App {
         let t = if dur > 0.0 { t.clamp(0.0, dur) } else { t.max(0.0) };
         self.time = t;
         // Keys made in Hoodoo (key button, auto-key, Time Room).
-        let keyed: Vec<(usize, (Mat3, Vec3))> = self.keys.keys().filter_map(|&i| self.keyed_at(i, t).map(|p| (i, p))).collect();
+        let keyed: Vec<(usize, (Mat3, Vec3))> = self
+            .keys
+            .keys()
+            .filter_map(|&i| {
+                let (m, p) = self.keyed_at(i, t)?;
+                // Animation tab ▸ Align: face along the direction of travel (+Z forward).
+                let la = self.obj_la.get(&i).cloned().unwrap_or_default();
+                if la.align == 1 {
+                    let dt = 1.0 / self.anim[1].max(1.0) as f64;
+                    let (_, p0) = self.keyed_at(i, (t - dt).max(0.0))?;
+                    let (_, p1) = self.keyed_at(i, t + dt)?;
+                    let f = (p1 - p0).normalize_or_zero();
+                    if f != Vec3::ZERO {
+                        let d = attrs::decompose(m, p);
+                        let right = Vec3::Y.cross(f).normalize_or_zero();
+                        let right = if right == Vec3::ZERO { Vec3::X } else { right };
+                        let mut r = Mat3::from_cols(right, f.cross(right), f);
+                        // Auto bank: lean into turns (heading change per frame).
+                        if la.extra[1] {
+                            let (_, pa) = self.keyed_at(i, (t - 2.0 * dt).max(0.0))?;
+                            let f0 = (p0 - pa).normalize_or_zero();
+                            let turn = f0.cross(f).y.clamp(-0.5, 0.5);
+                            r = Mat3::from_axis_angle(f, -turn * 3.0) * r;
+                        }
+                        return Some((i, (r * Mat3::from_diagonal(Vec3::new(d[6], d[7], d[8])), p)));
+                    }
+                }
+                Some((i, (m, p)))
+            })
+            .collect();
         if let Some(sc) = &mut self.scene_data {
             for (i, (m, p)) in keyed {
                 if let Some(o) = sc.objects.get_mut(i) {
@@ -2257,6 +2311,7 @@ impl App {
             sc.sky.night = imp.scene.sky.night;
             sc.lights = imp.scene.lights.clone();
         }
+        self.apply_links();
         self.rendered = false;
         self.refresh();
     }
@@ -2274,7 +2329,7 @@ impl App {
 
     /// File ▸ Export Image / Render to Disk: a full-quality render of the camera view.
     fn export_image(&mut self, w: usize, h: usize) -> Option<std::path::PathBuf> {
-        let scene = self.scene_data.as_ref()?;
+        let scene = self.visible_scene()?;
         let rgb = scene.render(&RenderSettings { width: w, height: h, aa: 2, max_depth: 5 });
         let out = std::path::PathBuf::from(format!("{}.png", self.export_base().display()));
         match write_png(&out, w, h, &rgb) {
@@ -2302,7 +2357,7 @@ impl App {
         let mut n = 0;
         for f in 0..frames {
             self.set_time(f as f64 / fps);
-            let Some(scene) = &self.scene_data else { break };
+            let Some(scene) = self.visible_scene() else { break };
             let rgb = scene.render(&RenderSettings { width: w, height: h, aa: 1, max_depth: 4 });
             if write_png(&dir.join(format!("frame{f:04}.png")), w, h, &rgb).is_ok() {
                 n += 1;
@@ -2469,6 +2524,57 @@ impl App {
         self.refresh();
     }
 
+    fn wire_style(&self) -> hoodoo_core::wire::WireStyle {
+        let flagged = |k: usize| self.obj_flags.iter().filter(|(_, f)| f[k]).map(|(i, _)| *i).collect::<Vec<_>>();
+        hoodoo_core::wire::WireStyle { depth_cue: self.depth_cue, hidden: flagged(0), origins: flagged(3), ..Default::default() }
+    }
+
+    /// Motion paths to draw, by each object's Animation tab: hidden, shown when selected (the
+    /// default) or always; handles mark every point, tangents add direction ticks, a ribbon
+    /// doubles the line.
+    fn path_lines(&self) -> Vec<Vec<Vec3>> {
+        let sel = self.sel_all();
+        let mut out = Vec::new();
+        for (i, p) in &self.paths {
+            let la = self.obj_la.get(i).cloned().unwrap_or_default();
+            let show = match la.traj {
+                0 => false,
+                1 => sel.contains(i) || !self.obj_la.contains_key(i),
+                _ => true,
+            };
+            if !show || p.len() < 2 {
+                continue;
+            }
+            out.push(p.clone());
+            if la.show[2] {
+                out.push(p.iter().map(|q| *q + Vec3::Y * 0.15).collect());
+            }
+            if la.show[1] {
+                for w in p.windows(2) {
+                    let d = (w[1] - w[0]).normalize_or_zero() * 0.4;
+                    out.push(vec![w[0] - d, w[0] + d]);
+                }
+            }
+            if la.show[0] {
+                for q in p {
+                    out.push(vec![*q - Vec3::Z * 0.12, *q + Vec3::Z * 0.12]);
+                }
+            }
+        }
+        out
+    }
+
+    /// The scene as rendered: hidden objects left out.
+    fn visible_scene(&self) -> Option<std::borrow::Cow<'_, hoodoo_core::scene::Scene>> {
+        let sc = self.scene_data.as_ref()?;
+        if !self.obj_flags.values().any(|f| f[0]) {
+            return Some(std::borrow::Cow::Borrowed(sc));
+        }
+        let mut c = sc.clone();
+        c.objects = c.objects.into_iter().enumerate().filter(|(i, _)| !self.obj_flags.get(i).is_some_and(|f| f[0])).map(|(_, o)| o).collect();
+        Some(std::borrow::Cow::Owned(c))
+    }
+
     /// Objects ▸ Attributes…: numeric placement of the selected object.
     fn open_attrs(&mut self) {
         let (Some(sc), Some(i)) = (&self.scene_data, self.selected) else { return };
@@ -2481,7 +2587,10 @@ impl App {
             Some(Role::Intersect) => 3,
             None => 0,
         };
-        self.attrs = attrs::Attrs::open(&self.bryce, &o.name, m, t, role);
+        let mut flags = self.obj_flags.get(&i).copied().unwrap_or_default();
+        flags[2] = self.as_box.contains(&i);
+        let la = self.obj_la.get(&i).cloned().unwrap_or_default();
+        self.attrs = attrs::Attrs::open(&self.bryce, &o.name, m, t, role, flags, la);
     }
 
     fn close_attrs(&mut self, apply: bool) {
@@ -2503,8 +2612,106 @@ impl App {
                 o.csg = [None, Some(Role::Positive), Some(Role::Negative), Some(Role::Intersect)][a.role].map(|r| (g, r));
             }
         }
+        if let Some(i) = self.selected {
+            self.obj_flags.insert(i, a.flags);
+            self.as_box.retain(|&k| k != i);
+            if a.flags[2] {
+                self.as_box.push(i);
+            }
+            self.obj_la.insert(i, a.tabs.v.clone());
+        }
+        self.apply_links();
         self.rendered = false;
         self.refresh();
+    }
+
+    /// Index of the object with this name (Linking tab fields).
+    fn object_named(&self, name: &str) -> Option<usize> {
+        let n = name.trim();
+        if n.is_empty() {
+            return None;
+        }
+        self.scene_data.as_ref()?.objects.iter().position(|o| o.name.eq_ignore_ascii_case(n))
+    }
+
+    /// Linking tab effects that hold at all times: tracking (objects turn to face their track
+    /// object; the camera aims at it) and position on a motion path.
+    fn apply_links(&mut self) {
+        let la: Vec<(usize, tabs::LinkAnim)> = self.obj_la.iter().map(|(k, v)| (*k, v.clone())).collect();
+        for (i, v) in la {
+            if let Some(tgt) = self.object_named(&v.track).filter(|&t| t != i) {
+                let p = self.scene_data.as_ref().and_then(|s| s.objects.get(tgt)?.xform).map(|x| x.origin);
+                if let (Some(p), Some(o)) = (p, self.scene_data.as_mut().and_then(|s| s.objects.get_mut(i))) {
+                    if let Some(x) = o.xform {
+                        let d = attrs::decompose(x.to_local.inverse(), x.origin);
+                        let f = (p - x.origin).normalize_or_zero();
+                        if f != Vec3::ZERO {
+                            // Local +Z faces the target, local +Y stays as near world up as it can.
+                            let right = Vec3::Y.cross(f).normalize_or_zero();
+                            let right = if right == Vec3::ZERO { Vec3::X } else { right };
+                            let up = f.cross(right);
+                            let r = Mat3::from_cols(right, up, f);
+                            o.xform = Xform::from_world(r * Mat3::from_diagonal(Vec3::new(d[6], d[7], d[8])), x.origin);
+                        }
+                    }
+                }
+            }
+            if v.pos_on_path > 0.0 {
+                if let Some(path) = self.paths.get(&i).filter(|p| p.len() > 1).cloned() {
+                    let u = (v.pos_on_path / 100.0).clamp(0.0, 1.0) * (path.len() - 1) as f32;
+                    let k = (u.floor() as usize).min(path.len() - 2);
+                    let p = path[k].lerp(path[k + 1], u - k as f32);
+                    if let Some(o) = self.scene_data.as_mut().and_then(|s| s.objects.get_mut(i)) {
+                        if let Some(x) = o.xform {
+                            o.xform = Xform::from_world(x.to_local.inverse(), p);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(tgt) = self.object_named(&self.camera_la.track.clone()) {
+            let p = self.scene_data.as_ref().and_then(|s| s.objects.get(tgt)?.xform).map(|x| x.origin);
+            if let (Some(p), Some(sc)) = (p, self.scene_data.as_mut()) {
+                sc.camera.target = p;
+            }
+        }
+    }
+
+    /// Children of `parent` (Linking tab), with what they inherit.
+    fn children_of(&self, parent: usize) -> Vec<(usize, [bool; 5])> {
+        let Some(name) = self.scene_data.as_ref().and_then(|s| s.objects.get(parent)).map(|o| o.name.clone()) else { return Vec::new() };
+        self.obj_la.iter().filter(|(k, v)| **k != parent && v.parent.eq_ignore_ascii_case(&name)).map(|(k, v)| (*k, v.props)).collect()
+    }
+
+    /// A parent moved from (m0, t0) to (m1, t1): move its children (and theirs) along, passing on
+    /// offset, rotation and size as each child's Linking options say.
+    fn propagate(&mut self, parent: usize, m0: Mat3, t0: Vec3, m1: Mat3, t1: Vec3, depth: usize) {
+        if depth > 16 {
+            return;
+        }
+        let (d0, d1) = (attrs::decompose(m0, t0), attrs::decompose(m1, t1));
+        let rot = |d: &[f32; 9]| Mat3::from_quat(hoodoo_core::glam::Quat::from_euler(hoodoo_core::glam::EulerRot::XYZ, d[3].to_radians(), d[4].to_radians(), d[5].to_radians()));
+        let dr = rot(&d1) * rot(&d0).transpose();
+        let ds = Vec3::new(d1[6] / d0[6].max(1e-6), d1[7] / d0[7].max(1e-6), d1[8] / d0[8].max(1e-6));
+        for (c, props) in self.children_of(parent) {
+            let Some(x) = self.scene_data.as_ref().and_then(|s| s.objects.get(c)?.xform) else { continue };
+            let (cm, ct) = (x.to_local.inverse(), x.origin);
+            let mut off = ct - t0;
+            let mut m = cm;
+            if props[1] {
+                off = dr * off;
+                m = dr * m;
+            }
+            if props[2] {
+                off *= ds;
+                m = Mat3::from_diagonal(ds) * m;
+            }
+            let nt = if props[0] { t1 + off } else { t0 + off };
+            if let Some(o) = self.scene_data.as_mut().and_then(|s| s.objects.get_mut(c)) {
+                o.xform = Xform::from_world(m, nt);
+            }
+            self.propagate(c, cm, ct, m, nt, depth + 1);
+        }
     }
 
     /// Objects ▸ Edit Object… on a terrain: open the Terrain Editor.
@@ -3078,7 +3285,7 @@ fn main() {
     });
     // Headless check: HOODOO_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("HOODOO_SNAPSHOT") {
-        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
         app.render_doc();
         // HOODOO_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
         if let Ok(script) = std::env::var("HOODOO_SCRIPT") {
@@ -3167,6 +3374,48 @@ fn main() {
                         if let (Some((n, v)), Some((_, f))) = (arg.split_once(','), app.form.as_mut()) {
                             f.set_text(n, v);
                         }
+                    }
+                    "dlgtab" => {
+                        // dlgtab:<1-3> on the open Attributes or Camera dialog.
+                        let k = arg.parse::<usize>().unwrap_or(1).clamp(1, 3) - 1;
+                        if let Some(a) = app.attrs.as_mut() {
+                            a.tabs.tab = k;
+                        } else if let Some(t) = app.form.as_mut().and_then(|f| f.1.tabs.as_mut()) {
+                            t.tab = k;
+                        }
+                    }
+                    "tabset" => {
+                        // tabset:<element name>,<value> on the Linking / Animation tabs.
+                        if let Some((n, v)) = arg.split_once(',') {
+                            if let Some(a) = app.attrs.as_mut() {
+                                a.tabs.set(n, v);
+                            } else if let Some(t) = app.form.as_mut().and_then(|f| f.1.tabs.as_mut()) {
+                                t.set(n, v);
+                            }
+                        }
+                    }
+                    "attrflag" => {
+                        // attrflag:<hidden check|locked check|show as box check|show origin check>
+                        if let Some(a) = app.attrs.as_mut() {
+                            if let Some(k) = attrs::FLAGS.iter().position(|f| *f == arg) {
+                                a.flags[k] = !a.flags[k];
+                            }
+                        }
+                    }
+                    "dump" => {
+                        // dump: print every object's name and position (for checks).
+                        if let Some(sc) = &app.scene_data {
+                            for (i, o) in sc.objects.iter().enumerate() {
+                                let p = o.xform.map_or(Vec3::ZERO, |x| x.origin);
+                                eprintln!("hoodoo: obj {i} {} at {:.2} {:.2} {:.2}", o.name, p.x, p.y, p.z);
+                            }
+                            let c = &sc.camera;
+                            eprintln!("hoodoo: camera at {:.2?} looking at {:.2?} fov {:.1}", c.position.to_array(), c.target.to_array(), c.fov_deg);
+                        }
+                    }
+                    "select" => {
+                        // select:<object index>
+                        app.set_selection(vec![arg.parse().unwrap_or(0)]);
                     }
                     "formok" => app.close_form(true),
                     "formcancel" => app.close_form(false),
@@ -3277,7 +3526,7 @@ fn main() {
         return;
     }
     let el = EventLoop::new().expect("event loop");
-    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
     el.run_app(&mut app).expect("run");
 }
 

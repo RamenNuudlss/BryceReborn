@@ -23,6 +23,8 @@ pub struct Form {
     /// Clickable elements that are neither fields nor checks (presets); a click is left in `fired`.
     pub actions: Vec<String>,
     pub fired: Option<String>,
+    /// Linking / Animation tabs (Camera dialog).
+    pub tabs: Option<crate::tabs::Tabs>,
     ok: String,
     cancel: String,
     editing: Option<(usize, String)>,
@@ -76,6 +78,7 @@ impl Form {
             radios: radios.iter().map(|g| g.iter().map(|s| s.to_string()).collect()).collect(),
             actions: Vec::new(),
             fired: None,
+            tabs: None,
             ok,
             cancel,
             editing: None,
@@ -116,6 +119,11 @@ impl Form {
 
     pub fn draw(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, text: &dyn Fn(&mut [[u8; 4]], i32, i32, &str, [u8; 4])) {
         blit(px, w, h, &self.background, ox, oy);
+        if let Some(t) = &self.tabs {
+            if t.draw(&self.ui, px, w, h, ox, oy, text) {
+                return;
+            }
+        }
         let fill = |px: &mut [[u8; 4]], r: (i32, i32, i32, i32), c: [u8; 4]| {
             for y in (oy + r.1).max(0)..(oy + r.3).min(h as i32) {
                 for x in (ox + r.0).max(0)..(ox + r.2).min(w as i32) {
@@ -186,6 +194,11 @@ impl Form {
         if inside(self.rect(&self.cancel)) {
             return LabResult::Cancel;
         }
+        if let Some(t) = &mut self.tabs {
+            if t.press(&self.ui, x, y) {
+                return LabResult::Redraw;
+            }
+        }
         for i in 0..self.fields.len() {
             if inside(self.rect(&self.fields[i].0)) {
                 self.editing = Some((i, String::new()));
@@ -216,6 +229,11 @@ impl Form {
     }
 
     pub fn key(&mut self, s: &str, enter: bool, tab: bool, backspace: bool) -> LabResult {
+        if let Some(t) = &mut self.tabs {
+            if t.key(s, enter, backspace) {
+                return LabResult::Redraw;
+            }
+        }
         if enter {
             if self.editing.is_some() {
                 self.commit();

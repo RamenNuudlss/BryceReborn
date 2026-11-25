@@ -11,12 +11,16 @@ pub struct WireStyle {
     pub selected: [u8; 4],
     /// Depth cueing: lines fade toward the background with distance from the camera.
     pub depth_cue: bool,
+    /// Objects not drawn (Attributes ▸ Hidden).
+    pub hidden: Vec<usize>,
+    /// Objects marked with an origin cross (Attributes ▸ Show Origin).
+    pub origins: Vec<usize>,
 }
 
 impl Default for WireStyle {
     fn default() -> Self {
         // Colours sampled from the original's wireframe view.
-        WireStyle { background: [222, 222, 222, 255], object: [90, 90, 90, 255], ground: [210, 120, 210, 255], selected: [220, 30, 30, 255], depth_cue: false }
+        WireStyle { background: [222, 222, 222, 255], object: [90, 90, 90, 255], ground: [210, 120, 210, 255], selected: [220, 30, 30, 255], depth_cue: false, hidden: Vec::new(), origins: Vec::new() }
     }
 }
 
@@ -228,6 +232,16 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             Some(x) => (x.to_local.inverse(), x.origin),
             None => (Mat3::IDENTITY, Vec3::ZERO),
         };
+        if style.hidden.contains(&i) {
+            continue;
+        }
+        if style.origins.contains(&i) {
+            for d in [Vec3::X, Vec3::Y, Vec3::Z] {
+                if let Some((a, b)) = pr.segment(t - d * 0.4, t + d * 0.4) {
+                    line(&mut px, w, h, a, b, [0, 150, 0, 255]);
+                }
+            }
+        }
         let mut col = if selected.contains(&i) { style.selected } else { style.object };
         if style.depth_cue && !selected.contains(&i) {
             // Fade with distance: half-way to the background at 4x the camera-target distance.

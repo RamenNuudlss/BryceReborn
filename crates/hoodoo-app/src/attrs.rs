@@ -2,6 +2,7 @@
 //! the General tab. Art and layout come from Data/editobjattrs.dat at runtime.
 
 use crate::matlab::LabResult;
+use crate::tabs::{LinkAnim, Tabs};
 use hoodoo_core::glam::{EulerRot, Mat3, Quat, Vec3};
 use hoodoo_core::picture::Image;
 use hoodoo_core::ui::{blit, UiFile};
@@ -21,7 +22,13 @@ pub struct Attrs {
     pub role: usize,
     /// Field being typed into (index, text so far); 12 = the name.
     editing: Option<(usize, String)>,
+    /// General tab flags: hidden, locked, show as box, show origin.
+    pub flags: [bool; 4],
+    /// Linking and Animation tabs.
+    pub tabs: Tabs,
 }
+
+pub const FLAGS: [&str; 4] = ["hidden check", "locked check", "show as box check", "show origin check"];
 
 fn opaque(i: &Image) -> Image {
     Image { w: i.w, h: i.h, px: i.px.iter().map(|p| [p[0], p[1], p[2], 255]).collect() }
@@ -41,7 +48,7 @@ pub fn compose(v: &[f32]) -> (Mat3, Vec3) {
 }
 
 impl Attrs {
-    pub fn open(bryce: &std::path::Path, name: &str, m: Mat3, t: Vec3, role: usize) -> Option<Attrs> {
+    pub fn open(bryce: &std::path::Path, name: &str, m: Mat3, t: Vec3, role: usize, flags: [bool; 4], la: LinkAnim) -> Option<Attrs> {
         let ui = UiFile::load(&bryce.join("Data").join("editobjattrs.dat")).map_err(|e| eprintln!("hoodoo: {e}")).ok()?;
         let mut bg = Image { w: W as usize, h: H as usize, px: vec![[80, 80, 80, 255]; (W * H) as usize] };
         for (n, x, y) in [("edit objattrs title", 0, 0), ("tab 1 back", 0, 20)] {
@@ -58,7 +65,8 @@ impl Attrs {
         let mut vals = [0.0; 12];
         vals[..9].copy_from_slice(&d);
         vals[9..].copy_from_slice(&d[..3]);
-        Some(Attrs { ui, background: bg, name: name.to_string(), vals, role, editing: None })
+        let tabs = Tabs::new(&ui, la);
+        Some(Attrs { ui, background: bg, name: name.to_string(), vals, role, editing: None, flags, tabs })
     }
 
     fn rect(&self, name: &str) -> Option<(i32, i32, i32, i32)> {
@@ -67,6 +75,9 @@ impl Attrs {
 
     pub fn draw(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, text: &dyn Fn(&mut [[u8; 4]], i32, i32, &str, [u8; 4])) {
         blit(px, w, h, &self.background, ox, oy);
+        if self.tabs.draw(&self.ui, px, w, h, ox, oy, text) {
+            return;
+        }
         let fill = |px: &mut [[u8; 4]], r: (i32, i32, i32, i32), c: [u8; 4]| {
             for y in (oy + r.1).max(0)..(oy + r.3).min(h as i32) {
                 for x in (ox + r.0).max(0)..(ox + r.2).min(w as i32) {
@@ -74,6 +85,11 @@ impl Attrs {
                 }
             }
         };
+        for (k, n) in FLAGS.iter().enumerate() {
+            if let (true, Some(r)) = (self.flags[k], self.rect(n)) {
+                fill(px, (r.0 + 3, r.1 + 3, r.0 + 9, r.1 + 9), [20, 20, 20, 255]);
+            }
+        }
         // Selected boolean role: the radio's "on" dot over its check box.
         if let (Some(r), Some(dot)) = (self.rect(ROLES[self.role]), self.ui.images.get("radio on")) {
             blit(px, w, h, dot, ox + r.0, oy + r.1);
@@ -137,6 +153,15 @@ impl Attrs {
         if inside(self.rect("cancel")) {
             return LabResult::Cancel;
         }
+        if self.tabs.press(&self.ui, x, y) {
+            return LabResult::Redraw;
+        }
+        for (k, n) in FLAGS.iter().enumerate() {
+            if inside(self.rect(n)) {
+                self.flags[k] = !self.flags[k];
+                return LabResult::Redraw;
+            }
+        }
         for (k, n) in ROLES.iter().enumerate() {
             if inside(self.rect(n)) {
                 self.role = k;
@@ -158,6 +183,9 @@ impl Attrs {
 
     /// Typed text: characters go into the active field; Tab moves on, Enter commits.
     pub fn key(&mut self, s: &str, enter: bool, tab: bool, backspace: bool) -> LabResult {
+        if self.tabs.key(s, enter, backspace) {
+            return LabResult::Redraw;
+        }
         if enter {
             if self.editing.is_some() {
                 self.commit();

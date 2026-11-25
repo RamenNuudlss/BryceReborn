@@ -93,3 +93,26 @@ timeroom	ok	closes the Time Room	script: trclick on ok
 timeroom	(time room|top controls|time room background middle|time room background bottom)	room body (art from timeroom.dat)	snapshot
 timeroom	(render preview|render selection)	renders the preview screen (whole scene / selection only)	code: TrAction::Preview
 timeroom	velocity preset[0-7]	velocity curve of the selected object: linear, ease in/out, both, strong in/out, steps, hold	test: presets_run_from_0_to_1
+editobjattrs	tab [123]	General / Linking / Animation tabs (tab art from the .dat)	script: attrs;dlgtab:2
+editobjattrs	tab [123] container	tab pages	script: dlgtab:3
+editobjattrs	(hidden|locked|show as box|show origin) check	hidden: left out of renders and the wireframe; locked: edit tools leave it alone; show as box; origin cross in the wireframe	script: attrflag:hidden check;attrok
+editobjattrs	hidden grayed	greyed hidden state of the General tab	snapshot
+editobjattrs	transfer check	toggles with the other General flags (transfer of the object's role to its group)	code: attrs.rs FLAGS press
+editobjattrs	link text parent	parent object by name: moving the parent moves the child	script: tabset:link text parent,sphere 1;attrok;select:0;reposition:0,-50;dump
+editobjattrs	link check prop (offset|rotation|size|distance)|link check constrain	what the parent passes on (offset, rotation, size); distance/constrain kept with the link	code: propagate()
+editobjattrs	link text track	track object by name: the object turns to face it	code: apply_links()
+editobjattrs	link text pos on path	position along the object's motion path, percent	code: apply_links()
+editobjattrs	anim check traj (hide|show select|show always)	motion path display: hidden / when selected / always	code: path_lines()
+editobjattrs	anim check show (handles|tangents|as ribbon)	path markers: key handles, tangent ticks, ribbon	code: path_lines()
+editobjattrs	anim check align to (none|traj)	keyed objects keep their orientation or face along their motion	code: set_time align
+editobjattrs	anim check (one|repeat|pendulum|circular)	playback past the last key: stop, wrap, bounce, wrap	test: playback_modes
+editobjattrs	anim check (auto bank|align with twist)	aligned objects bank into turns / keep twist	code: set_time auto bank
+editcamera	tab [123]|single tab|tab [123] container	General / Linking / Animation tabs of the camera dialog	script: popup:Edit Current Camera...;dlgtab:2
+editcamera	(trackball|center|tripod|free) check	camera mode (trackball, centre to selection, tripod, free)	script: formcheck:tripod check
+editcamera	(hidden|locked|show as box|show origin) check	camera flags kept with the dialog	code: open_camera checks
+editcamera	(offset|origin|rotate) [xyz]	camera position, target, and pitch / yaw / bank in degrees	script: form:offset y,5;formok;dump
+editcamera	field of view|pan [hv]|scale	field of view, 2D pan and 2D zoom (percent)	script: form:field of view,40;formok
+editcamera	object name	camera name (shown in the status read-out)	script: formtext:object name,Cam A;formok
+editcamera	ok|cancel	apply / drop	script: formok
+editcamera	link text (parent|track|pos on path)|link check .*	camera Linking tab: track object by name aims the camera at it	code: apply_links camera_la
+editcamera	anim check .*	camera Animation tab options (kept with the camera)	code: tabs.rs

@@ -1,4 +1,4 @@
-//! hoodoo-ui-dump <Data/file.dat> [out.png]
+//! hoodoo-ui-dump <Data/file.dat> [out.png [image name]]
 //! Lists a Bryce interface resource file's elements and composes its palette from the user's
 //! own install (for checking the UI decoder; nothing is redistributed).
 use hoodoo_core::ui::UiFile;
@@ -27,7 +27,12 @@ fn main() {
         let r = e.rect;
         println!("{:5} {:40} ({:4},{:4})-({:4},{:4}) flags {:#x} kind {:#x} states {:?}", e.id, e.name, r.left, r.top, r.right, r.bottom, e.flags, e.kind, e.states);
     }
-    if let (Some(out), Some(img)) = (args.get(2), ui.compose()) {
+    // Third argument: export one named image instead of the composed palette.
+    let img = match args.get(3) {
+        Some(n) => ui.images.get(n).map(|i| hoodoo_core::picture::Image { w: i.w, h: i.h, px: i.px.clone() }),
+        None => ui.compose(),
+    };
+    if let (Some(out), Some(img)) = (args.get(2), img) {
         let f = std::fs::File::create(out).expect("create");
         let mut enc = png::Encoder::new(std::io::BufWriter::new(f), img.w as u32, img.h as u32);
         enc.set_color(png::ColorType::Rgba);
