@@ -226,6 +226,17 @@ pub struct SaveInfo {
     pub position: Option<(Vec<usize>, bool)>,
     pub orient: Option<(Vec<usize>, bool)>,
     pub scale: Option<(Vec<usize>, bool)>,
+    /// The object's material record, for writing Materials Lab edits back.
+    pub material: Option<MatSave>,
+}
+
+/// File location of a C3dBaseMaterial record and of its static (all keys equal) Mat_e tracks:
+/// (record field offset the key value mirrors, absolute offsets of every key value, value length).
+#[derive(Clone, Debug)]
+pub struct MatSave {
+    pub record: usize,
+    pub le: bool,
+    pub tracks: Vec<(usize, Vec<usize>, usize)>,
 }
 
 impl<'a> Rec<'a> {
@@ -874,10 +885,36 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
     EVAL_TIME.store(if std::env::var_os("HOODOO_TIME0").is_some() { 0f64 } else { now }.to_bits(), std::sync::atomic::Ordering::Relaxed);
     // Single-key Obj_e tracks right before each record (for saving edits back).
     let mut obj_tracks: HashMap<u32, [Option<(Vec<usize>, bool)>; 3]> = HashMap::new();
+    let mut mat_saves: HashMap<u32, MatSave> = HashMap::new();
     {
         let all = comp.objects();
         let mut pending: [Option<(Vec<usize>, bool)>; 3] = [None, None, None];
+        // Static Mat_e tracks seen since the last record: (track field offset, key offsets, length).
+        let mut mat_pending: Vec<(usize, Vec<usize>, usize, Vec<u8>)> = Vec::new();
         for o in &all {
+            if o.class.starts_with("Mat_e") {
+                if let (Some((field, _)), Some((off, _)), Some((keys, vlen, _))) = (track_target("C3dBaseMaterial", &o.class), comp.block_range(o.id), track_key_offsets(&o.data)) {
+                    let v0 = o.data[keys[0]..keys[0] + vlen].to_vec();
+                    if keys.iter().all(|&kk| o.data[kk..kk + vlen] == v0[..]) {
+                        mat_pending.push((field, keys.iter().map(|kk| off + kk).collect(), vlen, v0));
+                    }
+                }
+                continue;
+            }
+            if o.class == "C3dBaseMaterial" {
+                if let Some((off, _)) = comp.block_range(o.id) {
+                    let le = record_le("C3dBaseMaterial", &o.data);
+                    // A key value mirrors the record bytes at the track offset (+28 for the channel
+                    // blocks); keep only tracks whose value matches the record, so the mapping is known.
+                    let tracks = std::mem::take(&mut mat_pending)
+                        .into_iter()
+                        .filter_map(|(field, keys, vlen, v0)| {
+                            [field, field + 28].into_iter().find(|&f| o.data.get(f..f + vlen) == Some(&v0[..])).map(|f| (f, keys, vlen))
+                        })
+                        .collect();
+                    mat_saves.insert(o.id, MatSave { record: off, le, tracks });
+                }
+            }
             let slot = match o.class.as_str() {
                 "Obj_ePosition" => Some(0),
                 "Obj_eOrient" => Some(1),
@@ -1128,7 +1165,11 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
                     };
                     {
                         let [p, q, sc] = tr;
-                        SaveInfo { record: comp.block_range(o.id).map_or(0, |r| r.0), le, m1, t1, k, position: p, orient: q, scale: sc }
+                        let material = {
+                            let prev_obj = placed_ids.iter().copied().filter(|&pp| pp < o.id).max().unwrap_or(0);
+                            materials.iter().rev().find(|(mid, _)| *mid < o.id && *mid > prev_obj).and_then(|(mid, _)| mat_saves.get(mid).cloned())
+                        };
+                        SaveInfo { record: comp.block_range(o.id).map_or(0, |r| r.0), le, m1, t1, k, position: p, orient: q, scale: sc, material }
                     }
                 });
                 let (m, t) = (mg, tg);
@@ -1569,4 +1610,76 @@ mod save_tests {
 fn f64_at(b: &[u8], o: usize, le: bool) -> f64 {
     let a: [u8; 8] = b[o..o + 8].try_into().unwrap();
     if le { f64::from_le_bytes(a) } else { f64::from_be_bytes(a) }
+}
+
+/// Write Materials Lab edits back into a saved file. `edits` holds, per edited object index, the
+/// material as imported and as edited; only channels that differ are written, so values the
+/// importer clamps or approximates stay untouched in the file.
+pub fn save_materials(out: &mut [u8], source: &[u8], sources: &[Option<SaveInfo>], edits: &[(usize, &Material, &Material)]) {
+    use crate::material::Texture;
+    for &(i, old, new) in edits {
+        let Some(Some(ms)) = sources.get(i).map(|s| s.as_ref().and_then(|s| s.material.as_ref())) else { continue };
+        let (r, le) = (ms.record, ms.le);
+        let col = |out: &mut [u8], o: usize, c: Vec3| {
+            for k in 0..3 {
+                put_f32(out, r + o + 4 * k, c[k], le);
+            }
+        };
+        let solid = |m: &Material| match &m.texture {
+            Texture::Solid(c) => Some(*c),
+            Texture::Bryce { fallback, .. } => Some(*fallback),
+            _ => None,
+        };
+        if let (Some(a), Some(b)) = (solid(old), solid(new)) {
+            if a != b {
+                col(out, MAT_DIFFUSE_C, b);
+            }
+        }
+        if old.ambient_color != new.ambient_color {
+            if let Some(c) = new.ambient_color {
+                col(out, MAT_AMBIENT_C, c);
+            }
+        }
+        if old.specular_color != new.specular_color {
+            col(out, MAT_SPECULAR_C, new.specular_color);
+        }
+        if old.trans_color != new.trans_color {
+            col(out, MAT_TRANS_C, new.trans_color);
+        }
+        let refl = |m: &Material| if m.fresnel { m.min_reflect } else { m.reflection };
+        let bump = |m: &Material| {
+            m.bump.as_ref().map_or(0.0, |b| {
+                let k: f32 = std::env::var("HOODOO_BUMPK").ok().and_then(|v| v.parse().ok()).unwrap_or(0.3);
+                if b.tex.is_some() { b.amount / k } else { b.amount / 0.15 }
+            })
+        };
+        // Value channels in file order: diffusion, ambience, specularity, transparency,
+        // reflection, bump, metallicity.
+        let vals = |m: &Material| [m.diffuse, m.ambient, m.specular, m.transparency, refl(m), bump(m), m.metallic];
+        for (k, (a, b)) in vals(old).into_iter().zip(vals(new)).enumerate() {
+            if (a - b).abs() > 1e-6 {
+                put_f32(out, r + MAT_VALUES + 40 * k, b, le);
+            }
+        }
+        if (old.ior - new.ior).abs() > 1e-6 && new.transparency > 0.0 {
+            put_f32(out, r + MAT_REFRACT, new.ior, le);
+        }
+        if let (Some(a), Some(b)) = (&old.volume, &new.volume) {
+            if a.color != b.color {
+                col(out, 872, b.color);
+            }
+        }
+        // Static tracks override the record on load: mirror every changed field into their keys.
+        for (f, keys, vlen) in &ms.tracks {
+            let (a, b) = (r + f, r + f + vlen);
+            if b <= out.len() && out[a..b] != source[a..b] {
+                let v = out[a..b].to_vec();
+                for &kk in keys {
+                    if kk + vlen <= out.len() {
+                        out[kk..kk + vlen].copy_from_slice(&v);
+                    }
+                }
+            }
+        }
+    }
 }

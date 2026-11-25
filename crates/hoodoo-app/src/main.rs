@@ -242,6 +242,9 @@ struct App {
     cursor: (f64, f64),
     /// Materials Lab, when open (modal, centred on the workspace).
     matlab: Option<matlab::MatLab>,
+    /// Materials as loaded and the objects whose material was edited (for saving).
+    orig_materials: Vec<hoodoo_core::material::Material>,
+    mat_edited: std::collections::HashSet<usize>,
     modifiers: winit::keyboard::ModifiersState,
     bryce: std::path::PathBuf,
 }
@@ -255,6 +258,8 @@ impl App {
         match std::fs::read(path).map_err(|e| e.to_string()).and_then(hoodoo_core::br3::import) {
             Ok(imp) => {
                 self.source = std::fs::read(path).ok().map(|b| (b, imp.sources.clone()));
+                self.orig_materials = imp.scene.objects.iter().map(|o| o.material.clone()).collect();
+                self.mat_edited.clear();
                 self.scene_data = Some(imp.scene);
             }
             Err(e) => eprintln!("hoodoo: {path}: {e}"),
@@ -505,7 +510,9 @@ impl App {
             return None;
         };
         let n = sources.len().min(scene.objects.len());
-        let out = hoodoo_core::br3::save_edits(bytes, &sources[..n], &scene.objects[..n]);
+        let mut out = hoodoo_core::br3::save_edits(bytes, &sources[..n], &scene.objects[..n]);
+        let edits: Vec<_> = self.mat_edited.iter().filter(|&&i| i < n && i < self.orig_materials.len()).map(|&i| (i, &self.orig_materials[i], &scene.objects[i].material)).collect();
+        hoodoo_core::br3::save_materials(&mut out, bytes, &sources[..n], &edits);
         let p = std::path::Path::new(path);
         let dest = p.with_file_name(format!("{} (Hoodoo).br3", p.file_stem()?.to_string_lossy()));
         match std::fs::write(&dest, out) {
@@ -594,6 +601,7 @@ impl App {
                 let (xm, xt) = o.xform.map_or((hoodoo_core::glam::Mat3::IDENTITY, hoodoo_core::glam::Vec3::ZERO), |x| (x.to_local.inverse(), x.origin));
                 m.place_textures(xm, xt, hoodoo_core::glam::Vec3::splat(-1.0), hoodoo_core::glam::Vec3::splat(1.0), hoodoo_core::material::ParamShape::Other);
                 o.material = m;
+                self.mat_edited.insert(i);
             }
         }
         self.matlab = None;
@@ -816,7 +824,7 @@ fn main() {
     let scene = std::env::args().nth(1);
     // Headless check: HOODOO_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("HOODOO_SNAPSHOT") {
-        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, modifiers: Default::default(), bryce: bryce.clone() };
+        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, orig_materials: Vec::new(), mat_edited: Default::default(), modifiers: Default::default(), bryce: bryce.clone() };
         app.render_doc();
         // HOODOO_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
         if let Ok(script) = std::env::var("HOODOO_SCRIPT") {
@@ -873,6 +881,6 @@ fn main() {
         return;
     }
     let el = EventLoop::new().expect("event loop");
-    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, modifiers: Default::default(), bryce: bryce.clone() };
+    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, orig_materials: Vec::new(), mat_edited: Default::default(), modifiers: Default::default(), bryce: bryce.clone() };
     el.run_app(&mut app).expect("run");
 }

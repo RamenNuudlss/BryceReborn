@@ -351,3 +351,18 @@ falloff still have to be decoded and calibrated.
 * Checked in Bryce 3D: arrangingobjectscompleted with the Blanket dragged sideways renders with
   the blanket in the same place as Hoodoo's render. Scaling the blanket ×1.2 about its centre sinks
   it below the sand in both programs.
+
+## Session 11: saving materials, reflection blend
+
+* Material edits are written into the C3dBaseMaterial record that precedes the object. Only the
+  channels the user changed are written:
+  * colours as f32 triples at 300, 356, 412 and 524
+  * values at 580 + 40k, in the order diffusion, ambience, specularity, transparency, reflection, bump, metallicity
+  * refraction at 884
+  * volume colour at 872
+* Static Mat_e tracks (every key equal) are mirrored too. A key's value equals the record bytes at
+  the track's offset (the 56-byte colour blocks / 40-byte value blocks).
+* Checked in Bryce 3D: the blanket edited to specularity 80 / reflection 60 reflects the ball.
+* Bryce adds reflected light on top of the surface shading rather than mixing it in (the blanket
+  keeps its stripes). Hoodoo now does the same for non-Fresnel surfaces. Over the 54 references,
+  structure goes 23.6 → 23.9 and colour error 34.6 → 34.5. HOODOO_OLDREFL restores the old mix.
