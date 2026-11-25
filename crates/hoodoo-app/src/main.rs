@@ -12,6 +12,7 @@ mod timeroom;
 mod tabs;
 mod colordlg;
 mod lightlab;
+mod dte;
 
 use hoodoo_core::picture::Image;
 use hoodoo_core::glam::{Mat3, Vec3};
@@ -325,6 +326,8 @@ struct App {
     /// Light Lab while open (light index), and the light last created or picked.
     lightlab: Option<(usize, lightlab::LightLab)>,
     sel_light: Option<usize>,
+    /// Deep Texture Editor while open.
+    dte: Option<dte::Dte>,
     /// The Time Room while open, and each object's velocity preset.
     timeroom: Option<timeroom::TimeRoom>,
     ease: std::collections::HashMap<usize, usize>,
@@ -1153,6 +1156,7 @@ impl App {
                 });
             }
             "crep" => self.create_path(),
+            "e3dT" => self.open_dte(),
             "flya" => {
                 // Flyaround toggles; any click stops it.
                 self.flyaround = match self.flyaround {
@@ -1652,6 +1656,63 @@ impl App {
                 }
             }
             matlab::LabResult::Cancel => self.lightlab = None,
+        }
+        if let Some(w) = &self.window {
+            w.request_redraw();
+        }
+    }
+
+    /// Objects ▸ Edit 3d Textures…: the Deep Texture Editor on the selection's procedural texture
+    /// (a new one when it has none).
+    fn open_dte(&mut self) {
+        let Some(o) = self.selected.and_then(|i| self.scene_data.as_ref()?.objects.get(i)) else {
+            self.overlay = Some("EDIT 3D TEXTURES\nSelect an object first.".into());
+            return;
+        };
+        let (tex, perm) = match &o.material.texture {
+            hoodoo_core::material::Texture::Bryce { tex, perm, .. } => ((**tex).clone(), perm.clone()),
+            _ => match hoodoo_core::bnoise::Perm::locate() {
+                Some(p) => (dte::new_texture(), std::sync::Arc::new(p)),
+                None => {
+                    self.overlay = Some("EDIT 3D TEXTURES\nBryce 3D.exe not found (set HOODOO_BRYCE).".into());
+                    return;
+                }
+            },
+        };
+        self.dte = dte::Dte::open(&self.bryce, &tex, perm);
+    }
+
+    fn dte_result(&mut self, r: matlab::LabResult) {
+        match r {
+            matlab::LabResult::None => return,
+            matlab::LabResult::Redraw => {}
+            matlab::LabResult::Ok => {
+                if let (Some(d), Some(i)) = (self.dte.take(), self.selected) {
+                    self.checkpoint();
+                    let perm = std::sync::Arc::new(d.perm().clone());
+                    if let Some(o) = self.scene_data.as_mut().and_then(|s| s.objects.get_mut(i)) {
+                        let fallback = match &o.material.texture {
+                            hoodoo_core::material::Texture::Solid(c) => *c,
+                            hoodoo_core::material::Texture::Bryce { fallback, .. } => *fallback,
+                            _ => Vec3::splat(0.6),
+                        };
+                        let space = match &o.material.texture {
+                            hoodoo_core::material::Texture::Bryce { space, .. } => *space,
+                            _ => hoodoo_core::material::TexSpace::identity(),
+                        };
+                        o.material.texture = hoodoo_core::material::Texture::Bryce { tex: std::sync::Arc::new(d.tex.clone()), perm, fallback, space };
+                        if let Some(x) = o.xform {
+                            o.material.place_textures(x.to_local.inverse() * 0.5, x.origin, Vec3::splat(-1.0), Vec3::splat(1.0), hoodoo_core::material::ParamShape::Other);
+                        }
+                    }
+                    if let Some(Some(k)) = self.links.get(i) {
+                        self.mat_edited.insert(*k);
+                    }
+                    self.rendered = false;
+                    self.refresh();
+                }
+            }
+            matlab::LabResult::Cancel => self.dte = None,
         }
         if let Some(w) = &self.window {
             w.request_redraw();
@@ -2924,6 +2985,9 @@ impl App {
                 }
             }
         }
+        if let Some(d) = &self.dte {
+            d.draw(&mut px, WS_W, WS_H, (WS_W as i32 - dte::W) / 2, (WS_H as i32 - dte::H) / 2, &|p, x, y, s, c| text(p, x, y, s, c));
+        }
         if let Some((_, lab)) = &self.lightlab {
             lab.draw(&mut px, WS_W, WS_H, (WS_W as i32 - lab.w) / 2, (WS_H as i32 - lab.h) / 2, &|p, x, y, s, c| text(p, x, y, s, c));
         }
@@ -3058,6 +3122,26 @@ impl ApplicationHandler for App {
         match ev {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::RedrawRequested => self.redraw(),
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if self.dte.is_some() => {
+                let (cx, cy) = self.ws_cursor();
+                let alt = self.modifiers.alt_key();
+                let r = self.dte.as_mut().unwrap().press(cx - (WS_W as i32 - dte::W) / 2, cy - (WS_H as i32 - dte::H) / 2, alt);
+                self.dte_result(r);
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && self.dte.is_some() => {
+                use winit::keyboard::{Key, NamedKey};
+                let d = self.dte.as_mut().unwrap();
+                let r = match &event.logical_key {
+                    Key::Named(NamedKey::Escape) => matlab::LabResult::Cancel,
+                    Key::Named(NamedKey::Enter) => d.key("", true, false),
+                    Key::Named(NamedKey::Backspace) => d.key("", false, true),
+                    _ => match &event.text {
+                        Some(t) => d.key(t, false, false),
+                        None => matlab::LabResult::None,
+                    },
+                };
+                self.dte_result(r);
+            }
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } if self.lightlab.is_some() && self.browse.is_none() => {
                 let (cx, cy) = self.ws_cursor();
                 let lab = &mut self.lightlab.as_mut().unwrap().1;
@@ -3449,7 +3533,7 @@ fn main() {
     });
     // Headless check: HOODOO_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("HOODOO_SNAPSHOT") {
-        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: 0, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: 0, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
         app.render_doc();
         // HOODOO_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
         if let Ok(script) = std::env::var("HOODOO_SCRIPT") {
@@ -3630,6 +3714,22 @@ fn main() {
                         }
                     }
                     "llok" => app.lightlab_result(matlab::LabResult::Ok),
+                    "dteclick" => {
+                        // dteclick:<element name> (alt-click with a leading "!").
+                        let (alt, n) = match arg.strip_prefix('!') {
+                            Some(n) => (true, n),
+                            None => (false, arg),
+                        };
+                        if let Some(d) = app.dte.as_mut() {
+                            let r = d.click(n, alt);
+                            app.dte_result(r);
+                        }
+                    }
+                    "dtecolor" if nums.len() == 5 => {
+                        if let Some(d) = app.dte.as_mut() {
+                            d.set_colour(nums[0] as usize, nums[1] as usize, Vec3::new(nums[2] as f32, nums[3] as f32, nums[4] as f32) / 255.0);
+                        }
+                    }
                     "formok" => app.close_form(true),
                     "formcancel" => app.close_form(false),
                     "cmd" => {
@@ -3739,7 +3839,7 @@ fn main() {
         return;
     }
     let el = EventLoop::new().expect("event loop");
-    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: 0, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: 0, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
     el.run_app(&mut app).expect("run");
 }
 

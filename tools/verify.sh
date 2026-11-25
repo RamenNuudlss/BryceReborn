@@ -52,7 +52,7 @@ smoke "sky & fog" "tab:2;sky:haze intensity,30/0" /tmp/v_ar.br3
 smoke "time palette" "time:1.0" $S/animatetutorcompleted.br3
 smoke "attributes + booleans" "create:sphere;attrs;attrrole:1;attrok;create:cube;attrs;attrrole:2;attrok;selectall;group;render" ""
 # 6. Every menu command in menus.dat is handled (no "unhandled command" left).
-target/release/hoodoo-ui-dump $B/Data/menus.dat 2>&1 | grep -o '\[[a-zA-Z ]\{4\}\]' | tr -d '[]' | sort -u | grep -v -x "sepr\|????" > /tmp/v_cmds.txt
+target/release/hoodoo-ui-dump $B/Data/menus.dat 2>&1 | grep -o '\[[a-zA-Z0-9 ]\{4\}\]' | tr -d '[]' | sort -u | grep -v -x "sepr\|????" > /tmp/v_cmds.txt
 missing=""; while IFS= read -r c; do grep -qF "\"$c\"" crates/hoodoo-app/src/main.rs || missing="$missing $c"; done < /tmp/v_cmds.txt
 [ -z "$missing" ] && ok "all $(wc -l < /tmp/v_cmds.txt) menu commands handled" || no "menu commands not handled:$missing"
 # 7. Every interactive element of every Data/*.dat palette/dialog the app uses has a handler listed in docs/ui-coverage.md.

@@ -128,3 +128,34 @@ editlight	picttextures	picture gel: choose a BMP/PNG the spotlight projects	code
 prefs	percent arrows	share of CPU cores used for rendering (10-100 %, shown as cores / threads); applies at the next launch	script: cmd:pref;formclick:percent arrows;formok
 docsetup	render res \d+	render resolution: export at 1:1, 2:1, 3:1, 4:1, 1:2, 1:4 or 1:8 of the document size	script: cmd:dset;formcheck:render res 4;formok
 edittime	text mode	switches the time display between SMPTE time code and frame numbers	script: cmd:aset;formclick:text mode;formok
+dteditors	ok|cancel	apply the edited texture to the selection's material / drop	script: cmd:e3dT;dteclick:ok
+dteditors	c[0-3] color[012]	the three colours of a component's (or the result's) colour map; opens the colour dialog	script: dtecolor:1,2,250,120,30
+dteditors	c0 (color|alpha|bump)	texture outputs: colour, alpha, bump	script: dteclick:c0 bump
+dteditors	c[123] color	component drives colour on/off	script: dteclick:c1 color
+dteditors	c[123] (alpha|bump)	component feeds the texture's alpha / bump output	script: dteclick:c1 alpha
+dteditors	comp[123] hilite|c[0-3] name	select the component the panels edit (title bar of the combination = result filter)	script: dteclick:comp2 hilite
+dteditors	(sphere|cube|flat) preview	preview shape of all component previews	script: dteclick:sphere preview
+dteditors	c[0-3] random	random noise type, octaves, frequency, turbulence and filter (c0: random blend modes)	script: dteclick:c2 random
+dteditors	c[123] reset	reset the component to a plain noise	script: dteclick:c1 reset
+dteditors	c[0-3] (noise|filter|phase)	show that panel for the component	script: dteclick:c1 filter
+dteditors	c[0-3] color mode	colour map mode: off, gradient, linear, smooth, jittered	script: dteclick:c1 color mode
+dteditors	blend mode [01]	how components combine (cycles the renderer's blend kinds)	script: dteclick:blend mode 0
+dteditors	add texture	adds a component (up to three)	script: dteclick:add texture
+dteditors	(noise|filter|phase) rock	shows the noise / filter / phase panel	script: dteclick:filter rock
+dteditors	(noise|filter|phase) background	panel art	snapshot
+dteditors	filter list	filter kind (click next, option-click previous)	script: dteclick:filter list
+dteditors	filter [ABC] value	typed filter gain / bias / steps	code: dte.rs commit
+dteditors	filter reset	reset the filter	script: dteclick:filter reset
+dteditors	filter comp[1-4]	filter of component 1-3, or of the result	script: dteclick:filter comp4
+dteditors	filter preview	draws the filter curve	snapshot
+dteditors	noise (edit|value|left arrow|right arrow|scrubber|scrubber pin)	noise frequency: arrows step, scrubber sets 0.25x-4x, value typed, edit opens the noise editor	script: dteclick:noise right arrow
+dteditors	noise comp[1-4]	component the noise panel edits	code: dte.rs press
+dteditors	phase (edit|value|left arrow|right arrow|scrubber|scrubber pin)	turbulence (phase) amount; edit opens the noise editor on the turbulence noise	script: dteclick:phase right arrow
+dteditors	phase comp[1-4]	component the phase panel edits	code: dte.rs press
+dteditors	nedit (background|preview)	noise editor body and live preview	script: dteclick:noise edit
+dteditors	nedit (ok|cancel|reset)	noise editor apply / close / reset	script: dteclick:nedit reset
+dteditors	nedit noise (type|mode)|nedit octaves|[123]D noise	noise type (exact types only), dimension, octaves	script: dteclick:nedit noise type
+dteditors	nedit (direction|freq)	direction page (rotation) or frequency page (scale)	script: dteclick:nedit direction
+dteditors	nedit (X|Y|Z|XY|YZ) (left|right)	rotate 15° / scale 1.25x per axis, or stretch one axis against another	script: dteclick:nedit X right
+dteditors	nedit (X|Y|Z|XY|YZ) value	current per-axis values	snapshot
+dteditors	status text	component summary (noise type, dimension, octaves)	snapshot
