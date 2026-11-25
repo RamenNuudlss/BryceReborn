@@ -398,3 +398,17 @@ falloff still have to be decoded and calibrated.
   * laying new blocks out before the object lists
 * **Next idea:** Bryce renumbers everything compactly on save, with each class's instances in creation order. Try renumbering the whole file the same way (remap every id in the registry and class lists) instead of appending ids.
 * Saving new objects is behind HOODOO_EXPERIMENTAL_ADD until this works. Deleting objects is saved normally.
+* **Load-order trace** (strace of Bryce opening a file). Bryce reads:
+  1. the header (584 bytes, then 72 at 0x248)
+  2. every table
+  3. the registry (blocks 18, 17)
+  4. the root list, following pointers depth-first
+
+  For each first-seen instance it reads the header block, then the class list, then the record.
+  * A sphere record moved, unchanged, to a fresh id (418/419) is never read. After the preceding
+    block (321), Bryce stops with no further file I/O and shows an empty document.
+  * Table entries, block headers and class entries for the new ids match the originals
+    byte for byte in form.
+  * Bryce rejects the id in memory. Candidate causes still to test: the 72-byte header block's
+    other fields, an id bound taken from elsewhere, or ids having to stay at or below the
+    original last id.
