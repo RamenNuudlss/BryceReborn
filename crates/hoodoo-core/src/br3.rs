@@ -96,28 +96,16 @@ impl Composite {
     /// Animation settings: the document block that starts 0x1e0, 0x168, 0xf0, 0xb4 (416 bytes).
     /// f32 fields at 0x3c: duration, frames per second, current time, range start, range end.
     pub fn anim_settings(&self) -> Option<[f32; 5]> {
-        let sig = [0x1e0u32, 0x168, 0xf0, 0xb4];
-        for &(off, size) in self.blocks.values() {
-            if size != 416 {
-                continue;
-            }
-            let d = &self.data[off + 12..off + 12 + size];
-            for le in [false, true] {
-                let w = |o: usize| {
-                    let b = [d[o], d[o + 1], d[o + 2], d[o + 3]];
-                    if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
-                };
-                // The first two words identify the block (the next two vary: 0xf0/0xb4, 0x1e0/0x168).
-                if (0..2).all(|i| w(4 * i) == sig[i]) {
-                    return Some(std::array::from_fn(|i| f32::from_bits(w(0x3c + 4 * i))));
-                }
-            }
-        }
-        None
+        let (d, le) = self.doc_block()?;
+        let w = |o: usize| {
+            let b = [d[o], d[o + 1], d[o + 2], d[o + 3]];
+            if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
+        };
+        Some(std::array::from_fn(|i| f32::from_bits(w(0x3c + 4 * i))))
     }
 
-    /// The document settings block (416 bytes, words 0x1e0, 0x168 first) and whether it is
-    /// little-endian.
+    /// The document settings block (416 bytes) and whether it is little-endian. It starts with
+    /// the document resolution (width, height) and has 0x23bf at word 14.
     pub fn doc_block(&self) -> Option<(&[u8], bool)> {
         for &(off, size) in self.blocks.values() {
             if size != 416 {
@@ -129,12 +117,22 @@ impl Composite {
                     let b = [d[o], d[o + 1], d[o + 2], d[o + 3]];
                     if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
                 };
-                if w(0) == 0x1e0 && w(4) == 0x168 {
+                if w(56) == 0x23bf && (16..=8192).contains(&w(0)) && (16..=8192).contains(&w(4)) {
                     return Some((d, le));
                 }
             }
         }
         None
+    }
+
+    /// Document resolution (Document Setup), from the settings block.
+    pub fn doc_size(&self) -> Option<(u32, u32)> {
+        let (d, le) = self.doc_block()?;
+        let w = |o: usize| {
+            let b = [d[o], d[o + 1], d[o + 2], d[o + 3]];
+            if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
+        };
+        Some((w(0), w(4)))
     }
 
     /// The whole file.
@@ -236,6 +234,8 @@ pub struct Import {
     pub sky_save: Option<(usize, bool)>,
     /// Animation settings: duration, frames per second, current time, range start, range end.
     pub anim: Option<[f32; 5]>,
+    /// Document resolution (width, height) from Document Setup.
+    pub doc_size: Option<(u32, u32)>,
 }
 
 /// File locations of one object's placement: record M1/t1 (kept), M2 at 0x17c and t2 at 0x1c4,
@@ -1554,7 +1554,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
             }
         }
     }
-    Ok(Import { scene: Scene { objects, sky, camera, lights }, notes, sources, sky_save, anim })
+    Ok(Import { scene: Scene { objects, sky, camera, lights }, notes, sources, sky_save, anim, doc_size: comp.doc_size() })
 }
 
 /// Terrain record: 900-byte header then an N×N grid of 16-bit heights.

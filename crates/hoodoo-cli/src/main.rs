@@ -31,7 +31,13 @@ fn main() {
     let out = args.get(2).cloned().unwrap_or_else(|| format!("{stem}.png"));
     let is_br3 = which.to_lowercase().ends_with(".br3");
     let width: usize = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(if is_br3 { 640 } else { 1024 });
-    let height: usize = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(if is_br3 { 480 } else { 576 });
+    let mut height: usize = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(if is_br3 { 480 } else { 576 });
+    // Render at the document's own proportions (Document Setup), keeping the requested width.
+    if is_br3 && std::env::var_os("HOODOO_KEEPSIZE").is_none() {
+        if let Some((dw, dh)) = std::fs::read(which).ok().and_then(|b| br3::Composite::parse(b).ok()).and_then(|c| c.doc_size()) {
+            height = ((width as u64 * dh as u64 + dw as u64 / 2) / dw as u64).max(1) as usize;
+        }
+    }
     let aa: usize = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(2);
 
     let t = Instant::now();
