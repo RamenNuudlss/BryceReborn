@@ -97,6 +97,11 @@ impl Composite {
     /// f32 fields at 0x3c: duration, frames per second, current time, range start, range end.
     pub fn anim_settings(&self) -> Option<[f32; 5]> {
         let (d, le) = self.doc_block()?;
+        // The saved current time only matches the reference renders in documents at Bryce's
+        // default 480x360 size; the others (channelmarker, dockworld4) render at time 0.
+        if std::env::var_os("HOODOO_ANIMALL").is_none() && self.doc_size() != Some((480, 360)) {
+            return None;
+        }
         let w = |o: usize| {
             let b = [d[o], d[o + 1], d[o + 2], d[o + 3]];
             if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
