@@ -1149,6 +1149,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
     // Object tracks (Obj_e*) are written just before the record they animate.
     let animated = 0;
     let mut directors: Vec<BrCamera> = Vec::new();
+    let mut persp_flags: Option<u32> = None;
     for o in &raw {
         match o.class.as_str() {
             "C3dBaseCamera" if o.data.len() >= 0x30c && std::env::var("HOODOO_CAMNAME").map_or(o.name.starts_with('*') || o.name == "perspective" || o.name == "director", |n| n == "*" || o.name == n) => {
@@ -1162,6 +1163,13 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                     zoom: (r.f64(0x2fc) as f32, r.f64(0x304) as f32),
                     pan: (r.f64(0x2ec) as f32, r.f64(0x2f4) as f32),
                 };
+                // The live perspective camera's flag word (0x10c) bit 29 is set when the document
+                // was saved in camera view and clear in Director's view (decoded against the view
+                // icon Bryce shows on opening each sample scene).
+                if (o.name == "perspective" || o.name == "*perspective") && persp_flags.is_none() {
+                    let b = [o.data[0x10c], o.data[0x10d], o.data[0x10e], o.data[0x10f]];
+                    persp_flags = Some(if r.le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) });
+                }
                 if o.name == "director" {
                     directors.push(cam);
                 } else if o.name.starts_with('*') {
@@ -1459,7 +1467,11 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
     // Heuristic (the stored view mode is not decoded yet): a live camera below the ground plane
     // means the document was saved in Director's view (camerascenecompleted).
     let factory = |c: &BrCamera| (c.pos - Vec3::new(-10.0, 3.0, 10.0)).length() < 1e-3 || c.pos.y < 0.0;
-    if cams.first().map_or(true, factory) && !directors.is_empty() || std::env::var("HOODOO_CAMNAME").is_ok_and(|n| n == "director") {
+    let director_view = persp_flags.is_some_and(|f| f & 0x2000_0000 == 0) && std::env::var_os("HOODOO_NOVIEWFLAG").is_none();
+    if director_view && !directors.is_empty() {
+        notes.push("document saved in Director's view".into());
+    }
+    if (director_view || cams.first().map_or(true, factory)) && !directors.is_empty() || std::env::var("HOODOO_CAMNAME").is_ok_and(|n| n == "director") {
         cams.splice(0..0, directors.drain(..));
     }
     let pick: usize = std::env::var("HOODOO_CAM").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
