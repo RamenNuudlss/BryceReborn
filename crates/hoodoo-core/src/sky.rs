@@ -56,7 +56,8 @@ impl Sky {
     pub fn ui(&self, name: &str) -> f32 {
         let r = self.raw;
         match name {
-            "shadow intensity" => self.shadow_intensity * 100.0,
+            // Sky record 416 holds 1 − shadow intensity (the light left inside shadows).
+            "shadow intensity" => (1.0 - self.diffuse_floor) * 100.0,
             "haze intensity" => r.map_or(self.haze_density * 1000.0, |r| r.haze as f32 * 10.0),
             "cloud cover" => r.map_or(self.cloud_cover * 100.0, |r| r.cover as f32 * 100.0),
             "cloud height" => r.map_or(self.cloud_height / 10.0, |r| r.level as f32),
@@ -71,7 +72,7 @@ impl Sky {
     pub fn set_ui(&mut self, name: &str, v: f32) {
         let v = v.clamp(0.0, 100.0);
         if name == "shadow intensity" {
-            self.shadow_intensity = v / 100.0;
+            self.diffuse_floor = 1.0 - v / 100.0;
             return;
         }
         let mut r = self.raw.unwrap_or(SkyRaw { haze: 0.4, fog: 0.0, fog_height: 0.0, cover: 0.5, level: 9.57, extent: 50.0 });

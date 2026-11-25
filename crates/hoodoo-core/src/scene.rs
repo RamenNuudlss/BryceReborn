@@ -448,6 +448,27 @@ pub struct Light {
     pub position: Vec3,
     pub color: Vec3,
     pub intensity: f32,
+    /// Spotlights: world-to-local matrix of the light object and whether the beam is square.
+    /// The beam runs down the local −Y axis; None for radial lights.
+    pub cone: Option<(Mat3, bool)>,
+}
+
+impl Light {
+    /// 0..1: how much of this light reaches a point in direction `d` (unit, light → point).
+    pub fn beam(&self, d: Vec3) -> f32 {
+        let Some((to_local, square)) = self.cone else { return 1.0 };
+        let env = |k: &str, v: f32| std::env::var(k).ok().and_then(|s| s.parse().ok()).unwrap_or(v);
+        let l = to_local * d;
+        let a = -l.y * env("HOODOO_SPOTDIR", 1.0);
+        if a <= 1e-6 {
+            return 0.0;
+        }
+        let r = if square { l.x.abs().max(l.z.abs()) } else { (l.x * l.x + l.z * l.z).sqrt() } / a;
+        // The light sits at the apex of Bryce's cone object: base radius 1 at 2 units down.
+        let k = env("HOODOO_SPOTK", 0.5);
+        let soft = env("HOODOO_SPOTSOFT", 0.8);
+        1.0 - ((r - k * soft) / (k * (1.0 - soft)).max(1e-4)).clamp(0.0, 1.0)
+    }
 }
 
 #[derive(Clone)]

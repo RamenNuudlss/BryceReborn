@@ -106,8 +106,12 @@ impl Scene {
             }
             let shadow_ray = Ray { o: p + n * 1e-3, d: ld };
             let blocked = self.intersect(&shadow_ray).is_some_and(|h| h.t * h.t < d2 && self.objects[h.obj].material.transparency < 0.5);
+            let beam = l.beam(-ld);
+            if beam <= 0.0 {
+                continue;
+            }
             if !blocked {
-                lit += l.color * (l.intensity * lk * nl / d2);
+                lit += l.color * (l.intensity * lk * nl * beam / d2);
             }
         }
         let local = ambient * envk("HOODOO_AMBK", 1.0) + diffuse * envk("HOODOO_DIFFK", 1.0) + base * diff_k * lit;

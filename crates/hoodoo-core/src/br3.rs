@@ -1286,11 +1286,16 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
                     let r = Rec { d: &o.data, le };
                     let (m2, t2) = (r.mat3(0x17c), r.vec3(0x1c4));
                     let t1 = r.vec3(0x164);
-                    let (_, pos) = groups.to_world(o.ptr, m2, m2 * t1 + t2);
+                    let (mw, centre) = groups.to_world(o.ptr, m2 * r.mat3(0x11c), m2 * t1 + t2);
+                    // Spotlights shine from the apex of their cone (local +Y end) down the axis.
+                    let spot = o.class != "C3dSphereLight" && mw.determinant().abs() > 1e-9;
+                    let apex: f32 = std::env::var("HOODOO_SPOTAPEX").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0);
+                    let pos = if spot { centre + mw * Vec3::new(0.0, apex, 0.0) } else { centre };
+                    let cone = spot.then(|| (mw.inverse(), o.class == "C3dCubeLight"));
                     let color = r.col(644);
                     let intensity = r.f64(656) as f32;
                     if pos.is_finite() && intensity.is_finite() && intensity > 0.0 && intensity < 1000.0 {
-                        lights.push(crate::scene::Light { position: pos, color, intensity });
+                        lights.push(crate::scene::Light { position: pos, color, intensity, cone });
                     }
                 }
             }
@@ -1703,8 +1708,14 @@ pub fn save_materials(out: &mut [u8], source: &[u8], sources: &[Option<SaveInfo>
 }
 
 /// Write Sky & Fog edits into the sky record: only values that changed since import are written.
-pub fn save_sky(out: &mut [u8], sky_save: Option<(usize, bool)>, old: &crate::sky::SkyRaw, new: &crate::sky::SkyRaw) {
+pub fn save_sky(out: &mut [u8], sky_save: Option<(usize, bool)>, old: &crate::sky::SkyRaw, new: &crate::sky::SkyRaw, shadow: Option<(f32, f32)>) {
     let Some((r, le)) = sky_save else { return };
+    // Shadow intensity: record 416 holds the light left inside shadows.
+    if let Some((a, b)) = shadow {
+        if (a - b).abs() > 1e-6 {
+            put_f64(out, r + SKY_SHADOW, b as f64, le);
+        }
+    }
     for (o, a, b) in [(SKY_HAZE, old.haze, new.haze), (SKY_FOG, old.fog, new.fog), (SKY_FOG_HEIGHT, old.fog_height, new.fog_height), (SKY_COVER, old.cover, new.cover), (SKY_LEVEL, old.level, new.level)] {
         if (a - b).abs() > 1e-9 {
             put_f64(out, r + o, b, le);

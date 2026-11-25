@@ -418,3 +418,14 @@ falloff still have to be decoded and calibrated.
   * Setting the header's last id to 512 doesn't help.
   * Conclusion: Bryce rejects any needed block with an id above the file's original maximum. The bound is not 0x264, so it must be derived some other way, still unknown.
   * Next attempt: renumber the whole file compactly. Parked for now.
+
+## Session 13: spotlights, shadow intensity
+
+* **Spotlights** (C3dConeLight, C3dCubeLight) now light only inside their beam.
+  * The light sits at the apex of the cone object (local +Y end, in the [−1, 1] cube) and shines down local −Y.
+  * A point is lit when its radial distance over its axial distance is below 0.5, i.e. the cone's base radius 1 at 2 units. Square spots use max(|x|, |z|).
+  * The outer 20% fades out. HOODOO_SPOTK / SPOTSOFT / SPOTAPEX / SPOTDIR tune this.
+  * movingsmoker's floor pool now has the bounded shape of Bryce's render, though dimmer. lightcompleted's colour error drops from 25.2 to 15.6.
+  * The falloff setting (ConL_eFallOff track) isn't read yet.
+* **Shadow intensity** is sky record 416 (track Sky_eShadowInt), stored as 1 − intensity. This is the "diffuse floor" calibrated earlier (0.1 = Bryce's default 90%). The Sky & Fog shadow control now edits and saves it.
+* statue.br3's camera rides a path (Obj_ePathT, C3dObjTrackList); paths aren't supported yet, so its view is wrong.

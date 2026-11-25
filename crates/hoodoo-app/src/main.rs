@@ -276,6 +276,7 @@ struct App {
     /// Sky record location and its values as loaded (for saving Sky & Fog edits).
     sky_save: Option<(usize, bool)>,
     orig_sky: Option<hoodoo_core::sky::SkyRaw>,
+    orig_floor: f32,
     modifiers: winit::keyboard::ModifiersState,
     bryce: std::path::PathBuf,
 }
@@ -308,6 +309,7 @@ impl App {
                 self.also.clear();
                 self.sky_save = imp.sky_save;
                 self.orig_sky = imp.scene.sky.raw;
+                self.orig_floor = imp.scene.sky.diffuse_floor;
                 self.deleted.clear();
                 self.scene_data = Some(imp.scene);
             }
@@ -391,7 +393,9 @@ impl App {
             }
             let scene = self.scene_data.as_mut().unwrap();
             // Bryce places new lights above the origin, white, intensity 5.
-            scene.lights.push(hoodoo_core::scene::Light { position: Vec3::new(0.0, 3.0, 0.0), color: Vec3::ONE, intensity: 5.0 });
+            // Spotlights start pointing straight down, as in Bryce.
+            let cone = (name != "radial light").then(|| (Mat3::IDENTITY, name == "square spotlight"));
+            scene.lights.push(hoodoo_core::scene::Light { position: Vec3::new(0.0, 3.0, 0.0), color: Vec3::ONE, intensity: 5.0, cone });
             self.rendered = false;
             self.refresh();
             return true;
@@ -713,7 +717,7 @@ impl App {
         br3::save_materials(&mut out, &data, &srcs, &edits);
         if let (Some(old), Some(new)) = (self.orig_sky, scene.sky.raw) {
             // Block offsets move when the file is restructured: find the sky record again.
-            br3::save_sky(&mut out, imp.sky_save, &old, &new);
+            br3::save_sky(&mut out, imp.sky_save, &old, &new, Some((self.orig_floor, scene.sky.diffuse_floor)));
         }
         let p = std::path::Path::new(path);
         let dest = p.with_file_name(format!("{} (Hoodoo).br3", p.file_stem()?.to_string_lossy()));
@@ -1243,7 +1247,7 @@ fn main() {
     let scene = std::env::args().nth(1);
     // Headless check: HOODOO_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("HOODOO_SNAPSHOT") {
-        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, modifiers: Default::default(), bryce: bryce.clone() };
+        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
         app.render_doc();
         // HOODOO_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
         if let Ok(script) = std::env::var("HOODOO_SCRIPT") {
@@ -1335,6 +1339,6 @@ fn main() {
         return;
     }
     let el = EventLoop::new().expect("event loop");
-    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, modifiers: Default::default(), bryce: bryce.clone() };
+    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
     el.run_app(&mut app).expect("run");
 }
