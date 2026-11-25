@@ -5,7 +5,7 @@ def corr(a,b):
     a=a-a.mean(); b=b-b.mean(); return (a*b).sum()/np.sqrt((a*a).sum()*(b*b).sum()+1e-9)
 ds=sys.argv[1:]; tot=[0.0]*len(ds); col=[0.0]*len(ds)
 rows=[]
-for n in open('/tmp/scn.txt').read().split():
+for n in open('/home/claude/hoodoo/tools/calib/scenes.txt').read().split():
     r=load('/home/claude/refs2/%s.png'%n,'L'); rc=load('/home/claude/refs2/%s.png'%n,'RGB')
     s=[corr(r,load('%s/%s.png'%(d,n),'L')) for d in ds]
     e=[np.abs(rc-load('%s/%s.png'%(d,n),'RGB')).mean() for d in ds]
