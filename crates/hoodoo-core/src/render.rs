@@ -180,14 +180,18 @@ impl Scene {
         let kd = envk("HOODOO_VOLK", 1.0);
         let mut trans = 1.0f32;
         let mut acc = Vec3::ZERO;
-        let light = self.sky.ambient + self.sky.sun_color * 0.6;
+        // Volumes with their own colour texture (asteroidcloud) are fitted with a linear density
+        // response and full light; plain-colour volumes (clouds) with the fourth power and 0.6.
+        let tinted = v.color_tex.is_some() && std::env::var_os("HOODOO_VOLSAME").is_none();
+        let light = (self.sky.ambient + self.sky.sun_color * 0.6) * envk("HOODOO_VOLL", if tinted { 1.0 } else { 0.6 });
+        let gamma = envk("HOODOO_VOLG", if tinted { 1.0 } else { 4.0 });
         if std::env::var_os("HOODOO_VOLDEBUG").is_some() {
             eprintln!("volume base {} colour {:?} light {:?} density tex {} colour tex {}", v.base, v.color, light, v.density_tex.is_some(), v.color_tex.is_some());
         }
         for i in 0..steps {
             let p = entry + ray.d * (dt * (i as f32 + 0.5));
             let tv = crate::material::Material::value_at(&v.density_tex, p, Vec3::Y).unwrap_or(1.0);
-            let dens = v.base * kd * tv.powf(envk("HOODOO_VOLG", 4.0));
+            let dens = v.base * kd * tv.powf(gamma);
             if dens <= 0.0 {
                 continue;
             }
