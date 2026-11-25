@@ -208,6 +208,38 @@ impl Texture {
             && matches!(self.colour.mode, 0 | 4 | 5 | 6 | 7)
     }
 
+    /// A stand-in for a texture with parts the renderer can't evaluate exactly: unknown noise
+    /// types become type 12, unknown accumulators plain octaves, unknown turbulence is dropped and
+    /// unknown colour modes become a smooth gradient over the same three colours, so the texture
+    /// keeps its colours, scale and structure roughly.
+    pub fn approximated(&self) -> Texture {
+        let mut t = self.clone();
+        let n = t.ncomp;
+        for c in t.comps.iter_mut().take(n) {
+            if !supported(c.ntype) {
+                c.ntype = 12;
+            }
+            if !ACC_OK.contains(&c.acc) {
+                c.acc = 0;
+            }
+            if c.turb != 0.0 && c.t_type != 0 && !(supported(c.t_type) && ACC_OK.contains(&c.t_acc)) {
+                c.turb = 0.0;
+            }
+            if c.has_colour && c.colour.mode != 0 && !matches!(c.colour.mode, 4 | 5 | 6 | 7) {
+                c.colour.mode = 6;
+            }
+        }
+        for b in t.blend.iter_mut().take(n.saturating_sub(1)) {
+            if *b == 14 {
+                *b = 0;
+            }
+        }
+        if !matches!(t.colour.mode, 0 | 4 | 5 | 6 | 7) {
+            t.colour.mode = 6;
+        }
+        t
+    }
+
     /// Does evaluation produce a colour (rather than leaving the stored one)?
     pub fn colour_known(&self) -> bool {
         (self.comps[0].has_colour && self.comps[0].colour.mode != 0) || (self.outputs & 2 != 0 && self.colour.mode != 0)

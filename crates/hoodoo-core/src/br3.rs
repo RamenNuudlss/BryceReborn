@@ -476,10 +476,20 @@ impl BrMaterial {
             if std::env::var_os("HOODOO_TEXDEBUG").is_some() {
                 eprintln!("material diffuse texture {ptr:#x}: found={} supported={} colour={}", textures.contains_key(&ptr),
                     textures.get(&ptr).is_some_and(|t| t.supported()), textures.get(&ptr).is_some_and(|t| t.colour_known()));
+                if let Some(t) = textures.get(&ptr) {
+                    let comps: Vec<String> = t.comps.iter().take(t.ncomp).map(|c| format!("n{} acc{} tt{} tacc{} turb{:.2} cm{}", c.ntype, c.acc, c.t_type, c.t_acc, c.turb, c.colour.mode)).collect();
+                    eprintln!("   blend {:?} colour mode {} comps {comps:?}", t.blend, t.colour.mode);
+                }
             }
             if let Some(tex) = textures.get(&ptr) {
                 if tex.supported() && std::env::var_os("HOODOO_NOTEX").is_none() {
                     m.texture = crate::material::Texture::Bryce { tex: tex.clone(), perm: perm.clone(), fallback: self.diffuse_c, space: Default::default() };
+                } else if std::env::var_os("HOODOO_NOAPPROX").is_none() && std::env::var_os("HOODOO_NOTEX").is_none() {
+                    // Not exactly reproducible yet: an approximation keeps its colours and grain.
+                    let a = tex.approximated();
+                    if a.supported() {
+                        m.texture = crate::material::Texture::Bryce { tex: std::sync::Arc::new(a), perm: perm.clone(), fallback: self.diffuse_c, space: Default::default() };
+                    }
                 }
             }
         }
