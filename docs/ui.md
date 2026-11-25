@@ -133,3 +133,11 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
 * File ▸ Export Image (`expt`) and Render to Disk (`drnd`) write "<scene>.png" next to the scene: 640×480 by default, with 2× antialiasing.
 * File ▸ Render Animation (`mrnd`) renders every frame of the document's duration at its frame rate (320×240 by default) into "<scene> frames/frameNNNN.png". animatetutorcompleted gives 74 frames of the bouncing ball.
 * Bryce wrote AVI/QuickTime movies; turning the frames into a movie is left to any encoder for now.
+
+## Edit palette tools
+
+* **Align.** The nine buttons, laid out relative to the align tool, line the selection's world boxes up on X, Y or Z: min, centre or max against the box around the whole selection.
+* **Randomize** jitters the selection's position, rotation and size.
+* **Convert** swaps the selection's shape for sphere, cube, cylinder, cone, torus or plane, keeping its placement and material.
+* **Land** (script `land`) drops each selected object onto whatever lies below it, or onto the ground at y = 0.
+* All four are undoable.

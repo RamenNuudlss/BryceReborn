@@ -125,8 +125,20 @@ impl Workspace {
 
     fn element_at(&self, x: i32, y: i32) -> Option<(usize, usize)> {
         for (pi, p) in self.palettes.iter().enumerate().rev() {
-            for (ei, e) in p.ui.elements.iter().enumerate().skip(1) {
-                if e.kind & 0xf != 0xe && (!e.states.is_empty() || e.name.ends_with(" text")) && e.rect.contains(x - p.x, y - p.y) {
+            // Small buttons nested in a tool (align's) win over the tool itself.
+            let mut order: Vec<(usize, &hoodoo_core::ui::Element)> = p.ui.elements.iter().enumerate().skip(1).collect();
+            order.sort_by_key(|(_, e)| !(e.name.starts_with("align ") && e.name != "align options"));
+            for (ei, e) in order {
+                // Align's nine buttons are laid out relative to the align tool.
+                let (ox, oy) = if e.name.starts_with("align ") && e.name != "align options" {
+                    match p.ui.elements.iter().find(|a| a.name == "align") {
+                        Some(a) => (a.rect.left, a.rect.top),
+                        None => continue,
+                    }
+                } else {
+                    (0, 0)
+                };
+                if e.kind & 0xf != 0xe && (!e.states.is_empty() || e.name.ends_with(" text")) && e.rect.contains(x - p.x - ox, y - p.y - oy) {
                     return Some((pi, ei));
                 }
             }
@@ -1102,6 +1114,143 @@ impl App {
         true
     }
 
+    /// World bounding box of an object (unit shapes span [-0.5, 0.5]; planes are flat).
+    fn world_box(o: &hoodoo_core::scene::Object) -> (hoodoo_core::glam::Vec3, hoodoo_core::glam::Vec3) {
+        use hoodoo_core::glam::Vec3;
+        use hoodoo_core::scene::Shape;
+        let (lo, hi) = match &o.shape {
+            Shape::Mesh(m) => m.bounds(),
+            Shape::Torus { ring, tube } => (Vec3::new(-ring - tube, -tube, -ring - tube), Vec3::new(ring + tube, *tube, ring + tube)),
+            Shape::Plane { y } => (Vec3::new(-0.5, *y, -0.5), Vec3::new(0.5, *y, 0.5)),
+            _ => (Vec3::splat(-0.5), Vec3::splat(0.5)),
+        };
+        let (m, t) = o.xform.map_or((hoodoo_core::glam::Mat3::IDENTITY, Vec3::ZERO), |x| (x.to_local.inverse(), x.origin));
+        let (mut a, mut b) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+        for k in 0..8 {
+            let c = Vec3::new(if k & 1 == 0 { lo.x } else { hi.x }, if k & 2 == 0 { lo.y } else { hi.y }, if k & 4 == 0 { lo.z } else { hi.z });
+            let w = m * c + t;
+            a = a.min(w);
+            b = b.max(w);
+        }
+        (a, b)
+    }
+
+    fn move_by(&mut self, i: usize, d: hoodoo_core::glam::Vec3) {
+        if let Some(o) = self.scene_data.as_mut().and_then(|s| s.objects.get_mut(i)) {
+            if let Some(x) = &mut o.xform {
+                x.origin += d;
+            }
+        }
+    }
+
+    /// Edit palette ▸ Align: line up the selection's boxes on one axis (min, centre or max)
+    /// against the box around the whole selection.
+    fn align(&mut self, axis: usize, how: usize) {
+        let sel = self.sel_all();
+        let Some(sc) = &self.scene_data else { return };
+        if sel.len() < 2 {
+            return;
+        }
+        let boxes: Vec<_> = sel.iter().map(|&i| Self::world_box(&sc.objects[i])).collect();
+        let lo = boxes.iter().map(|b| b.0[axis]).fold(f32::INFINITY, f32::min);
+        let hi = boxes.iter().map(|b| b.1[axis]).fold(f32::NEG_INFINITY, f32::max);
+        self.checkpoint();
+        for (&i, (a, b)) in sel.iter().zip(boxes) {
+            let d = match how {
+                0 => lo - a[axis],
+                1 => (lo + hi) * 0.5 - (a[axis] + b[axis]) * 0.5,
+                _ => hi - b[axis],
+            };
+            let mut v = hoodoo_core::glam::Vec3::ZERO;
+            v[axis] = d;
+            self.move_by(i, v);
+        }
+        self.rendered = false;
+        self.refresh();
+    }
+
+    /// Land: drop each selected object onto whatever is below it (the ground plane if nothing).
+    fn land(&mut self) {
+        use hoodoo_core::glam::Vec3;
+        let sel = self.sel_all();
+        if sel.is_empty() {
+            return;
+        }
+        self.checkpoint();
+        for i in sel {
+            let Some(sc) = &self.scene_data else { return };
+            let (a, b) = Self::world_box(&sc.objects[i]);
+            let c = (a + b) * 0.5;
+            // Cast down from the bottom centre against everything else.
+            let mut others = sc.clone();
+            others.objects.remove(i);
+            let ray = hoodoo_core::scene::Ray { o: Vec3::new(c.x, a.y + 1e-3, c.z), d: Vec3::NEG_Y };
+            let floor = others.intersect(&ray).map_or(0.0, |h| a.y - h.t);
+            self.move_by(i, Vec3::new(0.0, floor - a.y, 0.0));
+        }
+        self.rendered = false;
+        self.refresh();
+    }
+
+    /// Edit palette ▸ Randomize: jitter position, rotation and size of the selection.
+    fn randomize(&mut self, amount: f32) {
+        use hoodoo_core::glam::{Mat3, Vec3};
+        let sel = self.sel_all();
+        if sel.is_empty() {
+            return;
+        }
+        self.checkpoint();
+        let mut rng = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1;
+        let mut r = move || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            (rng >> 11) as f32 / (1u64 << 53) as f32 * 2.0 - 1.0
+        };
+        let Some(sc) = &mut self.scene_data else { return };
+        for i in sel {
+            let o = &mut sc.objects[i];
+            let Some(x) = o.xform else { continue };
+            let (m, t) = (x.to_local.inverse(), x.origin);
+            let size = m.x_axis.length().max(m.y_axis.length()).max(m.z_axis.length());
+            let rot = Mat3::from_rotation_y(r() * amount * 3.0) * Mat3::from_rotation_x(r() * amount) * Mat3::from_rotation_z(r() * amount);
+            let k = 1.0 + r() * amount * 0.5;
+            let t2 = t + Vec3::new(r(), 0.0, r()) * size * amount;
+            if let Some(x2) = hoodoo_core::scene::Xform::from_world(rot * m * k.max(0.1), t2) {
+                o.xform = Some(x2);
+            }
+        }
+        self.rendered = false;
+        self.refresh();
+    }
+
+    /// Edit palette ▸ Convert object: swap the selection's shape, keeping placement and material.
+    fn convert(&mut self, name: &str) {
+        use hoodoo_core::glam::Vec3;
+        use hoodoo_core::scene::Shape;
+        let shape = match name {
+            "convert to sphere" => Shape::Sphere { center: Vec3::ZERO, radius: 0.5 },
+            "convert to cube" => Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) },
+            "convert to cylinder" => Shape::Cylinder,
+            "convert to cone" => Shape::Cone,
+            "convert to torus" => Shape::Torus { ring: 0.36, tube: 0.14 },
+            "convert to plane" => Shape::Plane { y: 0.0 },
+            _ => return,
+        };
+        let sel = self.sel_all();
+        if sel.is_empty() {
+            return;
+        }
+        self.checkpoint();
+        if let Some(sc) = &mut self.scene_data {
+            for i in sel {
+                sc.objects[i].shape = shape.clone();
+            }
+        }
+        self.rendered = false;
+        self.refresh();
+    }
+
     /// Objects ▸ Attributes…: numeric placement of the selected object.
     fn open_attrs(&mut self) {
         let (Some(sc), Some(i)) = (&self.scene_data, self.selected) else { return };
@@ -1439,6 +1588,27 @@ impl ApplicationHandler for App {
                     if pi == 2 && self.time_button(&name) {
                         return;
                     }
+                    if let Some(rest) = name.strip_prefix("align ") {
+                        let axis = match rest.as_bytes().first() {
+                            Some(b'x') => Some(0),
+                            Some(b'y') => Some(1),
+                            Some(b'z') => Some(2),
+                            _ => None,
+                        };
+                        let how = if rest.ends_with("left") || rest.ends_with("bottom") || rest.ends_with("back") { 0 } else if rest.ends_with("center") { 1 } else { 2 };
+                        if let Some(a) = axis {
+                            self.align(a, how);
+                            return;
+                        }
+                    }
+                    if name == "randomize" {
+                        self.randomize(0.3);
+                        return;
+                    }
+                    if name.starts_with("convert to ") {
+                        self.convert(&name);
+                        return;
+                    }
                     if self.create(&name) {
                         return;
                     }
@@ -1552,6 +1722,10 @@ fn main() {
                         let (w, h) = (nums.first().copied().unwrap_or(160) as usize, nums.get(1).copied().unwrap_or(120) as usize);
                         app.render_animation(w, h);
                     }
+                    "align" if nums.len() == 2 => app.align(nums[0] as usize, nums[1] as usize),
+                    "land" => app.land(),
+                    "randomize" => app.randomize(0.3),
+                    "convert" => app.convert(&format!("convert to {arg}")),
                     "attrrole" => {
                         if let Some(a) = &mut app.attrs {
                             a.role = nums.first().copied().unwrap_or(0) as usize;
