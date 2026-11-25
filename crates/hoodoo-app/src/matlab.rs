@@ -26,6 +26,36 @@ const PREVIEW: (i32, i32) = (40, 72);
 const OK: (i32, i32, i32, i32) = (605, 451, 627, 473);
 const CANCEL: (i32, i32, i32, i32) = (568, 451, 590, 473);
 
+/// A texture slot (A–D): a Bryce procedural or a picture.
+#[derive(Clone)]
+pub enum Slot {
+    Proc(hoodoo_core::material::TexRef),
+    Pict(std::sync::Arc<hoodoo_core::picture::PictTexture>, hoodoo_core::material::TexSpace),
+}
+
+impl Slot {
+    fn same(&self, o: &Slot) -> bool {
+        match (self, o) {
+            (Slot::Proc(a), Slot::Proc(b)) => std::sync::Arc::ptr_eq(&a.0, &b.0),
+            (Slot::Pict(a, _), Slot::Pict(b, _)) => std::sync::Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+    fn proc(&self) -> Option<hoodoo_core::material::TexRef> {
+        match self {
+            Slot::Proc(t) => Some(t.clone()),
+            _ => None,
+        }
+    }
+}
+
+// Tray layout inside the lab: tray k at TRAYS + (0, 98 k); thumbnails 44×44.
+const TRAYS: (i32, i32) = (457, 42);
+const TRAY_STEP: i32 = 98;
+const THUMBS: [i32; 3] = [17, 65, 114];
+const THUMB_Y: i32 = 23;
+const GRID_COL_X: [i32; 4] = [30, 49, 68, 87];
+
 pub enum LabResult {
     None,
     Redraw,
@@ -46,6 +76,11 @@ pub struct MatLab {
     /// Colour picker open for channel i at lab position (x, y).
     picking: Option<(usize, i32, i32)>,
     base: Material,
+    /// Texture slots A–D and which slot drives each colour / value channel.
+    slots: Vec<Slot>,
+    color_src: [Option<usize>; 6],
+    value_src: [Option<usize>; 8],
+    thumbs: Vec<[Image; 3]>,
 }
 
 fn img_of<'a>(ui: &'a UiFile, name: &str) -> Option<&'a Image> {
@@ -74,7 +109,42 @@ impl MatLab {
         let vol = m.volume.as_ref().map_or(Vec3::ONE, |v| v.color);
         let refl = if m.fresnel { m.min_reflect } else { m.reflection };
         let bump = m.bump.as_ref().map_or(0.0, |b| b.amount / 0.15);
+        // Distinct textures of the material, in Bryce's channel order, become slots A–D.
+        let mut slots: Vec<Slot> = Vec::new();
+        let mut slot_of = |sl: Option<Slot>| -> Option<usize> {
+            let sl = sl?;
+            if let Some(k) = slots.iter().position(|x| x.same(&sl)) {
+                return Some(k);
+            }
+            (slots.len() < 4).then(|| {
+                slots.push(sl);
+                slots.len() - 1
+            })
+        };
+        let p = |t: &Option<hoodoo_core::material::TexRef>| t.clone().map(Slot::Proc);
+        let diffuse = match &m.texture {
+            Texture::Bryce { tex, perm, space, .. } => Some(Slot::Proc((tex.clone(), perm.clone(), *space))),
+            Texture::Picture { pict, space } => Some(Slot::Pict(pict.clone(), *space)),
+            _ => None,
+        };
+        let ambient = p(&m.ambient_tex).or_else(|| m.ambient_pict.clone().map(|(a, b)| Slot::Pict(a, b)));
+        let color_src = [slot_of(diffuse), slot_of(ambient), None, None, None, slot_of(m.volume.as_ref().and_then(|v| p(&v.color_tex)))];
+        let value_src = [
+            slot_of(p(&m.diff_val)),
+            slot_of(p(&m.amb_val)),
+            slot_of(p(&m.spec_val)),
+            None,
+            slot_of(m.bump.as_ref().and_then(|b| p(&b.tex))),
+            slot_of(p(&m.trans_tex)),
+            slot_of(p(&m.refl_val)),
+            None,
+        ];
+        let thumbs = slots.iter().map(thumbnails).collect();
         let mut lab = MatLab {
+            slots,
+            color_src,
+            value_src,
+            thumbs,
             ui,
             picker,
             background: bg,
@@ -98,6 +168,31 @@ impl MatLab {
             Texture::Bryce { fallback, .. } => *fallback = self.colors[0],
             _ => {}
         }
+        // Texture assignments from the grid.
+        let slot = |k: Option<usize>| k.and_then(|k| self.slots.get(k));
+        match slot(self.color_src[0]) {
+            Some(Slot::Proc((tex, perm, space))) => m.texture = Texture::Bryce { tex: tex.clone(), perm: perm.clone(), fallback: self.colors[0], space: *space },
+            Some(Slot::Pict(pict, space)) => m.texture = Texture::Picture { pict: pict.clone(), space: *space },
+            None => {
+                if matches!(m.texture, Texture::Bryce { .. } | Texture::Picture { .. }) {
+                    m.texture = Texture::Solid(self.colors[0]);
+                }
+            }
+        }
+        m.ambient_tex = slot(self.color_src[1]).and_then(|s| s.proc());
+        m.ambient_pict = match slot(self.color_src[1]) {
+            Some(Slot::Pict(a, b)) => Some((a.clone(), *b)),
+            _ => None,
+        };
+        if let Some(v) = &mut m.volume {
+            v.color_tex = slot(self.color_src[5]).and_then(|s| s.proc());
+        }
+        m.diff_val = slot(self.value_src[0]).and_then(|s| s.proc());
+        m.amb_val = slot(self.value_src[1]).and_then(|s| s.proc());
+        m.spec_val = slot(self.value_src[2]).and_then(|s| s.proc());
+        m.trans_tex = slot(self.value_src[5]).and_then(|s| s.proc());
+        m.refl_val = slot(self.value_src[6]).and_then(|s| s.proc());
+        let bump_tex = slot(self.value_src[4]).and_then(|s| s.proc());
         m.ambient_color = Some(self.colors[1]);
         m.specular_color = self.colors[2];
         m.trans_color = self.colors[4];
@@ -110,11 +205,8 @@ impl MatLab {
         m.metallic = v(3).min(1.0);
         let bump = v(4);
         if bump > 0.01 {
-            let amount = (bump * 0.15).min(0.6);
-            match &mut m.bump {
-                Some(b) => b.amount = amount,
-                None => m.bump = Some(hoodoo_core::material::Bump { amount, scale: 1.0, tex: None }),
-            }
+            let amount = if bump_tex.is_some() { bump * 0.3 } else { (bump * 0.15).min(0.6) };
+            m.bump = Some(hoodoo_core::material::Bump { amount, scale: 1.0, tex: bump_tex });
         } else {
             m.bump = None;
         }
@@ -215,8 +307,39 @@ impl MatLab {
         }
         // Value rows driven by their own value show the blue dot in the first column.
         if let Some(d) = img_of(&self.ui, "grid dot 1") {
-            for ry in VALUE_ROW_Y {
+            for (i, ry) in VALUE_ROW_Y.into_iter().enumerate() {
+                if self.value_src[i].is_some() {
+                    continue;
+                }
                 blit(px, w, h, d, ox + GRID_BOTTOM.0 + 148, oy + GRID_BOTTOM.1 + ry + 2);
+            }
+        }
+        // Texture trays: tray art, then colour / alpha / bump thumbnails and the slot letter.
+        if let Some(tray) = img_of(&self.ui, "tray") {
+            for (k, th) in self.thumbs.iter().enumerate() {
+                let (tx, ty) = (ox + TRAYS.0, oy + TRAYS.1 + TRAY_STEP * k as i32);
+                blit(px, w, h, tray, tx, ty);
+                for (j, im) in th.iter().enumerate() {
+                    blit(px, w, h, im, tx + THUMBS[j], ty + THUMB_Y);
+                }
+                let name = match &self.slots[k] {
+                    Slot::Proc(_) => "Texture",
+                    Slot::Pict(..) => "Picture",
+                };
+                text(px, tx + 48, ty + 9, name, [230, 230, 230, 255]);
+            }
+        }
+        // Grid dots for texture-driven channels (column of the slot letter).
+        if let Some(d) = img_of(&self.ui, "grid dot 6") {
+            for (i, src) in self.color_src.iter().enumerate() {
+                if let Some(k) = src {
+                    blit(px, w, h, d, ox + GRID_TOP.0 + GRID_COL_X[*k], oy + GRID_TOP.1 + COLOR_ROW_Y[i] + 3);
+                }
+            }
+            for (i, src) in self.value_src.iter().enumerate().take(7) {
+                if let Some(k) = src {
+                    blit(px, w, h, d, ox + GRID_BOTTOM.0 + 144 + GRID_COL_X[*k] - 30 + 30, oy + GRID_BOTTOM.1 + VALUE_ROW_Y[i] + 2);
+                }
             }
         }
         // Clock in the time controls.
@@ -247,6 +370,33 @@ impl MatLab {
             if inside(Self::slider_rect(i)) {
                 self.drag = Some((i, x, self.values[i]));
                 return LabResult::None;
+            }
+        }
+        // Grid columns A–D: assign a slot; clicking the driving column again clears it.
+        for i in 0..6 {
+            for k in 0..self.slots.len() {
+                let (x0, y0) = (GRID_TOP.0 + GRID_COL_X[k], GRID_TOP.1 + COLOR_ROW_Y[i] + 3);
+                if inside((x0, y0, x0 + 14, y0 + 14)) && matches!(i, 0 | 1 | 5) {
+                    self.color_src[i] = if self.color_src[i] == Some(k) { None } else { Some(k) };
+                    self.update_preview();
+                    return LabResult::Redraw;
+                }
+            }
+        }
+        for i in 0..7 {
+            for k in 0..self.slots.len() {
+                let (x0, y0) = (GRID_BOTTOM.0 + 144 + GRID_COL_X[k], GRID_BOTTOM.1 + VALUE_ROW_Y[i] + 2);
+                if inside((x0, y0, x0 + 14, y0 + 14)) && i != 3 {
+                    self.value_src[i] = if self.value_src[i] == Some(k) { None } else { Some(k) };
+                    self.update_preview();
+                    return LabResult::Redraw;
+                }
+            }
+            let (x0, y0) = (GRID_BOTTOM.0 + 148, GRID_BOTTOM.1 + VALUE_ROW_Y[i] + 2);
+            if inside((x0, y0, x0 + 14, y0 + 14)) && self.value_src[i].is_some() {
+                self.value_src[i] = None;
+                self.update_preview();
+                return LabResult::Redraw;
             }
         }
         for i in 0..6 {
@@ -309,6 +459,16 @@ impl MatLab {
         Some(Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32) / 255.0)
     }
 
+    /// Script / test hook: route channel `row` (0–5 colour, 6–12 value) to slot `k` (None = own value).
+    pub fn set_source(&mut self, row: usize, k: Option<usize>) {
+        if row < 6 {
+            self.color_src[row] = k;
+        } else if row - 6 < 8 {
+            self.value_src[row - 6] = k;
+        }
+        self.update_preview();
+    }
+
     pub fn set_value(&mut self, i: usize, v: f32) {
         self.values[i] = v;
         self.update_preview();
@@ -318,4 +478,42 @@ impl MatLab {
         self.colors[i] = c;
         self.update_preview();
     }
+}
+
+/// Colour, alpha and bump thumbnails (44×44) of a slot, sampled over one unit of texture space.
+fn thumbnails(sl: &Slot) -> [Image; 3] {
+    let n = 44usize;
+    let mut out = [0, 1, 2].map(|_| Image { w: n, h: n, px: vec![[0, 0, 0, 255]; n * n] });
+    let g = hoodoo_core::btexture::Globals { g358: 0.0, g500: 0.0, g388: 1.0 };
+    let mut vals = vec![0.0f64; n * n];
+    for y in 0..n {
+        for x in 0..n {
+            let (u, v) = (x as f64 / n as f64, y as f64 / n as f64);
+            let (val, rgb) = match sl {
+                Slot::Proc((tex, perm, _)) => {
+                    let f = tex.mapping.freq();
+                    tex.eval(perm, [u * f[0], v * f[1], 0.5 * f[2]], &g)
+                }
+                Slot::Pict(p, _) => {
+                    let c = p.image.sample(u, v);
+                    let l = (c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11) as f64;
+                    (l, [(c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8])
+                }
+            };
+            vals[y * n + x] = val.clamp(0.0, 1.0);
+            out[0].px[y * n + x] = [rgb[0], rgb[1], rgb[2], 255];
+            let a = (val.clamp(0.0, 1.0) * 255.0) as u8;
+            out[1].px[y * n + x] = [a, a, a, 255];
+        }
+    }
+    // Bump: the value lit from the upper left.
+    for y in 0..n {
+        for x in 0..n {
+            let at = |xx: usize, yy: usize| vals[yy.min(n - 1) * n + xx.min(n - 1)];
+            let d = (at(x + 1, y) - vals[y * n + x]) + (at(x, y + 1) - vals[y * n + x]);
+            let b = (128.0 - d * 600.0).clamp(0.0, 255.0) as u8;
+            out[2].px[y * n + x] = [b, b, b, 255];
+        }
+    }
+    out
 }

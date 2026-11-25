@@ -920,6 +920,11 @@ fn main() {
                             l.set_color(nums[0] as usize, hoodoo_core::glam::Vec3::new(nums[1] as f32, nums[2] as f32, nums[3] as f32) / 255.0);
                         }
                     }
+                    "labsrc" if !nums.is_empty() => {
+                        if let Some(l) = &mut app.matlab {
+                            l.set_source(nums[0] as usize, nums.get(1).filter(|&&k| k >= 0).map(|&k| k as usize));
+                        }
+                    }
                     "labok" => app.close_matlab(true),
                     "labcancel" => app.close_matlab(false),
                     "save" => {

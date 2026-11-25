@@ -412,3 +412,9 @@ falloff still have to be decoded and calibrated.
   * Bryce rejects the id in memory. Candidate causes still to test: the 72-byte header block's
     other fields, an id bound taken from elsewhere, or ids having to stay at or below the
     original last id.
+* More results:
+  * Swapping the record ids of two existing objects loads fine.
+  * Moving a class list to a fresh id above the old last id fails, even with the registry updated.
+  * Setting the header's last id to 512 doesn't help.
+  * Conclusion: Bryce rejects any needed block with an id above the file's original maximum. The bound is not 0x264, so it must be derived some other way, still unknown.
+  * Next attempt: renumber the whole file compactly. Parked for now.

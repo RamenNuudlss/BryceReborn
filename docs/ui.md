@@ -64,3 +64,8 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
   * dragging a slider changes its value by 1 per pixel
   * pressing a colour dot pops up the colour picker image and picks the colour under the cursor on release
   * ✓/Enter applies the material, ✗/Esc cancels
+* **Texture trays.**
+  * The material's distinct textures become slots A–D, in channel order: diffuse, ambient, volume colour, then diffusion, ambience, specularity, bump, transparency, reflection.
+  * Tray k is drawn at (457, 42 + 98k) using the "tray" image. Its colour, alpha and bump thumbnails (44×44) sit at x 17, 65, 114, y 23.
+  * The grid marks a texture-driven channel with "grid dot 6" in the slot's column (x 30, 49, 68, 87 in the row).
+  * Clicking a column assigns that slot; clicking it again, or clicking the value column, clears it.

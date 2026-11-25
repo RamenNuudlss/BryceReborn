@@ -95,7 +95,7 @@ fn main() {
             let i = inst["C3dSphere"].iter().copied().find(|i| i.ptr == 0xa6ff88).unwrap();
             let rec = w.block(i.ib).to_vec();
             let mut ia = w.alloc_id();
-            if ia % 2 == 1 {
+            if ia % 2 == 1 && std::env::var_os("NOPARITY").is_none() {
                 ia = w.alloc_id();
             }
             w.put_block(ia, &[]);
@@ -110,6 +110,54 @@ fn main() {
             lb[i.at + 4..i.at + 8].copy_from_slice(&ia.to_be_bytes());
             lb[i.at + 8..i.at + 12].copy_from_slice(&ib.to_be_bytes());
             w.put_block(i.list, &lb);
+        }
+        "swap" => {
+            // Swap the record ids of Sphere 1 (351) and Cone 3 (405).
+            let a = inst["C3dSphere"].iter().copied().find(|i| i.ib == 351).unwrap();
+            let b = inst["C3dCone"].iter().copied().find(|i| i.ib == 405).unwrap();
+            let (ra, rb) = (w.block(351).to_vec(), w.block(405).to_vec());
+            w.put_block(351, &rb);
+            w.put_block(405, &ra);
+            for (i, id) in [(a, 405u32), (b, 351u32)] {
+                let mut lb = w.block(i.list).to_vec();
+                lb[i.at + 8..i.at + 12].copy_from_slice(&id.to_be_bytes());
+                w.put_block(i.list, &lb);
+            }
+        }
+        "movedoc" => {
+            // Move the brycedocset record to a fresh id above the old last id.
+            let i = inst.iter().find(|(c, _)| c.as_str() == "brycedocset" || c.as_str().contains("docset")).map(|(_, v)| v[0]);
+            let i = i.unwrap_or_else(|| {
+                // The doc block is the instance whose record is the header's last id.
+                inst.values().flatten().copied().find(|i| i.ib == 416).unwrap()
+            });
+            eprintln!("doc instance {:?}", i);
+            let rec = w.block(i.ib).to_vec();
+            let mut nb = w.alloc_id();
+            if nb % 2 == 0 {
+                nb = w.alloc_id();
+            }
+            w.put_block(nb, &rec);
+            w.put_block(i.ib, &[]);
+            let mut lb = w.block(i.list).to_vec();
+            lb[i.at + 8..i.at + 12].copy_from_slice(&nb.to_be_bytes());
+            w.put_block(i.list, &lb);
+        }
+        "movelist" => {
+            // Move the C3dCone class list to a fresh high id and repoint the registry (block 17).
+            let old = inst["C3dCone"][0].list;
+            let data = w.block(old).to_vec();
+            let nb = w.alloc_id();
+            w.put_block(nb, &data);
+            w.put_block(old, &[]);
+            let mut reg = w.block(17).to_vec();
+            for e in (0..reg.len()).step_by(32) {
+                if u32::from_be_bytes([reg[e + 20], reg[e + 21], reg[e + 22], reg[e + 23]]) == old {
+                    reg[e + 20..e + 24].copy_from_slice(&nb.to_be_bytes());
+                }
+            }
+            w.put_block(17, &reg);
+            eprintln!("moved list {old} -> {nb}");
         }
         _ => panic!("mode"),
     }
