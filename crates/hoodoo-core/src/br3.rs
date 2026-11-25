@@ -893,6 +893,11 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
         // Exception: files whose camera carries a Cam_eBank track keep their single keys in step
         // with the live camera (syncrovelo); older ones (lighttut) don't.
         let has_bank = tracks.iter().any(|t| t.class == "Cam_eBank");
+        // A camera whose tracks are only Obj_e ones (no Cam_e tracks) was moved without being
+        // animated: its record is the live pose (spacestation).
+        if o.class == "C3dBaseCamera" && !tracks.iter().any(|t| t.class.starts_with("Cam_e")) && std::env::var_os("HOODOO_OLDCAMOBJ").is_none() {
+            tracks.clear();
+        }
         if o.class == "C3dBaseCamera" && !has_bank && std::env::var("HOODOO_CAMRULE").map_or(true, |v| v != "all") {
             tracks.retain(|t| track_nkeys(&t.data) >= 2);
         }
