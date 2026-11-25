@@ -107,7 +107,8 @@ impl Composite {
                     let b = [d[o], d[o + 1], d[o + 2], d[o + 3]];
                     if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
                 };
-                if (0..4).all(|i| w(4 * i) == sig[i]) {
+                // The first two words identify the block (the next two vary: 0xf0/0xb4, 0x1e0/0x168).
+                if (0..2).all(|i| w(4 * i) == sig[i]) {
                     return Some(std::array::from_fn(|i| f32::from_bits(w(0x3c + 4 * i))));
                 }
             }
@@ -529,7 +530,9 @@ struct BrCamera {
 
 /// Rotation matrix (row-vector convention rows) from a quaternion (x, y, z, w).
 fn quat_rows(q: [f32; 4]) -> Mat3 {
-    let [x, y, z, w] = q;
+    // Interpolated keys are not unit length: normalise so the rotation stays a rotation.
+    let len = q.iter().map(|v| v * v).sum::<f32>().sqrt();
+    let [x, y, z, w] = if len > 1e-6 { q.map(|v| v / len) } else { [0.0, 0.0, 0.0, 1.0] };
     let r0 = Vec3::new(1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - z * w), 2.0 * (x * z + y * w));
     let r1 = Vec3::new(2.0 * (x * y + z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - x * w));
     let r2 = Vec3::new(2.0 * (x * z - y * w), 2.0 * (y * z + x * w), 1.0 - 2.0 * (x * x + y * y));
@@ -555,11 +558,22 @@ static EVAL_TIME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::n
 /// Keys after the first are laid out at a stride of value + 44 bytes; the time of key k (k >= 1)
 /// is the f64 right after key k-1's value, followed by an interpolation word (2 in every sample).
 /// The held key is used (no interpolation yet): saved scenes sit at time 0 or at the end.
-fn track_value0(d: &[u8]) -> Option<(&[u8], bool)> {
+/// How a track's value bytes interpolate between keys.
+#[derive(Clone, Copy)]
+enum Lerp {
+    /// `n` f64s from the start (positions, angles, scales, quaternions).
+    F64(usize),
+    /// `n` f32s from byte `at` (colours, values in channel blocks).
+    F32(usize, usize),
+}
+
+/// The keys of a track around the evaluation time: every key's (value, le), the key at or before
+/// the time, and the fraction (0..1) towards the next key.
+fn track_bracket(d: &[u8]) -> Option<(Vec<(&[u8], bool)>, usize, f64)> {
     let t = f64::from_bits(EVAL_TIME.load(std::sync::atomic::Ordering::Relaxed));
     let first = track_key0(d)?;
-    if t <= 0.0 || d.len() < 240 {
-        return Some(first);
+    if d.len() < 240 || track_nkeys(d) < 2 {
+        return Some((vec![first], 0, 0.0));
     }
     let le = first.1;
     let u32at = |o: usize| {
@@ -567,27 +581,81 @@ fn track_value0(d: &[u8]) -> Option<(&[u8], bool)> {
         if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
     };
     let n = u32at(8) as usize;
-    if n < 2 {
-        return Some(first);
-    }
     let f64at = |o: usize| get_f64(d, o, le);
-    let mark = (196..d.len().saturating_sub(4)).step_by(4).find(|&p| u32at(p) == 2 && f64at(p - 8) > 0.0)?;
+    let Some(mark) = (196..d.len().saturating_sub(4)).step_by(4).find(|&p| u32at(p) == 2 && f64at(p - 8) > 0.0) else {
+        return Some((vec![first], 0, 0.0));
+    };
     let vlen = mark - 8 - 192;
     let stride = vlen + 44;
-    let mut key = 0;
-    for k in 1..n {
+    let mut keys = Vec::new();
+    let mut times = Vec::new();
+    for k in 0..n {
         let at = 192 + k * stride;
         if at + vlen > d.len() {
             break;
         }
-        if f64at(at - 44) <= t + 1e-6 {
-            key = k;
-        } else {
-            break;
+        keys.push((&d[at..at + vlen], le));
+        times.push(if k == 0 { 0.0 } else { f64at(at - 44) });
+    }
+    let k = times.iter().rposition(|&kt| kt <= t + 1e-6).unwrap_or(0);
+    if std::env::var_os("HOODOO_TRACKDEBUG").is_some() {
+        eprintln!("track: t {t:.3} vlen {vlen} times {times:?} -> key {k}");
+    }
+    let f = match times.get(k + 1) {
+        Some(&t1) if t1 > times[k] + 1e-9 && t > times[k] => ((t - times[k]) / (t1 - times[k])).clamp(0.0, 1.0),
+        _ => 0.0,
+    };
+    Some((keys, k, f))
+}
+
+/// A track's value at the evaluation time. Between keys Bryce moves smoothly through them: a
+/// Catmull-Rom spline over the neighbouring keys (HOODOO_TRACKLERP=step|linear for comparison).
+fn track_value(d: &[u8], kind: Lerp) -> Option<(std::borrow::Cow<'_, [u8]>, bool)> {
+    let (keys, k, f) = track_bracket(d)?;
+    let (v1, le) = keys[k];
+    let mode = std::env::var("HOODOO_TRACKLERP").unwrap_or_default();
+    if f <= 0.0 || k + 1 >= keys.len() || mode == "step" {
+        return Some((std::borrow::Cow::Borrowed(v1), le));
+    }
+    let v0 = keys[k.saturating_sub(1)].0;
+    let v2 = keys[k + 1].0;
+    let v3 = keys[(k + 2).min(keys.len() - 1)].0;
+    let spline = |p0: f64, p1: f64, p2: f64, p3: f64| {
+        if mode == "linear" {
+            return p1 + (p2 - p1) * f;
+        }
+        let (f2, f3) = (f * f, f * f * f);
+        0.5 * (2.0 * p1 + (p2 - p0) * f + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * f2 + (3.0 * p1 - p0 - 3.0 * p2 + p3) * f3)
+    };
+    let mut out = v1.to_vec();
+    match kind {
+        Lerp::F64(n) => {
+            // Quaternions (4 values): q and −q are the same turn; take neighbours on v1's side.
+            let sign = |v: &[u8]| {
+                if n == 4 && out.len() >= 32 && (0..4).map(|i| get_f64(v, 8 * i, le) * get_f64(v1, 8 * i, le)).sum::<f64>() < 0.0 { -1.0 } else { 1.0 }
+            };
+            let (s0, s2, s3) = (sign(v0), sign(v2), sign(v3));
+            for i in 0..n {
+                let o = 8 * i;
+                if o + 8 > out.len() {
+                    break;
+                }
+                let g = |v: &[u8]| get_f64(v, o, le);
+                put_f64(&mut out, o, spline(s0 * g(v0), g(v1), s2 * g(v2), s3 * g(v3)), le);
+            }
+        }
+        Lerp::F32(at, n) => {
+            for i in 0..n {
+                let o = at + 4 * i;
+                if o + 4 > out.len() {
+                    break;
+                }
+                let g = |v: &[u8]| get_f32(v, o, le) as f64;
+                put_f32(&mut out, o, spline(g(v0), g(v1), g(v2), g(v3)) as f32, le);
+            }
         }
     }
-    let at = 192 + key * stride;
-    Some((&d[at..at + vlen.min(first.0.len()).max(vlen)], le))
+    Some((std::borrow::Cow::Owned(out), le))
 }
 
 /// Key-0 value bytes of a track and the track's byte order (true = little-endian).
@@ -809,11 +877,19 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
             continue;
         }
         let le = record_le(&o.class, &o.data);
-        let get = |name: &str| tracks.iter().rev().find(|t| t.class == name).and_then(|t| track_value0(&t.data));
+        let get = |name: &str, n: usize| tracks.iter().rev().find(|t| t.class == name).and_then(|t| track_value(&t.data, Lerp::F64(n))).map(|(v, l)| (v.into_owned(), l));
         let d = &mut o.data;
         for t in &tracks {
             let Some((off, kind)) = track_target(&o.class, &t.class) else { continue };
-            let Some((v, tle)) = track_value0(&t.data) else { continue };
+            let lerp = match kind {
+                Kind::D => Lerp::F64(1),
+                Kind::V3 => Lerp::F64(3),
+                Kind::C3 => Lerp::F32(0, 3),
+                Kind::F => Lerp::F32(0, 1),
+                Kind::Blk(_, n) => Lerp::F32(28, n),
+            };
+            let Some((v, tle)) = track_value(&t.data, lerp) else { continue };
+            let v: &[u8] = &v;
             match kind {
                 Kind::D if v.len() >= 8 => put_f64(d, off, get_f64(v, 0, tle), le),
                 Kind::V3 if v.len() >= 24 => (0..3).for_each(|i| put_f64(d, off + 8 * i, get_f64(v, 8 * i, tle), le)),
@@ -832,17 +908,17 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
         }
         // Transforms: object pose and camera orientation from Obj_e / Cam_e tracks.
         if d.len() >= 0x1dc {
-            if let Some((p, ple)) = get("Obj_ePosition").filter(|_| !(o.class == "C3dBaseCamera" && std::env::var_os("HOODOO_NOCAMPOS").is_some())) {
+            if let Some((p, ple)) = get("Obj_ePosition", 3).filter(|_| !(o.class == "C3dBaseCamera" && std::env::var_os("HOODOO_NOCAMPOS").is_some())) {
                 if p.len() >= 24 {
-                    (0..3).for_each(|i| put_f64(d, 0x1c4 + 8 * i, get_f64(p, 8 * i, ple), le));
+                    (0..3).for_each(|i| put_f64(d, 0x1c4 + 8 * i, get_f64(&p, 8 * i, ple), le));
                     applied += 1;
                 }
             }
             if o.class == "C3dBaseCamera" && std::env::var_os("HOODOO_NOCAMORIENT").is_none() {
-                if let Some((a, ale)) = get("Cam_eCraOrient") {
+                if let Some((a, ale)) = get("Cam_eCraOrient", 3) {
                     if a.len() >= 24 {
-                        let bank = get("Cam_eBank").map(|(b, bl)| get_f64(b, 0, bl)).unwrap_or(get_f64(a, 16, ale));
-                        let rows = camera_rows(get_f64(a, 0, ale), get_f64(a, 8, ale), bank);
+                        let bank = get("Cam_eBank", 1).map(|(b, bl)| get_f64(&b, 0, bl)).unwrap_or(get_f64(&a, 16, ale));
+                        let rows = camera_rows(get_f64(&a, 0, ale), get_f64(&a, 8, ale), bank);
                         for (i, row) in rows.iter().enumerate() {
                             for (j, v) in row.iter().enumerate() {
                                 put_f64(d, 0x17c + 24 * i + 8 * j, *v, le);
@@ -850,10 +926,10 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
                         }
                     }
                 }
-            } else if let (Some((q, qle)), Some((sc, sle))) = (get("Obj_eOrient"), get("Obj_eScale")) {
+            } else if let (Some((q, qle)), Some((sc, sle))) = (get("Obj_eOrient", 4), get("Obj_eScale", 3)) {
                 if q.len() >= 32 && sc.len() >= 24 {
-                    let rot = quat_rows([0, 1, 2, 3].map(|i| get_f64(q, 8 * i, qle) as f32));
-                    let s = [0, 1, 2].map(|i| get_f64(sc, 8 * i, sle));
+                    let rot = quat_rows([0, 1, 2, 3].map(|i| get_f64(&q, 8 * i, qle) as f32));
+                    let s = [0, 1, 2].map(|i| get_f64(&sc, 8 * i, sle));
                     let cols = [rot.x_axis, rot.y_axis, rot.z_axis];
                     // record rows = diag(S) * R ; glam column i = record row i
                     for i in 0..3 {
@@ -863,9 +939,9 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
                         }
                     }
                 }
-            } else if let Some((sc, sle)) = get("Obj_eScale") {
+            } else if let Some((sc, sle)) = get("Obj_eScale", 3) {
                 if sc.len() >= 24 {
-                    let s = [0, 1, 2].map(|i| get_f64(sc, 8 * i, sle));
+                    let s = [0, 1, 2].map(|i| get_f64(&sc, 8 * i, sle));
                     for i in 0..3 {
                         for j in 0..3 {
                             put_f64(d, 0x17c + 24 * i + 8 * j, if i == j { s[i] } else { 0.0 }, le);

@@ -429,3 +429,13 @@ falloff still have to be decoded and calibrated.
   * The falloff setting (ConL_eFallOff track) isn't read yet.
 * **Shadow intensity** is sky record 416 (track Sky_eShadowInt), stored as 1 − intensity. This is the "diffuse floor" calibrated earlier (0.1 = Bryce's default 90%). The Sky & Fog shadow control now edits and saves it.
 * statue.br3's camera rides a path (Obj_ePathT, C3dObjTrackList); paths aren't supported yet, so its view is wrong.
+
+## Session 14: animation time and interpolation
+
+* **Document block.** Its signature is only the first two words (0x1e0, 0x168). The next two vary (0xf0/0xb4 or 0x1e0/0x168), so scenes like animatetutorcompleted were being read at time 0. Reading the real current time fixed several scenes: over the references, earth's colour error went 38.5 → 16.3 and watertest's 69.3 → 48.4.
+* **Interpolation between keys** is a Catmull-Rom spline through the neighbouring keys.
+  * Checked by setting animatetutorcompleted's time to 1.1 s and rendering in Bryce: the beach ball sits where the spline puts it. Holding the previous key leaves it too high; linear interpolation leaves it too low.
+  * Quaternion keys are sign-aligned before interpolating and normalised after.
+  * HOODOO_TRACKLERP=step|linear switches the interpolation for comparison.
+* **Open.** spacestation's two-key camera move and torusballet's camera at 4 s still differ from Bryce. Bryce may ease two-key moves or use track options not read yet.
+* Reference totals: structure 23.74 → 24.43, colour error 34.2 → 33.9.
