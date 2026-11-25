@@ -622,7 +622,8 @@ fn track_bracket(d: &[u8]) -> Option<(Vec<(&[u8], bool)>, usize, f64)> {
     }
     let k = times.iter().rposition(|&kt| kt <= t + 1e-6).unwrap_or(0);
     if std::env::var_os("HOODOO_TRACKDEBUG").is_some() {
-        eprintln!("track: t {t:.3} vlen {vlen} times {times:?} -> key {k}");
+        let vals: Vec<String> = keys.iter().map(|(kd, kle)| (0..(kd.len() / 8).min(3)).map(|i| format!("{:.2}", get_f64(kd, 8 * i, *kle))).collect::<Vec<_>>().join(",")).collect();
+        eprintln!("track: t {t:.3} vlen {vlen} times {times:?} -> key {k} vals {vals:?}");
     }
     let f = match times.get(k + 1) {
         Some(&t1) if t1 > times[k] + 1e-9 && t > times[k] => ((t - times[k]) / (t1 - times[k])).clamp(0.0, 1.0),
@@ -943,6 +944,14 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
                 if p.len() >= 24 {
                     (0..3).for_each(|i| put_f64(d, 0x1c4 + 8 * i, get_f64(&p, 8 * i, ple), le));
                     applied += 1;
+                }
+            }
+            if o.class == "C3dBaseCamera" && std::env::var_os("HOODOO_CAMDEBUG").is_some() {
+                for n in ["Cam_eCorpOrient", "Cam_eCraOrient", "Obj_eOrigin", "Obj_ePosition", "Cam_eBank"] {
+                    if let Some((v, l)) = get(n, 3) {
+                        let k = (v.len() / 8).min(3);
+                        eprintln!("camval {} {n} {:?}", o.name, (0..k).map(|i| (get_f64(&v, 8 * i, l) * 100.0).round() / 100.0).collect::<Vec<_>>());
+                    }
                 }
             }
             if o.class == "C3dBaseCamera" && std::env::var_os("HOODOO_NOCAMORIENT").is_none() {
