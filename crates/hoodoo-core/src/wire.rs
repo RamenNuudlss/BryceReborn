@@ -200,6 +200,11 @@ fn outline(shape: &Shape) -> Vec<(Vec3, Vec3)> {
 
 /// Draw the scene as a wireframe. `selected` objects are highlighted.
 pub fn draw(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected: &[usize]) -> Vec<[u8; 4]> {
+    draw_with(scene, w, h, style, selected, &[])
+}
+
+/// As `draw`, with the objects in `as_box` shown as their bounding box (Objects ▸ Show Object As Box).
+pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected: &[usize], as_box: &[usize]) -> Vec<[u8; 4]> {
     let mut px = vec![style.background; w * h];
     let pr = Projector::new(&scene.camera, w, h);
     for (i, o) in scene.objects.iter().enumerate() {
@@ -222,7 +227,8 @@ pub fn draw(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected: &[us
             }
             continue;
         }
-        for (a, b) in outline(&o.shape) {
+        let edges = if as_box.contains(&i) { outline(&Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) }) } else { outline(&o.shape) };
+        for (a, b) in edges {
             if let Some((sa, sb)) = pr.segment(m * a + t, m * b + t) {
                 line(&mut px, w, h, sa, sb, col);
             }

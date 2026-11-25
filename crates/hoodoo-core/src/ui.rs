@@ -173,6 +173,11 @@ impl UiFile {
             .or_else(|| e.states.first().and_then(|n| self.images.get(n)))
     }
 
+    /// The file's largest picture (e.g. the splash art of splashscreen.dat, which has no canvas).
+    pub fn largest_image(&self) -> Option<&Arc<Image>> {
+        self.images.values().max_by_key(|i| i.w * i.h)
+    }
+
     /// Compose the palette (element 0 is the whole palette) into RGBA pixels.
     pub fn compose(&self) -> Option<Image> {
         let root = self.elements.first()?;

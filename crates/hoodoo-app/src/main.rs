@@ -8,6 +8,8 @@ mod tedit;
 mod attrs;
 
 use hoodoo_core::picture::Image;
+use hoodoo_core::glam::{Mat3, Vec3};
+use hoodoo_core::scene::Xform;
 use hoodoo_core::render::RenderSettings;
 use hoodoo_core::ui::{blit, UiFile};
 use std::num::NonZeroU32;
@@ -276,6 +278,17 @@ struct App {
     time: f64,
     anim: [f32; 2],
     playing: Option<(std::time::Instant, f64)>,
+    /// Edit menu clipboards: objects, a material, a placement.
+    clip: Vec<hoodoo_core::scene::Object>,
+    clip_mat: Option<hoodoo_core::material::Material>,
+    clip_xform: Option<(hoodoo_core::glam::Mat3, hoodoo_core::glam::Vec3)>,
+    /// Duplicates and the placement of the object they were made from (for Replicate).
+    dup_src: std::collections::HashMap<usize, (hoodoo_core::glam::Mat3, hoodoo_core::glam::Vec3)>,
+    /// Objects drawn as boxes in the wireframe (Show Object As Box / Lattice).
+    as_box: Vec<usize>,
+    /// Print size (Page Setup) and the overlay shown in the document (help / about).
+    print_size: (usize, usize),
+    overlay: Option<String>,
     /// Undo / redo stacks of whole-scene snapshots.
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
@@ -406,7 +419,7 @@ impl App {
             let rgb = scene.render(&RenderSettings { width: w, height: h, aa: 1, max_depth: 5 });
             rgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect()
         } else {
-            hoodoo_core::wire::draw(scene, w, h, &hoodoo_core::wire::WireStyle::default(), &self.sel_all())
+            hoodoo_core::wire::draw_with(scene, w, h, &hoodoo_core::wire::WireStyle::default(), &self.sel_all(), &self.as_box)
         };
         self.ws.doc = Some(Image { w, h, px });
     }
@@ -813,9 +826,16 @@ impl App {
 
     /// Run a menu command (four-character codes from menus.dat).
     fn command(&mut self, el: &ActiveEventLoop, cmd: &str) {
+        if self.command_core(cmd) {
+            el.exit();
+        }
+    }
+
+    /// Run a menu command; returns true when the app should quit.
+    fn command_core(&mut self, cmd: &str) -> bool {
         eprintln!("hoodoo: menu command {cmd}");
         match cmd {
-            "quit" => el.exit(),
+            "quit" => return true,
             "save" | "svas" => {
                 self.save();
             }
@@ -841,7 +861,7 @@ impl App {
             }
             "undo" => self.undo(),
             "redo" => self.redo(),
-            "cler" | "cut " => self.delete_selected(),
+            "cler" => self.delete_selected(),
             "grup" => self.group_selected(true),
             "ugrp" => self.group_selected(false),
             "sela" => {
@@ -884,8 +904,198 @@ impl App {
                 }
             }
             "dupl" => self.duplicate_selected(),
+            "copy" | "cut " => {
+                let sel = self.sel_all();
+                if let Some(sc) = &self.scene_data {
+                    self.clip = sel.iter().filter_map(|&i| sc.objects.get(i).cloned()).collect();
+                }
+                if cmd == "cut " {
+                    self.delete_selected();
+                }
+            }
+            "pste" => self.paste(),
+            "cpmt" => {
+                if let (Some(sc), Some(i)) = (&self.scene_data, self.selected) {
+                    self.clip_mat = sc.objects.get(i).map(|o| o.material.clone());
+                }
+            }
+            "pamt" => {
+                if let Some(m) = self.clip_mat.clone() {
+                    self.checkpoint();
+                    for i in self.sel_all() {
+                        if let Some(o) = self.scene_data.as_mut().and_then(|s| s.objects.get_mut(i)) {
+                            o.material = m.clone();
+                        }
+                        if let Some(Some(k)) = self.links.get(i) {
+                            self.mat_edited.insert(*k);
+                        }
+                    }
+                    self.rendered = false;
+                    self.refresh();
+                }
+            }
+            "cpma" => {
+                if let (Some(sc), Some(i)) = (&self.scene_data, self.selected) {
+                    self.clip_xform = sc.objects.get(i).and_then(|o| o.xform).map(|x| (x.to_local.inverse(), x.origin));
+                }
+            }
+            "pama" => {
+                if let Some((m, t)) = self.clip_xform {
+                    self.checkpoint();
+                    for i in self.sel_all() {
+                        if let Some(o) = self.scene_data.as_mut().and_then(|s| s.objects.get_mut(i)) {
+                            o.xform = Xform::from_world(m, t);
+                        }
+                    }
+                    self.rendered = false;
+                    self.refresh();
+                }
+            }
+            "repl" => self.replicate(1),
+            "rese" => self.reset_objects(),
+            "rvrt" => {
+                if self.scene.is_some() {
+                    self.checkpoint();
+                    self.scene_data = None;
+                    self.load_scene();
+                    self.selected = None;
+                    self.also.clear();
+                    self.as_box.clear();
+                    self.rendered = false;
+                    self.refresh();
+                }
+            }
+            "obox" | "olat" => {
+                for i in self.sel_all() {
+                    self.as_box.retain(|&k| k != i);
+                    if cmd == "obox" {
+                        self.as_box.push(i);
+                    }
+                }
+                self.refresh();
+            }
+            "resp" => {
+                // Reset Palettes: Create palette, camera view, no menus or overlays.
+                self.ws.switch_tab(0);
+                self.ws.open_menu = None;
+                self.overlay = None;
+                for _ in 0..8 {
+                    if self.view == 0 {
+                        break;
+                    }
+                    self.next_view();
+                }
+                self.refresh();
+            }
+            "pgst" => {
+                // Page Setup: cycle the print size.
+                const SIZES: [(usize, usize); 4] = [(640, 480), (800, 600), (1024, 768), (1600, 1200)];
+                let k = SIZES.iter().position(|&s| s == self.print_size).map_or(0, |k| (k + 1) % SIZES.len());
+                self.print_size = SIZES[k];
+                self.overlay = Some(format!("PAGE SETUP\nPrint size {} x {}\n(choose Page Setup again to change)", self.print_size.0, self.print_size.1));
+            }
+            "prnt" => {
+                // Print: render at the page size to "<scene> print.png" for any printer or viewer.
+                if let Some(scene) = &self.scene_data {
+                    let (w, h) = self.print_size;
+                    let rgb = scene.render(&RenderSettings { width: w, height: h, aa: 2, max_depth: 5 });
+                    let out = std::path::PathBuf::from(format!("{} print.png", self.export_base().display()));
+                    self.overlay = Some(match write_png(&out, w, h, &rgb) {
+                        Ok(()) => format!("PRINT\nPrinted to {}", out.display()),
+                        Err(e) => format!("PRINT\nPrint failed: {e}"),
+                    });
+                    eprintln!("hoodoo: printed {}", out.display());
+                }
+            }
+            "help" => {
+                let hlp = self.bryce.join("Bryce 3D.hlp");
+                self.overlay = Some(format!(
+                    "HELP\nBryce's own help file: {}\nClick objects to select; shift-click adds.\nDrag the Edit tools to move, rotate, resize.\nCtrl+Z undo, Ctrl+S save as \"(Hoodoo)\".\nObjects > Attributes for exact values.\nClick anywhere to close.",
+                    hlp.display()
+                ));
+            }
+            "abot" => self.overlay = Some("ABOUT\nHoodoo - a fan-made native port of Bryce 3D (1997).\nArt and data come from your own Bryce install.\nClick anywhere to close.".into()),
             _ => {}
         }
+        false
+    }
+
+    /// Edit ▸ Paste: the clipboard's objects, nudged so they don't sit exactly on the originals.
+    fn paste(&mut self) {
+        if self.clip.is_empty() {
+            return;
+        }
+        self.checkpoint();
+        self.pad();
+        let Some(sc) = &mut self.scene_data else { return };
+        let mut new = Vec::new();
+        for o in &self.clip {
+            sc.objects.push(o.clone());
+            self.links.push(None);
+            self.groups.push(0);
+            new.push(sc.objects.len() - 1);
+        }
+        self.selected = new.first().copied();
+        self.also = new.into_iter().skip(1).collect();
+        self.rendered = false;
+        self.refresh();
+    }
+
+    /// Edit ▸ Replicate: duplicate, then apply the same move/rotate/size again that took the last
+    /// duplicate away from its original (Bryce's "step and repeat").
+    fn replicate(&mut self, n: usize) {
+        for _ in 0..n {
+            let sel = self.sel_all();
+            let Some(sc) = &self.scene_data else { return };
+            // The step: this object's placement relative to the object it was copied from.
+            let steps: Vec<Option<(Mat3, Vec3)>> = sel
+                .iter()
+                .map(|&i| {
+                    let x = sc.objects.get(i)?.xform?;
+                    let (m1, t1) = (x.to_local.inverse(), x.origin);
+                    let (m0, t0) = *self.dup_src.get(&i)?;
+                    let d = m1 * m0.inverse();
+                    Some((d, t1 - d * t0))
+                })
+                .collect();
+            let before: Vec<(Mat3, Vec3)> = sel
+                .iter()
+                .map(|&i| sc.objects[i].xform.map_or((Mat3::IDENTITY, Vec3::ZERO), |x| (x.to_local.inverse(), x.origin)))
+                .collect();
+            self.duplicate_selected();
+            let new = self.sel_all();
+            for (k, &j) in new.iter().enumerate() {
+                let (m1, t1) = before[k];
+                self.dup_src.insert(j, (m1, t1));
+                if let (Some(Some((d, dt))), Some(o)) = (steps.get(k), self.scene_data.as_mut().and_then(|s| s.objects.get_mut(j))) {
+                    o.xform = Xform::from_world(*d * m1, *d * t1 + *dt);
+                } else if let Some(o) = self.scene_data.as_mut().and_then(|s| s.objects.get_mut(j)) {
+                    // No step yet: offset by one unit so the copy is visible.
+                    o.xform = Xform::from_world(m1, t1 + Vec3::new(1.0, 0.0, 0.0));
+                }
+            }
+        }
+        self.rendered = false;
+        self.refresh();
+    }
+
+    /// Objects ▸ Reset: undo rotation, size and shear, keeping each object where it is.
+    fn reset_objects(&mut self) {
+        let sel = self.sel_all();
+        if sel.is_empty() {
+            return;
+        }
+        self.checkpoint();
+        for i in sel {
+            if let Some(o) = self.scene_data.as_mut().and_then(|s| s.objects.get_mut(i)) {
+                if let Some(x) = o.xform {
+                    let size = if matches!(o.shape, hoodoo_core::scene::Shape::Terrain(_)) { 20.0 } else { 2.0 };
+                    o.xform = Xform::from_world(Mat3::from_diagonal(Vec3::splat(size)), x.origin);
+                }
+            }
+        }
+        self.rendered = false;
+        self.refresh();
     }
 
     /// Objects ▸ Edit Material…: open the Materials Lab on the selected object.
@@ -985,6 +1195,9 @@ impl App {
             let Some(o) = sc.objects.get(i) else { continue };
             let mut copy = o.clone();
             copy.name = format!("{} copy", o.name);
+            if let Some(x) = o.xform {
+                self.dup_src.insert(sc.objects.len(), (x.to_local.inverse(), x.origin));
+            }
             sc.objects.push(copy);
             self.links.push(None);
             self.groups.push(if self.groups[i] != 0 { next } else { 0 });
@@ -1409,7 +1622,37 @@ impl App {
         if let Some(ed) = &self.tedit {
             ed.draw(&mut px, WS_W, WS_H, LAB_X, LAB_Y, &|p, x, y, s, c| text(p, x, y, s, c));
         }
+        if let Some(msg) = &self.overlay {
+            self.draw_overlay(&mut px, msg);
+        }
         px
+    }
+
+    /// Help / About / Page Setup panels. About shows Bryce's splash art from the user's install.
+    fn draw_overlay(&self, px: &mut [[u8; 4]], msg: &str) {
+        let splash = if msg.starts_with("ABOUT") {
+            hoodoo_core::ui::UiFile::load(&self.bryce.join("Data").join("splashscreen.dat")).ok().and_then(|u| u.largest_image().cloned())
+        } else {
+            None
+        };
+        let lines: Vec<&str> = msg.lines().collect();
+        let tw = lines.iter().map(|l| l.len()).max().unwrap_or(0) as i32 * 8 + 24;
+        let (iw, ih) = splash.as_ref().map_or((0, 0), |i| (i.w as i32, i.h as i32));
+        let w = tw.max(iw + 16).min(WS_W as i32 - 8);
+        let h = ih + lines.len() as i32 * 12 + 24;
+        let (x0, y0) = ((WS_W as i32 - w) / 2, (WS_H as i32 - h) / 2);
+        for y in y0.max(0)..(y0 + h).min(WS_H as i32) {
+            for x in x0.max(0)..(x0 + w).min(WS_W as i32) {
+                let edge = y == y0 || x == x0 || y == y0 + h - 1 || x == x0 + w - 1;
+                px[y as usize * WS_W + x as usize] = if edge { [0, 0, 0, 255] } else { [214, 210, 200, 255] };
+            }
+        }
+        if let Some(img) = &splash {
+            hoodoo_core::ui::blit(px, WS_W, WS_H, img, x0 + (w - iw) / 2, y0 + 8);
+        }
+        for (k, l) in lines.iter().enumerate() {
+            text(px, x0 + 12, y0 + ih + 14 + k as i32 * 12, l, [0, 0, 0, 255]);
+        }
     }
 
     fn render_doc(&mut self) {
@@ -1475,6 +1718,12 @@ impl ApplicationHandler for App {
         match ev {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::RedrawRequested => self.redraw(),
+            WindowEvent::MouseInput { state: ElementState::Pressed, .. } if self.overlay.is_some() => {
+                self.overlay = None;
+                if let Some(w) = &self.window {
+                    w.request_redraw();
+                }
+            }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if self.attrs.is_some() => {
                 let (cx, cy) = self.ws_cursor();
                 let r = self.attrs.as_mut().unwrap().press(cx - ATTR_X, cy - ATTR_Y);
@@ -1696,7 +1945,7 @@ fn main() {
     let scene = std::env::args().nth(1);
     // Headless check: HOODOO_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("HOODOO_SNAPSHOT") {
-        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
         app.render_doc();
         // HOODOO_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
         if let Ok(script) = std::env::var("HOODOO_SCRIPT") {
@@ -1716,6 +1965,11 @@ fn main() {
                     "redo" => app.redo(),
                     "delete" => app.delete_selected(),
                     "dupl" => app.duplicate_selected(),
+                    "cmd" => {
+                        // Any menus.dat command code; "cut" stands for Bryce's "cut " (trailing space).
+                        let c = if arg == "cut" { "cut " } else { arg };
+                        app.command_core(c);
+                    }
                     "group" => app.group_selected(true),
                     "ungroup" => app.group_selected(false),
                     "addpick" if nums.len() == 2 => app.pick_add(nums[0], nums[1], true),
@@ -1818,6 +2072,6 @@ fn main() {
         return;
     }
     let el = EventLoop::new().expect("event loop");
-    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
     el.run_app(&mut app).expect("run");
 }
