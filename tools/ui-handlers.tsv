@@ -159,3 +159,19 @@ dteditors	nedit (direction|freq)	direction page (rotation) or frequency page (sc
 dteditors	nedit (X|Y|Z|XY|YZ) (left|right)	rotate 15° / scale 1.25x per axis, or stretch one axis against another	script: dteclick:nedit X right
 dteditors	nedit (X|Y|Z|XY|YZ) value	current per-axis values	snapshot
 dteditors	status text	component summary (noise type, dimension, octaves)	snapshot
+terraineditor	filter [0-8]	filter curve presets for Apply	script: top:filter 3;top:filter apply
+terraineditor	filter options	filter strength: full or half	script: top:filter options
+terraineditor	(elev|filter) pictures tab|pictures (elevation|filtering) tab	switches to the Pictures / Elevation / Filtering panel	script: top:elev pictures tab
+terraineditor	pictures load src[01]	loads an image's brightness as source A / B	script: tpicload:1,<image>
+terraineditor	pictures copy src[01]	copies the current terrain into source A / B	script: top:pictures copy src0
+terraineditor	pictures paste src[01]	replaces the terrain with source A / B	script: top:pictures paste src0
+terraineditor	pictures options	combine mode: blend, multiply, maximum	script: top:pictures options
+terraineditor	pictures blend	drag sets the mix between source A and B	code: tedit.rs motion
+terraineditor	pictures apply	combines the sources into the terrain	script: top:pictures apply
+terraineditor	(crop|crop item)	crop: drag a rectangle on the 2D view; the terrain becomes that part	script: tcrop:10,10,70,70
+terraineditor	fit	stretches heights to the full range	script: top:fit
+terraineditor	terrain options	3D preview with height bands on / off	script: top:terrain options
+terraineditor	brush behavior (popup|text)	brush paints elevation, the filter effect, or back to the terrain as opened	script: top:brush behavior popup
+terraineditor	on|off	brush on / off (off: the 2D view is look-only)	script: top:off
+terraineditor	color map icon	2D view in grey or terrain colours	script: top:color map icon
+terraineditor	level control	drag sets a sea level; heights below it flatten on release	code: tedit.rs release

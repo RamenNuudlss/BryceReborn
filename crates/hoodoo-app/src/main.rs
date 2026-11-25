@@ -326,6 +326,8 @@ struct App {
     /// Light Lab while open (light index), and the light last created or picked.
     lightlab: Option<(usize, lightlab::LightLab)>,
     sel_light: Option<usize>,
+    /// Terrain Editor Pictures tab: which source a picture is being loaded into.
+    tpic_src: usize,
     /// Deep Texture Editor while open.
     dte: Option<dte::Dte>,
     /// The Time Room while open, and each object's velocity preset.
@@ -1168,7 +1170,7 @@ impl App {
                     w.request_redraw();
                 }
             }
-            "open" | "mrge" | "impt" | "pict" | "2dpc" | "gelp" => {
+            "open" | "mrge" | "impt" | "pict" | "2dpc" | "gelp" | "tpic" => {
                 let start = self.scene.as_ref().and_then(|p| std::path::Path::new(p).parent().map(|d| d.to_path_buf())).filter(|d| d.is_dir()).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
                 let (title, exts): (&str, &[&str]) = match cmd {
                     "open" => ("Open Scene", &["br3"]),
@@ -1176,6 +1178,7 @@ impl App {
                     "impt" => ("Import Object", &["obj", "dxf"]),
                     "2dpc" => ("Picture for 2D Face", &["bmp", "png"]),
                     "gelp" => ("Picture Gel", &["bmp", "png"]),
+                    "tpic" => ("Terrain Picture Source", &["bmp", "png"]),
                     _ => ("Open Image", &["bmp", "png"]),
                 };
                 self.browse = Some((cmd.to_string(), browser::Browser::open(title, &start, exts)));
@@ -1978,6 +1981,15 @@ impl App {
                 }
                 Err(e) => self.overlay = Some(format!("IMPORT\n{e}")),
             },
+            "tpic" => {
+                // Terrain Editor picture source: the image's brightness as heights.
+                let img = std::fs::read(p).ok().and_then(|b| hoodoo_core::import::decode_bmp(&b).or_else(|| decode_png(&b)));
+                let k = self.tpic_src;
+                if let (Some(img), Some(ed)) = (img, self.tedit.as_mut()) {
+                    let n = ed.field.res;
+                    ed.set_source(k, tedit::heights_from_image(&img, n));
+                }
+            }
             "gelp" => {
                 // Light Lab picture gel: the image the light projects.
                 let img = std::fs::read(p).ok().and_then(|b| hoodoo_core::import::decode_bmp(&b).or_else(|| decode_png(&b)));
@@ -3286,6 +3298,11 @@ impl ApplicationHandler for App {
                 let (cx, cy) = self.ws_cursor();
                 let ed = self.tedit.as_mut().unwrap();
                 let r = if state == ElementState::Pressed { ed.press(cx - LAB_X, cy - LAB_Y, button == MouseButton::Right || self.modifiers.alt_key()) } else { ed.release(cx - LAB_X, cy - LAB_Y) };
+                // Pictures tab ▸ Load: choose an image for that source.
+                if let Some(k) = self.tedit.as_mut().and_then(|e| e.want_load.take()) {
+                    self.tpic_src = k;
+                    self.command_core("tpic");
+                }
                 self.lab_result(r);
             }
             WindowEvent::CursorMoved { position, .. } if self.matlab.is_some() => {
@@ -3533,7 +3550,7 @@ fn main() {
     });
     // Headless check: HOODOO_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("HOODOO_SNAPSHOT") {
-        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: 0, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: 0, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
         app.render_doc();
         // HOODOO_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
         if let Ok(script) = std::env::var("HOODOO_SCRIPT") {
@@ -3714,6 +3731,18 @@ fn main() {
                         }
                     }
                     "llok" => app.lightlab_result(matlab::LabResult::Ok),
+                    "tpicload" => {
+                        // tpicload:<0|1>,<image path> — Pictures tab source from a file.
+                        if let Some((k, path)) = arg.split_once(',') {
+                            app.tpic_src = k.parse().unwrap_or(0);
+                            app.file_chosen("tpic", std::path::Path::new(path));
+                        }
+                    }
+                    "tcrop" if nums.len() == 4 => {
+                        if let Some(ed) = app.tedit.as_mut() {
+                            ed.crop_to(nums[0] as f32 / 100.0, nums[1] as f32 / 100.0, nums[2] as f32 / 100.0, nums[3] as f32 / 100.0);
+                        }
+                    }
                     "dteclick" => {
                         // dteclick:<element name> (alt-click with a leading "!").
                         let (alt, n) = match arg.strip_prefix('!') {
@@ -3839,7 +3868,7 @@ fn main() {
         return;
     }
     let el = EventLoop::new().expect("event loop");
-    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: 0, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: 0, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
     el.run_app(&mut app).expect("run");
 }
 

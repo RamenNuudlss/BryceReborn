@@ -2,6 +2,7 @@
 //! Data/terraineditor.dat at runtime; element rects in the elevation panel are relative to (14, 0).
 
 use crate::matlab::LabResult;
+use hoodoo_core::glam::FloatExt;
 use hoodoo_core::glam::{Mat3, Vec3};
 use hoodoo_core::picture::Image;
 use hoodoo_core::render::RenderSettings;
@@ -36,6 +37,39 @@ pub struct TerrainEd {
     elev_bg: Option<Image>,
     /// Control being dragged: (name, last x).
     drag: Option<(String, i32, i32)>,
+    /// Pictures tab: two source height maps, their blend (0 = A, 1 = B) and combine mode
+    /// (0 blend, 1 multiply, 2 maximum); the panel art.
+    pub sources: [Option<HeightField>; 2],
+    pub blend: f32,
+    pub combine: usize,
+    pict_bg: Option<Image>,
+    /// Asks the app for an image file for source 0 / 1.
+    pub want_load: Option<usize>,
+    /// Brush behaviour: 0 elevation, 1 paint the filter effect, 2 unpaint (back to the original).
+    pub brush_mode: usize,
+    /// Filter strength (filter options): 1.0 full, 0.5 half.
+    pub filter_amount: f32,
+    /// 2D view colour map: 0 grey, 1 terrain colours.
+    pub color_map: usize,
+    /// 3D preview: shaded or height-banded (terrain options).
+    pub banded: bool,
+    /// Crop: waiting for a rectangle on the 2D view, and its corners while dragging.
+    pub cropping: bool,
+    crop_rect: Option<(f32, f32, f32, f32)>,
+    /// Sea level (level control): heights below it are flattened on release.
+    pub level: f32,
+}
+
+/// Image -> heights: luminance resampled onto an n×n grid.
+pub fn heights_from_image(img: &Image, n: usize) -> HeightField {
+    let mut f = HeightField::flat(n);
+    for z in 0..n {
+        for x in 0..n {
+            let p = img.px[(z * img.h / n).min(img.h - 1) * img.w + (x * img.w / n).min(img.w - 1)];
+            f.h[z * n + x] = (0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32) / 255.0;
+        }
+    }
+    f
 }
 
 fn opaque(i: &Image) -> Image {
@@ -53,6 +87,7 @@ impl TerrainEd {
         }
         let filter_bg = ui.images.get("filter background").map(|i| opaque(i));
         let elev_bg = ui.images.get("elev background").map(|i| opaque(i));
+        let pict_bg = ui.images.get("pictures background").map(|i| opaque(i));
         let mut t = TerrainEd {
             tab: 0,
             filter: 0,
@@ -72,6 +107,18 @@ impl TerrainEd {
             painting: false,
             lowering: false,
             drag: None,
+            sources: [None, None],
+            blend: 0.5,
+            combine: 0,
+            pict_bg,
+            want_load: None,
+            brush_mode: 0,
+            filter_amount: 1.0,
+            color_map: 0,
+            banded: false,
+            cropping: false,
+            crop_rect: None,
+            level: 0.0,
         };
         t.refresh(true);
         Some(t)
@@ -85,13 +132,44 @@ impl TerrainEd {
         for y in 0..n {
             for x in 0..n {
                 let (gx, gz) = (x * (f.res - 1) / (n - 1), y * (f.res - 1) / (n - 1));
-                let v = (f.get(gx, gz) * 255.0) as u8;
-                px[y * n + x] = [v, v, v, 255];
+                let h = f.get(gx, gz);
+                let v = (h * 255.0) as u8;
+                px[y * n + x] = if self.color_map == 1 {
+                    // Terrain colours: water, green lowlands, brown slopes, white peaks.
+                    let c = if h < 0.02 { [40, 80, 160] } else if h < 0.4 { [60 + (h * 150.0) as u8, 120 + (h * 100.0) as u8, 50] } else if h < 0.8 { [130 + (h * 60.0) as u8, 100 + (h * 40.0) as u8, 70] } else { [235, 235, 240] };
+                    [c[0], c[1], c[2], 255]
+                } else {
+                    [v, v, v, 255]
+                };
             }
         }
         self.view2d = Image { w: n, h: n, px };
+        if let Some((a, b, c, d)) = self.crop_rect {
+            let (x0, y0, x1, y1) = (a.min(c), b.min(d), a.max(c), b.max(d));
+            let nn = n as f32;
+            for k in 0..n {
+                let t = k as f32 / nn;
+                for (x, y) in [(t, y0), (t, y1), (x0, t), (x1, t)] {
+                    let inside = (x >= x0 && x <= x1) && (y >= y0 && y <= y1);
+                    if inside {
+                        let (px_, py_) = (((x * nn) as usize).min(n - 1), ((y * nn) as usize).min(n - 1));
+                        self.view2d.px[py_ * n + px_] = [255, 60, 40, 255];
+                    }
+                }
+            }
+        }
         if full {
             self.view3d = preview3d(&self.field, VIEW3D.2 as usize, VIEW3D.3 as usize);
+            if self.banded {
+                // Height bands every tenth of the range.
+                let img = &mut self.view3d;
+                for p in img.px.iter_mut() {
+                    let l = (p[0] as u32 + p[1] as u32 + p[2] as u32) / 3;
+                    if l % 26 < 3 {
+                        *p = [20, 20, 20, 255];
+                    }
+                }
+            }
         }
     }
 
@@ -125,6 +203,94 @@ impl TerrainEd {
                 self.filter = 0;
                 return true;
             }
+            "elev pictures tab" | "filter pictures tab" => {
+                self.undo = None;
+                self.tab = 2;
+                return true;
+            }
+            "pictures elevation tab" | "pictures filtering tab" => {
+                self.undo = None;
+                self.tab = if name == "pictures elevation tab" { 0 } else { 1 };
+                return true;
+            }
+            "pictures load src0" | "pictures load src1" => {
+                self.undo = None;
+                self.want_load = Some(usize::from(name.ends_with('1')));
+                return true;
+            }
+            "pictures copy src0" | "pictures copy src1" => {
+                self.undo = None;
+                self.sources[usize::from(name.ends_with('1'))] = Some(self.field.clone());
+                return true;
+            }
+            "pictures paste src0" | "pictures paste src1" => {
+                let Some(src) = self.sources[usize::from(name.ends_with('1'))].clone() else {
+                    self.undo = None;
+                    return false;
+                };
+                self.field = src.resample(res);
+            }
+            "pictures options" => {
+                self.undo = None;
+                self.combine = (self.combine + 1) % 3;
+                return true;
+            }
+            "pictures apply" => {
+                // Combine the sources (blend / multiply / maximum) into the terrain.
+                let (Some(a), Some(b)) = (self.sources[0].as_ref().map(|f| f.resample(res)), self.sources[1].as_ref().map(|f| f.resample(res))) else {
+                    if let Some(a) = self.sources[0].as_ref().or(self.sources[1].as_ref()) {
+                        self.field = a.resample(res);
+                        return true;
+                    }
+                    self.undo = None;
+                    return false;
+                };
+                let t = self.blend;
+                for i in 0..self.field.h.len() {
+                    let (x, y) = (a.h[i], b.h[i]);
+                    self.field.h[i] = match self.combine {
+                        1 => x.lerp(x * y, t),
+                        2 => x.lerp(x.max(y), t),
+                        _ => x.lerp(y, t),
+                    };
+                }
+            }
+            "filter options" => {
+                self.undo = None;
+                self.filter_amount = if self.filter_amount > 0.75 { 0.5 } else { 1.0 };
+                return true;
+            }
+            "terrain options" => {
+                self.undo = None;
+                self.banded = !self.banded;
+                return true;
+            }
+            "brush behavior popup" | "brush behavior text" => {
+                self.undo = None;
+                self.brush_mode = (self.brush_mode + 1) % 3;
+                return true;
+            }
+            "color map icon" => {
+                self.undo = None;
+                self.color_map = (self.color_map + 1) % 2;
+                return true;
+            }
+            "crop" | "crop item" => {
+                self.undo = None;
+                self.cropping = true;
+                self.crop_rect = None;
+                return true;
+            }
+            "fit" => {
+                // Fit: stretch the heights to the full 0..1 range.
+                self.field.normalize();
+            }
+            "on" | "off" => {
+                // Brush on / off: "off" leaves the 2D view for looking only.
+                self.undo = None;
+                self.brush_mode = if name == "off" { 3 } else { 0 };
+                return true;
+            }
             "filter smooth" => self.field.smooth(1),
             "resolution popup" => {
                 // Bryce's grid sizes, cycling upwards.
@@ -133,8 +299,9 @@ impl TerrainEd {
                 self.field = self.field.resample(next);
             }
             "filter apply" => {
+                let k = self.filter_amount;
                 for v in &mut self.field.h {
-                    *v = filter_curve(self.filter, *v);
+                    *v = v.lerp(filter_curve(self.filter, *v), k);
                 }
             }
             "elev new" => self.field = HeightField::flat(res),
@@ -215,6 +382,30 @@ impl TerrainEd {
                     blit(px, w, h, &img, ox + PANEL.0 + e.rect.left, oy + PANEL.1 + e.rect.top);
                 }
             }
+        } else if self.tab == 2 {
+            if let Some(b) = &self.pict_bg {
+                blit(px, w, h, b, ox + PANEL.0, oy + PANEL.1);
+            }
+            // Source thumbnails and the blend position.
+            for k in 0..2 {
+                if let Some(f) = &self.sources[k] {
+                    let n = 64usize;
+                    let img = Image { w: n, h: n, px: (0..n * n).map(|i| { let v = (f.get((i % n) * (f.res - 1) / (n - 1), (i / n) * (f.res - 1) / (n - 1)) * 255.0) as u8; [v, v, v, 255] }).collect() };
+                    blit(px, w, h, &img, ox + PANEL.0 + 18 + k as i32 * 90, oy + PANEL.1 + 90);
+                }
+            }
+            if let Some(e) = self.ui.elements.iter().find(|e| e.name == "pictures blend") {
+                let x = e.rect.left + (self.blend * (e.rect.width() - 4) as f32) as i32;
+                for yy in 0..e.rect.height() {
+                    for xx in 0..3 {
+                        let (dx, dy) = (ox + PANEL.0 + x + xx, oy + PANEL.1 + e.rect.top + yy);
+                        if dx >= 0 && dy >= 0 && (dx as usize) < w && (dy as usize) < h {
+                            px[dy as usize * w + dx as usize] = [250, 60, 40, 255];
+                        }
+                    }
+                }
+            }
+            text(px, ox + PANEL.0 + 100, oy + PANEL.1 + 208, ["Blend", "Multiply", "Maximum"][self.combine], [20, 20, 20, 255]);
         } else if let Some(b) = &self.elev_bg {
             blit(px, w, h, b, ox + PANEL.0, oy + PANEL.1);
         }
@@ -230,16 +421,32 @@ impl TerrainEd {
             }
         }
         text(px, ox + 340, oy + 300, &format!("{0}x{0}", self.field.res), [220, 220, 220, 255]);
+        // Brush behaviour: the element's own state art (elevation / paint / unpaint).
+        if let Some(e) = self.ui.elements.iter().find(|e| e.name == "brush behavior text") {
+            if let Some(img) = e.states.get(self.brush_mode.min(2)).and_then(|n| self.ui.images.get(n)) {
+                blit(px, w, h, img, ox + e.rect.left, oy + e.rect.top);
+            }
+        }
+        if let Some(e) = self.ui.elements.iter().find(|e| e.name == "level control") {
+            let y = e.rect.bottom - (self.level * e.rect.height() as f32) as i32;
+            for xx in e.rect.left..e.rect.right {
+                let (dx, dy) = (ox + xx, oy + y);
+                if dx >= 0 && dy >= 0 && (dx as usize) < w && (dy as usize) < h {
+                    px[dy as usize * w + dx as usize] = [60, 140, 250, 255];
+                }
+            }
+        }
     }
 
     fn elem_at(&self, x: i32, y: i32) -> Option<String> {
         for e in &self.ui.elements {
-            let panel = e.name.starts_with("elev ") || e.name.starts_with("filter ");
+            let panel = e.name.starts_with("elev ") || e.name.starts_with("filter ") || e.name.starts_with("pictures ");
             let (dx, dy) = if panel { PANEL } else { (0, 0) };
             let skip = matches!(e.name.as_str(), "terrain editor" | "terrain editor bk" | "elev background" | "filter background" | "elevation panel" | "filtering panel" | "pictures panel" | "gradients panel" | "time controls" | "2d preview" | "3d preview" | "filter src image" | "filter dest image")
                 || (e.name.starts_with("filter ") && self.tab != 1)
-                || (e.name.starts_with("elev ") && self.tab != 0)
-                || e.name.starts_with("pictures ")
+                || (e.name.starts_with("elev ") && self.tab != 0 && !e.name.ends_with("tab"))
+                || (e.name.starts_with("pictures ") && self.tab != 2)
+                || e.name == "pictures background"
                 || e.name.starts_with("image ");
             if !skip && e.rect.contains(x - dx, y - dy) {
                 return Some(e.name.clone());
@@ -262,6 +469,13 @@ impl TerrainEd {
             return LabResult::Cancel;
         }
         if let Some((u, v)) = self.in2d(x, y) {
+            if self.cropping {
+                self.crop_rect = Some((u, v, u, v));
+                return LabResult::Redraw;
+            }
+            if self.brush_mode == 3 {
+                return LabResult::None;
+            }
             self.checkpoint();
             self.painting = true;
             self.lowering = lower;
@@ -269,7 +483,11 @@ impl TerrainEd {
             return LabResult::Redraw;
         }
         match self.elem_at(x, y) {
-            Some(n) if n.starts_with("brush ") => {
+            Some(n) if n == "pictures blend" || n == "level control" => {
+                self.drag = Some((n, x, y));
+                LabResult::None
+            }
+            Some(n) if n.starts_with("brush ") && !n.starts_with("brush behavior") => {
                 self.drag = Some((n, x, y));
                 LabResult::None
             }
@@ -286,12 +504,43 @@ impl TerrainEd {
     }
 
     fn stroke(&mut self, u: f32, v: f32) {
-        let f = if self.lowering { -self.flow } else { self.flow };
-        self.field.brush(u, v, self.size, self.hard, f);
+        match self.brush_mode {
+            1 | 2 => {
+                // Paint the filter effect in, or paint back toward the terrain as opened.
+                let n = self.field.res;
+                let (cx, cz) = (u * (n - 1) as f32, v * (n - 1) as f32);
+                let r = self.size * n as f32;
+                for z in 0..n {
+                    for x in 0..n {
+                        let d = ((x as f32 - cx).powi(2) + (z as f32 - cz).powi(2)).sqrt();
+                        if d >= r {
+                            continue;
+                        }
+                        let w = (1.0 - d / r).powf(1.0 - self.hard * 0.9) * self.flow * 10.0;
+                        let i = z * n + x;
+                        let cur = self.field.h[i];
+                        let target = if self.brush_mode == 1 { filter_curve(self.filter, cur) } else { self.original.resample(n).h[i] };
+                        self.field.h[i] = cur.lerp(target, w.clamp(0.0, 1.0));
+                    }
+                }
+            }
+            _ => {
+                let f = if self.lowering { -self.flow } else { self.flow };
+                self.field.brush(u, v, self.size, self.hard, f);
+            }
+        }
         self.refresh(false);
     }
 
     pub fn motion(&mut self, x: i32, y: i32) -> LabResult {
+        if self.cropping {
+            let at = self.in2d(x, y);
+            if let (Some(r), Some((u, v))) = (self.crop_rect.as_mut(), at) {
+                (r.2, r.3) = (u, v);
+                self.refresh(false);
+                return LabResult::Redraw;
+            }
+        }
         if self.painting {
             if let Some((u, v)) = self.in2d(x, y) {
                 self.stroke(u, v);
@@ -304,6 +553,8 @@ impl TerrainEd {
                 "brush size" => self.size = (self.size + d * 0.25).clamp(0.005, 0.25),
                 "brush hard" => self.hard = (self.hard + d).clamp(0.0, 1.0),
                 "brush flow" => self.flow = (self.flow + d * 0.1).clamp(0.001, 0.1),
+                "pictures blend" => self.blend = (self.blend + (x - lx) as f32 / 70.0).clamp(0.0, 1.0),
+                "level control" => self.level = (self.level - (y - ly) as f32 / 68.0).clamp(0.0, 1.0),
                 _ => {}
             }
             self.drag = Some((n, x, y));
@@ -313,12 +564,52 @@ impl TerrainEd {
     }
 
     pub fn release(&mut self, _x: i32, _y: i32) -> LabResult {
-        self.drag = None;
+        if self.cropping {
+            if let Some((a, b, c, d)) = self.crop_rect.take() {
+                self.cropping = false;
+                self.crop_to(a.min(c), b.min(d), a.max(c), b.max(d));
+                self.refresh(true);
+                return LabResult::Redraw;
+            }
+        }
+        if let Some((n, _, _)) = self.drag.take() {
+            if n == "level control" && self.level > 0.0 {
+                // Sea level: everything below it is flattened to it.
+                self.checkpoint();
+                let l = self.level;
+                for v in &mut self.field.h {
+                    *v = v.max(l);
+                }
+                self.refresh(true);
+                return LabResult::Redraw;
+            }
+        }
         if std::mem::take(&mut self.painting) {
             self.refresh(true);
             return LabResult::Redraw;
         }
         LabResult::None
+    }
+
+    /// Crop: keep the (u0, v0)-(u1, v1) part of the grid, resampled to the full resolution.
+    pub fn crop_to(&mut self, u0: f32, v0: f32, u1: f32, v1: f32) {
+        if u1 - u0 < 0.02 || v1 - v0 < 0.02 {
+            return;
+        }
+        self.checkpoint();
+        let n = self.field.res;
+        let src = self.field.clone();
+        for z in 0..n {
+            for x in 0..n {
+                let sx = ((u0 + (u1 - u0) * x as f32 / (n - 1) as f32) * (n - 1) as f32).round() as usize;
+                let sz = ((v0 + (v1 - v0) * z as f32 / (n - 1) as f32) * (n - 1) as f32).round() as usize;
+                self.field.h[z * n + x] = src.get(sx.min(n - 1), sz.min(n - 1));
+            }
+        }
+    }
+
+    pub fn set_source(&mut self, k: usize, f: HeightField) {
+        self.sources[k.min(1)] = Some(f);
     }
 
     /// Script hooks.
