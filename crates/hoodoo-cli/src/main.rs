@@ -36,7 +36,8 @@ fn main() {
 
     let t = Instant::now();
     let scene = if is_br3 {
-        let imp = br3::import(std::fs::read(which).expect("read .br3")).unwrap_or_else(|e| {
+        let at = std::env::var("HOODOO_ATTIME").ok().and_then(|v| v.parse::<f64>().ok());
+        let imp = br3::import_at(std::fs::read(which).expect("read .br3"), at).unwrap_or_else(|e| {
             eprintln!("{which}: {e}");
             std::process::exit(1)
         });

@@ -2,7 +2,7 @@
 
 A fan-made, clean-room, cross-platform reimplementation of **Bryce 3D** (MetaCreations, 1997).
 The goal is a 1:1 recreation: same interface, same tools, same render output, and the
-ability to open original `.br3` scenes. It runs natively on modern Windows, macOS and Linux, and in the browser.
+ability to open and save original `.br3` scenes. It runs natively on modern Windows, macOS and Linux.
 
 "Hoodoo" is a working name, after the rock spires of Bryce Canyon. Bryce is a trademark
 of Daz 3D, and this project is not affiliated with or endorsed by Daz 3D.
@@ -23,51 +23,61 @@ crates/
   hoodoo-app/    hoodoo: the Bryce workspace (palettes, menus, wireframe view, create/edit tools)
 ```
 
-## Build & run
+## Build & run (Windows)
 
-On Windows: install Rust from https://rustup.rs, then in this folder run
-`cargo build --release`. Point Hoodoo at your Bryce 3D folder (the one containing
-`Bryce 3D.exe` and `Data`), for example in PowerShell:
+1. Install Rust from https://rustup.rs (the default "stable-x86_64-pc-windows-msvc" toolchain; the
+   installer offers the Visual Studio C++ build tools it needs).
+2. Open "Developer PowerShell" (or any PowerShell) in this folder and build:
+   ```
+   cargo build --release
+   ```
+3. Point Hoodoo at your own Bryce 3D folder (the one containing `Bryce 3D.exe` and `Data`) and open a
+   scene (or none, for a new document):
+   ```
+   $env:HOODOO_BRYCE = "C:\Program Files\Bryce 3D"
+   .\target\release\hoodoo.exe "C:\path\to\scene.br3"
+   ```
+   To make the setting permanent: `setx HOODOO_BRYCE "C:\Program Files\Bryce 3D"` (new windows only).
+
+Saving writes `<name> (Hoodoo).br3` next to the scene; your originals are never overwritten. New
+documents are built from one of your own Bryce scenes (the install's sibling `scenes`, `Samples` or
+`Tutorial` folder, or the folder in `HOODOO_TEMPLATES`). Preferences, texture presets and the picture
+library live in `%APPDATA%\Hoodoo`.
+
+On macOS / Linux the same `cargo build --release` works; set `HOODOO_BRYCE` with `export`.
+
+### What works
+
+The whole Bryce workspace: every menu command, the Create / Edit / Sky & Fog / control / time /
+display palettes, Materials Lab (trays, numeric colour dialog, quick and deep texture editors, presets),
+Terrain Editor (elevation, filtering, pictures, brushes, crop, sea level), Attributes (general, linking,
+animation tabs), camera dialog, Light Lab (knobs, falloff, gels), Time Room (keys, velocity presets),
+Document / Animation Setup, Multi-Replicate, Preferences, 2D picture editor, file chooser for Open,
+Merge, Import Object (OBJ, DXF) and Open Image. `docs/ui-coverage.md` lists every interface element
+and what handles it.
+
+### Command-line tools
 
 ```
-$env:HOODOO_BRYCE = "C:\Program Files\Bryce 3D"
-.\target\release\hoodoo.exe "C:\path\to\scene.br3"
-```
-
-The workspace window opens in wireframe; the menu bar appears when the cursor touches the top
-edge. Render, create, select, edit (resize/rotate/reposition) and camera trackball work so far.
-
-```
-cargo build --release
-./target/release/hoodoo-render classic classic.png 1280 720 3
-./target/release/hoodoo-render checker checker.png 1280 720 3
 ./target/release/hoodoo-render "Calypso SpaceBase.br3" calypso.png 960 720 3
 ./target/release/hoodoo-render --info "Calypso SpaceBase.br3"
+./target/release/hoodoo-ui-dump "C:\Program Files\Bryce 3D\Data\editlight.dat"
 ```
-Arguments: `scene out.png width height aa`. `scene` is `classic`, `checker` or a path to an original `.br3` file (`aa` sets n×n samples per pixel; use 3 or more for a "Fine Art"-style render).
+`hoodoo-render` arguments: `scene out.png width height aa` (`scene` may also be `classic` or `checker`).
+
+`tools/verify.sh` is the full check (build, tests, render fidelity against reference renders, save
+compatibility with real Bryce, smoke tests, menu and interface coverage).
 
 `tools/` has the Python scripts used to reverse-engineer the format.
 
 ## Roadmap (Bryce 3D feature parity)
 
-- [x] Raytracer core: shadows, reflection, refraction, Fresnel, antialiasing
-- [x] Terrains: fractal generation, erosion, smoothing, edge falloff, smooth-shaded heightfield tracing
-- [x] Sky: gradient dome, sun disk and glow, cloud layer, haze, ground fog, shadow intensity
-- [x] Materials: diffuse/ambient/specular/reflection/transparency/refraction/bump, altitude, checker and mottle textures
-- [x] Primitives: sphere, cube, infinite plane
-- [x] `.br3` container reader: all 54 CD scenes open (see `docs/br3-format.md`)
-- [x] `.br3` import: terrains, spheres, cubes, slabs, cylinders, cones, planes, transforms, camera, sun
-- [ ] `.br3` import: materials, sky colours, groups, torus, meshes, picture objects, animation tracks
-- [ ] `.br3` writer
-- [ ] Asset loader for the user's Bryce 3D install (UI art, preset libraries)
-- [ ] Interface shell (wgpu window): Create / Edit / Sky & Fog palettes, trackball camera, nano preview
-- [ ] Terrain Editor (all filters, brushes, picture import, grid sizes)
-- [ ] Materials Lab with the full procedural Deep Texture Editor
-- [ ] Remaining primitives: cylinder, cone, torus, pyramid, disc, square, rock, stone, symmetrical lattice, metaballs
-- [ ] Booleans (positive / negative / intersect), groups, links, alignment tools
-- [ ] Moon and stars, cumulus vs stratus clouds, the Sky Lab extras
-- [ ] Spot, radial, parallel and square lights; gels
-- [ ] Animation: timeline, keyframes, motion paths, AVI/video export
-- [ ] Model import (.3ds, .dxf, .obj, .lwo, …)
-- [ ] Pixel-for-pixel render comparison against the original renderer
-- [ ] Web build (WASM + WebGPU)
+- [x] Raytracer: shadows, reflection, refraction, Fresnel, antialiasing, volumes, booleans
+- [x] `.br3` reader and writer (edits, new objects and new documents load in the real Bryce)
+- [x] Interface shell from the user's own Bryce art: palettes, menus, labs and dialogs
+- [x] Terrains, primitives, stones, symmetrical lattices, 2D disks / faces / pictures, mesh import
+- [x] Lights: radial, spot, square, parallel; softness, falloff, gels
+- [x] Animation: keys, auto-key, Time Room, motion paths, playback modes, frame export
+- [ ] Render output matching the original to the verify thresholds (structure >= 32, colour <= 25)
+- [ ] Video export (frames are written as PNG today)
+- [ ] Web build (WASM)
