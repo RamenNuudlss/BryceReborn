@@ -6,6 +6,7 @@
 mod matlab;
 mod tedit;
 mod attrs;
+mod form;
 
 use hoodoo_core::picture::Image;
 use hoodoo_core::glam::{Mat3, Vec3};
@@ -289,6 +290,13 @@ struct App {
     /// Print size (Page Setup) and the overlay shown in the document (help / about).
     print_size: (usize, usize),
     overlay: Option<String>,
+    /// Open setup dialog: (menu command that opened it, dialog).
+    form: Option<(String, form::Form)>,
+    /// Document Setup: render resolution and antialiasing (0 none, 1 normal, 2 fine).
+    doc_res: (usize, usize),
+    doc_aa: u32,
+    /// Preferences (persisted in hoodoo-prefs.txt next to the user's config).
+    prefs: Prefs,
     /// Undo / redo stacks of whole-scene snapshots.
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
@@ -354,7 +362,13 @@ impl App {
             return;
         };
         match std::fs::read(&path) {
-            Ok(b) => self.load_bytes(b),
+            Ok(b) => {
+                self.load_bytes(b);
+                if self.prefs.last_scene.as_deref() != Some(path.as_str()) && std::env::var("HOODOO_SNAPSHOT").is_err() {
+                    self.prefs.last_scene = Some(path.clone());
+                    self.prefs.save();
+                }
+            }
             Err(e) => eprintln!("hoodoo: {path}: {e}"),
         }
     }
@@ -531,11 +545,20 @@ impl App {
             _ => scale.y * 0.5,
         };
         let n = scene.objects.iter().filter(|o| o.name.starts_with(name)).count() + 1;
+        // Preferences ▸ Create objects in view: centre new objects where the camera looks.
+        let at = if self.prefs.create_in_view && !matches!(shape, Shape::Plane { .. }) {
+            let c = &scene.camera;
+            let d = (c.target - c.position).normalize_or_zero();
+            let p = c.position + d * (c.target - c.position).length().clamp(5.0, 60.0);
+            Vec3::new(p.x, y, p.z)
+        } else {
+            Vec3::new(0.0, y, 0.0)
+        };
         scene.objects.push(Object {
             csg: None, name: format!("{name} {n}"),
             shape,
             material: hoodoo_core::material::Material::matte(Vec3::splat(0.5)),
-            xform: Xform::from_world(Mat3::from_diagonal(scale), Vec3::new(0.0, y, 0.0)),
+            xform: Xform::from_world(Mat3::from_diagonal(scale), at),
         });
         self.selected = Some(scene.objects.len() - 1);
         self.also.clear();
@@ -815,6 +838,14 @@ impl App {
         match std::fs::write(&dest, out) {
             Ok(()) => {
                 eprintln!("hoodoo: saved {}", dest.display());
+                // Preferences ▸ Save image with scene: a render alongside, named like the scene.
+                if self.prefs.image_with_scene {
+                    let (w, h) = self.doc_res;
+                    let rgb = scene.render(&RenderSettings { width: w, height: h, aa: self.doc_aa.max(1) as usize, max_depth: 5 });
+                    write_png(&dest.with_extension("png"), w, h, &rgb).ok();
+                }
+                self.prefs.last_scene = Some(dest.display().to_string());
+                self.prefs.save();
                 Some(dest)
             }
             Err(e) => {
@@ -886,7 +917,8 @@ impl App {
                 }
             }
             "expt" | "drnd" => {
-                self.export_image(640, 480);
+                let (w, h) = self.doc_res;
+                self.export_image(w, h);
             }
             "mrnd" => {
                 self.render_animation(320, 240);
@@ -904,6 +936,42 @@ impl App {
                 }
             }
             "dupl" => self.duplicate_selected(),
+            "dset" => {
+                let (w, h) = (self.doc_res.0 as f32, self.doc_res.1 as f32);
+                let g = gcd(self.doc_res.0, self.doc_res.1).max(1) as f32;
+                let aa = ["check aa", "check aa normal", "check aa fine"];
+                let checks: Vec<(&str, bool)> = aa.iter().enumerate().map(|(k, n)| (*n, k as u32 == self.doc_aa)).chain([("constrain prop", true), ("check report", false)]).collect();
+                self.form = form::Form::open(&self.bryce, "docsetup.dat", &[("doc res x", w), ("doc res y", h), ("doc aspect x", w / g), ("doc aspect y", h / g)], &checks, &[&aa]).map(|mut f| {
+                    f.actions = (0..DOC_PRESETS.len()).map(|k| format!("doc size{k}")).collect();
+                    (cmd.to_string(), f)
+                });
+            }
+            "aset" => {
+                let (d, fps) = (self.anim[0].max(0.0), self.anim[1].max(1.0));
+                let split = |t: f32| {
+                    let s = t.floor();
+                    [(s / 3600.0).floor(), ((s / 60.0) % 60.0).floor(), s % 60.0, ((t - s) * fps).round()]
+                };
+                let (c, dd) = (split(self.time as f32), split(d));
+                let f: Vec<(&str, f32)> = vec![
+                    ("text cur hour", c[0]), ("text cur minute", c[1]), ("text cur second", c[2]), ("text cur frame", c[3]),
+                    ("text dur hour", dd[0]), ("text dur minute", dd[1]), ("text dur second", dd[2]), ("text dur frame", dd[3]),
+                    ("text fps", fps), ("text cur number", (self.time as f32 * fps).round()), ("text dur number", (d * fps).round()),
+                ];
+                let modes = ["check once", "check repeat", "check pendulum"];
+                self.form = form::Form::open(&self.bryce, "edittime.dat", &f, &[("check once", true), ("check repeat", false), ("check pendulum", false), ("check time", true), ("check frames", false), ("check scale", true), ("check crop", false)], &[&modes, &["check time", "check frames"], &["check scale", "check crop"]]).map(|f| (cmd.to_string(), f));
+            }
+            "mrep" => {
+                if self.selected.is_some() {
+                    let f = [("quanity", 3.0), ("offset x", 1.0), ("offset y", 0.0), ("offset z", 0.0), ("rotate x", 0.0), ("rotate y", 0.0), ("rotate z", 0.0), ("scale x", 100.0), ("scale y", 100.0), ("scale z", 100.0)];
+                    self.form = form::Form::open(&self.bryce, "replicate.dat", &f, &[("scale translation check", false)], &[]).map(|f| (cmd.to_string(), f));
+                }
+            }
+            "pref" => {
+                let p = &self.prefs;
+                let checks = [("def state", !p.reopen_last), ("prev state", p.reopen_last), ("image with scene", p.image_with_scene), ("objs in view", p.create_in_view), ("objs in world center", !p.create_in_view), ("copy sky", p.copy_sky)];
+                self.form = form::Form::open(&self.bryce, "prefs.dat", &[], &checks, &[&["def state", "prev state"], &["objs in view", "objs in world center"]]).map(|f| (cmd.to_string(), f));
+            }
             "copy" | "cut " => {
                 let sel = self.sel_all();
                 if let Some(sc) = &self.scene_data {
@@ -1018,6 +1086,105 @@ impl App {
             _ => {}
         }
         false
+    }
+
+    /// A preset in a setup dialog was clicked (Document Setup's size list).
+    fn form_fired(&mut self) {
+        let Some((cmd, f)) = self.form.as_mut() else { return };
+        let Some(a) = f.fired.take() else { return };
+        if cmd == "dset" {
+            if let Some(k) = a.strip_prefix("doc size").and_then(|k| k.parse::<usize>().ok()) {
+                if let Some(&(w, h)) = DOC_PRESETS.get(k) {
+                    let g = gcd(w as usize, h as usize).max(1) as f32;
+                    f.set("doc res x", w);
+                    f.set("doc res y", h);
+                    f.set("doc aspect x", w / g);
+                    f.set("doc aspect y", h / g);
+                }
+            }
+        }
+    }
+
+    /// OK / Cancel on a setup dialog.
+    fn close_form(&mut self, ok: bool) {
+        let Some((cmd, f)) = self.form.take() else { return };
+        if !ok {
+            self.refresh();
+            return;
+        }
+        match cmd.as_str() {
+            "dset" => {
+                let (ax, ay) = (f.get("doc aspect x"), f.get("doc aspect y"));
+                let mut h = f.get("doc res y");
+                let w = f.get("doc res x").round().clamp(16.0, 4000.0);
+                // Constrain Proportions: a changed aspect ratio sets the height from the width.
+                let g = gcd(self.doc_res.0, self.doc_res.1).max(1) as f32;
+                let old = (self.doc_res.0 as f32 / g, self.doc_res.1 as f32 / g);
+                if f.check("constrain prop") && ax > 0.0 && ay > 0.0 && (ax, ay) != old {
+                    h = w * ay / ax;
+                }
+                let h = h.round().clamp(16.0, 4000.0);
+                self.doc_res = (w as usize, h as usize);
+                self.doc_aa = ["check aa", "check aa normal", "check aa fine"].iter().position(|n| f.check(n)).unwrap_or(1) as u32;
+                eprintln!("hoodoo: document {}x{} aa {}", w, h, self.doc_aa);
+            }
+            "aset" => {
+                let fps = f.get("text fps").clamp(1.0, 120.0);
+                let t = |p: &str| f.get(&format!("text {p} hour")) * 3600.0 + f.get(&format!("text {p} minute")) * 60.0 + f.get(&format!("text {p} second")) + f.get(&format!("text {p} frame")) / fps;
+                self.anim = [t("dur").max(0.0), fps];
+                eprintln!("hoodoo: animation {}s at {} fps", self.anim[0], fps);
+                self.set_time(t("cur") as f64);
+            }
+            "mrep" => {
+                let n = f.get("quanity").round().clamp(1.0, 500.0) as usize;
+                let off = Vec3::new(f.get("offset x"), f.get("offset y"), f.get("offset z"));
+                let rot = Mat3::from_euler(hoodoo_core::glam::EulerRot::XYZ, f.get("rotate x").to_radians(), f.get("rotate y").to_radians(), f.get("rotate z").to_radians());
+                let sc = Vec3::new(f.get("scale x"), f.get("scale y"), f.get("scale z")) / 100.0;
+                let scale_offsets = f.check("scale translation check");
+                self.multi_replicate(n, off, rot, sc, scale_offsets);
+            }
+            "pref" => {
+                self.prefs.reopen_last = f.check("prev state");
+                self.prefs.image_with_scene = f.check("image with scene");
+                self.prefs.create_in_view = f.check("objs in view");
+                self.prefs.copy_sky = f.check("copy sky");
+                self.prefs.save();
+            }
+            _ => {}
+        }
+        self.refresh();
+    }
+
+    /// Edit ▸ Multi-Replicate: `n` copies, each moved, rotated and sized from the one before.
+    fn multi_replicate(&mut self, n: usize, off: Vec3, rot: Mat3, sc: Vec3, scale_offsets: bool) {
+        let Some(i) = self.selected else { return };
+        let Some(x0) = self.scene_data.as_ref().and_then(|s| s.objects.get(i)).and_then(|o| o.xform) else { return };
+        self.checkpoint();
+        self.pad();
+        let (mut m, mut t) = (x0.to_local.inverse(), x0.origin);
+        let mut step = off;
+        let src = self.scene_data.as_ref().unwrap().objects[i].clone();
+        let g = self.groups[i];
+        let mut new = Vec::new();
+        for k in 0..n {
+            m = rot * Mat3::from_diagonal(sc) * m;
+            t += step;
+            if scale_offsets {
+                step *= sc;
+            }
+            let mut o = src.clone();
+            o.name = format!("{} {}", src.name, k + 2);
+            o.xform = Xform::from_world(m, t);
+            let sc_ = self.scene_data.as_mut().unwrap();
+            sc_.objects.push(o);
+            self.links.push(None);
+            self.groups.push(if g != 0 { g } else { 0 });
+            new.push(sc_.objects.len() - 1);
+        }
+        self.selected = new.last().copied();
+        self.also.clear();
+        self.rendered = false;
+        self.refresh();
     }
 
     /// Edit ▸ Paste: the clipboard's objects, nudged so they don't sit exactly on the originals.
@@ -1597,6 +1764,8 @@ impl App {
 
     fn lab_result(&mut self, r: matlab::LabResult) {
         match r {
+            matlab::LabResult::Ok if self.form.is_some() => self.close_form(true),
+            matlab::LabResult::Cancel if self.form.is_some() => self.close_form(false),
             matlab::LabResult::Ok if self.attrs.is_some() => self.close_attrs(true),
             matlab::LabResult::Cancel if self.attrs.is_some() => self.close_attrs(false),
             matlab::LabResult::Ok if self.tedit.is_some() => self.close_tedit(true),
@@ -1621,6 +1790,10 @@ impl App {
         }
         if let Some(ed) = &self.tedit {
             ed.draw(&mut px, WS_W, WS_H, LAB_X, LAB_Y, &|p, x, y, s, c| text(p, x, y, s, c));
+        }
+        if let Some((_, f)) = &self.form {
+            let (x, y) = ((WS_W as i32 - f.w) / 2, (WS_H as i32 - f.h) / 2);
+            f.draw(&mut px, WS_W, WS_H, x, y, &|p, x, y, s, c| text(p, x, y, s, c));
         }
         if let Some(msg) = &self.overlay {
             self.draw_overlay(&mut px, msg);
@@ -1718,6 +1891,29 @@ impl ApplicationHandler for App {
         match ev {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::RedrawRequested => self.redraw(),
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if self.form.is_some() => {
+                let (cx, cy) = self.ws_cursor();
+                let f = &mut self.form.as_mut().unwrap().1;
+                let (x, y) = ((WS_W as i32 - f.w) / 2, (WS_H as i32 - f.h) / 2);
+                let r = f.press(cx - x, cy - y);
+                self.form_fired();
+                self.lab_result(r);
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && self.form.is_some() => {
+                use winit::keyboard::{Key, NamedKey};
+                let f = &mut self.form.as_mut().unwrap().1;
+                let r = match &event.logical_key {
+                    Key::Named(NamedKey::Escape) => matlab::LabResult::Cancel,
+                    Key::Named(NamedKey::Enter) => f.key("", true, false, false),
+                    Key::Named(NamedKey::Tab) => f.key("", false, true, false),
+                    Key::Named(NamedKey::Backspace) => f.key("", false, false, true),
+                    _ => match &event.text {
+                        Some(t) => f.key(t, false, false, false),
+                        None => matlab::LabResult::None,
+                    },
+                };
+                self.lab_result(r);
+            }
             WindowEvent::MouseInput { state: ElementState::Pressed, .. } if self.overlay.is_some() => {
                 self.overlay = None;
                 if let Some(w) = &self.window {
@@ -1942,10 +2138,14 @@ fn main() {
         std::process::exit(2)
     });
     let ws = Workspace::load(&bryce);
-    let scene = std::env::args().nth(1);
+    // Preferences ▸ Launch to previous state: with no file given, reopen the last scene.
+    let scene = std::env::args().nth(1).or_else(|| {
+        let p = Prefs::load();
+        p.reopen_last.then_some(p.last_scene).flatten().filter(|s| std::path::Path::new(s).exists())
+    });
     // Headless check: HOODOO_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("HOODOO_SNAPSHOT") {
-        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, form: None, doc_res: (640, 480), doc_aa: 1, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
         app.render_doc();
         // HOODOO_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
         if let Ok(script) = std::env::var("HOODOO_SCRIPT") {
@@ -1965,6 +2165,27 @@ fn main() {
                     "redo" => app.redo(),
                     "delete" => app.delete_selected(),
                     "dupl" => app.duplicate_selected(),
+                    "form" => {
+                        // form:<field name>,<value>
+                        if let (Some((n, v)), Some((_, f))) = (arg.rsplit_once(','), app.form.as_mut()) {
+                            f.set(n, v.trim().parse().unwrap_or(0.0));
+                        }
+                    }
+                    "formcheck" => {
+                        if let Some((_, f)) = app.form.as_mut() {
+                            let on = !f.check(arg);
+                            f.set_check(arg, on);
+                        }
+                    }
+                    "formclick" => {
+                        // formclick:<element name> — a preset button.
+                        if let Some((_, f)) = app.form.as_mut() {
+                            f.fired = Some(arg.to_string());
+                        }
+                        app.form_fired();
+                    }
+                    "formok" => app.close_form(true),
+                    "formcancel" => app.close_form(false),
                     "cmd" => {
                         // Any menus.dat command code; "cut" stands for Bryce's "cut " (trailing space).
                         let c = if arg == "cut" { "cut " } else { arg };
@@ -2072,6 +2293,68 @@ fn main() {
         return;
     }
     let el = EventLoop::new().expect("event loop");
-    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, form: None, doc_res: (640, 480), doc_aa: 1, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
     el.run_app(&mut app).expect("run");
+}
+
+/// Document Setup's size list (doc size0..21), top to bottom: Default, Max Recommended, Small,
+/// Square, Standard, then panorama, print and film formats at their usual aspect ratios.
+const DOC_PRESETS: [(f32, f32); 22] = [
+    (640.0, 480.0), (800.0, 600.0), (320.0, 240.0), (480.0, 480.0), (640.0, 480.0), (960.0, 480.0), (1000.0, 400.0),
+    (510.0, 660.0), (510.0, 840.0), (420.0, 594.0), (600.0, 400.0), (600.0, 400.0), (640.0, 480.0), (640.0, 480.0),
+    (800.0, 480.0), (685.0, 500.0), (940.0, 400.0), (740.0, 400.0), (880.0, 400.0), (572.0, 400.0), (880.0, 400.0), (940.0, 400.0),
+];
+
+fn gcd(a: usize, b: usize) -> usize {
+    if b == 0 { a } else { gcd(b, a % b) }
+}
+
+/// Edit ▸ Preferences (prefs.dat): what to open at launch, where new objects go, and whether
+/// Save also writes the last render next to the scene.
+#[derive(Default)]
+struct Prefs {
+    reopen_last: bool,
+    image_with_scene: bool,
+    create_in_view: bool,
+    copy_sky: bool,
+    last_scene: Option<String>,
+}
+
+impl Prefs {
+    fn path() -> std::path::PathBuf {
+        if let Ok(p) = std::env::var("HOODOO_PREFS") {
+            return p.into();
+        }
+        let base = std::env::var("APPDATA").or_else(|_| std::env::var("XDG_CONFIG_HOME")).or_else(|_| std::env::var("HOME").map(|h| format!("{h}/.config"))).unwrap_or_else(|_| ".".into());
+        std::path::Path::new(&base).join("Hoodoo").join("prefs.txt")
+    }
+
+    fn load() -> Prefs {
+        let mut p = Prefs::default();
+        let Ok(t) = std::fs::read_to_string(Self::path()) else { return p };
+        for l in t.lines() {
+            match l.split_once('=') {
+                Some(("reopen_last", v)) => p.reopen_last = v == "1",
+                Some(("image_with_scene", v)) => p.image_with_scene = v == "1",
+                Some(("create_in_view", v)) => p.create_in_view = v == "1",
+                Some(("copy_sky", v)) => p.copy_sky = v == "1",
+                Some(("last_scene", v)) if !v.is_empty() => p.last_scene = Some(v.to_string()),
+                _ => {}
+            }
+        }
+        p
+    }
+
+    fn save(&self) {
+        let b = |v: bool| if v { "1" } else { "0" };
+        let t = format!(
+            "reopen_last={}\nimage_with_scene={}\ncreate_in_view={}\ncopy_sky={}\nlast_scene={}\n",
+            b(self.reopen_last), b(self.image_with_scene), b(self.create_in_view), b(self.copy_sky), self.last_scene.clone().unwrap_or_default()
+        );
+        let p = Self::path();
+        if let Some(d) = p.parent() {
+            std::fs::create_dir_all(d).ok();
+        }
+        std::fs::write(p, t).ok();
+    }
 }
