@@ -1362,7 +1362,15 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                         }
                     }
                 };
-                objects.push(Object { name: o.name.clone(), shape, material, xform: Some(x) });
+                // Boolean role (word 0x110) within the enclosing group.
+                let role = {
+                    let b = [o.data[0x110], o.data[0x111], o.data[0x112], o.data[0x113]];
+                    let f = if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) };
+                    use crate::scene::Role::*;
+                    if f & 0x10 != 0 { Some(Negative) } else if f & 0x20 != 0 { Some(Intersect) } else if f & 0x08 != 0 { Some(Positive) } else { None }
+                };
+                let csg = role.map(|r| (groups.parent.get(&o.ptr).copied().unwrap_or(0), r));
+                objects.push(Object { csg, name: o.name.clone(), shape, material, xform: Some(x) });
                 sources.push(save);
             }
             "C3dSphereLight" | "C3dConeLight" | "C3dCubeLight" if o.data.len() >= 664 => {
@@ -1469,6 +1477,23 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
     sk.sort();
     for (k, n) in sk {
         notes.push(format!("not yet supported: {k} ×{n}"));
+    }
+    // A group is a boolean solid only when something in it subtracts or intersects; terrains and
+    // meshes have no inside test, so they stay ordinary objects.
+    {
+        use crate::scene::{Role, Shape};
+        // Booleans only act inside groups (ungrouped objects carry the bits but Bryce ignores them).
+        for o in &mut objects {
+            if matches!(o.shape, Shape::Terrain(_) | Shape::Mesh(_)) || o.csg.is_some_and(|(g, _)| g == 0) {
+                o.csg = None;
+            }
+        }
+        let active: Vec<u32> = objects.iter().filter_map(|o: &Object| o.csg.filter(|(_, r)| *r != Role::Positive).map(|(g, _)| g)).collect();
+        for o in &mut objects {
+            if o.csg.is_some_and(|(g, _)| !active.contains(&g)) {
+                o.csg = None;
+            }
+        }
     }
     Ok(Import { scene: Scene { objects, sky, camera, lights }, notes, sources, sky_save, anim })
 }

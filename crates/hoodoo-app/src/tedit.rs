@@ -285,7 +285,7 @@ fn preview3d(f: &HeightField, w: usize, h: usize) -> Image {
     sc.sky.haze_density = 0.0;
     sc.sky.night = 0.0;
     sc.objects.push(Object {
-        name: "terrain".into(),
+        csg: None, name: "terrain".into(),
         shape: Shape::Terrain(TerrainShape::new(f.clone(), Vec3::splat(-0.5), Vec3::ONE)),
         material: hoodoo_core::material::Material::matte(Vec3::new(0.75, 0.7, 0.62)),
         xform: Xform::from_world(Mat3::from_diagonal(Vec3::new(10.0, 3.0, 10.0)), Vec3::new(0.0, 1.5, 0.0)),

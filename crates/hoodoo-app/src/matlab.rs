@@ -230,10 +230,10 @@ impl MatLab {
         let mut sc = hoodoo_core::presets::classic();
         sc.objects.clear();
         sc.lights.clear();
-        sc.objects.push(Object { name: "floor".into(), shape: Shape::Plane { y: 0.0 }, material: Material::matte(Vec3::splat(0.55)), xform: Xform::from_world(Mat3::IDENTITY, Vec3::ZERO) });
+        sc.objects.push(Object { csg: None, name: "floor".into(), shape: Shape::Plane { y: 0.0 }, material: Material::matte(Vec3::splat(0.55)), xform: Xform::from_world(Mat3::IDENTITY, Vec3::ZERO) });
         let mut mat = self.material();
         mat.place_textures(Mat3::from_diagonal(Vec3::splat(2.0)), Vec3::new(0.0, 1.0, 0.0), Vec3::splat(-1.0), Vec3::splat(1.0), hoodoo_core::material::ParamShape::Sphere);
-        sc.objects.push(Object { name: "ball".into(), shape: Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, material: mat, xform: Xform::from_world(Mat3::from_diagonal(Vec3::splat(2.0)), Vec3::new(0.0, 1.0, 0.0)) });
+        sc.objects.push(Object { csg: None, name: "ball".into(), shape: Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, material: mat, xform: Xform::from_world(Mat3::from_diagonal(Vec3::splat(2.0)), Vec3::new(0.0, 1.0, 0.0)) });
         // Bright blue preview sky with a pale horizon, light from the upper left.
         sc.sky.zenith = Vec3::new(0.05, 0.25, 0.85);
         sc.sky.horizon = Vec3::new(0.85, 0.9, 1.0);

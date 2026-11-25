@@ -444,3 +444,12 @@ falloff still have to be decoded and calibrated.
   * br3write now updates it when adding or removing instances.
   * On save, Bryce renumbers every block (the registry ids all shift), so a Bryce-saved file is a full re-serialisation.
 * **Still unsolved.** Moving Sphere 1's record into an id that's allocated but empty (412, within the original range) also fails. Swapping the record ids of two existing objects loads fine. Bryce therefore isn't limited by an id bound: it finds records some other way that a moved record breaks. Next step: debug the Axiom.dll reader under winedbg.
+
+## Session 15: booleans
+
+* **Storage.** Object word 0x110 holds the boolean role:
+  * 0x08 positive, 0x10 negative, 0x20 intersect (assumed by analogy)
+  * 0x10000000 appears on grouped boolean members
+* **When booleans apply.** Only inside groups: kairock's ungrouped terrain carries 0x90 and Bryce draws it normally. A group becomes a boolean solid only when one of its members is negative or intersect. Terrains and meshes stay ordinary objects, since they have no inside test.
+* **Rendering** (`Scene::intersect_csg`). The ray steps across the group members' surfaces until it crosses the boundary of (∪ positives) − (∪ negatives) ∩ (all intersect objects). Cut faces of negative objects use the negative object's material with its normal flipped.
+* **Results.** The beach umbrella (Cone 1 positive, Cone 2 negative) is now hollow underneath like Bryce's. Reference totals: structure 24.43 → 24.98, colour error 33.9 → 33.7. HOODOO_NOCSG turns it off.

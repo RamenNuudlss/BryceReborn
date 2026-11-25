@@ -473,7 +473,7 @@ impl App {
         };
         let n = scene.objects.iter().filter(|o| o.name.starts_with(name)).count() + 1;
         scene.objects.push(Object {
-            name: format!("{name} {n}"),
+            csg: None, name: format!("{name} {n}"),
             shape,
             material: hoodoo_core::material::Material::matte(Vec3::splat(0.5)),
             xform: Xform::from_world(Mat3::from_diagonal(scale), Vec3::new(0.0, y, 0.0)),

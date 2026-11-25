@@ -190,8 +190,18 @@ impl Xform {
     }
 }
 
+/// Bryce boolean role (object word 0x110: 0x08 positive, 0x10 negative, 0x20 intersect).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Role {
+    Positive,
+    Negative,
+    Intersect,
+}
+
 #[derive(Clone)]
 pub struct Object {
+    /// Boolean group (the enclosing group's id) and role; None for neutral objects.
+    pub csg: Option<(u32, Role)>,
     pub name: String,
     pub shape: Shape,
     pub material: Material,
@@ -199,6 +209,26 @@ pub struct Object {
 }
 
 impl Object {
+    /// Is the world point inside this object's solid? (Planes: below; terrains and meshes: never.)
+    pub fn contains(&self, p: Vec3) -> bool {
+        let l = match &self.xform {
+            Some(x) => x.to_local * (p - x.origin),
+            None => p,
+        };
+        match &self.shape {
+            Shape::Sphere { center, radius } => (l - *center).length_squared() < radius * radius,
+            Shape::Plane { y } => l.y < *y,
+            Shape::Cube { min, max } => l.cmpgt(*min).all() && l.cmplt(*max).all(),
+            Shape::Cylinder => l.y.abs() < 0.5 && l.x * l.x + l.z * l.z < 0.25,
+            Shape::Cone => l.y.abs() < 0.5 && (l.x * l.x + l.z * l.z).sqrt() < 0.5 * (0.5 - l.y),
+            Shape::Torus { ring, tube } => {
+                let q = (l.x * l.x + l.z * l.z).sqrt() - ring;
+                q * q + l.y * l.y < tube * tube
+            }
+            Shape::Terrain(_) | Shape::Mesh(_) => false,
+        }
+    }
+
     pub fn intersect(&self, ray: &Ray, t_max: f32) -> Option<(f32, Vec3)> {
         match &self.xform {
             None => self.intersect_local(ray, t_max),
@@ -483,12 +513,82 @@ impl Scene {
     pub fn intersect(&self, ray: &Ray) -> Option<Hit> {
         let mut best: Option<Hit> = None;
         let mut t_max = f32::INFINITY;
+        let mut groups: Vec<u32> = Vec::new();
         for (i, obj) in self.objects.iter().enumerate() {
+            if let Some((g, _)) = obj.csg {
+                if !groups.contains(&g) {
+                    groups.push(g);
+                }
+                continue;
+            }
             if let Some((t, n)) = obj.intersect(ray, t_max) {
                 t_max = t;
                 best = Some(Hit { t, n, obj: i });
             }
         }
+        if std::env::var_os("HOODOO_NOCSG").is_none() {
+            for g in groups {
+                if let Some(h) = self.intersect_csg(ray, g, t_max) {
+                    t_max = h.t;
+                    best = Some(h);
+                }
+            }
+        } else {
+            for (i, obj) in self.objects.iter().enumerate().filter(|(_, o)| o.csg.is_some_and(|(_, r)| r != Role::Negative)) {
+                if let Some((t, n)) = obj.intersect(ray, t_max) {
+                    t_max = t;
+                    best = Some(Hit { t, n, obj: i });
+                }
+            }
+        }
         best
+    }
+
+    /// Inside the boolean solid of group `g`: in some positive, in no negative, and in every
+    /// intersect object.
+    fn csg_inside(&self, g: u32, p: Vec3) -> bool {
+        let mut pos = false;
+        for o in &self.objects {
+            match o.csg {
+                Some((gg, Role::Positive)) if gg == g => pos |= o.contains(p),
+                Some((gg, Role::Negative)) if gg == g && o.contains(p) => return false,
+                Some((gg, Role::Intersect)) if gg == g && !o.contains(p) => return false,
+                _ => {}
+            }
+        }
+        pos
+    }
+
+    /// Walk the ray across the group's member surfaces until it crosses the boolean solid's
+    /// boundary.
+    fn intersect_csg(&self, ray: &Ray, g: u32, t_max: f32) -> Option<Hit> {
+        let len = ray.d.length().max(1e-9);
+        let eps = 1e-3 / len;
+        let mut t0 = 0.0f32;
+        for _ in 0..48 {
+            let start = Ray { o: ray.o + ray.d * t0, d: ray.d };
+            let mut near: Option<(f32, Vec3, usize)> = None;
+            for (i, o) in self.objects.iter().enumerate() {
+                if o.csg.is_some_and(|(gg, _)| gg == g) {
+                    if let Some((t, n)) = o.intersect(&start, near.map_or(t_max - t0, |h| h.0)) {
+                        near = Some((t, n, i));
+                    }
+                }
+            }
+            let (t, n, i) = near?;
+            let th = t0 + t;
+            if th >= t_max {
+                return None;
+            }
+            let p_in = self.csg_inside(g, ray.o + ray.d * (th - eps));
+            let p_out = self.csg_inside(g, ray.o + ray.d * (th + eps));
+            if p_in != p_out {
+                // Cut faces of negative objects face the other way.
+                let n = if self.objects[i].csg.is_some_and(|(_, r)| r == Role::Negative) { -n } else { n };
+                return Some(Hit { t: th, n, obj: i });
+            }
+            t0 = th + eps;
+        }
+        None
     }
 }

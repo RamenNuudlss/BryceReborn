@@ -13,7 +13,7 @@ fn mountain(seed: u64, res: usize, min: Vec3, size: Vec3) -> Object {
     f.edge_falloff(0.22);
     f.normalize();
     Object {
-        name: format!("Terrain {seed}"),
+        csg: None, name: format!("Terrain {seed}"),
         shape: Shape::Terrain(TerrainShape::new(f, min, size)),
         material: Material::mountain(min.y, min.y + size.y),
         xform: None,
@@ -23,12 +23,12 @@ fn mountain(seed: u64, res: usize, min: Vec3, size: Vec3) -> Object {
 /// Mountains rising out of the sea, a chrome sphere and a cloudy sky: the Bryce look.
 pub fn classic() -> Scene {
     let objects = vec![
-        Object { name: "Water".into(), shape: Shape::Plane { y: 0.0 }, material: Material::water(), xform: None },
+        Object { csg: None, name: "Water".into(), shape: Shape::Plane { y: 0.0 }, material: Material::water(), xform: None },
         mountain(42, 256, Vec3::new(-40.0, -4.0, 70.0), Vec3::new(140.0, 52.0, 120.0)),
         mountain(7, 192, Vec3::new(-150.0, -4.0, 30.0), Vec3::new(110.0, 34.0, 100.0)),
         mountain(99, 192, Vec3::new(60.0, -4.0, 180.0), Vec3::new(160.0, 70.0, 140.0)),
         Object {
-            name: "Sphere".into(),
+            csg: None, name: "Sphere".into(),
             shape: Shape::Sphere { center: Vec3::new(-14.0, 14.0, 30.0), radius: 7.0 },
             material: Material::chrome(), xform: None,
         },
@@ -56,7 +56,7 @@ pub fn checker() -> Scene {
     stone.texture = Texture::Mottle { a: Vec3::new(0.55, 0.2, 0.15), b: Vec3::new(0.9, 0.75, 0.5), scale: 1.5 };
     let objects = vec![
         Object {
-            name: "Ground".into(),
+            csg: None, name: "Ground".into(),
             shape: Shape::Plane { y: 0.0 },
             material: Material {
                 reflection: 0.25,
@@ -65,17 +65,17 @@ pub fn checker() -> Scene {
             xform: None,
         },
         Object {
-            name: "Chrome".into(),
+            csg: None, name: "Chrome".into(),
             shape: Shape::Sphere { center: Vec3::new(-8.0, 6.0, 20.0), radius: 6.0 },
             material: Material::chrome(), xform: None,
         },
         Object {
-            name: "Glass".into(),
+            csg: None, name: "Glass".into(),
             shape: Shape::Sphere { center: Vec3::new(7.0, 4.5, 12.0), radius: 4.5 },
             material: Material::glass(), xform: None,
         },
         Object {
-            name: "Cube".into(),
+            csg: None, name: "Cube".into(),
             shape: Shape::Cube { min: Vec3::new(10.0, 0.0, 34.0), max: Vec3::new(20.0, 10.0, 44.0) },
             material: stone,
             xform: None,
