@@ -14,6 +14,8 @@ pub struct Form {
     pub h: i32,
     /// Number fields: (element name, value).
     pub fields: Vec<(String, f32)>,
+    /// Text fields: (element name, text).
+    pub texts: Vec<(String, String)>,
     /// Check boxes / radio choices: (element name, on).
     pub checks: Vec<(String, bool)>,
     /// Groups of check names that act as radio buttons (one on at a time).
@@ -33,16 +35,22 @@ fn opaque(i: &Image) -> Image {
 impl Form {
     /// `fields` and `checks` name elements of `file`; `radios` lists exclusive check groups.
     pub fn open(bryce: &std::path::Path, file: &str, fields: &[(&str, f32)], checks: &[(&str, bool)], radios: &[&[&str]]) -> Option<Form> {
+        Self::open_skipping(bryce, file, fields, checks, radios, &[])
+    }
+
+    /// As `open`, leaving out the art of elements whose names start with any of `skip` (the other
+    /// tabs of a tabbed dialog).
+    pub fn open_skipping(bryce: &std::path::Path, file: &str, fields: &[(&str, f32)], checks: &[(&str, bool)], radios: &[&[&str]], skip: &[&str]) -> Option<Form> {
         let ui = UiFile::load(&bryce.join("Data").join(file)).map_err(|e| eprintln!("hoodoo: {e}")).ok()?;
         // Size: the union of every element's rectangle.
         let (mut w, mut h) = (40, 40);
-        for e in ui.elements.iter().skip(1) {
+        for e in ui.elements.iter().skip(1).filter(|e| !skip.iter().any(|p| e.name.starts_with(p))) {
             w = w.max(e.rect.right);
             h = h.max(e.rect.bottom);
         }
         let mut bg = Image { w: w as usize, h: h as usize, px: vec![[200, 200, 200, 255]; (w * h) as usize] };
         // Panels first (backgrounds, titles, strips), then button faces on top.
-        let mut panels: Vec<_> = ui.elements.iter().skip(1).filter_map(|e| ui.images.get(&e.name).map(|i| (e, i))).collect();
+        let mut panels: Vec<_> = ui.elements.iter().skip(1).filter(|e| !skip.iter().any(|p| e.name.starts_with(p))).filter_map(|e| ui.images.get(&e.name).map(|i| (e, i))).collect();
         panels.sort_by_key(|(e, _)| -(e.rect.width() * e.rect.height()));
         for (e, i) in panels {
             blit(&mut bg.px, bg.w, bg.h, &opaque(i), e.rect.left, e.rect.top);
@@ -63,6 +71,7 @@ impl Form {
             w,
             h,
             fields: fields.iter().map(|(n, v)| (n.to_string(), *v)).collect(),
+            texts: Vec::new(),
             checks: checks.iter().map(|(n, v)| (n.to_string(), *v)).collect(),
             radios: radios.iter().map(|g| g.iter().map(|s| s.to_string()).collect()).collect(),
             actions: Vec::new(),
@@ -125,6 +134,16 @@ impl Form {
             };
             text(px, ox + r.0 + 2, oy + r.1 + (r.3 - r.1 - 8) / 2, &s, [0, 0, 0, 255]);
         }
+        for (k, (n, t)) in self.texts.iter().enumerate() {
+            let Some(r) = self.rect(n) else { continue };
+            let active = matches!(&self.editing, Some((e, _)) if *e == 1000 + k);
+            fill(px, r, if active { [255, 255, 255, 255] } else { [225, 225, 225, 255] });
+            let s = match &self.editing {
+                Some((e, t)) if *e == 1000 + k => format!("{t}_"),
+                _ => t.clone(),
+            };
+            text(px, ox + r.0 + 2, oy + r.1 + (r.3 - r.1 - 8) / 2, &s, [0, 0, 0, 255]);
+        }
         for (n, on) in &self.checks {
             let Some(r) = self.rect(n) else { continue };
             // The box sits at the element's left edge; the rest of the element is its label.
@@ -136,9 +155,23 @@ impl Form {
         }
     }
 
+    pub fn text(&self, name: &str) -> String {
+        self.texts.iter().find(|(n, _)| n == name).map(|t| t.1.clone()).unwrap_or_default()
+    }
+
+    pub fn set_text(&mut self, name: &str, v: &str) {
+        if let Some(t) = self.texts.iter_mut().find(|(n, _)| n == name) {
+            t.1 = v.to_string();
+        }
+    }
+
     fn commit(&mut self) {
         if let Some((k, t)) = self.editing.take() {
-            if let Ok(v) = t.trim().parse::<f32>() {
+            if k >= 1000 {
+                if let Some(x) = self.texts.get_mut(k - 1000) {
+                    x.1 = t;
+                }
+            } else if let Ok(v) = t.trim().parse::<f32>() {
                 self.fields[k].1 = v;
             }
         }
@@ -156,6 +189,12 @@ impl Form {
         for i in 0..self.fields.len() {
             if inside(self.rect(&self.fields[i].0)) {
                 self.editing = Some((i, String::new()));
+                return LabResult::Redraw;
+            }
+        }
+        for k in 0..self.texts.len() {
+            if inside(self.rect(&self.texts[k].0)) {
+                self.editing = Some((1000 + k, self.texts[k].1.clone()));
                 return LabResult::Redraw;
             }
         }

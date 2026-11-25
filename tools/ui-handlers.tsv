@@ -44,3 +44,38 @@ createpalette	sym lattice	creates a mirrored height-field lattice (mesh::sym_lat
 createpalette	2d (Hdisk|Vdisk|Hface|Vface)	creates a flat 2D disk / square, lying or standing (Shape::Disk / Shape::Square; saved as C3dDisk/C3dSquare, or a flattened cylinder/cube when no template exists)	script: create:2d Vface
 createpalette	2d pict	creates a standing 2D face and asks for a picture (BMP/PNG) mapped across it	script: create:2d pict;cmd:2dpc;browse:<file>
 createpalette	parallel light	creates a parallel (distant) light shining down; parallel lights from files are read too	script: create:parallel light
+controlpalette	banking button	drag rolls the camera about its view direction	code: drag_camera "banking button"
+controlpalette	field of view button	drag widens / narrows the field of view	code: drag_camera "field of view button"
+controlpalette	fly through control	drag flies the camera forward/back and turns it	code: drag_camera "fly through control"
+controlpalette	textures on/off button	nano preview with or without materials	script: click:textures on/off button
+controlpalette	preview mode button	nano preview of the full scene or the sky only	script: click:preview mode button
+controlpalette	(render all|resume render|clear & render) button	renders the document window	script: render
+controlpalette	view 0 dot	camera memory: option-click stores, click recalls	script: click:view 0 dot
+controlpalette	render options menu	popup: fast preview / normal / antialiased render, render all	script: click:render options menu;popup:Antialiased Render
+controlpalette	trackball options menu	popup: free rotation, centre on selection, reset camera	script: popup:Center Selection
+controlpalette	camera options menu	popup: centre to selection, eye-level camera, reset, Edit Current Camera dialog	script: popup:Edit Current Camera...
+controlpalette	view options menu	popup: camera / top / bottom / front / back / left / right view	script: popup:Top View
+controlpalette	nano preview options menu	popup: full scene / sky only / textures on / off	script: popup:Sky Only
+controlpalette	multiplex text container	status read-out: camera name, object and polygon counts, time code	snapshot (status lines)
+editpalette	edit material	opens the Materials Lab on the selection	script: click:edit material
+editpalette	edit object	Terrain Editor for terrains, Attributes for other objects	script: click:edit object
+editpalette	convert object	popup: convert the selection to another primitive	script: click:convert object;popup:convert to cube
+editpalette	align all	centres the selection on all three axes	script: click:align all
+editpalette	align [xyz] (left|center|right|top|bottom|front)	aligns the selection on that axis	script: align:x,left
+editpalette	materials options	popup: copy / paste / edit material	script: popup:Copy Material
+editpalette	resize options	popup: reset / double / halve size	script: click:resize options;popup:Double Size
+editpalette	rotate options	popup: reset rotation, turn 90° about X / Y / Z	script: popup:Turn 90 Y
+editpalette	reposition options	popup: land object, centre at origin, reset to defaults	script: popup:Land Object
+editpalette	randomize options	popup: randomize size / rotation / position / all	script: popup:Randomize Size
+editpalette	randomize control	click randomizes; drag sets the randomize amount	script: click:randomize control
+skyfogpalette	sky [0-5] dot	sky memory: option-click stores the sky, click recalls it	script: click:sky 0 dot
+skyfogpalette	sky&fog menu	popup: randomize sky, reset sky, save sky to a dot	script: click:sky&fog menu;popup:Randomize Sky
+skyfogpalette	sky mode menu	popup: soft / darker / custom sky / atmosphere off	script: popup:Darker Sky
+skyfogpalette	randomize button	random sun angle, clouds, haze and fog	script: click:randomize button
+skyfogpalette	sun / moon	switches between day (sun) and night (moon)	script: click:sun / moon
+timepalette	auto key	toggles auto-key: edits record a keyframe at the current time	script: click:auto key
+timepalette	key controls	adds a key for the selection at the current time (option-click removes it)	script: key
+timepalette	time room button	opens the Time Room	script: click:time room button
+timepalette	(time palette|palette container|progress container)	palette body: time line, scrubber and buttons laid out inside it	snapshot
+displaypalette	depth cue control	wireframe depth cueing on/off	script: click:depth cue control
+displaypalette	zoom (in|out)	2D zoom of the camera view (or the orthographic views)	script: click:zoom in

@@ -8,6 +8,7 @@ mod tedit;
 mod attrs;
 mod form;
 mod browser;
+mod timeroom;
 
 use hoodoo_core::picture::Image;
 use hoodoo_core::glam::{Mat3, Vec3};
@@ -295,6 +296,29 @@ struct App {
     paths: std::collections::HashMap<usize, Vec<Vec3>>,
     /// Flyaround: (start, current angle) while the view circles the scene.
     flyaround: Option<(std::time::Instant, f32)>,
+    /// Options popup from a palette's triangle menu: (owner element, items, x, y).
+    popup: Option<(String, Vec<String>, i32, i32)>,
+    /// Control palette view memory dot and Sky & Fog memory dots.
+    saved_view: Option<hoodoo_core::scene::Camera>,
+    saved_skies: [Option<hoodoo_core::sky::Sky>; 6],
+    /// Nano preview: textures shown, sky only.
+    nano_textures: bool,
+    nano_sky_only: bool,
+    /// Display palette depth cueing (far wireframe lines fade).
+    depth_cue: bool,
+    /// The camera's name (camera dialog), shown in the status read-out.
+    camera_name: String,
+    /// Camera dialog mode: 0 trackball, 1 centre to selection, 2 tripod, 3 free.
+    cam_mode: usize,
+    /// Time palette auto-key: edits record keyframes at the current time.
+    auto_key: bool,
+    /// Keyframes made here: object index -> (time, placement), sorted by time.
+    keys: std::collections::HashMap<usize, Vec<(f64, Mat3, Vec3)>>,
+    /// The Time Room while open, and each object's velocity preset.
+    timeroom: Option<timeroom::TimeRoom>,
+    ease: std::collections::HashMap<usize, usize>,
+    /// Randomize amount (randomize control drag).
+    random_amount: f32,
     /// Open file chooser: (menu command that opened it, chooser).
     browse: Option<(String, browser::Browser)>,
     /// File ▸ Open Image: the picture being viewed.
@@ -434,8 +458,27 @@ impl App {
             })
             .sum();
         self.ws.status = vec![format!("{} objects", scene.objects.len()), format!("{polys} polygons"), timecode(self.time, self.anim[1])];
+        if self.view == 0 && self.camera_name != "Camera" {
+            self.ws.status.insert(0, self.camera_name.clone());
+        }
         // Nano preview: Bryce keeps an 80×60 render of the camera view up to date.
-        let nrgb = scene.render(&RenderSettings { width: 80, height: 60, aa: 1, max_depth: 2 });
+        // Nano preview options: sky only, and textures off (plain grey materials).
+        let nscene;
+        let nsrc = if self.nano_sky_only || !self.nano_textures {
+            let mut c = scene.clone();
+            if self.nano_sky_only {
+                c.objects.clear();
+            } else {
+                for o in &mut c.objects {
+                    o.material = hoodoo_core::material::Material::matte(Vec3::splat(0.6));
+                }
+            }
+            nscene = c;
+            &nscene
+        } else {
+            scene
+        };
+        let nrgb = nsrc.render(&RenderSettings { width: 80, height: 60, aa: 1, max_depth: 2 });
         self.ws.nano = Some(Image { w: 80, h: 60, px: nrgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect() });
         let (w, h) = (640, 480);
         let px = if self.rendered {
@@ -452,9 +495,9 @@ impl App {
                     let r = Mat3::from_rotation_y(a);
                     c.position = centre + r * (c.position - centre);
                     c.up = c.up.map(|u| r * u);
-                    hoodoo_core::wire::draw_with(&sc, w, h, &hoodoo_core::wire::WireStyle::default(), &self.sel_all(), &self.as_box, &paths)
+                    hoodoo_core::wire::draw_with(&sc, w, h, &hoodoo_core::wire::WireStyle { depth_cue: self.depth_cue, ..Default::default() }, &self.sel_all(), &self.as_box, &paths)
                 }
-                None => hoodoo_core::wire::draw_with(scene, w, h, &hoodoo_core::wire::WireStyle::default(), &self.sel_all(), &self.as_box, &paths),
+                None => hoodoo_core::wire::draw_with(scene, w, h, &hoodoo_core::wire::WireStyle { depth_cue: self.depth_cue, ..Default::default() }, &self.sel_all(), &self.as_box, &paths),
             }
         };
         self.ws.doc = Some(Image { w, h, px });
@@ -738,6 +781,22 @@ impl App {
                 let d = right * (dx as f32 * k * 0.05) - fwd * (dy as f32 * k * 0.05);
                 cam.position += d;
                 cam.target += d;
+            }
+            "banking button" => {
+                // Bank: roll the camera's up vector about the view direction.
+                let u = cam.up.unwrap_or(up);
+                cam.up = Some(Mat3::from_axis_angle(fwd, dx as f32 * 0.01) * u);
+            }
+            "field of view button" => {
+                cam.fov_deg = (cam.fov_deg + dx as f32 * 0.25).clamp(1.0, 179.0);
+            }
+            "fly through control" => {
+                // Fly: up/down moves along the view, left/right turns.
+                let d = -fwd * (dy as f32 * k * 0.05);
+                let rot = Mat3::from_rotation_y(-dx as f32 * 0.005);
+                let off = cam.target - cam.position;
+                cam.position += d;
+                cam.target = cam.position + rot * off;
             }
             "camera YZ control" => {
                 let d = fwd * (dx as f32 * k * 0.05) - Vec3::Y * (dy as f32 * k * 0.05);
@@ -1195,6 +1254,465 @@ impl App {
         self.refresh();
     }
 
+    /// Clicks on palette elements that aren't drags, creates or the time/align buttons.
+    /// Returns true when handled. `alt` is the option key (store instead of recall on memory dots).
+    fn palette_action(&mut self, name: &str, x: i32, y: i32, alt: bool) -> bool {
+        let items: &[&str] = match name {
+            "render options menu" => &["Fast Preview", "Normal Render", "Antialiased Render", "Render All"],
+            "trackball options menu" => &["Free Rotation", "Center Selection", "Reset Camera"],
+            "camera options menu" => &["Center to Selection", "Eye Level Camera", "Reset Camera", "Edit Current Camera..."],
+            "view options menu" => &["Camera View", "Top View", "Bottom View", "Front View", "Back View", "Left View", "Right View"],
+            "nano preview options menu" => &["Full Scene", "Sky Only", "Textures On", "Textures Off"],
+            "materials options" => &["Copy Material", "Paste Material", "Edit Material..."],
+            "resize options" => &["Reset Size", "Double Size", "Halve Size"],
+            "rotate options" => &["Reset Rotation", "Turn 90 X", "Turn 90 Y", "Turn 90 Z"],
+            "reposition options" => &["Land Object", "Center at Origin", "Reset to Defaults"],
+            "randomize options" => &["Randomize Size", "Randomize Rotation", "Randomize Position", "Randomize All"],
+            "convert object" => &["convert to sphere", "convert to cube", "convert to cylinder", "convert to cone", "convert to torus", "convert to pyramid"],
+            "sky&fog menu" => &["Randomize Sky", "Reset Sky", "Save Sky to Dot 1"],
+            "sky mode menu" => &["Soft Sky", "Darker Sky", "Custom Sky", "Atmosphere Off"],
+            _ => &[],
+        };
+        if !items.is_empty() {
+            self.popup = Some((name.to_string(), items.iter().map(|s| s.to_string()).collect(), x, y));
+            return true;
+        }
+        match name {
+            "edit material" => self.command_core("emat"),
+            "edit object" => {
+                let terrain = self.selected.and_then(|i| self.scene_data.as_ref()?.objects.get(i)).is_some_and(|o| matches!(o.shape, hoodoo_core::scene::Shape::Terrain(_)));
+                if terrain { self.open_tedit() } else { self.open_attrs() }
+                false
+            }
+            "align all" => {
+                for a in 0..3 {
+                    self.align(a, 1);
+                }
+                false
+            }
+            "randomize control" => {
+                self.randomize(self.random_amount);
+                false
+            }
+            "textures on/off button" => {
+                self.nano_textures = !self.nano_textures;
+                self.update_doc();
+                false
+            }
+            "preview mode button" => {
+                self.nano_sky_only = !self.nano_sky_only;
+                self.update_doc();
+                false
+            }
+            "view 0 dot" => {
+                // Memory dot: option-click stores the camera, click recalls it.
+                if let Some(sc) = &mut self.scene_data {
+                    match (&self.saved_view, alt) {
+                        (Some(c), false) => sc.camera = c.clone(),
+                        _ => self.saved_view = Some(sc.camera.clone()),
+                    }
+                }
+                self.rendered = false;
+                self.refresh();
+                false
+            }
+            n if n.starts_with("sky ") && n.ends_with(" dot") => {
+                let Some(k) = n[4..n.len() - 4].parse::<usize>().ok().filter(|k| *k < 6) else { return false };
+                if let Some(sc) = &mut self.scene_data {
+                    match (&self.saved_skies[k], alt) {
+                        (Some(sky), false) => sc.sky = sky.clone(),
+                        _ => self.saved_skies[k] = Some(sc.sky.clone()),
+                    }
+                }
+                self.sync_sky_states();
+                self.rendered = false;
+                self.refresh();
+                false
+            }
+            "randomize button" => {
+                self.randomize_sky();
+                false
+            }
+            "sun / moon" => {
+                if let Some(sc) = &mut self.scene_data {
+                    sc.sky.night = if sc.sky.night > 0.0 { 0.0 } else { 1.0 };
+                    sc.sky.sun_dir.y = if sc.sky.night > 0.0 { -sc.sky.sun_dir.y.abs() } else { sc.sky.sun_dir.y.abs() };
+                }
+                self.rendered = false;
+                self.refresh();
+                false
+            }
+            "auto key" => {
+                self.auto_key = !self.auto_key;
+                self.ws.states.insert("auto key".into(), self.auto_key as usize);
+                false
+            }
+            "key controls" => {
+                // + adds a key for the selection at the current time; option-click removes it.
+                self.key_selected(!alt);
+                false
+            }
+            "time room button" => {
+                self.open_timeroom();
+                false
+            }
+            "depth cue control" => {
+                self.depth_cue = !self.depth_cue;
+                self.update_doc();
+                false
+            }
+            "zoom in" | "zoom out" => {
+                let k = if name == "zoom in" { 1.25 } else { 0.8 };
+                if let Some(sc) = &mut self.scene_data {
+                    match &mut sc.camera.ortho {
+                        Some(e) => *e /= k,
+                        None => sc.camera.zoom = (sc.camera.zoom.0 * k, sc.camera.zoom.1 * k),
+                    }
+                }
+                self.rendered = false;
+                self.refresh();
+                false
+            }
+            _ => return false,
+        };
+        true
+    }
+
+    /// Objects ▸ Edit Current Camera (editcamera.dat): placement, target, field of view, 2D pan and
+    /// zoom, and the camera's trackball mode.
+    fn open_camera(&mut self) {
+        let Some(sc) = &self.scene_data else { return };
+        let c = &sc.camera;
+        let f = (c.target - c.position).normalize_or_zero();
+        let yaw = f.x.atan2(-f.z).to_degrees();
+        let pitch = f.y.clamp(-1.0, 1.0).asin().to_degrees();
+        let bank = c.up.map_or(0.0, |u| {
+            let right = f.cross(Vec3::Y).normalize_or_zero();
+            let up0 = right.cross(f);
+            u.dot(right).atan2(u.dot(up0)).to_degrees()
+        });
+        let fields = [
+            ("offset x", c.position.x), ("offset y", c.position.y), ("offset z", c.position.z),
+            ("origin x", c.target.x), ("origin y", c.target.y), ("origin z", c.target.z),
+            ("rotate x", pitch), ("rotate y", yaw), ("rotate z", bank),
+            ("field of view", c.fov_deg), ("pan h", c.pan.0), ("pan v", c.pan.1), ("scale", c.zoom.0 * 100.0),
+        ];
+        let modes = ["trackball check", "center check", "tripod check", "free check"];
+        let checks: Vec<(&str, bool)> = modes.iter().enumerate().map(|(k, n)| (*n, k == self.cam_mode)).chain([("hidden check", false), ("locked check", false), ("show as box check", false), ("show origin check", false)]).collect();
+        self.form = form::Form::open_skipping(&self.bryce, "editcamera.dat", &fields, &checks, &[&modes], &["tab 2", "tab 3", "link", "anim", "flags grayed", "disabled", "single tab"]).map(|mut f| {
+            f.texts.push(("object name".into(), self.camera_name.clone()));
+            ("camera".to_string(), f)
+        });
+    }
+
+    /// An item chosen from a palette options popup.
+    fn popup_choose(&mut self, owner: &str, item: &str) {
+        self.popup = None;
+        match item {
+            "Fast Preview" => self.doc_aa = 0,
+            "Normal Render" => self.doc_aa = 1,
+            "Antialiased Render" => self.doc_aa = 2,
+            "Render All" => {
+                self.command_core("rndr");
+            }
+            "Free Rotation" => {}
+            "Center Selection" | "Center to Selection" => {
+                let c = self.selected.and_then(|i| self.scene_data.as_ref()?.objects.get(i)?.xform).map(|x| x.origin);
+                if let (Some(c), Some(sc)) = (c, &mut self.scene_data) {
+                    sc.camera.target = c;
+                }
+            }
+            "Eye Level Camera" => {
+                if let Some(sc) = &mut self.scene_data {
+                    let d = sc.camera.target - sc.camera.position;
+                    sc.camera.position.y = 1.7;
+                    sc.camera.target = sc.camera.position + Vec3::new(d.x, 0.0, d.z);
+                    sc.camera.up = None;
+                }
+            }
+            "Reset Camera" => {
+                if let Some(sc) = &mut self.scene_data {
+                    let pos = Vec3::new(-10.0, 3.0, 10.0);
+                    let fov = sc.camera.fov_deg;
+                    sc.camera = hoodoo_core::scene::Camera::look(pos, pos + Vec3::new(1.0, 0.0, -1.0).normalize(), fov);
+                    sc.camera.fov_horizontal = true;
+                }
+                self.view = 0;
+                self.doc_camera = None;
+            }
+            "Edit Current Camera..." => self.open_camera(),
+            v if v.ends_with(" View") => {
+                let k = ["Camera View", "Top View", "Bottom View", "Front View", "Back View", "Left View", "Right View"].iter().position(|n| *n == v).unwrap_or(0);
+                for _ in 0..7 {
+                    if self.view == k {
+                        break;
+                    }
+                    self.next_view();
+                }
+            }
+            "Full Scene" => self.nano_sky_only = false,
+            "Sky Only" => self.nano_sky_only = true,
+            "Textures On" => self.nano_textures = true,
+            "Textures Off" => self.nano_textures = false,
+            "Copy Material" => {
+                self.command_core("cpmt");
+            }
+            "Paste Material" => {
+                self.command_core("pamt");
+            }
+            "Edit Material..." => {
+                self.command_core("emat");
+            }
+            "Reset Size" | "Reset Rotation" | "Double Size" | "Halve Size" | "Turn 90 X" | "Turn 90 Y" | "Turn 90 Z" | "Center at Origin" => self.transform_selected(item),
+            "Reset to Defaults" => {
+                self.command_core("rese");
+            }
+            "Land Object" => self.land(),
+            "Randomize Size" | "Randomize Rotation" | "Randomize Position" | "Randomize All" => {
+                // Randomize the chosen channel only: keep the others from before.
+                let before: Vec<_> = self.sel_all().iter().map(|&i| self.scene_data.as_ref().and_then(|s| s.objects.get(i)?.xform)).collect();
+                self.randomize(self.random_amount);
+                if item != "Randomize All" {
+                    let sel = self.sel_all();
+                    for (k, &i) in sel.iter().enumerate() {
+                        let (Some(Some(b)), Some(o)) = (before.get(k), self.scene_data.as_mut().and_then(|s| s.objects.get_mut(i))) else { continue };
+                        let Some(a) = o.xform else { continue };
+                        let (bm, am) = (b.to_local.inverse(), a.to_local.inverse());
+                        let (bd, ad) = (attrs::decompose(bm, b.origin), attrs::decompose(am, a.origin));
+                        let mut v = bd;
+                        let r = match item {
+                            "Randomize Size" => 6..9,
+                            "Randomize Rotation" => 3..6,
+                            _ => 0..3,
+                        };
+                        v[r.clone()].copy_from_slice(&ad[r]);
+                        let (m, t) = attrs::compose(&v);
+                        o.xform = Xform::from_world(m, t);
+                    }
+                }
+            }
+            c if c.starts_with("convert to ") => self.convert(c),
+            "Randomize Sky" => self.randomize_sky(),
+            "Reset Sky" => {
+                if let Some(sc) = &mut self.scene_data {
+                    let keep_raw = sc.sky.raw;
+                    sc.sky = hoodoo_core::presets::classic().sky;
+                    sc.sky.raw = keep_raw.and(sc.sky.raw);
+                }
+            }
+            "Save Sky to Dot 1" => self.saved_skies[0] = self.scene_data.as_ref().map(|s| s.sky.clone()),
+            "Soft Sky" | "Darker Sky" | "Custom Sky" | "Atmosphere Off" => {
+                let mode = match item {
+                    "Soft Sky" => hoodoo_core::sky::SkyMode::Soft,
+                    "Darker Sky" => hoodoo_core::sky::SkyMode::Darker,
+                    "Custom Sky" => hoodoo_core::sky::SkyMode::Custom,
+                    _ => hoodoo_core::sky::SkyMode::AtmosphereOff,
+                };
+                if let Some(b) = self.scene_data.as_mut().and_then(|s| s.sky.bryce.as_mut()) {
+                    b.mode = mode;
+                }
+            }
+            _ => eprintln!("hoodoo: {owner}: {item}"),
+        }
+        self.sync_sky_states();
+        self.rendered = false;
+        self.refresh();
+    }
+
+    /// Resize / Rotate / Reposition options that set one channel of the selection's placement.
+    fn transform_selected(&mut self, item: &str) {
+        let sel = self.sel_all();
+        if sel.is_empty() {
+            return;
+        }
+        self.checkpoint();
+        for i in sel {
+            let Some(o) = self.scene_data.as_mut().and_then(|s| s.objects.get_mut(i)) else { continue };
+            let Some(x) = o.xform else { continue };
+            let mut v = attrs::decompose(x.to_local.inverse(), x.origin);
+            match item {
+                "Reset Size" => v[6..9].copy_from_slice(&[2.0; 3]),
+                "Double Size" => v[6..9].iter_mut().for_each(|s| *s *= 2.0),
+                "Halve Size" => v[6..9].iter_mut().for_each(|s| *s *= 0.5),
+                "Reset Rotation" => v[3..6].copy_from_slice(&[0.0; 3]),
+                "Center at Origin" => {
+                    v[0] = 0.0;
+                    v[2] = 0.0;
+                }
+                _ => {}
+            }
+            let (mut m, t) = attrs::compose(&v);
+            let turn = match item {
+                "Turn 90 X" => Some(Mat3::from_rotation_x(std::f32::consts::FRAC_PI_2)),
+                "Turn 90 Y" => Some(Mat3::from_rotation_y(std::f32::consts::FRAC_PI_2)),
+                "Turn 90 Z" => Some(Mat3::from_rotation_z(std::f32::consts::FRAC_PI_2)),
+                _ => None,
+            };
+            if let Some(r) = turn {
+                m = r * m;
+            }
+            o.xform = Xform::from_world(m, t);
+        }
+        self.rendered = false;
+        self.refresh();
+    }
+
+    /// Timepalette ▸ Time Room.
+    fn open_timeroom(&mut self) {
+        let dur = self.anim[0].max(1.0) as f64;
+        self.timeroom = timeroom::TimeRoom::open(&self.bryce, dur);
+        self.tr_preview(false);
+    }
+
+    /// Time Room rows: objects keyed here, then objects animated in the file.
+    fn tr_tracks(&self) -> Vec<timeroom::Track> {
+        let Some(sc) = &self.scene_data else { return Vec::new() };
+        let drawer = self.timeroom.as_ref().map_or(0, |t| t.drawer);
+        let mut v: Vec<timeroom::Track> = Vec::new();
+        let mut ids: Vec<usize> = self.keys.keys().copied().collect();
+        ids.sort_unstable();
+        for i in ids {
+            let ks = &self.keys[&i];
+            // Drawers 2-4 show only keys that change position / rotation-size.
+            let keep = |k: usize| -> bool {
+                if drawer == 0 || drawer == 1 || k == 0 {
+                    return true;
+                }
+                let (a, b) = (&ks[k - 1], &ks[k]);
+                match drawer {
+                    2 => (a.2 - b.2).length() > 1e-5,
+                    3 | 4 => (a.1 - b.1).abs_diff_eq(Mat3::ZERO, 1e-5) == false,
+                    _ => true,
+                }
+            };
+            let keys = (0..ks.len()).filter(|&k| keep(k)).map(|k| ks[k].0).collect();
+            let name = sc.objects.get(i).map_or_else(|| format!("object {i}"), |o| o.name.clone());
+            v.push(timeroom::Track { obj: i, name, keys, ease: self.ease.get(&i).copied().unwrap_or(0) });
+        }
+        v
+    }
+
+    fn tr_preview(&mut self, selection_only: bool) {
+        let Some(sc) = &self.scene_data else { return };
+        let mut sc = sc.clone();
+        if selection_only {
+            let sel = self.sel_all();
+            sc.objects = sc.objects.into_iter().enumerate().filter(|(i, _)| sel.contains(i)).map(|(_, o)| o).collect();
+        }
+        let rgb = sc.render(&RenderSettings { width: 232, height: 176, aa: 1, max_depth: 2 });
+        if let Some(tr) = &mut self.timeroom {
+            tr.preview = Some(Image { w: 232, h: 176, px: rgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect() });
+        }
+    }
+
+    fn tr_action(&mut self, a: timeroom::TrAction) {
+        use timeroom::TrAction;
+        match a {
+            TrAction::None => return,
+            TrAction::Redraw => {
+                let now = self.time;
+                if let Some(tr) = &mut self.timeroom {
+                    tr.store_mem(now);
+                }
+            }
+            TrAction::Close => {
+                self.timeroom = None;
+                self.refresh();
+            }
+            TrAction::Time(t) => {
+                self.set_time(t);
+                self.tr_preview(false);
+            }
+            TrAction::Select(i, t) => {
+                self.set_selection(vec![i]);
+                if t.is_finite() {
+                    self.set_time(t);
+                }
+                self.tr_preview(false);
+            }
+            TrAction::MoveKey(i, k, t) => {
+                if let Some(ks) = self.keys.get_mut(&i) {
+                    if let Some(key) = ks.get_mut(k) {
+                        key.0 = t;
+                    }
+                }
+            }
+            TrAction::Ease(i, k) => {
+                self.ease.insert(i, k);
+                let t = self.time;
+                self.set_time(t);
+                self.tr_preview(false);
+            }
+            TrAction::Preview(sel) => self.tr_preview(sel),
+        }
+        if let Some(w) = &self.window {
+            w.request_redraw();
+        }
+    }
+
+    /// Placement of object `i` at time `t` from keys made here (None: no keys).
+    fn keyed_at(&self, i: usize, t: f64) -> Option<(Mat3, Vec3)> {
+        let ks = self.keys.get(&i)?;
+        let first = ks.first()?;
+        if t <= first.0 || ks.len() == 1 {
+            return Some((first.1, first.2));
+        }
+        let last = ks.last()?;
+        if t >= last.0 {
+            return Some((last.1, last.2));
+        }
+        let k = ks.windows(2).position(|w| t >= w[0].0 && t <= w[1].0)?;
+        let (a, b) = (&ks[k], &ks[k + 1]);
+        let u = timeroom::ease(self.ease.get(&i).copied().unwrap_or(0), (t - a.0) / (b.0 - a.0).max(1e-9)) as f32;
+        // Position lerps; rotation slerps; size lerps.
+        let (da, db) = (attrs::decompose(a.1, a.2), attrs::decompose(b.1, b.2));
+        let sa = Vec3::new(da[6], da[7], da[8]);
+        let sb = Vec3::new(db[6], db[7], db[8]);
+        let ra = hoodoo_core::glam::Quat::from_mat3(&Mat3::from_cols(a.1.x_axis / sa.x.max(1e-9), a.1.y_axis / sa.y.max(1e-9), a.1.z_axis / sa.z.max(1e-9)));
+        let rb = hoodoo_core::glam::Quat::from_mat3(&Mat3::from_cols(b.1.x_axis / sb.x.max(1e-9), b.1.y_axis / sb.y.max(1e-9), b.1.z_axis / sb.z.max(1e-9)));
+        let r = ra.slerp(rb, u);
+        Some((Mat3::from_quat(r) * Mat3::from_diagonal(sa.lerp(sb, u)), a.2.lerp(b.2, u)))
+    }
+
+    /// Sky & Fog randomize: new sun angle, cloud cover, haze and fog within Bryce's ranges.
+    fn randomize_sky(&mut self) {
+        let Some(sc) = &mut self.scene_data else { return };
+        let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.as_nanos() as u64);
+        let mut r = hoodoo_core::noise::Rng::new(seed);
+        let sky = &mut sc.sky;
+        let (az, el) = (r.next_f32() * std::f32::consts::TAU, 0.1 + r.next_f32() * 1.2);
+        sky.sun_dir = Vec3::new(az.cos() * el.cos(), el.sin(), az.sin() * el.cos()).normalize();
+        for n in hoodoo_core::sky::SKY_CONTROLS {
+            let v = sky.ui(n);
+            sky.set_ui(n, (v * (0.5 + r.next_f32())).max(r.next_f32() * 20.0));
+        }
+        self.sync_sky_states();
+        self.rendered = false;
+        self.refresh();
+    }
+
+    /// Time palette key button: add (or remove) a keyframe of the selection at the current time.
+    fn key_selected(&mut self, add: bool) {
+        let t = self.time;
+        for i in self.sel_all() {
+            let Some(x) = self.scene_data.as_ref().and_then(|s| s.objects.get(i)?.xform) else { continue };
+            let keys = self.keys.entry(i).or_default();
+            keys.retain(|k| (k.0 - t).abs() > 1e-6);
+            if add {
+                keys.push((t, x.to_local.inverse(), x.origin));
+                keys.sort_by(|a, b| a.0.total_cmp(&b.0));
+            }
+        }
+        self.keys.retain(|_, v| !v.is_empty());
+        // A key past the end makes the animation longer.
+        if let Some(end) = self.keys.values().flatten().map(|k| k.0).reduce(f64::max) {
+            if end > self.anim[0] as f64 {
+                self.anim[0] = end as f32;
+            }
+        }
+        self.refresh();
+    }
+
     fn browse_result(&mut self, r: browser::BrowseResult) {
         match r {
             browser::BrowseResult::None => return,
@@ -1373,6 +1891,34 @@ impl App {
                 let sc = Vec3::new(f.get("scale x"), f.get("scale y"), f.get("scale z")) / 100.0;
                 let scale_offsets = f.check("scale translation check");
                 self.multi_replicate(n, off, rot, sc, scale_offsets);
+            }
+            "camera" => {
+                let n = f.text("object name");
+                if !n.trim().is_empty() {
+                    self.camera_name = n;
+                }
+                self.cam_mode = ["trackball check", "center check", "tripod check", "free check"].iter().position(|n| f.check(n)).unwrap_or(0);
+                if let Some(sc) = &mut self.scene_data {
+                    let c = &mut sc.camera;
+                    let pos = Vec3::new(f.get("offset x"), f.get("offset y"), f.get("offset z"));
+                    let tgt = Vec3::new(f.get("origin x"), f.get("origin y"), f.get("origin z"));
+                    let (pitch, yaw, bank) = (f.get("rotate x").to_radians(), f.get("rotate y").to_radians(), f.get("rotate z").to_radians());
+                    // The target moved: aim at it. Otherwise the angles decide the aim.
+                    let moved_target = (tgt - c.target).length() > 1e-4;
+                    let dist = (c.target - c.position).length().max(1.0);
+                    let fwd = if moved_target { (tgt - pos).normalize_or_zero() } else { Vec3::new(yaw.sin() * pitch.cos(), pitch.sin(), -yaw.cos() * pitch.cos()) };
+                    c.position = pos;
+                    c.target = if moved_target { tgt } else { pos + fwd * dist };
+                    let right = fwd.cross(Vec3::Y).normalize_or_zero();
+                    let up0 = right.cross(fwd);
+                    c.up = (bank.abs() > 1e-5).then(|| up0 * bank.cos() + right * bank.sin());
+                    c.fov_deg = f.get("field of view").clamp(1.0, 179.0);
+                    c.pan = (f.get("pan h"), f.get("pan v"));
+                    let z = (f.get("scale") / 100.0).max(0.01);
+                    c.zoom = (z, z);
+                }
+                self.doc_camera = None;
+                self.view = 0;
             }
             "pref" => {
                 self.prefs.reopen_last = f.check("prev state");
@@ -1674,10 +2220,22 @@ impl App {
         let dur = self.anim[0].max(0.0) as f64;
         let t = if dur > 0.0 { t.clamp(0.0, dur) } else { t.max(0.0) };
         self.time = t;
+        // Keys made in Hoodoo (key button, auto-key, Time Room).
+        let keyed: Vec<(usize, (Mat3, Vec3))> = self.keys.keys().filter_map(|&i| self.keyed_at(i, t).map(|p| (i, p))).collect();
+        if let Some(sc) = &mut self.scene_data {
+            for (i, (m, p)) in keyed {
+                if let Some(o) = sc.objects.get_mut(i) {
+                    o.xform = Xform::from_world(m, p);
+                }
+            }
+        }
         let Some((bytes, _)) = &self.source else { return };
         let Ok(imp) = hoodoo_core::br3::import_at(bytes.clone(), Some(t)) else { return };
         if let Some(sc) = &mut self.scene_data {
             for (i, o) in sc.objects.iter_mut().enumerate() {
+                if self.keys.contains_key(&i) {
+                    continue;
+                }
                 if let Some(Some(k)) = self.links.get(i) {
                     if let Some(src) = imp.scene.objects.get(*k) {
                         o.xform = src.xform;
@@ -2043,12 +2601,29 @@ impl App {
                 }
             }
         }
+        if let Some(tr) = &self.timeroom {
+            let tracks = self.tr_tracks();
+            tr.draw(&mut px, WS_W, WS_H, (WS_W as i32 - timeroom::W) / 2, (WS_H as i32 - timeroom::H) / 2, &tracks, self.selected, self.time, self.anim[1] as f64, &|p, x, y, s, c| text(p, x, y, s, c));
+        }
         if let Some((_, b)) = &self.browse {
             b.draw(&mut px, WS_W, WS_H, (WS_W as i32 - browser::W) / 2, (WS_H as i32 - browser::H) / 2, &|p, x, y, s, c| text(p, x, y, s, c));
         }
         if let Some((_, f)) = &self.form {
             let (x, y) = ((WS_W as i32 - f.w) / 2, (WS_H as i32 - f.h) / 2);
             f.draw(&mut px, WS_W, WS_H, x, y, &|p, x, y, s, c| text(p, x, y, s, c));
+        }
+        if let Some((_, items, x, y)) = &self.popup {
+            let (x0, y0, w) = popup_box(items, *x, *y);
+            let h = items.len() as i32 * 12 + 6;
+            for yy in y0.max(0)..(y0 + h).min(WS_H as i32) {
+                for xx in x0.max(0)..(x0 + w).min(WS_W as i32) {
+                    let edge = yy == y0 || xx == x0 || yy == y0 + h - 1 || xx == x0 + w - 1;
+                    px[yy as usize * WS_W + xx as usize] = if edge { [0, 0, 0, 255] } else { [236, 233, 226, 255] };
+                }
+            }
+            for (k, it) in items.iter().enumerate() {
+                text(&mut px, x0 + 6, y0 + 5 + k as i32 * 12, it, [0, 0, 0, 255]);
+            }
         }
         if let Some(msg) = &self.overlay {
             self.draw_overlay(&mut px, msg);
@@ -2157,6 +2732,25 @@ impl ApplicationHandler for App {
         match ev {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::RedrawRequested => self.redraw(),
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } if self.timeroom.is_some() && self.browse.is_none() && self.form.is_none() => {
+                if state == ElementState::Pressed {
+                    let (cx, cy) = self.ws_cursor();
+                    let tracks = self.tr_tracks();
+                    let (sel, dur, alt) = (self.selected, self.anim[0] as f64, self.modifiers.alt_key());
+                    let a = self.timeroom.as_mut().unwrap().press(cx - (WS_W as i32 - timeroom::W) / 2, cy - (WS_H as i32 - timeroom::H) / 2, &tracks, sel, dur, alt);
+                    self.tr_action(a);
+                } else {
+                    self.timeroom.as_mut().unwrap().release();
+                    let t = self.time;
+                    self.set_time(t);
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } if self.timeroom.is_some() => {
+                self.cursor = (position.x, position.y);
+                let (cx, _) = self.ws_cursor();
+                let a = self.timeroom.as_mut().unwrap().motion(cx - (WS_W as i32 - timeroom::W) / 2);
+                self.tr_action(a);
+            }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if self.browse.is_some() => {
                 let (cx, cy) = self.ws_cursor();
                 let r = self.browse.as_mut().unwrap().1.press(cx - (WS_W as i32 - browser::W) / 2, cy - (WS_H as i32 - browser::H) / 2);
@@ -2313,6 +2907,10 @@ impl ApplicationHandler for App {
                     if self.drag_sky(&name, now.0 - last.0, now.1 - last.1) {
                         return;
                     }
+                    if name == "randomize control" {
+                        self.random_amount = (self.random_amount + (now.0 - last.0) as f32 * 0.01).clamp(0.02, 1.0);
+                        return;
+                    }
                     if !self.drag_edit(&name, now.0 - last.0, now.1 - last.1) {
                         self.drag_camera(&name, now.0 - last.0, now.1 - last.1);
                     }
@@ -2330,10 +2928,29 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } => {
-                self.drag = None;
+                // Auto-key: finishing a move / rotate / resize records a key at the current time.
+                if let Some(((pi, ei), _)) = self.drag.take() {
+                    let n = &self.ws.palettes[pi].ui.elements[ei].name;
+                    if self.auto_key && matches!(n.as_str(), "resize" | "rotate" | "reposition") {
+                        self.key_selected(true);
+                    }
+                }
             }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
                 let (cx, cy) = self.ws_cursor();
+                // An open options popup takes the click: an item, or anywhere else to close it.
+                if let Some((owner, items, px, py)) = self.popup.clone() {
+                    let (x0, y0, w) = popup_box(&items, px, py);
+                    let k = (cy - y0 - 3) / 12;
+                    self.popup = None;
+                    if cx >= x0 && cx < x0 + w && k >= 0 && (k as usize) < items.len() && cy >= y0 + 3 {
+                        self.popup_choose(&owner, &items[k as usize]);
+                    }
+                    if let Some(w) = &self.window {
+                        w.request_redraw();
+                    }
+                    return;
+                }
                 // Menus first.
                 if let Some(k) = self.ws.menu_item_at(cx, cy) {
                     let cmd = self.ws.menus[self.ws.open_menu.unwrap()].items[k].command.clone();
@@ -2404,6 +3021,12 @@ impl ApplicationHandler for App {
                         self.next_view();
                         return;
                     }
+                    if self.palette_action(&name, cx, cy, self.modifiers.alt_key()) {
+                        if let Some(w) = &self.window {
+                            w.request_redraw();
+                        }
+                        return;
+                    }
                     let name = self.ws.palettes[pi].ui.elements[ei].name.clone();
                     eprintln!("hoodoo: clicked {name}");
                     // Palette tabs: swap the top palette.
@@ -2447,7 +3070,7 @@ fn main() {
     });
     // Headless check: HOODOO_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("HOODOO_SNAPSHOT") {
-        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
         app.render_doc();
         // HOODOO_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
         if let Ok(script) = std::env::var("HOODOO_SCRIPT") {
@@ -2501,6 +3124,40 @@ fn main() {
                         if let Some((t, _)) = app.flyaround {
                             app.flyaround = Some((t, arg.parse::<f32>().unwrap_or(0.0).to_radians()));
                             app.update_doc();
+                        }
+                    }
+                    "click" => {
+                        // click:<palette element name> — as a mouse click on that element.
+                        app.palette_action(arg, 400, 300, false);
+                    }
+                    "popup" => {
+                        // popup:<item> — choose from the open options popup.
+                        if let Some((owner, _, _, _)) = app.popup.clone() {
+                            app.popup_choose(&owner, arg);
+                        }
+                    }
+                    "key" => app.key_selected(arg != "remove"),
+                    "trclick" if nums.len() == 2 => {
+                        let tracks = app.tr_tracks();
+                        let (sel, dur) = (app.selected, app.anim[0] as f64);
+                        if let Some(tr) = app.timeroom.as_mut() {
+                            let a = tr.press(nums[0], nums[1], &tracks, sel, dur, false);
+                            app.tr_action(a);
+                        }
+                    }
+                    "trdrag" if nums.len() == 1 => {
+                        if let Some(tr) = app.timeroom.as_mut() {
+                            let a = tr.motion(nums[0]);
+                            tr.release();
+                            app.tr_action(a);
+                            let t = app.time;
+                            app.set_time(t);
+                        }
+                    }
+                    "formtext" => {
+                        // formtext:<field name>,<text>
+                        if let (Some((n, v)), Some((_, f))) = (arg.split_once(','), app.form.as_mut()) {
+                            f.set_text(n, v);
                         }
                     }
                     "formok" => app.close_form(true),
@@ -2612,7 +3269,7 @@ fn main() {
         return;
     }
     let el = EventLoop::new().expect("event loop");
-    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
     el.run_app(&mut app).expect("run");
 }
 
@@ -2701,4 +3358,11 @@ fn decode_png(b: &[u8]) -> Option<Image> {
         })
         .collect();
     Some(Image { w, h, px })
+}
+
+/// Where an options popup sits: (left, top, width), kept on screen.
+fn popup_box(items: &[String], x: i32, y: i32) -> (i32, i32, i32) {
+    let w = items.iter().map(|s| s.len()).max().unwrap_or(4) as i32 * 8 + 14;
+    let h = items.len() as i32 * 12 + 6;
+    (x.min(WS_W as i32 - w).max(0), y.min(WS_H as i32 - h).max(0), w)
 }

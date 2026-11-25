@@ -9,12 +9,14 @@ pub struct WireStyle {
     pub object: [u8; 4],
     pub ground: [u8; 4],
     pub selected: [u8; 4],
+    /// Depth cueing: lines fade toward the background with distance from the camera.
+    pub depth_cue: bool,
 }
 
 impl Default for WireStyle {
     fn default() -> Self {
         // Colours sampled from the original's wireframe view.
-        WireStyle { background: [222, 222, 222, 255], object: [90, 90, 90, 255], ground: [210, 120, 210, 255], selected: [220, 30, 30, 255] }
+        WireStyle { background: [222, 222, 222, 255], object: [90, 90, 90, 255], ground: [210, 120, 210, 255], selected: [220, 30, 30, 255], depth_cue: false }
     }
 }
 
@@ -226,7 +228,16 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             Some(x) => (x.to_local.inverse(), x.origin),
             None => (Mat3::IDENTITY, Vec3::ZERO),
         };
-        let col = if selected.contains(&i) { style.selected } else { style.object };
+        let mut col = if selected.contains(&i) { style.selected } else { style.object };
+        if style.depth_cue && !selected.contains(&i) {
+            // Fade with distance: half-way to the background at 4x the camera-target distance.
+            let near = (scene.camera.target - scene.camera.position).length().max(1.0);
+            let d = (t - scene.camera.position).length();
+            let f = (d / (4.0 * near)).clamp(0.0, 0.85);
+            for c in 0..3 {
+                col[c] = (col[c] as f32 * (1.0 - f) + style.background[c] as f32 * f) as u8;
+            }
+        }
         if let Shape::Plane { y } = o.shape {
             // Ground plane: a grid around the origin, as Bryce draws it.
             let n = 10;
