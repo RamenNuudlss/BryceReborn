@@ -884,7 +884,15 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
         let mut tracks = std::mem::take(&mut pending);
         // Camera tracks with a single key are stale: moving the camera without animating it updates
         // the record only (earth, lighttut, spacestation). Animated camera tracks are evaluated.
-        if o.class == "C3dBaseCamera" && std::env::var("HOODOO_CAMRULE").map_or(true, |v| v != "all") {
+        if o.class == "C3dBaseCamera" && std::env::var_os("HOODOO_CAMDEBUG").is_some() {
+            for t in &tracks {
+                eprintln!("camtrack {} {} keys {} len {}", o.name, t.class, track_nkeys(&t.data), t.data.len());
+            }
+        }
+        // Exception: files whose camera carries a Cam_eBank track keep their single keys in step
+        // with the live camera (syncrovelo); older ones (lighttut) don't.
+        let has_bank = tracks.iter().any(|t| t.class == "Cam_eBank");
+        if o.class == "C3dBaseCamera" && !has_bank && std::env::var("HOODOO_CAMRULE").map_or(true, |v| v != "all") {
             tracks.retain(|t| track_nkeys(&t.data) >= 2);
         }
         if tracks.is_empty() {
@@ -1458,9 +1466,10 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                 "camera {}/{} at {:.2}, looking {:.2}, fov {:.1}°, zoom {:.3?}, pan {:.3?}",
                 pick, cams.len(), c.pos, c.fwd, c.fov.to_degrees(), zoom, pan
             ));
+            let flip = |v: Vec3| if std::env::var_os("HOODOO_CAMFLIP").is_some() { Vec3::new(-v.x, v.y, -v.z) } else { v };
             Camera {
-                position: c.pos,
-                target: c.pos + c.fwd,
+                position: flip(c.pos),
+                target: flip(c.pos + c.fwd),
                 fov_deg: c.fov.to_degrees(),
                 fov_horizontal: std::env::var("HOODOO_FOVV").is_err(),
                 up: c.up.is_finite().then_some(c.up),
