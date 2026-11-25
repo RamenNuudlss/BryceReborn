@@ -281,6 +281,10 @@ impl Writer {
         self.put_block(ia, &[]);
         let ib = self.alloc_id();
         self.put_block(ib, &record);
+        // Axiom's directory is indexed one lower than these ids, and Bryce checks that both entries
+        // of an instance are in use: the entry after the record must be allocated too (gdb trace of
+        // CCmFile::EntryIsUsed, docs/br3-format.md session 16).
+        let _spare = self.alloc_id();
         self.add_instance(t, ptr, ia, ib, name);
         self.bump_count(t.list, 1);
         ib

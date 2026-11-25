@@ -453,3 +453,18 @@ falloff still have to be decoded and calibrated.
 * **When booleans apply.** Only inside groups: kairock's ungrouped terrain carries 0x90 and Bryce draws it normally. A group becomes a boolean solid only when one of its members is negative or intersect. Terrains and meshes stay ordinary objects, since they have no inside test.
 * **Rendering** (`Scene::intersect_csg`). The ray steps across the group members' surfaces until it crosses the boundary of (∪ positives) − (∪ negatives) ∩ (all intersect objects). Cut faces of negative objects use the negative object's material with its normal flipped.
 * **Results.** The beach umbrella (Cone 1 positive, Cone 2 negative) is now hollow underneath like Bryce's. Reference totals: structure 24.43 → 24.98, colour error 33.9 → 33.7. HOODOO_NOCSG turns it off.
+
+## Session 16: new objects load in Bryce (SOLVED)
+
+Found by attaching gdb to Bryce under Wine and breaking on Axiom.dll's exported `CCmFile` functions (scripts /tmp/gdbrun*.sh, recorded in tools/calib/).
+
+* **Directory reader.**
+  * `CCmFile::ReadDirectoryData` (0x100170e0) reads the 72-byte header at 0x248 into the file object at +0x124, so +0x13c is file 0x260 (entry capacity) and +0x140 is 0x264.
+  * The directory itself is one chained entry (offset 0x250 = 0x290, size 0x24c = capacity × 12).
+  * Every block is (alloc, size, next) chained: the table "link" word is simply the chunk's next pointer.
+* **Indexing.** Axiom's in-memory directory index k is this project's block id k + 1, confirmed by dumping the directory in gdb. The class-list pair (ia, ib) therefore names Axiom entries ia and ib, which are this project's blocks ia + 1 and ib + 1.
+* **The cause.** When resolving an object pointer, Bryce (CResourceEnv::SubResource → CSpoolMem::Link) calls `CCmFile::EntryIsUsed` (0x1001b630) on both ia and ib. That checks id < capacity and the entry's flag byte. An instance whose record was the last allocated block failed the second check, because the block after it had flag 0. The pointer lookup then failed silently and the document came up empty.
+* **Fix.** br3write reserves one spare allocated id after every new record. Verified in Bryce:
+  * a sphere copied with its material and tracks loads
+  * a Hoodoo-created, recoloured, moved sphere renders in the same place as in Hoodoo
+* **What the earlier experiments showed.** Moving records into ids already owned by other instances "worked" or crashed depending on which neighbouring entry they landed next to.

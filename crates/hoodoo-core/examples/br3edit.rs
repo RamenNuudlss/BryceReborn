@@ -103,6 +103,18 @@ fn main() {
             lb[i.at + 8..i.at + 12].copy_from_slice(&to.to_be_bytes());
             w.put_block(i.list, &lb);
         }
+        "selfswap" => {
+            // Sphere 1: record moves into its own (empty) header id, header takes the record id.
+            let i = inst["C3dSphere"].iter().copied().find(|i| i.ptr == 0xa6ff88).unwrap();
+            let rec = w.block(i.ib).to_vec();
+            let hdr = w.block(i.ia).to_vec();
+            w.put_block(i.ia, &rec);
+            w.put_block(i.ib, &hdr);
+            let mut lb = w.block(i.list).to_vec();
+            lb[i.at + 4..i.at + 8].copy_from_slice(&i.ib.to_be_bytes());
+            lb[i.at + 8..i.at + 12].copy_from_slice(&i.ia.to_be_bytes());
+            w.put_block(i.list, &lb);
+        }
         "renumber" => {
             // Move Sphere 1's record to fresh block ids (same pointer, same slot).
             let i = inst["C3dSphere"].iter().copied().find(|i| i.ptr == 0xa6ff88).unwrap();

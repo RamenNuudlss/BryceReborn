@@ -700,11 +700,6 @@ impl App {
             if links[i].is_some() {
                 continue;
             }
-            // Adding objects is experimental: Bryce does not load the result yet (docs/br3-format.md).
-            if std::env::var_os("HOODOO_EXPERIMENTAL_ADD").is_none() {
-                eprintln!("hoodoo: {} not saved: saving new objects isn't finished yet", o.name);
-                continue;
-            }
             match hoodoo_core::br3write::class_for(&o.shape).and_then(|c| hoodoo_core::br3write::add_object(&mut w, c, &o.name)) {
                 Some(ib) => added.push((i, ib)),
                 None => eprintln!("hoodoo: can't save {} yet (no object of its kind in the file to copy)", o.name),
