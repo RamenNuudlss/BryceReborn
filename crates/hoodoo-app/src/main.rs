@@ -937,11 +937,19 @@ impl App {
         self.checkpoint();
         self.pad();
         let id = if on { self.groups.iter().copied().max().unwrap_or(0) + 1 } else { 0 };
+        // In-app groups live above any group ids from the file.
+        let base = 1_000_000u32;
         for i in sel {
             if let Some(g) = self.groups.get_mut(i) {
                 *g = id;
             }
+            if let Some(o) = self.scene_data.as_mut().and_then(|s| s.objects.get_mut(i)) {
+                if let Some((_, r)) = o.csg {
+                    o.csg = Some((if id == 0 { 0 } else { base + id }, r));
+                }
+            }
         }
+        self.rendered = false;
         self.refresh();
     }
 
@@ -1032,7 +1040,14 @@ impl App {
         let (Some(sc), Some(i)) = (&self.scene_data, self.selected) else { return };
         let Some(o) = sc.objects.get(i) else { return };
         let (m, t) = o.xform.map_or((hoodoo_core::glam::Mat3::IDENTITY, hoodoo_core::glam::Vec3::ZERO), |x| (x.to_local.inverse(), x.origin));
-        self.attrs = attrs::Attrs::open(&self.bryce, &o.name, m, t);
+        use hoodoo_core::scene::Role;
+        let role = match o.csg.map(|(_, r)| r) {
+            Some(Role::Positive) => 1,
+            Some(Role::Negative) => 2,
+            Some(Role::Intersect) => 3,
+            None => 0,
+        };
+        self.attrs = attrs::Attrs::open(&self.bryce, &o.name, m, t, role);
     }
 
     fn close_attrs(&mut self, apply: bool) {
@@ -1048,6 +1063,10 @@ impl App {
                     o.xform = Some(x);
                 }
                 o.name = a.name.clone();
+                use hoodoo_core::scene::Role;
+                let ag = *self.groups.get(i).unwrap_or(&0);
+                let g = if ag != 0 { 1_000_000 + ag } else { o.csg.map_or(0, |(g, _)| g) };
+                o.csg = [None, Some(Role::Positive), Some(Role::Negative), Some(Role::Intersect)][a.role].map(|r| (g, r));
             }
         }
         self.rendered = false;
@@ -1456,6 +1475,11 @@ fn main() {
                     "attr" => {
                         if let (Some(a), Some((n, v))) = (&mut app.attrs, arg.rsplit_once(',')) {
                             a.set_named(n, v.parse().unwrap_or(0.0));
+                        }
+                    }
+                    "attrrole" => {
+                        if let Some(a) = &mut app.attrs {
+                            a.role = nums.first().copied().unwrap_or(0) as usize;
                         }
                     }
                     "attrok" => app.close_attrs(true),

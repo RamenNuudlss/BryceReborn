@@ -8,6 +8,7 @@ use hoodoo_core::ui::{blit, UiFile};
 
 pub const W: i32 = 240;
 pub const H: i32 = 320;
+const ROLES: [&str; 4] = ["neutral check", "positive check", "negative check", "intersect check"];
 const FIELDS: [&str; 12] = ["offset x", "offset y", "offset z", "rotate x", "rotate y", "rotate z", "size x", "size y", "size z", "origin x", "origin y", "origin z"];
 
 pub struct Attrs {
@@ -16,6 +17,8 @@ pub struct Attrs {
     pub name: String,
     /// offset (position), rotate (degrees, XYZ), size, origin.
     pub vals: [f32; 12],
+    /// Boolean role: 0 neutral, 1 positive, 2 negative, 3 intersect.
+    pub role: usize,
     /// Field being typed into (index, text so far); 12 = the name.
     editing: Option<(usize, String)>,
 }
@@ -38,7 +41,7 @@ pub fn compose(v: &[f32]) -> (Mat3, Vec3) {
 }
 
 impl Attrs {
-    pub fn open(bryce: &std::path::Path, name: &str, m: Mat3, t: Vec3) -> Option<Attrs> {
+    pub fn open(bryce: &std::path::Path, name: &str, m: Mat3, t: Vec3, role: usize) -> Option<Attrs> {
         let ui = UiFile::load(&bryce.join("Data").join("editobjattrs.dat")).map_err(|e| eprintln!("hoodoo: {e}")).ok()?;
         let mut bg = Image { w: W as usize, h: H as usize, px: vec![[80, 80, 80, 255]; (W * H) as usize] };
         for (n, x, y) in [("edit objattrs title", 0, 0), ("tab 1 back", 0, 20)] {
@@ -55,7 +58,7 @@ impl Attrs {
         let mut vals = [0.0; 12];
         vals[..9].copy_from_slice(&d);
         vals[9..].copy_from_slice(&d[..3]);
-        Some(Attrs { ui, background: bg, name: name.to_string(), vals, editing: None })
+        Some(Attrs { ui, background: bg, name: name.to_string(), vals, role, editing: None })
     }
 
     fn rect(&self, name: &str) -> Option<(i32, i32, i32, i32)> {
@@ -71,6 +74,10 @@ impl Attrs {
                 }
             }
         };
+        // Selected boolean role: the radio's "on" dot over its check box.
+        if let (Some(r), Some(dot)) = (self.rect(ROLES[self.role]), self.ui.images.get("radio on")) {
+            blit(px, w, h, dot, ox + r.0, oy + r.1);
+        }
         if let Some(r) = self.rect("object name") {
             let active = matches!(self.editing, Some((12, _)));
             fill(px, r, if active { [255, 255, 255, 255] } else { [225, 225, 225, 255] });
@@ -129,6 +136,12 @@ impl Attrs {
         }
         if inside(self.rect("cancel")) {
             return LabResult::Cancel;
+        }
+        for (k, n) in ROLES.iter().enumerate() {
+            if inside(self.rect(n)) {
+                self.role = k;
+                return LabResult::Redraw;
+            }
         }
         if inside(self.rect("object name")) {
             self.editing = Some((12, self.name.clone()));

@@ -125,3 +125,5 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
   * Size: world extent along each local axis, as Bryce shows for primitives
 * Click a field and type; Tab moves to the next field, Enter commits, ✓ applies (undoable) and ✗/Esc cancels.
 * Not built yet: the Neutral/Positive/Negative/Intersect boolean flags, Hidden/Locked/Show-as-box, and the Linking and Animation tabs.
+* **Boolean roles.** The Attributes dialog's Neutral/Positive/Negative/Intersect radios set the object's boolean role. A role takes effect only when the object is grouped (Objects ▸ Group); ungrouped, it's kept but does nothing, as in Bryce. In-app group ids start at 1,000,000 so they never collide with group pointers from the file.
+* Checked: a positive sphere grouped with a negative cube renders with the cube's corner carved out.

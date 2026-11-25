@@ -515,7 +515,8 @@ impl Scene {
         let mut t_max = f32::INFINITY;
         let mut groups: Vec<u32> = Vec::new();
         for (i, obj) in self.objects.iter().enumerate() {
-            if let Some((g, _)) = obj.csg {
+            // Group 0 = not grouped: the role is kept but does nothing (as in Bryce).
+            if let Some((g, _)) = obj.csg.filter(|(g, _)| *g != 0) {
                 if !groups.contains(&g) {
                     groups.push(g);
                 }
@@ -534,7 +535,7 @@ impl Scene {
                 }
             }
         } else {
-            for (i, obj) in self.objects.iter().enumerate().filter(|(_, o)| o.csg.is_some_and(|(_, r)| r != Role::Negative)) {
+            for (i, obj) in self.objects.iter().enumerate().filter(|(_, o)| o.csg.is_some_and(|(g, r)| g != 0 && r != Role::Negative)) {
                 if let Some((t, n)) = obj.intersect(ray, t_max) {
                     t_max = t;
                     best = Some(Hit { t, n, obj: i });
