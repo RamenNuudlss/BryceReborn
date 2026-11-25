@@ -259,6 +259,10 @@ struct App {
     also: Vec<usize>,
     /// Group id per scene object (0 = not grouped); members select and move together.
     groups: Vec<u32>,
+    /// Animation: current time (s), duration, frames per second, and playback start (wall clock, time).
+    time: f64,
+    anim: [f32; 2],
+    playing: Option<(std::time::Instant, f64)>,
     /// Undo / redo stacks of whole-scene snapshots.
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
@@ -279,6 +283,14 @@ struct App {
     orig_floor: f32,
     modifiers: winit::keyboard::ModifiersState,
     bryce: std::path::PathBuf,
+}
+
+/// Bryce's time display: hours:minutes:seconds.frames.
+fn timecode(t: f64, fps: f32) -> String {
+    let t = t.max(0.0);
+    let s = t.floor() as u64;
+    let f = ((t - s as f64) * fps as f64).floor() as u64;
+    format!("{:02}:{:02}:{:02}.{:02}", s / 3600, s / 60 % 60, s % 60, f)
 }
 
 /// Everything an edit can change, for undo.
@@ -309,6 +321,10 @@ impl App {
                 self.also.clear();
                 self.sky_save = imp.sky_save;
                 self.orig_sky = imp.scene.sky.raw;
+                if let Some(a) = imp.anim {
+                    self.time = a[2] as f64;
+                    self.anim = [a[0], if a[1] > 0.0 { a[1] } else { 15.0 }];
+                }
                 self.orig_floor = imp.scene.sky.diffuse_floor;
                 self.deleted.clear();
                 self.scene_data = Some(imp.scene);
@@ -330,7 +346,7 @@ impl App {
                 _ => 0,
             })
             .sum();
-        self.ws.status = vec![format!("{} objects", scene.objects.len()), format!("{polys} polygons"), "00:00:00.00".into()];
+        self.ws.status = vec![format!("{} objects", scene.objects.len()), format!("{polys} polygons"), timecode(self.time, self.anim[1])];
         // Nano preview: Bryce keeps an 80×60 render of the camera view up to date.
         let nrgb = scene.render(&RenderSettings { width: 80, height: 60, aa: 1, max_depth: 2 });
         self.ws.nano = Some(Image { w: 80, h: 60, px: nrgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect() });
@@ -954,6 +970,52 @@ impl App {
         }
     }
 
+    /// Move to animation time `t`: re-evaluate the file's tracks there and take the animated
+    /// placements, camera, sun and lights. Objects created here and material edits stay as they are.
+    fn set_time(&mut self, t: f64) {
+        let dur = self.anim[0].max(0.0) as f64;
+        let t = if dur > 0.0 { t.clamp(0.0, dur) } else { t.max(0.0) };
+        self.time = t;
+        let Some((bytes, _)) = &self.source else { return };
+        let Ok(imp) = hoodoo_core::br3::import_at(bytes.clone(), Some(t)) else { return };
+        if let Some(sc) = &mut self.scene_data {
+            for (i, o) in sc.objects.iter_mut().enumerate() {
+                if let Some(Some(k)) = self.links.get(i) {
+                    if let Some(src) = imp.scene.objects.get(*k) {
+                        o.xform = src.xform;
+                    }
+                }
+            }
+            if self.doc_camera.is_none() {
+                sc.camera = imp.scene.camera.clone();
+            }
+            sc.sky.sun_dir = imp.scene.sky.sun_dir;
+            sc.sky.night = imp.scene.sky.night;
+            sc.lights = imp.scene.lights.clone();
+        }
+        self.rendered = false;
+        self.refresh();
+    }
+
+    /// Time palette buttons.
+    fn time_button(&mut self, name: &str) -> bool {
+        let frame = 1.0 / self.anim[1].max(1.0) as f64;
+        match name {
+            "start" => self.set_time(0.0),
+            "end" => self.set_time(self.anim[0] as f64),
+            "prev" => self.set_time(self.time - frame),
+            "next" => self.set_time(self.time + frame),
+            "play" => {
+                self.playing = match self.playing {
+                    Some(_) => None,
+                    None => Some((std::time::Instant::now(), if self.time >= self.anim[0] as f64 { 0.0 } else { self.time })),
+                };
+            }
+            _ => return false,
+        }
+        true
+    }
+
     /// Objects ▸ Edit Object… on a terrain: open the Terrain Editor.
     fn open_tedit(&mut self) {
         let (Some(sc), Some(i)) = (&self.scene_data, self.selected) else { return };
@@ -1059,6 +1121,24 @@ impl App {
 }
 
 impl ApplicationHandler for App {
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        use winit::event_loop::ControlFlow;
+        if let Some((start, t0)) = self.playing {
+            let t = t0 + start.elapsed().as_secs_f64();
+            if t >= self.anim[0] as f64 {
+                self.playing = None;
+                self.set_time(self.anim[0] as f64);
+                el.set_control_flow(ControlFlow::Wait);
+                return;
+            }
+            self.set_time(t);
+            let frame = std::time::Duration::from_secs_f64(1.0 / self.anim[1].max(1.0) as f64);
+            el.set_control_flow(ControlFlow::WaitUntil(std::time::Instant::now() + frame));
+        } else {
+            el.set_control_flow(ControlFlow::Wait);
+        }
+    }
+
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
@@ -1141,6 +1221,12 @@ impl ApplicationHandler for App {
                     let now = self.ws_cursor();
                     let name = self.ws.palettes[pi].ui.elements[ei].name.clone();
                     self.drag = Some(((pi, ei), now));
+                    if name == "scrubber" {
+                        // One pixel of the time line is 1/100 of the animation.
+                        let t = self.time + (now.0 - last.0) as f64 * (self.anim[0].max(1.0) as f64 / 100.0);
+                        self.set_time(t);
+                        return;
+                    }
                     if self.drag_sky(&name, now.0 - last.0, now.1 - last.1) {
                         return;
                     }
@@ -1201,6 +1287,9 @@ impl ApplicationHandler for App {
                     if !(name.ends_with(" text") || name == "view control" || name.contains("render")) {
                         self.checkpoint();
                     }
+                    if pi == 2 && self.time_button(&name) {
+                        return;
+                    }
                     if self.create(&name) {
                         return;
                     }
@@ -1247,7 +1336,7 @@ fn main() {
     let scene = std::env::args().nth(1);
     // Headless check: HOODOO_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("HOODOO_SNAPSHOT") {
-        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
         app.render_doc();
         // HOODOO_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
         if let Ok(script) = std::env::var("HOODOO_SCRIPT") {
@@ -1262,6 +1351,7 @@ fn main() {
                     "pick" if nums.len() == 2 => app.pick(nums[0], nums[1]),
                     "orbit" if nums.len() == 2 => app.drag_camera("trackball control", nums[0], nums[1]),
                     "pan" if nums.len() == 2 => app.drag_camera("camera XY control", nums[0], nums[1]),
+                    "time" => app.set_time(arg.parse().unwrap_or(0.0)),
                     "undo" => app.undo(),
                     "redo" => app.redo(),
                     "delete" => app.delete_selected(),
@@ -1339,6 +1429,6 @@ fn main() {
         return;
     }
     let el = EventLoop::new().expect("event loop");
-    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
     el.run_app(&mut app).expect("run");
 }

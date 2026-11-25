@@ -213,6 +213,8 @@ pub struct Import {
     pub sources: Vec<Option<SaveInfo>>,
     /// Sky record (offset, little-endian), for writing Sky & Fog edits back.
     pub sky_save: Option<(usize, bool)>,
+    /// Animation settings: duration, frames per second, current time, range start, range end.
+    pub anim: Option<[f32; 5]>,
 }
 
 /// File locations of one object's placement: record M1/t1 (kept), M2 at 0x17c and t2 at 0x1c4,
@@ -959,9 +961,15 @@ const PLACED: &[&str] = &["C3dTorusType", "C3dSphere", "C3dCube", "C3dSlab", "C3
 
 /// Build a renderable scene from a .br3 file.
 pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
+    import_at(bytes, None)
+}
+
+/// Import with the animation evaluated at time `at` (seconds) instead of the document's current
+/// time.
+pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
     let comp = Composite::parse(bytes)?;
     let anim = comp.anim_settings();
-    let now = anim.map_or(0.0, |a| a[2] as f64);
+    let now = at.unwrap_or_else(|| anim.map_or(0.0, |a| a[2] as f64));
     EVAL_TIME.store(if std::env::var_os("HOODOO_TIME0").is_some() { 0f64 } else { now }.to_bits(), std::sync::atomic::Ordering::Relaxed);
     // Single-key Obj_e tracks right before each record (for saving edits back).
     let mut obj_tracks: HashMap<u32, [Option<(Vec<usize>, bool)>; 3]> = HashMap::new();
@@ -1462,7 +1470,7 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
     for (k, n) in sk {
         notes.push(format!("not yet supported: {k} ×{n}"));
     }
-    Ok(Import { scene: Scene { objects, sky, camera, lights }, notes, sources, sky_save })
+    Ok(Import { scene: Scene { objects, sky, camera, lights }, notes, sources, sky_save, anim })
 }
 
 /// Terrain record: 900-byte header then an N×N grid of 16-bit heights.

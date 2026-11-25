@@ -106,3 +106,11 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
 * Several selected objects move together, and rotate and resize about their common centre. Delete and Duplicate act on the whole selection.
 * Objects ▸ Group Objects (`grup`) / UnGroup Objects (`ugrp`): grouped objects select together.
 * Groups made in Hoodoo live only in the session for now. They aren't written into the .br3, and groups already in a file are imported flattened.
+
+## Time palette (timepalette.dat)
+
+* Start, previous frame, next frame, end and play work. Dragging the scrubber moves through time; one pixel is 1/100 of the animation.
+* The status panel shows Bryce's timecode (hh:mm:ss.frames at the document's frame rate).
+* Changing the time re-evaluates the file's tracks at that time. The app keeps its own objects, material edits and the view control's camera, and takes the animated placements, camera, sun and lights.
+* Play advances in real time at the document's frame rate until the end.
+* Not built yet: adding and removing keys, auto-key, the time room, and the guide bar's working-range handles.
