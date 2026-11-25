@@ -7,6 +7,7 @@ pub mod br3;
 pub mod br3write;
 pub mod material;
 pub mod mesh;
+pub mod import;
 pub mod bnoise;
 pub mod btexture;
 pub mod picture;

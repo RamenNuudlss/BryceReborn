@@ -7,6 +7,7 @@ mod matlab;
 mod tedit;
 mod attrs;
 mod form;
+mod browser;
 
 use hoodoo_core::picture::Image;
 use hoodoo_core::glam::{Mat3, Vec3};
@@ -290,6 +291,10 @@ struct App {
     /// Print size (Page Setup) and the overlay shown in the document (help / about).
     print_size: (usize, usize),
     overlay: Option<String>,
+    /// Open file chooser: (menu command that opened it, chooser).
+    browse: Option<(String, browser::Browser)>,
+    /// File ▸ Open Image: the picture being viewed.
+    picture: Option<(String, Image)>,
     /// Open setup dialog: (menu command that opened it, dialog).
     form: Option<(String, form::Form)>,
     /// Document Setup: render resolution and antialiasing (0 none, 1 normal, 2 fine).
@@ -972,6 +977,16 @@ impl App {
                 let checks = [("def state", !p.reopen_last), ("prev state", p.reopen_last), ("image with scene", p.image_with_scene), ("objs in view", p.create_in_view), ("objs in world center", !p.create_in_view), ("copy sky", p.copy_sky)];
                 self.form = form::Form::open(&self.bryce, "prefs.dat", &[], &checks, &[&["def state", "prev state"], &["objs in view", "objs in world center"]]).map(|f| (cmd.to_string(), f));
             }
+            "open" | "mrge" | "impt" | "pict" => {
+                let start = self.scene.as_ref().and_then(|p| std::path::Path::new(p).parent().map(|d| d.to_path_buf())).filter(|d| d.is_dir()).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+                let (title, exts): (&str, &[&str]) = match cmd {
+                    "open" => ("Open Scene", &["br3"]),
+                    "mrge" => ("Merge Scene", &["br3"]),
+                    "impt" => ("Import Object", &["obj", "dxf"]),
+                    _ => ("Open Image", &["bmp", "png"]),
+                };
+                self.browse = Some((cmd.to_string(), browser::Browser::open(title, &start, exts)));
+            }
             "copy" | "cut " => {
                 let sel = self.sel_all();
                 if let Some(sc) = &self.scene_data {
@@ -1086,6 +1101,112 @@ impl App {
             _ => {}
         }
         false
+    }
+
+    fn browse_result(&mut self, r: browser::BrowseResult) {
+        match r {
+            browser::BrowseResult::None => return,
+            browser::BrowseResult::Redraw => {}
+            browser::BrowseResult::Cancel => self.browse = None,
+            browser::BrowseResult::Chosen(p) => {
+                let cmd = self.browse.take().map(|b| b.0).unwrap_or_default();
+                self.file_chosen(&cmd, &p);
+            }
+        }
+        if let Some(w) = &self.window {
+            w.request_redraw();
+        }
+    }
+
+    /// Act on a file picked in the chooser for File ▸ Open / Merge / Import Object / Open Image.
+    fn file_chosen(&mut self, cmd: &str, p: &std::path::Path) {
+        match cmd {
+            "open" => {
+                self.scene = Some(p.display().to_string());
+                self.scene_data = None;
+                self.source = None;
+                self.selected = None;
+                self.also.clear();
+                self.as_box.clear();
+                self.dup_src.clear();
+                self.undo.clear();
+                self.redo.clear();
+                self.terrain_edited.clear();
+                self.doc_camera = None;
+                self.load_scene();
+                eprintln!("hoodoo: opened {}", p.display());
+            }
+            "mrge" => {
+                let Ok(bytes) = std::fs::read(p) else { return };
+                let Ok(imp) = hoodoo_core::br3::import(bytes) else {
+                    eprintln!("hoodoo: {} is not a scene Hoodoo can read", p.display());
+                    return;
+                };
+                self.checkpoint();
+                self.pad();
+                if self.scene_data.is_none() {
+                    self.new_document();
+                }
+                let Some(sc) = &mut self.scene_data else { return };
+                let first = sc.objects.len();
+                for mut o in imp.scene.objects {
+                    // Group ids from the other file must not collide with ours.
+                    if let Some((g, r)) = o.csg {
+                        o.csg = Some((if g == 0 { 0 } else { g + 2_000_000 }, r));
+                    }
+                    sc.objects.push(o);
+                    self.links.push(None);
+                    self.groups.push(0);
+                }
+                // Preferences ▸ Copy sky with merge.
+                if self.prefs.copy_sky {
+                    sc.sky = imp.scene.sky;
+                }
+                let n = sc.objects.len();
+                self.set_selection((first..n).collect());
+                self.rendered = false;
+                self.refresh();
+                eprintln!("hoodoo: merged {} objects from {}", n - first, p.display());
+            }
+            "impt" => match hoodoo_core::import::import_mesh(p) {
+                Ok(m) => {
+                    self.checkpoint();
+                    if self.scene_data.is_none() {
+                        self.new_document();
+                    }
+                    self.pad();
+                    let Some(sc) = &mut self.scene_data else { return };
+                    let (lo, _) = m.bounds();
+                    sc.objects.push(hoodoo_core::scene::Object {
+                        csg: None,
+                        name: p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "import".into()),
+                        shape: hoodoo_core::scene::Shape::Mesh(std::sync::Arc::new(m)),
+                        material: hoodoo_core::material::Material::matte(Vec3::splat(0.6)),
+                        // Sit the object on the ground like new Bryce objects.
+                        xform: Xform::from_world(Mat3::IDENTITY, Vec3::new(0.0, -lo.y, 0.0)),
+                    });
+                    self.links.push(None);
+                    self.groups.push(0);
+                    let n = sc.objects.len();
+                    self.set_selection(vec![n - 1]);
+                    self.rendered = false;
+                    self.refresh();
+                    eprintln!("hoodoo: imported {}", p.display());
+                }
+                Err(e) => self.overlay = Some(format!("IMPORT\n{e}")),
+            },
+            "pict" => {
+                let img = std::fs::read(p).ok().and_then(|b| hoodoo_core::import::decode_bmp(&b).or_else(|| decode_png(&b)));
+                match img {
+                    Some(i) => {
+                        eprintln!("hoodoo: opened image {} ({}x{})", p.display(), i.w, i.h);
+                        self.picture = Some((p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), i));
+                    }
+                    None => self.overlay = Some(format!("OPEN IMAGE\nCan't read {}", p.display())),
+                }
+            }
+            _ => {}
+        }
     }
 
     /// A preset in a setup dialog was clicked (Document Setup's size list).
@@ -1791,6 +1912,30 @@ impl App {
         if let Some(ed) = &self.tedit {
             ed.draw(&mut px, WS_W, WS_H, LAB_X, LAB_Y, &|p, x, y, s, c| text(p, x, y, s, c));
         }
+        if let Some((name, img)) = &self.picture {
+            // Open Image: the picture in its own window, scaled down to fit.
+            let k = ((WS_W as f32 - 40.0) / img.w as f32).min((WS_H as f32 - 60.0) / img.h as f32).min(1.0);
+            let (w, h) = (((img.w as f32 * k) as i32).max(1), ((img.h as f32 * k) as i32).max(1));
+            let (x0, y0) = ((WS_W as i32 - w) / 2, (WS_H as i32 - h) / 2 + 8);
+            for y in (y0 - 18).max(0)..(y0 + h + 1).min(WS_H as i32) {
+                for x in (x0 - 1).max(0)..(x0 + w + 1).min(WS_W as i32) {
+                    px[y as usize * WS_W + x as usize] = if y < y0 { [92, 96, 110, 255] } else { [0, 0, 0, 255] };
+                }
+            }
+            text(&mut px, x0 + 4, y0 - 13, &format!("{name}  {}x{}", img.w, img.h), [255, 255, 255, 255]);
+            for y in 0..h {
+                for x in 0..w {
+                    let s = img.px[((y as f32 / k) as usize).min(img.h - 1) * img.w + ((x as f32 / k) as usize).min(img.w - 1)];
+                    let (dx, dy) = (x0 + x, y0 + y);
+                    if dx >= 0 && dy >= 0 && (dx as usize) < WS_W && (dy as usize) < WS_H {
+                        px[dy as usize * WS_W + dx as usize] = [s[0], s[1], s[2], 255];
+                    }
+                }
+            }
+        }
+        if let Some((_, b)) = &self.browse {
+            b.draw(&mut px, WS_W, WS_H, (WS_W as i32 - browser::W) / 2, (WS_H as i32 - browser::H) / 2, &|p, x, y, s, c| text(p, x, y, s, c));
+        }
         if let Some((_, f)) = &self.form {
             let (x, y) = ((WS_W as i32 - f.w) / 2, (WS_H as i32 - f.h) / 2);
             f.draw(&mut px, WS_W, WS_H, x, y, &|p, x, y, s, c| text(p, x, y, s, c));
@@ -1891,6 +2036,32 @@ impl ApplicationHandler for App {
         match ev {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::RedrawRequested => self.redraw(),
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if self.browse.is_some() => {
+                let (cx, cy) = self.ws_cursor();
+                let r = self.browse.as_mut().unwrap().1.press(cx - (WS_W as i32 - browser::W) / 2, cy - (WS_H as i32 - browser::H) / 2);
+                self.browse_result(r);
+            }
+            WindowEvent::MouseWheel { delta, .. } if self.browse.is_some() => {
+                let rows = match delta {
+                    winit::event::MouseScrollDelta::LineDelta(_, y) => -y.round() as i32 * 3,
+                    winit::event::MouseScrollDelta::PixelDelta(p) => -(p.y / 12.0) as i32,
+                };
+                self.browse.as_mut().unwrap().1.scroll(rows);
+                self.browse_result(browser::BrowseResult::Redraw);
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && self.browse.is_some() => {
+                use winit::keyboard::{Key, NamedKey};
+                let k = &event.logical_key;
+                let is = |n: NamedKey| *k == Key::Named(n);
+                let r = self.browse.as_mut().unwrap().1.key(is(NamedKey::ArrowUp), is(NamedKey::ArrowDown), is(NamedKey::Enter), is(NamedKey::Escape), is(NamedKey::Backspace));
+                self.browse_result(r);
+            }
+            WindowEvent::MouseInput { state: ElementState::Pressed, .. } if self.picture.is_some() => {
+                self.picture = None;
+                if let Some(w) = &self.window {
+                    w.request_redraw();
+                }
+            }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if self.form.is_some() => {
                 let (cx, cy) = self.ws_cursor();
                 let f = &mut self.form.as_mut().unwrap().1;
@@ -2145,7 +2316,7 @@ fn main() {
     });
     // Headless check: HOODOO_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("HOODOO_SNAPSHOT") {
-        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, form: None, doc_res: (640, 480), doc_aa: 1, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
         app.render_doc();
         // HOODOO_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
         if let Ok(script) = std::env::var("HOODOO_SCRIPT") {
@@ -2183,6 +2354,16 @@ fn main() {
                             f.fired = Some(arg.to_string());
                         }
                         app.form_fired();
+                    }
+                    "browse" => {
+                        // browse:<file or folder name in the chooser's folder>, or an absolute path.
+                        if std::path::Path::new(arg).is_absolute() {
+                            let cmd = app.browse.take().map(|b| b.0).unwrap_or_default();
+                            app.file_chosen(&cmd, std::path::Path::new(arg));
+                        } else if let Some((_, b)) = app.browse.as_mut() {
+                            let r = b.choose(arg);
+                            app.browse_result(r);
+                        }
                     }
                     "formok" => app.close_form(true),
                     "formcancel" => app.close_form(false),
@@ -2293,7 +2474,7 @@ fn main() {
         return;
     }
     let el = EventLoop::new().expect("event loop");
-    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, form: None, doc_res: (640, 480), doc_aa: 1, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
     el.run_app(&mut app).expect("run");
 }
 
@@ -2357,4 +2538,29 @@ impl Prefs {
         }
         std::fs::write(p, t).ok();
     }
+}
+
+fn decode_png(b: &[u8]) -> Option<Image> {
+    let mut r = png::Decoder::new(std::io::Cursor::new(b)).read_info().ok()?;
+    let mut buf = vec![0; r.output_buffer_size()?];
+    let info = r.next_frame(&mut buf).ok()?;
+    let (w, h) = (info.width as usize, info.height as usize);
+    let ch = match info.color_type {
+        png::ColorType::Rgba => 4,
+        png::ColorType::Rgb => 3,
+        png::ColorType::GrayscaleAlpha => 2,
+        png::ColorType::Grayscale => 1,
+        _ => return None,
+    };
+    if info.bit_depth != png::BitDepth::Eight {
+        return None;
+    }
+    let px = buf[..w * h * ch]
+        .chunks_exact(ch)
+        .map(|c| match ch {
+            1 | 2 => [c[0], c[0], c[0], 255],
+            _ => [c[0], c[1], c[2], 255],
+        })
+        .collect();
+    Some(Image { w, h, px })
 }
