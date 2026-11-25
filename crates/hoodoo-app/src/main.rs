@@ -10,6 +10,7 @@ mod form;
 mod browser;
 mod timeroom;
 mod tabs;
+mod colordlg;
 
 use hoodoo_core::picture::Image;
 use hoodoo_core::glam::{Mat3, Vec3};
@@ -3072,6 +3073,23 @@ impl ApplicationHandler for App {
                 let r = if state == ElementState::Pressed { lab.press(cx - LAB_X, cy - LAB_Y) } else { lab.release(cx - LAB_X, cy - LAB_Y) };
                 self.lab_result(r);
             }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && self.matlab.as_ref().is_some_and(|l| l.colordlg.is_some()) => {
+                use winit::keyboard::{Key, NamedKey};
+                let l = self.matlab.as_mut().unwrap();
+                let r = match &event.logical_key {
+                    Key::Named(NamedKey::Escape) => {
+                        l.colordlg = None;
+                        matlab::LabResult::Redraw
+                    }
+                    Key::Named(NamedKey::Enter) => l.key("", true, false),
+                    Key::Named(NamedKey::Backspace) => l.key("", false, true),
+                    _ => match &event.text {
+                        Some(t) => l.key(t, false, false),
+                        None => matlab::LabResult::None,
+                    },
+                };
+                self.lab_result(r);
+            }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 use winit::keyboard::{Key, NamedKey};
                 match &event.logical_key {
@@ -3416,6 +3434,30 @@ fn main() {
                     "select" => {
                         // select:<object index>
                         app.set_selection(vec![arg.parse().unwrap_or(0)]);
+                    }
+                    "labcolordlg" => {
+                        // labcolordlg:<channel> opens the numeric colour dialog in the Materials Lab.
+                        if let Some(l) = app.matlab.as_mut() {
+                            l.open_color_dialog(arg.parse().unwrap_or(0));
+                        }
+                    }
+                    "cdmode" => {
+                        if let Some((_, d)) = app.matlab.as_mut().and_then(|l| l.colordlg.as_mut()) {
+                            d.mode = arg.parse::<usize>().unwrap_or(0).min(3);
+                        }
+                    }
+                    "cdset" if nums.len() == 3 => {
+                        // cdset:a,b,c — components 0-255 in the dialog's mode.
+                        if let Some((_, d)) = app.matlab.as_mut().and_then(|l| l.colordlg.as_mut()) {
+                            d.set_comps(Vec3::new(nums[0] as f32, nums[1] as f32, nums[2] as f32) / 255.0);
+                        }
+                    }
+                    "cdok" => {
+                        if let Some(l) = app.matlab.as_mut() {
+                            if let Some((i, d)) = l.colordlg.take() {
+                                l.set_color(i, d.c);
+                            }
+                        }
                     }
                     "formok" => app.close_form(true),
                     "formcancel" => app.close_form(false),

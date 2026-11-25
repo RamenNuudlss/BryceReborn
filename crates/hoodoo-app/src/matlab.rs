@@ -85,6 +85,10 @@ pub struct MatLab {
     color_src: [Option<usize>; 6],
     value_src: [Option<usize>; 8],
     thumbs: Vec<[Image; 3]>,
+    /// Numeric colour dialog (double-click a colour dot) for channel i.
+    pub colordlg: Option<(usize, crate::colordlg::ColorDialog)>,
+    last_dot: Option<(usize, std::time::Instant)>,
+    bryce: std::path::PathBuf,
 }
 
 fn img_of<'a>(ui: &'a UiFile, name: &str) -> Option<&'a Image> {
@@ -172,6 +176,9 @@ impl MatLab {
             drag: None,
             picking: None,
             base: m.clone(),
+            colordlg: None,
+            last_dot: None,
+            bryce: bryce.to_path_buf(),
         };
         lab.update_preview();
         Some(lab)
@@ -409,9 +416,53 @@ impl MatLab {
         if let Some((x0, y0, _, _, img)) = self.picker_rect() {
             blit(px, w, h, img, ox + x0, oy + y0);
         }
+        if let Some((_, d)) = &self.colordlg {
+            d.draw(px, w, h, ox + (LAB_W - d.w) / 2, oy + (LAB_H - d.h) / 2, text);
+        }
+    }
+
+    fn dlg_origin(&self) -> (i32, i32) {
+        self.colordlg.as_ref().map_or((0, 0), |(_, d)| ((LAB_W - d.w) / 2, (LAB_H - d.h) / 2))
+    }
+
+    /// Open the numeric colour dialog on colour channel i.
+    pub fn open_color_dialog(&mut self, i: usize) {
+        self.picking = None;
+        self.colordlg = crate::colordlg::ColorDialog::open(&self.bryce, self.colors[i]).map(|d| (i, d));
+    }
+
+    fn dlg_result(&mut self, r: crate::colordlg::ColorResult) -> LabResult {
+        use crate::colordlg::ColorResult;
+        match r {
+            ColorResult::None => LabResult::None,
+            ColorResult::Redraw => LabResult::Redraw,
+            ColorResult::Ok(c) => {
+                if let Some((i, _)) = self.colordlg.take() {
+                    self.colors[i] = c;
+                    self.update_preview();
+                }
+                LabResult::Redraw
+            }
+            ColorResult::Cancel => {
+                self.colordlg = None;
+                LabResult::Redraw
+            }
+        }
+    }
+
+    /// Typing into the colour dialog.
+    pub fn key(&mut self, s: &str, enter: bool, backspace: bool) -> LabResult {
+        let Some((_, d)) = &mut self.colordlg else { return LabResult::None };
+        let r = d.key(s, enter, backspace);
+        self.dlg_result(r)
     }
 
     pub fn press(&mut self, x: i32, y: i32) -> LabResult {
+        if self.colordlg.is_some() {
+            let (dx, dy) = self.dlg_origin();
+            let r = self.colordlg.as_mut().unwrap().1.press(x - dx, y - dy);
+            return self.dlg_result(r);
+        }
         let inside = |r: (i32, i32, i32, i32)| x >= r.0 && x < r.2 && y >= r.1 && y < r.3;
         if inside(OK) {
             return LabResult::Ok;
@@ -460,6 +511,13 @@ impl MatLab {
         for i in 0..6 {
             let (dx, dy) = Self::color_dot(i);
             if inside((dx - 2, dy - 2, dx + 18, dy + 14)) {
+                // Double-click: the numeric colour dialog; single click: the swatch picker.
+                if self.last_dot.is_some_and(|(k, t)| k == i && t.elapsed().as_millis() < 450) {
+                    self.last_dot = None;
+                    self.open_color_dialog(i);
+                    return LabResult::Redraw;
+                }
+                self.last_dot = Some((i, std::time::Instant::now()));
                 self.picking = Some((i, x, y));
                 return LabResult::Redraw;
             }
@@ -468,6 +526,11 @@ impl MatLab {
     }
 
     pub fn motion(&mut self, x: i32, y: i32) -> LabResult {
+        if self.colordlg.is_some() {
+            let (dx, _) = self.dlg_origin();
+            let r = self.colordlg.as_mut().unwrap().1.motion(x - dx);
+            return self.dlg_result(r);
+        }
         if let Some((i, x0, v0)) = self.drag {
             // Bryce's value sliders: one unit per pixel of horizontal drag.
             let (lo, hi) = match i {
@@ -492,6 +555,10 @@ impl MatLab {
     }
 
     pub fn release(&mut self, x: i32, y: i32) -> LabResult {
+        if let Some((_, d)) = &mut self.colordlg {
+            d.release();
+            return LabResult::None;
+        }
         let mut changed = self.drag.take().is_some();
         if let Some((i, _, _)) = self.picking {
             if let Some(c) = self.sample_picker(x, y) {

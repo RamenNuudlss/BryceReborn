@@ -115,3 +115,7 @@ editcamera	object name	camera name (shown in the status read-out)	script: formte
 editcamera	ok|cancel	apply / drop	script: formok
 editcamera	link text (parent|track|pos on path)|link check .*	camera Linking tab: track object by name aims the camera at it	code: apply_links camera_la
 editcamera	anim check .*	camera Animation tab options (kept with the camera)	code: tabs.rs
+colorpicker	(rgb|hsv|hls|cmy) button	colour model of the numeric colour dialog (double-click a colour dot in the Materials Lab)	script: matlab;labcolordlg:0;cdmode:1
+colorpicker	bar info	component labels for the chosen model	snapshot
+colorpicker	bar text [012]	typed component values 0-255	script: cdset:20,200,220
+colorpicker	bar image [012]	drag along a bar to set that component; bars show the colours it would give	code: colordlg.rs motion
