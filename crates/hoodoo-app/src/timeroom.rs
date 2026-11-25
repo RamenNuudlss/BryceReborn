@@ -26,6 +26,10 @@ pub enum TrAction {
     Ease(usize, usize),
     /// Render the preview (all objects, or the selection only).
     Preview(bool),
+    /// Move the scrubber by whole frames.
+    Step(i32),
+    /// Open Animation Setup (current time and duration).
+    SetupTime,
 }
 
 /// One row of the time line: object index, name, key times.
@@ -231,7 +235,14 @@ impl TimeRoom {
             self.top = self.top.saturating_sub(1);
             return TrAction::Redraw;
         }
-        if inside(self.rect("scroll down")) || inside(self.rect("scroll bar")) {
+        let sb = self.rect("scroll bar");
+        if inside(sb) && tracks.len() > 1 {
+            // Scroll bar / knob: jump to that fraction of the rows.
+            self.top = (((y - sb.1) as f64 / (sb.3 - sb.1).max(1) as f64) * tracks.len() as f64) as usize;
+            self.top = self.top.min(tracks.len() - 1);
+            return TrAction::Redraw;
+        }
+        if inside(self.rect("scroll down")) {
             self.top = (self.top + 1).min(tracks.len().saturating_sub(1));
             return TrAction::Redraw;
         }
@@ -274,6 +285,38 @@ impl TimeRoom {
             return TrAction::Preview(true);
         }
         let ts = self.rect("timescale bar");
+        // Timescale arrows (nested at the ends of the timescale bar): shift the visible range.
+        if inside((ts.0 - 20, ts.1, ts.0, ts.3)) {
+            let d = span * 0.25;
+            let d = d.min(self.t0);
+            (self.t0, self.t1) = (self.t0 - d, self.t1 - d);
+            return TrAction::Redraw;
+        }
+        if inside((ts.2, ts.1, ts.2 + 20, ts.3)) {
+            (self.t0, self.t1) = (self.t0 + span * 0.25, self.t1 + span * 0.25);
+            return TrAction::Redraw;
+        }
+        if inside(self.rect("scale indicator")) {
+            // Scale indicator: cycle 1 s, 5 s, 10 s, 30 s and the whole animation.
+            let spans = [1.0, 5.0, 10.0, 30.0, dur.max(1.0)];
+            let k = spans.iter().position(|s| (s - span).abs() < 1e-6).map_or(0, |k| (k + 1) % spans.len());
+            self.t1 = self.t0 + spans[k];
+            return TrAction::Redraw;
+        }
+        // Drawer arrows step the scrubber one frame.
+        if inside(self.rect("drawer arrow left")) {
+            return TrAction::Step(-1);
+        }
+        if inside(self.rect("drawer arrow right")) {
+            return TrAction::Step(1);
+        }
+        if inside(self.rect("drawer scrubber bar")) {
+            let r = self.rect("drawer scrubber bar");
+            return TrAction::Time((x - r.0) as f64 / (r.2 - r.0).max(1) as f64 * dur);
+        }
+        if inside(self.rect("smpte")) {
+            return TrAction::SetupTime;
+        }
         if inside(ts) {
             return TrAction::Time(self.t_of(x).max(0.0));
         }

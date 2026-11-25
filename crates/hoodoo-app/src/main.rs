@@ -1644,6 +1644,14 @@ impl App {
                 self.tr_preview(false);
             }
             TrAction::Preview(sel) => self.tr_preview(sel),
+            TrAction::Step(n) => {
+                let t = self.time + n as f64 / self.anim[1].max(1.0) as f64;
+                self.set_time(t);
+                self.tr_preview(false);
+            }
+            TrAction::SetupTime => {
+                self.command_core("aset");
+            }
         }
         if let Some(w) = &self.window {
             w.request_redraw();

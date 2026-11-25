@@ -79,3 +79,17 @@ timepalette	time room button	opens the Time Room	script: click:time room button
 timepalette	(time palette|palette container|progress container)	palette body: time line, scrubber and buttons laid out inside it	snapshot
 displaypalette	depth cue control	wireframe depth cueing on/off	script: click:depth cue control
 displaypalette	zoom (in|out)	2D zoom of the camera view (or the orthographic views)	script: click:zoom in
+timeroom	drawer [1-8]	channel drawers: 1 all keys, 2 keys that move, 3-4 keys that turn or resize, 5-8 all keys (Hoodoo keys hold placement only)	script: trclick on a drawer
+timeroom	(scale indicator|scale indicator arrow|timescale selection arrow)	cycles the visible time span (1 s, 5 s, 10 s, 30 s, whole animation)	script: trclick:600,265
+timeroom	timescale arrow (left|right)	shifts the visible time range a quarter span	code: timeroom.rs press
+timeroom	timescale bar	click moves the scrubber to that time	script: trclick:300,280
+timeroom	(bar|bar arrow|bar color|scroll knob)	per-object track rows (name, key span, key ticks); click selects, drag a key moves it; knob scrolls rows	script: trclick + trdrag
+timeroom	drawer arrow (left|right)	steps the scrubber one frame back / forward	code: TrAction::Step
+timeroom	(zoom in|zoom out|fit in view)	zooms the time line in / out, or fits all keys	script: trclick on the button
+timeroom	pan	drag pans the time line	code: timeroom.rs motion
+timeroom	smpte	current time code; click opens Animation Setup	code: TrAction::SetupTime
+timeroom	memory dot [0-7]	time memory: empty or option-click stores the scrubber time, click recalls	code: timeroom.rs press
+timeroom	ok	closes the Time Room	script: trclick on ok
+timeroom	(time room|top controls|time room background middle|time room background bottom)	room body (art from timeroom.dat)	snapshot
+timeroom	(render preview|render selection)	renders the preview screen (whole scene / selection only)	code: TrAction::Preview
+timeroom	velocity preset[0-7]	velocity curve of the selected object: linear, ease in/out, both, strong in/out, steps, hold	test: presets_run_from_0_to_1
