@@ -127,3 +127,9 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
 * Not built yet: the Neutral/Positive/Negative/Intersect boolean flags, Hidden/Locked/Show-as-box, and the Linking and Animation tabs.
 * **Boolean roles.** The Attributes dialog's Neutral/Positive/Negative/Intersect radios set the object's boolean role. A role takes effect only when the object is grouped (Objects ▸ Group); ungrouped, it's kept but does nothing, as in Bryce. In-app group ids start at 1,000,000 so they never collide with group pointers from the file.
 * Checked: a positive sphere grouped with a negative cube renders with the cube's corner carved out.
+
+## Export
+
+* File ▸ Export Image (`expt`) and Render to Disk (`drnd`) write "<scene>.png" next to the scene: 640×480 by default, with 2× antialiasing.
+* File ▸ Render Animation (`mrnd`) renders every frame of the document's duration at its frame rate (320×240 by default) into "<scene> frames/frameNNNN.png". animatetutorcompleted gives 74 frames of the bouncing ball.
+* Bryce wrote AVI/QuickTime movies; turning the frames into a movie is left to any encoder for now.

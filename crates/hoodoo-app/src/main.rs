@@ -288,6 +288,15 @@ struct App {
     bryce: std::path::PathBuf,
 }
 
+/// Write RGB pixels as a PNG.
+fn write_png(path: &std::path::Path, w: usize, h: usize, rgb: &[u8]) -> Result<(), String> {
+    let f = std::fs::File::create(path).map_err(|e| e.to_string())?;
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(f), w as u32, h as u32);
+    enc.set_color(png::ColorType::Rgb);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header().and_then(|mut wr| wr.write_image_data(rgb)).map_err(|e| e.to_string())
+}
+
 /// Bryce's time display: hours:minutes:seconds.frames.
 fn timecode(t: f64, fps: f32) -> String {
     let t = t.max(0.0);
@@ -803,6 +812,12 @@ impl App {
                     w.request_redraw();
                 }
             }
+            "expt" | "drnd" => {
+                self.export_image(640, 480);
+            }
+            "mrnd" => {
+                self.render_animation(320, 240);
+            }
             "attr" => {
                 self.open_attrs();
                 if let Some(w) = &self.window {
@@ -1014,6 +1029,58 @@ impl App {
         }
         self.rendered = false;
         self.refresh();
+    }
+
+    /// Where exports go: next to the scene file (or the current folder for new scenes).
+    fn export_base(&self) -> std::path::PathBuf {
+        match &self.scene {
+            Some(p) => {
+                let p = std::path::Path::new(p);
+                p.with_file_name(p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "untitled".into()))
+            }
+            None => std::path::PathBuf::from("untitled"),
+        }
+    }
+
+    /// File ▸ Export Image / Render to Disk: a full-quality render of the camera view.
+    fn export_image(&mut self, w: usize, h: usize) -> Option<std::path::PathBuf> {
+        let scene = self.scene_data.as_ref()?;
+        let rgb = scene.render(&RenderSettings { width: w, height: h, aa: 2, max_depth: 5 });
+        let out = std::path::PathBuf::from(format!("{}.png", self.export_base().display()));
+        match write_png(&out, w, h, &rgb) {
+            Ok(()) => {
+                eprintln!("hoodoo: wrote {}", out.display());
+                Some(out)
+            }
+            Err(e) => {
+                eprintln!("hoodoo: export failed: {e}");
+                None
+            }
+        }
+    }
+
+    /// File ▸ Render Animation: every frame of the animation as numbered PNGs.
+    fn render_animation(&mut self, w: usize, h: usize) -> usize {
+        let fps = self.anim[1].max(1.0) as f64;
+        let frames = (self.anim[0].max(0.0) as f64 * fps).round() as usize + 1;
+        let keep = self.time;
+        let dir = std::path::PathBuf::from(format!("{} frames", self.export_base().display()));
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            eprintln!("hoodoo: {e}");
+            return 0;
+        }
+        let mut n = 0;
+        for f in 0..frames {
+            self.set_time(f as f64 / fps);
+            let Some(scene) = &self.scene_data else { break };
+            let rgb = scene.render(&RenderSettings { width: w, height: h, aa: 1, max_depth: 4 });
+            if write_png(&dir.join(format!("frame{f:04}.png")), w, h, &rgb).is_ok() {
+                n += 1;
+            }
+        }
+        self.set_time(keep);
+        eprintln!("hoodoo: wrote {n} frames to {}", dir.display());
+        n
     }
 
     /// Time palette buttons.
@@ -1476,6 +1543,14 @@ fn main() {
                         if let (Some(a), Some((n, v))) = (&mut app.attrs, arg.rsplit_once(',')) {
                             a.set_named(n, v.parse().unwrap_or(0.0));
                         }
+                    }
+                    "export" => {
+                        let (w, h) = (nums.first().copied().unwrap_or(640) as usize, nums.get(1).copied().unwrap_or(480) as usize);
+                        app.export_image(w, h);
+                    }
+                    "renderanim" => {
+                        let (w, h) = (nums.first().copied().unwrap_or(160) as usize, nums.get(1).copied().unwrap_or(120) as usize);
+                        app.render_animation(w, h);
                     }
                     "attrrole" => {
                         if let Some(a) = &mut app.attrs {
