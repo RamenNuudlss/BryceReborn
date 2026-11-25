@@ -198,8 +198,8 @@ fn outline(shape: &Shape) -> Vec<(Vec3, Vec3)> {
     s
 }
 
-/// Draw the scene as a wireframe. `selected` highlights one object.
-pub fn draw(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected: Option<usize>) -> Vec<[u8; 4]> {
+/// Draw the scene as a wireframe. `selected` objects are highlighted.
+pub fn draw(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected: &[usize]) -> Vec<[u8; 4]> {
     let mut px = vec![style.background; w * h];
     let pr = Projector::new(&scene.camera, w, h);
     for (i, o) in scene.objects.iter().enumerate() {
@@ -207,7 +207,7 @@ pub fn draw(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected: Opti
             Some(x) => (x.to_local.inverse(), x.origin),
             None => (Mat3::IDENTITY, Vec3::ZERO),
         };
-        let col = if Some(i) == selected { style.selected } else { style.object };
+        let col = if selected.contains(&i) { style.selected } else { style.object };
         if let Shape::Plane { y } = o.shape {
             // Ground plane: a grid around the origin, as Bryce draws it.
             let n = 10;
@@ -216,7 +216,7 @@ pub fn draw(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected: Opti
                 let f = k as f32 * ext / n as f32;
                 for (a, b) in [(Vec3::new(f, y, -ext), Vec3::new(f, y, ext)), (Vec3::new(-ext, y, f), Vec3::new(ext, y, f))] {
                     if let Some((sa, sb)) = pr.segment(m * a + t, m * b + t) {
-                        line(&mut px, w, h, sa, sb, if Some(i) == selected { style.selected } else { style.ground });
+                        line(&mut px, w, h, sa, sb, if selected.contains(&i) { style.selected } else { style.ground });
                     }
                 }
             }

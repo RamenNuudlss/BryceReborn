@@ -255,6 +255,10 @@ struct App {
     cursor: (f64, f64),
     /// Materials Lab, when open (modal, centred on the workspace).
     matlab: Option<matlab::MatLab>,
+    /// Further selected objects besides `selected` (shift-click, groups, Select All).
+    also: Vec<usize>,
+    /// Group id per scene object (0 = not grouped); members select and move together.
+    groups: Vec<u32>,
     /// Undo / redo stacks of whole-scene snapshots.
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
@@ -284,6 +288,8 @@ struct Snapshot {
     deleted: Vec<u32>,
     mat_edited: std::collections::HashSet<usize>,
     terrain_edited: std::collections::HashSet<usize>,
+    also: Vec<usize>,
+    groups: Vec<u32>,
 }
 
 const LAB_X: i32 = (WS_W as i32 - matlab::LAB_W) / 2;
@@ -298,6 +304,8 @@ impl App {
                 self.orig_materials = imp.scene.objects.iter().map(|o| o.material.clone()).collect();
                 self.mat_edited.clear();
                 self.links = (0..imp.scene.objects.len()).map(Some).collect();
+                self.groups = vec![0; imp.scene.objects.len()];
+                self.also.clear();
                 self.sky_save = imp.sky_save;
                 self.orig_sky = imp.scene.sky.raw;
                 self.deleted.clear();
@@ -329,7 +337,7 @@ impl App {
             let rgb = scene.render(&RenderSettings { width: w, height: h, aa: 1, max_depth: 5 });
             rgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect()
         } else {
-            hoodoo_core::wire::draw(scene, w, h, &hoodoo_core::wire::WireStyle::default(), self.selected)
+            hoodoo_core::wire::draw(scene, w, h, &hoodoo_core::wire::WireStyle::default(), &self.sel_all())
         };
         self.ws.doc = Some(Image { w, h, px });
     }
@@ -349,13 +357,26 @@ impl App {
 
     /// Pick the object under a doc-view pixel.
     fn pick(&mut self, x: i32, y: i32) {
+        self.pick_add(x, y, false)
+    }
+
+    /// Click in the document: select what's under the cursor; with `add` (shift) toggle it in the
+    /// selection instead.
+    fn pick_add(&mut self, x: i32, y: i32, add: bool) {
         let Some(scene) = &self.scene_data else { return };
         let (u, v) = ((x - 140) as f32 / 640.0 * 2.0 - 1.0, 1.0 - (y - 80) as f32 / 480.0 * 2.0);
         let ray = scene.camera.ray(u, v, 640.0 / 480.0);
-        self.selected = scene.intersect(&ray).map(|h| h.obj);
-        if let Some(i) = self.selected {
+        let hit = scene.intersect(&ray).map(|h| h.obj);
+        if let Some(i) = hit {
             eprintln!("hoodoo: selected {}", scene.objects[i].name);
         }
+        let mut sel = if add { self.sel_all() } else { Vec::new() };
+        match hit {
+            Some(i) if sel.contains(&i) => sel.retain(|&k| k != i),
+            Some(i) => sel.insert(0, i),
+            None => {}
+        }
+        self.set_selection(sel);
         self.rendered = false;
         self.refresh();
     }
@@ -433,6 +454,8 @@ impl App {
             xform: Xform::from_world(Mat3::from_diagonal(scale), Vec3::new(0.0, y, 0.0)),
         });
         self.selected = Some(scene.objects.len() - 1);
+        self.also.clear();
+        self.pad();
         self.rendered = false;
         self.refresh();
         true
@@ -495,30 +518,45 @@ impl App {
     fn drag_edit(&mut self, el: &str, dx: i32, dy: i32) -> bool {
         use hoodoo_core::glam::{Mat3, Vec3};
         use hoodoo_core::scene::Xform;
-        let (Some(scene), Some(sel)) = (&mut self.scene_data, self.selected) else { return false };
-        let Some(obj) = scene.objects.get_mut(sel) else { return false };
-        let (m, t) = match &obj.xform {
+        if !matches!(el, "resize" | "rotate" | "reposition") {
+            return false;
+        }
+        let sel = self.sel_all();
+        let Some(scene) = &mut self.scene_data else { return false };
+        let place = |o: &hoodoo_core::scene::Object| match &o.xform {
             Some(x) => (x.to_local.inverse(), x.origin),
             None => (Mat3::IDENTITY, Vec3::ZERO),
         };
-        let (m, t) = match el {
-            "resize" => {
-                let k = (1.0 + (dx - dy) as f32 * 0.01).clamp(0.5, 2.0);
-                (m * Mat3::from_diagonal(Vec3::splat(k)), t)
+        let sel: Vec<usize> = sel.into_iter().filter(|&i| i < scene.objects.len()).collect();
+        if sel.is_empty() {
+            return false;
+        }
+        // Several objects turn and scale about their common centre.
+        let c = sel.iter().map(|&i| place(&scene.objects[i]).1).sum::<Vec3>() / sel.len() as f32;
+        let cam = scene.camera.clone();
+        for &i in &sel {
+            let obj = &mut scene.objects[i];
+            let (m, t) = place(obj);
+            let (m, t) = match el {
+                "resize" => {
+                    let k = (1.0 + (dx - dy) as f32 * 0.01).clamp(0.5, 2.0);
+                    (m * Mat3::from_diagonal(Vec3::splat(k)), c + (t - c) * k)
+                }
+                "rotate" => {
+                    let r = Mat3::from_rotation_y(dx as f32 * 0.02) * Mat3::from_rotation_x(dy as f32 * 0.02);
+                    (r * m, c + r * (t - c))
+                }
+                _ => {
+                    let fwd = (cam.target - cam.position).normalize();
+                    let right = Vec3::Y.cross(fwd).normalize();
+                    let flat = Vec3::new(fwd.x, 0.0, fwd.z).normalize_or_zero();
+                    let k = 0.002 * (cam.position - c).length().max(1.0);
+                    (m, t + right * (dx as f32 * k) - flat * (dy as f32 * k))
+                }
+            };
+            if let Some(x) = Xform::from_world(m, t) {
+                obj.xform = Some(x);
             }
-            "rotate" => (Mat3::from_rotation_y(dx as f32 * 0.02) * Mat3::from_rotation_x(dy as f32 * 0.02) * m, t),
-            "reposition" => {
-                let cam = &scene.camera;
-                let fwd = (cam.target - cam.position).normalize();
-                let right = Vec3::Y.cross(fwd).normalize();
-                let flat = Vec3::new(fwd.x, 0.0, fwd.z).normalize_or_zero();
-                let k = 0.002 * (cam.position - t).length().max(1.0);
-                (m, t + right * (dx as f32 * k) - flat * (dy as f32 * k))
-            }
-            _ => return false,
-        };
-        if let Some(x) = Xform::from_world(m, t) {
-            obj.xform = Some(x);
         }
         self.rendered = false;
         self.refresh();
@@ -716,25 +754,23 @@ impl App {
             }
             "undo" => self.undo(),
             "redo" => self.redo(),
-            "cler" | "cut " => {
-                if self.selected.is_some() {
-                    self.checkpoint();
-                }
-                if let (Some(sc), Some(i)) = (&mut self.scene_data, self.selected) {
-                    if i < sc.objects.len() {
-                        sc.objects.remove(i);
-                        if i < self.links.len() {
-                            if let Some(k) = self.links.remove(i) {
-                                if let Some(Some(si)) = self.source.as_ref().and_then(|(_, s)| s.get(k)) {
-                                    self.deleted.push(si.block);
-                                }
-                            }
-                        }
-                    }
-                    self.selected = None;
-                    self.rendered = false;
-                    self.refresh();
-                }
+            "cler" | "cut " => self.delete_selected(),
+            "grup" => self.group_selected(true),
+            "ugrp" => self.group_selected(false),
+            "sela" => {
+                let n = self.scene_data.as_ref().map_or(0, |s| s.objects.len());
+                self.set_selection((0..n).collect());
+                self.refresh();
+            }
+            "desa" => {
+                self.set_selection(Vec::new());
+                self.refresh();
+            }
+            "invs" => {
+                let n = self.scene_data.as_ref().map_or(0, |s| s.objects.len());
+                let cur = self.sel_all();
+                self.set_selection((0..n).filter(|i| !cur.contains(i)).collect());
+                self.refresh();
             }
             "edit" => {
                 self.open_tedit();
@@ -748,20 +784,7 @@ impl App {
                     w.request_redraw();
                 }
             }
-            "dupl" => {
-                if self.selected.is_some() {
-                    self.checkpoint();
-                }
-                if let (Some(sc), Some(i)) = (&mut self.scene_data, self.selected) {
-                    if let Some(o) = sc.objects.get(i) {
-                        let copy = hoodoo_core::scene::Object { name: format!("{} copy", o.name), shape: o.shape.clone(), material: o.material.clone(), xform: o.xform };
-                        sc.objects.push(copy);
-                        self.selected = Some(sc.objects.len() - 1);
-                        self.rendered = false;
-                        self.refresh();
-                    }
-                }
-            }
+            "dupl" => self.duplicate_selected(),
             _ => {}
         }
     }
@@ -785,7 +808,110 @@ impl App {
             deleted: self.deleted.clone(),
             mat_edited: self.mat_edited.clone(),
             terrain_edited: self.terrain_edited.clone(),
+            also: self.also.clone(),
+            groups: self.groups.clone(),
         }
+    }
+
+    /// Every selected object index: the primary first.
+    fn sel_all(&self) -> Vec<usize> {
+        let mut v: Vec<usize> = self.selected.into_iter().collect();
+        for &i in &self.also {
+            if !v.contains(&i) {
+                v.push(i);
+            }
+        }
+        v
+    }
+
+    /// Keep the per-object side tables as long as the object list.
+    fn pad(&mut self) {
+        let n = self.scene_data.as_ref().map_or(0, |s| s.objects.len());
+        self.links.resize(n, None);
+        self.groups.resize(n, 0);
+    }
+
+    fn set_selection(&mut self, mut v: Vec<usize>) {
+        self.pad();
+        // Grouped objects select together.
+        let gs: Vec<u32> = v.iter().filter_map(|&i| self.groups.get(i).copied()).filter(|&g| g != 0).collect();
+        for (i, g) in self.groups.iter().enumerate() {
+            if gs.contains(g) && !v.contains(&i) {
+                v.push(i);
+            }
+        }
+        self.selected = v.first().copied();
+        self.also = v.into_iter().skip(1).collect();
+    }
+
+    fn delete_selected(&mut self) {
+        let mut sel = self.sel_all();
+        if sel.is_empty() {
+            return;
+        }
+        self.checkpoint();
+        self.pad();
+        sel.sort_unstable_by(|a, b| b.cmp(a));
+        for i in sel {
+            let Some(sc) = &mut self.scene_data else { break };
+            if i >= sc.objects.len() {
+                continue;
+            }
+            sc.objects.remove(i);
+            self.groups.remove(i);
+            if let Some(k) = self.links.remove(i) {
+                if let Some(Some(si)) = self.source.as_ref().and_then(|(_, s)| s.get(k)) {
+                    self.deleted.push(si.block);
+                }
+            }
+        }
+        self.selected = None;
+        self.also.clear();
+        self.rendered = false;
+        self.refresh();
+    }
+
+    fn duplicate_selected(&mut self) {
+        let sel = self.sel_all();
+        if sel.is_empty() {
+            return;
+        }
+        self.checkpoint();
+        self.pad();
+        let Some(sc) = &mut self.scene_data else { return };
+        // Copies of grouped objects form a new group of their own.
+        let next = self.groups.iter().copied().max().unwrap_or(0) + 1;
+        let mut new = Vec::new();
+        for &i in &sel {
+            let Some(o) = sc.objects.get(i) else { continue };
+            let mut copy = o.clone();
+            copy.name = format!("{} copy", o.name);
+            sc.objects.push(copy);
+            self.links.push(None);
+            self.groups.push(if self.groups[i] != 0 { next } else { 0 });
+            new.push(sc.objects.len() - 1);
+        }
+        self.selected = new.first().copied();
+        self.also = new.into_iter().skip(1).collect();
+        self.rendered = false;
+        self.refresh();
+    }
+
+    /// Objects ▸ Group Objects / UnGroup Objects.
+    fn group_selected(&mut self, on: bool) {
+        let sel = self.sel_all();
+        if sel.len() < 2 && on {
+            return;
+        }
+        self.checkpoint();
+        self.pad();
+        let id = if on { self.groups.iter().copied().max().unwrap_or(0) + 1 } else { 0 };
+        for i in sel {
+            if let Some(g) = self.groups.get_mut(i) {
+                *g = id;
+            }
+        }
+        self.refresh();
     }
 
     /// Call before any edit: remembers the scene so Edit ▸ Undo can bring it back.
@@ -804,6 +930,8 @@ impl App {
         self.deleted = s.deleted;
         self.mat_edited = s.mat_edited;
         self.terrain_edited = s.terrain_edited;
+        self.also = s.also;
+        self.groups = s.groups;
         self.rendered = false;
         self.refresh();
     }
@@ -1058,7 +1186,7 @@ impl ApplicationHandler for App {
                     return;
                 }
                 if self.ws.hover.is_none() && (140..780).contains(&cx) && (80..560).contains(&cy) {
-                    self.pick(cx, cy);
+                    self.pick_add(cx, cy, self.modifiers.shift_key());
                 }
                 if let Some(h) = self.ws.hover {
                     self.drag = Some((h, (cx, cy)));
@@ -1115,7 +1243,7 @@ fn main() {
     let scene = std::env::args().nth(1);
     // Headless check: HOODOO_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("HOODOO_SNAPSHOT") {
-        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, undo: Vec::new(), redo: Vec::new(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, modifiers: Default::default(), bryce: bryce.clone() };
+        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, modifiers: Default::default(), bryce: bryce.clone() };
         app.render_doc();
         // HOODOO_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
         if let Ok(script) = std::env::var("HOODOO_SCRIPT") {
@@ -1132,15 +1260,14 @@ fn main() {
                     "pan" if nums.len() == 2 => app.drag_camera("camera XY control", nums[0], nums[1]),
                     "undo" => app.undo(),
                     "redo" => app.redo(),
-                    "delete" => {
-                        app.checkpoint();
-                        if let (Some(sc), Some(i)) = (&mut app.scene_data, app.selected.take()) {
-                            sc.objects.remove(i);
-                            if i < app.links.len() {
-                                app.links.remove(i);
-                            }
-                        }
-                        app.update_doc();
+                    "delete" => app.delete_selected(),
+                    "dupl" => app.duplicate_selected(),
+                    "group" => app.group_selected(true),
+                    "ungroup" => app.group_selected(false),
+                    "addpick" if nums.len() == 2 => app.pick_add(nums[0], nums[1], true),
+                    "selectall" => {
+                        let n = app.scene_data.as_ref().map_or(0, |s| s.objects.len());
+                        app.set_selection((0..n).collect());
                     }
                     "resize" | "rotate" | "reposition" if nums.len() == 2 => {
                         app.checkpoint();
@@ -1208,6 +1335,6 @@ fn main() {
         return;
     }
     let el = EventLoop::new().expect("event loop");
-    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, undo: Vec::new(), redo: Vec::new(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, modifiers: Default::default(), bryce: bryce.clone() };
+    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, modifiers: Default::default(), bryce: bryce.clone() };
     el.run_app(&mut app).expect("run");
 }

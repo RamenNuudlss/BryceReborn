@@ -98,3 +98,11 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
 * Saving rebuilds the C3dHeightField record (`br3::heightfield_record`), keeping run-length grids run-length. All 90 terrains in the samples re-encode exactly.
 * Checked in Bryce: the inverted beach dunes drop below the water there too.
 * Opened from Objects ▸ Edit Object… (edit). Not built yet: the Filtering and Pictures tabs, resolution, and the zoom area.
+
+## Undo, selection and groups
+
+* Undo/redo keep up to 32 whole-scene snapshots, taken before every edit (create, delete, duplicate, drags on the edit and sky palettes, Materials Lab and Terrain Editor applies). Edit ▸ Undo is `undo`.
+* Shift-click adds or removes an object from the selection. Select All (`sela`), Deselect All (`desa`) and Invert Selection (`invs`) work.
+* Several selected objects move together, and rotate and resize about their common centre. Delete and Duplicate act on the whole selection.
+* Objects ▸ Group Objects (`grup`) / UnGroup Objects (`ugrp`): grouped objects select together.
+* Groups made in Hoodoo live only in the session for now. They aren't written into the .br3, and groups already in a file are imported flattened.
