@@ -1227,6 +1227,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                 if v.is_finite() && v.length() > 0.1 {
                     sky.sun_dir = v.normalize();
                     sun_vec = Some(v.normalize());
+                    if std::env::var_os("REBORN_CAMDEBUG").is_some() { eprintln!("sun record vector {:.3?} colour {:.3?}", v, r.col(SUN_COLOR)); }
                 }
                 let c = r.col(SUN_COLOR);
                 if unit(c) {
@@ -1487,7 +1488,10 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                         let vismask: u32 = std::env::var("REBORN_VISMASK").ok().and_then(|v| u32::from_str_radix(&v, 16).ok()).unwrap_or(0x8000_0000);
                         let visible = (flags & vismask != 0 && std::env::var_os("REBORN_NOVISLIGHT").is_none())
                             .then(|| (mw * Vec3::X).length().max((mw * Vec3::Y).length()).max((mw * Vec3::Z).length()));
-                        lights.push(crate::scene::Light { position: pos, color, intensity, cone, parallel, softness: 0.0, falloff: 2, gel: None, visible });
+                        // Bryce lights fall off linearly with distance (fitted on 16 scenes with light objects:
+                        // discorock's lights 6.8 units up still pool on the floor).
+                        let falloff = std::env::var("REBORN_FALLOFF").ok().and_then(|v| v.parse().ok()).unwrap_or(1u8);
+                        lights.push(crate::scene::Light { position: pos, color, intensity, cone, parallel, softness: 0.0, falloff, gel: None, visible });
                     }
                 }
             }
@@ -1571,6 +1575,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
             Ok("negx") => -right * v.x + up * v.y + fwd * v.z,
             Ok("negxz") => -right * v.x + up * v.y - fwd * v.z,
             Ok("yz") => right * v.x - up * v.z + fwd * v.y,
+            Ok("negy") => right * v.x - up * v.y + fwd * v.z,
             Ok("yz2") => right * v.x + up * v.z - fwd * v.y,
             Ok("flat") => {
                 // Camera frame without pitch: right / world up / level forward.

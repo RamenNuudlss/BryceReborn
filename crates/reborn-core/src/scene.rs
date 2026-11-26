@@ -522,7 +522,7 @@ pub struct Light {
     pub parallel: Option<Vec3>,
     /// Light Lab: edge softness of a spotlight's beam (0 hard .. 1 soft).
     pub softness: f32,
-    /// Light Lab falloff: 0 none, 1 linear, 2 squared (physical; the default).
+    /// Light Lab falloff: 0 none, 1 linear (Bryce's default, fitted on reference renders), 2 squared.
     pub falloff: u8,
     /// Picture gel: the image a spotlight projects (tints the beam by it).
     pub gel: Option<std::sync::Arc<crate::picture::Image>>,
@@ -568,7 +568,10 @@ impl Light {
         match self.falloff {
             0 => 1.0,
             1 => d2.sqrt().max(1e-2),
-            _ => d2,
+            _ => match std::env::var("REBORN_FALLP").ok().and_then(|v| v.parse::<f32>().ok()) {
+                Some(p) => d2.powf(p),
+                None => d2,
+            },
         }
     }
 }

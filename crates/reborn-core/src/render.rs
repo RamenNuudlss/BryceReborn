@@ -103,7 +103,8 @@ impl Scene {
                 if blocked {
                     continue;
                 }
-                let w = beam * dt / l.falloff(d2);
+                // The glow keeps the physical inverse-square falloff (fitted on vlx).
+                let w = beam * dt / d2;
                 acc += w;
                 tint += l.gel_tint(-ld) * w;
             }
@@ -160,7 +161,7 @@ impl Scene {
         let envk = |k: &str, d: f32| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
         // Light objects: colour · intensity · k / d², shadowed (k fitted on reference renders).
         let mut lit = Vec3::ZERO;
-        let lk = envk("REBORN_LIGHTK", 1.5);
+        let lk = envk("REBORN_LIGHTK", 0.6);
         for l in &self.lights {
             let to = l.position - p;
             // Parallel lights: a fixed direction, no distance falloff (lit as if at unit distance).
