@@ -830,3 +830,8 @@ flag 8, and otherwise 0.5·(0.2·(2·c324 + c36c + c520 + E) + c1f0) from runtim
 transcribed; the old fitted 0.1 floor stands in there). Checked in memory: pendulum F = 0,
 eteggs F = (1,1,1), technocity/watertest/skeletondream match the formula with E ≈ an orange.
 Dropping the floor: pendulum 25.7 → 10.1, booleanwaist 19.3 → 10.0 colour error.
+
+Fill for flag 0x100 without 8 (0x5900a3): F = 0.5·(0.2·(2·c324 + B + c520 + A) + c392), with
+c324, A (memory 0x360), B (0x36c) the dome set-up colours already in ExactDome and c520 the cloud
+colour pulled to the sun's hue (ExactClouds' set-up). Matches memory to 1e-3 in watertest,
+skeletondream and technocity. The fitted diffuse floor is no longer used anywhere it applies.

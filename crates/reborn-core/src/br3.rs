@@ -1541,6 +1541,9 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                     // left out unless REBORN_FILLNON8 is set.
                     if flags & 0x100 != 0 && std::env::var_os("REBORN_NOFILL").is_none() {
                         let c = r.col(392);
+                        if c.is_finite() {
+                            sky.fill_c392 = c;
+                        }
                         if c.is_finite() && c.max_element() <= 4.0 {
                             sky.fill = if flags & 8 != 0 {
                                 c
@@ -2125,6 +2128,15 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
         sky.sun_dir = -sky.sun_dir;
         sky.sun_color *= envk("REBORN_MOONK", 0.5);
         notes.push(format!("night: moon light from {:.2?}", sky.sun_dir.to_array()));
+    }
+    // Flag 0x100 without 8: Bryce builds the fill from the dome colours (sky.rs fill_non8).
+    if let Some(b) = sky.bryce.as_ref() {
+        if b.flags & 0x100 != 0 && b.flags & 8 == 0 && std::env::var_os("REBORN_OLDFILL").is_none() && std::env::var_os("REBORN_NOFILL").is_none() {
+            if let Some(f) = sky.fill_non8() {
+                sky.fill = f;
+                sky.exact_fill = true;
+            }
+        }
     }
     notes.push(format!("{} lights: {:?}", lights.len(), lights.iter().map(|l| (l.position.to_array().map(|v| (v * 100.0).round() / 100.0), l.intensity)).collect::<Vec<_>>()));
     notes.push(format!("{} objects imported, {} with their own material, {} posed from keyframes", objects.len(), matched, animated));

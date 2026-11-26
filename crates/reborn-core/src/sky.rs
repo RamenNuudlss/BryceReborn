@@ -39,6 +39,8 @@ pub struct Sky {
     /// fitted diffuse floor is not used. Flag 0x100 without 8 builds its fill from runtime dome
     /// colours (not transcribed yet): the floor stands in for it there.
     pub exact_fill: bool,
+    /// Sky record colour at 392 (memory +0x1f0): the fill with flag 8, half of it otherwise.
+    pub fill_c392: Vec3,
     pub noise: Noise,
     /// Sky dome parameters read from a Bryce scene; when set, the dome uses Bryce's model.
     pub bryce: Option<BryceDome>,
@@ -68,6 +70,26 @@ pub struct SkyRaw {
 pub const SKY_CONTROLS: [&str; 5] = ["shadow intensity", "haze intensity", "cloud cover", "cloud height", "fog intensity"];
 
 impl Sky {
+    /// Sky fill colour for flag 0x100 without 8 (0x5900a3): 0.5·(0.2·(2·c324 + B + c520 + A) + c392),
+    /// with c324, A, B the dome set-up colours and c520 the cloud colour pulled to the sun's hue
+    /// (watertest: (0.538, 0.328, 0.791) in memory).
+    pub fn fill_non8(&self) -> Option<Vec3> {
+        let b = self.bryce.as_ref()?;
+        let sun = if self.night > 0.0 { -self.sun_dir } else { self.sun_dir };
+        let ex = ExactDome::new(b, sun, self.haze_color, self.sun_rec_a, self.sun_rec_b, (self.fog_height, self.fog_density_raw, self.fog_color));
+        let cl = self.exact_clouds.as_ref()?;
+        let y = sun.y.clamp(-1.0, 1.0);
+        let hue = (((255.0 + 150.0 * y) as i32).rem_euclid(255)) as f32 / 255.0;
+        let hcol = hls(hue, 0.51, 1.0);
+        let e = (-10.0 * y.abs()).exp();
+        let c520 = cl.cloud_color.lerp(hcol, e) * if -y < 0.125 { 1.0 + 3.0 * y } else { 0.625 };
+        let f = ((ex.c324 * 2.0 + ex.b + c520 + ex.a) * 0.2 + self.fill_c392) * 0.5;
+        if std::env::var_os("REBORN_DOMEDEBUG").is_some() {
+            eprintln!("fill non8: c324 {:?} b {:?} a {:?} c520 {c520:?} c392 {:?} -> {f:?}", ex.c324, ex.b, ex.a, self.fill_c392);
+        }
+        f.is_finite().then_some(f)
+    }
+
     /// A palette control's value, 0..100 as Bryce shows it.
     pub fn ui(&self, name: &str) -> f32 {
         let r = self.raw;
@@ -513,6 +535,7 @@ impl Default for Sky {
             raw: None,
             diffuse_floor: 0.0,
             exact_fill: false,
+            fill_c392: Vec3::ZERO,
             noise: Noise::new(1999),
             bryce: None,
             night: 0.0,
@@ -553,6 +576,10 @@ impl Sky {
                 // from the sun itself.
                 let sun = if self.night > 0.0 { -self.sun_dir } else { self.sun_dir };
                 let ex = ExactDome::new(b, sun, self.haze_color, self.sun_rec_a, self.sun_rec_b, (self.fog_height, self.fog_density_raw, self.fog_color));
+                if std::env::var_os("REBORN_DOMEDEBUG").is_some() {
+                    static ONCE: std::sync::Once = std::sync::Once::new();
+                    ONCE.call_once(|| eprintln!("dome {ex:?}"));
+                }
                 let mut c = ex.color_full(dir, origin, self.exact_clouds.as_ref());
                 if let (None, Some(cl)) = (&self.exact_clouds, &self.bryce_clouds) {
                     if let Some(k) = cl.coverage(origin, dir) {
