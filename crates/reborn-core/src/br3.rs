@@ -1507,6 +1507,10 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                     sky.ambient = r.col(SKY_AMBIENT) * if within(amb_int as f64, 0.0, 4.0) { amb_int } else { 1.0 };
                     let floor = r.f64(SKY_SHADOW) as f32;
                     sky.diffuse_floor = if (0.0..=1.0).contains(&floor) { floor } else { 0.1 };
+                    if std::env::var_os("REBORN_OLDFILL").is_none() {
+                        let fl = r.u32(SKY_FLAGS);
+                        sky.exact_fill = fl & 0x100 == 0 || fl & 8 != 0;
+                    }
                     sky.cloud_cover = (r.f64(SKY_COVER) as f32 * 0.6).clamp(0.0, 0.95);
                     let haze = r.f64(SKY_HAZE) as f32;
                     sky.haze_density = haze; // scaled by scene size below

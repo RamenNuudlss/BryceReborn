@@ -819,3 +819,14 @@ tries "colour of x and y mixed by the value of z"; abc scores the same as A).
 
 A texture whose first component carries no colour still outputs one when a later component does
 (texcheck matches Bryce's colours for those); earlier code fell back to the material colour.
+
+## Sun diffuse: no floor (0x5e2680 tail)
+
+Bryce's light loop adds N·L·diffusion·colour per light (the sun included) with no constant floor.
+After the loop it adds ambient (render ambient colour × scale × material ambient colour ×
+ambience) and, only with sky flag 0x100, the fill 0.5·(diffusion + ambience)·N.y·F·colour, where
+F (sky object +0x33c, set at 0x590073) is 0 without flag 0x100, the record colour at 392 with
+flag 8, and otherwise 0.5·(0.2·(2·c324 + c36c + c520 + E) + c1f0) from runtime dome colours (not
+transcribed; the old fitted 0.1 floor stands in there). Checked in memory: pendulum F = 0,
+eteggs F = (1,1,1), technocity/watertest/skeletondream match the formula with E ≈ an orange.
+Dropping the floor: pendulum 25.7 → 10.1, booleanwaist 19.3 → 10.0 colour error.

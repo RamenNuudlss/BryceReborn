@@ -171,7 +171,11 @@ impl Scene {
         // Calibrated on a plain sphere rendered by Bryce: diffuse = c·d·(0.93·N·L·sun + 0.096),
         // i.e. (1 - w)·N·L + w with w = 0.1 from the sky record.
         let w = if std::env::var_os("REBORN_NOFLOOR").is_some() { 0.0 } else { self.sky.diffuse_floor };
-        let diffuse = if std::env::var_os("REBORN_FLOORLIT").is_none() {
+        let diffuse = if self.sky.exact_fill {
+            // Bryce's light loop (0x5e2680) has no diffuse floor: the sun adds N·L only; the sky fill
+            // below is its only light from above.
+            base * diff_k * ndotl * self.sky.sun_color * shadow
+        } else if std::env::var_os("REBORN_FLOORLIT").is_none() {
             base * diff_k * (ndotl * (1.0 - w) + w) * self.sky.sun_color * shadow
         } else {
             base * diff_k * (ndotl * self.sky.sun_color * shadow * (1.0 - w) + Vec3::splat(w))

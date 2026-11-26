@@ -35,6 +35,10 @@ pub struct Sky {
     pub shadow_intensity: f32,
     /// Diffuse light floor w (sky record 416, 0.1 by default): diffuse = c·d·((1-w)·N·L·sun + w).
     pub diffuse_floor: f32,
+    /// The sky fill is known exactly (flag 0x100 off: none; with flag 8: the 392 colour), so the
+    /// fitted diffuse floor is not used. Flag 0x100 without 8 builds its fill from runtime dome
+    /// colours (not transcribed yet): the floor stands in for it there.
+    pub exact_fill: bool,
     pub noise: Noise,
     /// Sky dome parameters read from a Bryce scene; when set, the dome uses Bryce's model.
     pub bryce: Option<BryceDome>,
@@ -508,6 +512,7 @@ impl Default for Sky {
             shadow_intensity: 0.85,
             raw: None,
             diffuse_floor: 0.0,
+            exact_fill: false,
             noise: Noise::new(1999),
             bryce: None,
             night: 0.0,
