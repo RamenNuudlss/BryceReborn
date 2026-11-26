@@ -1,0 +1,25 @@
+//! Bryce Reborn core: a clean-room reimplementation of the Bryce 3D scene model and renderer.
+//!
+//! This crate contains no code or assets from the original program. Original UI art and
+//! presets are meant to be loaded at runtime from the user's own Bryce 3D install.
+
+pub mod br3;
+pub mod br3write;
+pub mod material;
+pub mod mesh;
+pub mod import;
+pub mod bnoise;
+pub mod btexture;
+pub mod picture;
+pub mod noise;
+pub mod render;
+pub mod scene;
+pub mod sky;
+pub mod terrain;
+pub mod ui;
+pub mod wire;
+
+pub mod presets;
+pub use glam;
+
+pub use rayon;

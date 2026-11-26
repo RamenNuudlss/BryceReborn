@@ -1,0 +1,358 @@
+//! Sky & Fog: the dome gradient, sun, cloud layer, haze and ground fog.
+
+use crate::noise::Noise;
+use glam::Vec3;
+
+#[derive(Clone)]
+pub struct Sky {
+    pub zenith: Vec3,
+    pub horizon: Vec3,
+    /// Direction *towards* the sun.
+    pub sun_dir: Vec3,
+    pub sun_color: Vec3,
+    pub sun_size: f32,
+    pub ambient: Vec3,
+    /// Scale on the ambient light surfaces receive (Atmosphere Off halves it; volumes keep the full value).
+    pub surface_ambient: f32,
+    /// 0..1, how much of the sky the cloud layer covers.
+    pub cloud_cover: f32,
+    pub cloud_height: f32,
+    pub cloud_scale: f32,
+    pub haze_density: f32,
+    pub haze_color: Vec3,
+    pub fog_density: f32,
+    pub fog_height: f32,
+    pub fog_color: Vec3,
+    /// 0..1, Bryce's "Shadows" slider.
+    pub shadow_intensity: f32,
+    /// Diffuse light floor w (sky record 416, 0.1 by default): diffuse = c·d·((1-w)·N·L·sun + w).
+    pub diffuse_floor: f32,
+    pub noise: Noise,
+    /// Sky dome parameters read from a Bryce scene; when set, the dome uses Bryce's model.
+    pub bryce: Option<BryceDome>,
+    /// Exact Bryce cloud layer, when the scene has one.
+    pub bryce_clouds: Option<BryceClouds>,
+    /// 0..1: how far the sun is below the horizon (Bryce then shows a night sky lit by the moon).
+    pub night: f32,
+    /// The Sky & Fog palette's values as stored in the scene's sky record, for editing.
+    pub raw: Option<SkyRaw>,
+}
+
+/// Sky record values behind the Sky & Fog palette (file units) and the scene scale the importer
+/// used to turn them into render densities.
+#[derive(Clone, Copy, Debug)]
+pub struct SkyRaw {
+    pub haze: f64,
+    pub fog: f64,
+    pub fog_height: f64,
+    pub cover: f64,
+    pub level: f64,
+    pub extent: f32,
+}
+
+/// The palette controls Bryce Reborn edits.
+pub const SKY_CONTROLS: [&str; 5] = ["shadow intensity", "haze intensity", "cloud cover", "cloud height", "fog intensity"];
+
+impl Sky {
+    /// A palette control's value, 0..100 as Bryce shows it.
+    pub fn ui(&self, name: &str) -> f32 {
+        let r = self.raw;
+        match name {
+            // Sky record 416 holds 1 − shadow intensity (the light left inside shadows).
+            "shadow intensity" => (1.0 - self.diffuse_floor) * 100.0,
+            "haze intensity" => r.map_or(self.haze_density * 1000.0, |r| r.haze as f32 * 10.0),
+            "cloud cover" => r.map_or(self.cloud_cover * 100.0, |r| r.cover as f32 * 100.0),
+            "cloud height" => r.map_or(self.cloud_height / 10.0, |r| r.level as f32),
+            "fog intensity" => r.map_or(0.0, |r| r.fog as f32 * 100.0),
+            "fog height" => r.map_or(self.fog_height, |r| r.fog_height as f32),
+            _ => 0.0,
+        }
+        .clamp(0.0, 100.0)
+    }
+
+    /// Set a palette control (0..100) and re-derive the render values the way the importer does.
+    pub fn set_ui(&mut self, name: &str, v: f32) {
+        let v = v.clamp(0.0, 100.0);
+        if name == "shadow intensity" {
+            self.diffuse_floor = 1.0 - v / 100.0;
+            return;
+        }
+        let mut r = self.raw.unwrap_or(SkyRaw { haze: 0.4, fog: 0.0, fog_height: 0.0, cover: 0.5, level: 9.57, extent: 50.0 });
+        match name {
+            "haze intensity" => r.haze = v as f64 / 10.0,
+            "cloud cover" => r.cover = v as f64 / 100.0,
+            "cloud height" => r.level = v as f64,
+            "fog intensity" => r.fog = v as f64 / 100.0,
+            "fog height" => r.fog_height = v as f64,
+            _ => return,
+        }
+        self.raw = Some(r);
+        self.apply_raw();
+    }
+
+    fn apply_raw(&mut self) {
+        let Some(r) = self.raw else { return };
+        self.haze_density = r.haze as f32 * 3.0 / r.extent;
+        if let Some(d) = &mut self.bryce {
+            d.haze_amount = r.haze as f32;
+        }
+        self.fog_density = r.fog as f32 * 4.0 / (r.extent.max(1.0) * 0.05);
+        self.fog_height = r.fog_height as f32;
+        if let Some(c) = &mut self.bryce_clouds {
+            c.cover = r.cover;
+            c.height = r.level + 24.4140625;
+        } else if self.cloud_cover > 0.0 {
+            self.cloud_cover = (r.cover as f32 * 0.6).clamp(0.0, 0.95);
+        }
+    }
+}
+
+#[cfg(test)]
+mod raw_tests {
+    #[test]
+    fn ui_round_trip() {
+        let mut s = super::Sky::default();
+        for n in super::SKY_CONTROLS {
+            s.set_ui(n, 37.0);
+            assert!((s.ui(n) - 37.0).abs() < 1e-3, "{n}");
+        }
+    }
+}
+
+/// Bryce 3D sky modes (low bits of the sky flags word).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SkyMode {
+    Soft,
+    Darker,
+    Custom,
+    AtmosphereOff,
+}
+
+/// Bryce cloud layer (sky shader 0x592c5a): a horizontal plane at `height`, sampled by a procedural
+/// texture at ((x + wx)·s + ½(z + wz)·s, (z + wz)·s, height); coverage = cover + (v - ½)·amp, clamped.
+#[derive(Clone)]
+pub struct BryceClouds {
+    pub tex: std::sync::Arc<crate::btexture::Texture>,
+    pub perm: std::sync::Arc<crate::bnoise::Perm>,
+    pub height: f64,
+    pub scale: f64,
+    pub wind: (f64, f64),
+    pub cover: f64,
+    pub amp: f64,
+    pub color: Vec3,
+}
+
+impl BryceClouds {
+    /// Coverage 0..1 seen along `dir` from `origin`, or None when the ray misses the layer.
+    pub fn coverage(&self, origin: Vec3, dir: Vec3) -> Option<f32> {
+        if dir.y <= 0.0 {
+            return None;
+        }
+        let (o, d) = (origin.as_dvec3(), dir.as_dvec3());
+        let t = (self.height - o.y) / d.y;
+        if t <= 0.0 {
+            return None;
+        }
+        let x = (t * d.x + o.x + self.wind.0) * self.scale;
+        let z = (t * d.z + o.z + self.wind.1) * self.scale;
+        let (v, _) = self.tex.eval(&self.perm, [x - z * -0.5, z, self.height], &crate::btexture::Globals::default());
+        Some((self.cover + (v - 0.5) * self.amp).clamp(0.0, 1.0) as f32)
+    }
+}
+
+/// Bryce 3D sky dome parameters (C3dBaseSky record).
+#[derive(Clone, Copy, Debug)]
+pub struct BryceDome {
+    pub mode: SkyMode,
+    pub sky_color: Vec3,
+    pub horizon_color: Vec3,
+    pub haze_amount: f32,
+    pub cloud_color: Vec3,
+    /// Sky record flags (see bryce_dome for bit 0x10000).
+    pub flags: u32,
+}
+
+impl Default for Sky {
+    fn default() -> Self {
+        Sky {
+            zenith: Vec3::new(0.10, 0.25, 0.62),
+            horizon: Vec3::new(0.70, 0.80, 0.92),
+            sun_dir: Vec3::new(-0.6, 0.45, -0.55).normalize(),
+            sun_color: Vec3::new(1.0, 0.95, 0.85) * 1.15,
+            sun_size: 0.9995,
+            surface_ambient: 1.0,
+            ambient: Vec3::new(0.45, 0.52, 0.65),
+            cloud_cover: 0.45,
+            cloud_height: 400.0,
+            cloud_scale: 900.0,
+            haze_density: 0.0012,
+            haze_color: Vec3::new(0.72, 0.80, 0.90),
+            fog_density: 0.0,
+            fog_height: 5.0,
+            fog_color: Vec3::new(0.85, 0.87, 0.9),
+            shadow_intensity: 0.85,
+            raw: None,
+            diffuse_floor: 0.0,
+            noise: Noise::new(1999),
+            bryce: None,
+            night: 0.0,
+            bryce_clouds: None,
+        }
+    }
+}
+
+impl Sky {
+    /// Colour seen looking along `dir` with nothing in the way.
+    pub fn background(&self, origin: Vec3, dir: Vec3) -> Vec3 {
+        let up = dir.y.max(0.0);
+        let t = up.powf(0.45);
+        let mut c = self.horizon.lerp(self.zenith, t);
+        if dir.y < 0.0 {
+            // Below the horizon with no ground: fade to a darker haze.
+            c = self.horizon * 0.8;
+        }
+        if let Some(b) = &self.bryce {
+            let mut c = self.bryce_dome(b, dir);
+            // Sun disc (about 2.2° radius in reference renders) with a soft halo.
+            if b.mode != SkyMode::AtmosphereOff && self.night == 0.0 && std::env::var_os("REBORN_NOSUNDISC").is_none() {
+                let cs = dir.dot(self.sun_dir);
+                if cs > 0.99925 {
+                    c = self.sun_color.min(Vec3::ONE) * 1.2;
+                } else if cs > 0.0 {
+                    c += self.sun_color * (cs.powf(800.0) * 0.6 + cs.powf(40.0) * 0.12);
+                }
+            }
+            if let Some(cl) = &self.bryce_clouds {
+                if let Some(k) = cl.coverage(origin, dir) {
+                    c = c.lerp(cl.color * (1.0 - 0.75 * self.night), k);
+                }
+            }
+            return c;
+        }
+
+        // Sun disk and glow.
+        let cos_sun = dir.dot(self.sun_dir);
+        if cos_sun > self.sun_size {
+            c = self.sun_color * 4.0;
+        } else {
+            let glow = cos_sun.max(0.0).powf(300.0) * 0.8 + cos_sun.max(0.0).powf(12.0) * 0.18;
+            c += self.sun_color * glow;
+        }
+
+        // Cloud layer: a horizontal plane sampled with fractal noise.
+        if self.cloud_cover > 0.0 && dir.y > 0.01 {
+            let t = (self.cloud_height - origin.y) / dir.y;
+            if t > 0.0 {
+                let p = origin + dir * t;
+                let q = p / self.cloud_scale;
+                let n = self.noise.fbm(Vec3::new(q.x, 0.0, q.z), 7, 2.1, 0.5) * 0.5 + 0.5;
+                let threshold = 1.0 - self.cloud_cover;
+                let density = ((n - threshold) / (1.0 - threshold + 1e-4)).clamp(0.0, 1.0);
+                let density = density.powf(0.7);
+                // Self-shadowing: sample towards the sun.
+                let ps = q + Vec3::new(self.sun_dir.x, 0.0, self.sun_dir.z) * 0.04;
+                let ns = self.noise.fbm(Vec3::new(ps.x, 0.0, ps.z), 7, 2.1, 0.5) * 0.5 + 0.5;
+                let shade = 1.0 - ((ns - threshold) / (1.0 - threshold + 1e-4)).clamp(0.0, 1.0) * 0.45;
+                let base = self.bryce.map_or(Vec3::ONE, |b| b.cloud_color);
+                let cloud = base * shade * 1.05 + self.sun_color * 0.08;
+                // Distant clouds melt into the horizon.
+                let fade = (dir.y * 6.0).clamp(0.0, 1.0);
+                c = c.lerp(cloud, density * fade);
+            }
+        }
+        c
+    }
+
+    /// 0..1: how much sunset colour a low sun gives (1 below 6° elevation, 0 above 18°).
+    pub fn sunset(&self) -> f32 {
+        if std::env::var_os("REBORN_NOSUNSET").is_some() {
+            return 0.0;
+        }
+        let elev = self.sun_dir.y.clamp(-1.0, 1.0).asin().to_degrees();
+        if elev < -2.0 {
+            return 0.0;
+        }
+        ((18.0 - elev) / 12.0).clamp(0.0, 1.0)
+    }
+
+    /// Bryce 3D sky dome, fitted to renders from the original program (default scene,
+    /// haze 0 / 0.4 / 2.9). See docs/br3-format.md "Sky model".
+    fn bryce_dome(&self, b: &BryceDome, dir: Vec3) -> Vec3 {
+        let horiz = Vec3::new(dir.x, 0.0, dir.z).normalize_or_zero();
+        let sun_h = Vec3::new(self.sun_dir.x, 0.0, self.sun_dir.z).normalize_or_zero();
+        let toward_sun = horiz.dot(sun_h);
+        let c = b.sky_color.max(Vec3::ZERO);
+        let dome = match b.mode {
+            SkyMode::Soft => Vec3::new(c.x.powf(1.6), c.y.powf(1.6), c.z.powf(1.6)) * 0.68 * (1.0 + 0.12 * toward_sun),
+            SkyMode::Darker => Vec3::new(c.x.powf(1.8), c.y.powf(1.8), c.z.powf(1.8)) * 0.62 * (1.0 + 0.08 * toward_sun),
+            SkyMode::Custom | SkyMode::AtmosphereOff => c,
+        };
+        // Low sun in the Soft / Darker skies: a warm sunset cast over the whole dome (fitted to
+        // reference renders with the sun 2-12° up: warmer red, less blue).
+        let dome = if matches!(b.mode, SkyMode::Soft | SkyMode::Darker) && self.night == 0.0 {
+            let s = self.sunset();
+            dome * Vec3::new(1.0, 1.0, 1.0 - 0.3 * s) + Vec3::new(0.45, 0.22, 0.02) * s
+        } else {
+            dome
+        };
+        // Sun below the horizon: night dome (references: about (0.13, 0.13, 0.18) at the zenith).
+        let night_col = Vec3::new(0.13, 0.135, 0.19);
+        let dome = dome.lerp(night_col, self.night);
+        if b.mode == SkyMode::AtmosphereOff || b.haze_amount <= 0.0 {
+            return dome;
+        }
+        // Haze over the dome, fitted to original renders (rms 0.015):
+        // f = 1 - exp(-A / (tan(elevation) + B)^0.8), A = 0.0628 a^0.652, B = 0.0048 a^2.
+        let amt = b.haze_amount;
+        // Sky flag 0x10000 with the sun not linked to the view (0x200 clear): Bryce hazes the whole
+        // dome much more (camerascene, camerascenecompleted, oldcanyon; fitted, k = 10).
+        let k16: f32 = if b.flags & 0x10000 != 0 && b.flags & 0x200 == 0 { std::env::var("REBORN_HAZE16").ok().and_then(|v| v.parse().ok()).unwrap_or(10.0) } else { 1.0 };
+        let a = 0.0628 * amt.powf(0.652) * k16;
+        let bb = 0.0048 * amt * amt;
+        let y = dir.y.max(0.0);
+        let t = y / (1.0 - y * y).max(1e-6).sqrt();
+        let f = 1.0 - (-a / (t + bb).powf(0.8)).exp();
+        let haze = self.haze_color * Vec3::new(1.071 + 0.094 * amt, 1.731, 1.463) * (1.0 - 0.75 * self.night);
+        dome.lerp(haze, f.clamp(0.0, 1.0)).min(Vec3::ONE)
+    }
+
+    /// Apply aerial perspective (haze) and ground fog to a surface colour seen at distance `dist`.
+    pub fn atmosphere(&self, color: Vec3, origin: Vec3, hit: Vec3, dist: f32) -> Vec3 {
+        let mut c = color;
+        if let Some(b) = &self.bryce {
+            // Surface haze fitted to original renders (rms 0.0085):
+            // f = 1 - exp(-(0.00279 a^0.541 d)^1.017), toward (0.931, 1.185, 1.755) * haze colour.
+            if b.mode != SkyMode::AtmosphereOff && b.haze_amount > 0.0 {
+                let k = 0.00279 * b.haze_amount.powf(0.541) * dist;
+                let f = 1.0 - (-k.powf(1.017)).exp();
+                let target = self.haze_color * Vec3::new(0.931, 1.185, 1.755) * (1.0 - 0.75 * self.night);
+                c = c.lerp(target, f.clamp(0.0, 1.0)).min(Vec3::ONE.max(c));
+            }
+            return self.fog(c, origin, hit, dist);
+        }
+        if self.haze_density > 0.0 {
+            let k = 1.0 - (-dist * self.haze_density).exp();
+            c = c.lerp(self.haze_color, k);
+        }
+        self.fog(c, origin, hit, dist)
+    }
+
+    fn fog(&self, color: Vec3, origin: Vec3, hit: Vec3, dist: f32) -> Vec3 {
+        let mut c = color;
+        if self.fog_density > 0.0 {
+            // Fraction of the path below fog height (approximation).
+            let lo = origin.y.min(hit.y);
+            let hi = origin.y.max(hit.y);
+            let frac = if hi <= self.fog_height {
+                1.0
+            } else if lo >= self.fog_height {
+                0.0
+            } else {
+                (self.fog_height - lo) / (hi - lo)
+            };
+            let k = 1.0 - (-dist * frac * self.fog_density).exp();
+            c = c.lerp(self.fog_color, k);
+        }
+        c
+    }
+}

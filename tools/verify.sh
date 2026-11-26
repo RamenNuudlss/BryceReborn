@@ -1,16 +1,16 @@
 #!/bin/bash
-# Hoodoo definition-of-done check. Prints PASS/FAIL per criterion and, only if every one passes,
+# Bryce Reborn definition-of-done check. Prints PASS/FAIL per criterion and, only if every one passes,
 # the line VERIFY-ALL-PASS. Usage: tools/verify.sh   (run from anywhere; ~10–20 min)
-H=/home/claude/hoodoo; B=/home/claude/wineprefix/drive_c/Bryce3D; S=/home/claude/wineprefix/drive_c/scenes
+H=/home/claude/bryce-reborn; B=/home/claude/wineprefix/drive_c/Bryce3D; S=/home/claude/wineprefix/drive_c/scenes
 S2=/home/claude/wineprefix2/drive_c/scenes
-export HOODOO_BRYCE=$B
+export REBORN_BRYCE=$B
 fail=0
 ok() { echo "PASS  $1"; }
 no() { echo "FAIL  $1"; fail=1; }
 cd $H
 # 1. Builds and unit/round-trip tests.
 cargo build --release -q > /tmp/v_build.log 2>&1 && ok "release build" || no "release build (see /tmp/v_build.log)"
-HOODOO_SCENES=$S cargo test --release -q --workspace > /tmp/v_test.log 2>&1 && ok "cargo test ($(grep -o '[0-9]* passed' /tmp/v_test.log | awk '{s+=$1} END {print s}') passed)" || no "cargo test (see /tmp/v_test.log)"
+REBORN_SCENES=$S cargo test --release -q --workspace > /tmp/v_test.log 2>&1 && ok "cargo test ($(grep -o '[0-9]* passed' /tmp/v_test.log | awk '{s+=$1} END {print s}') passed)" || no "cargo test (see /tmp/v_test.log)"
 # 2. Render fidelity over the 54 reference scenes (Bryce renders in /home/claude/refs2).
 sh tools/calib/score.sh /tmp/v_score > /dev/null 2>&1
 python3 tools/calib/cmp.py /tmp/v_score 2>/dev/null | tail -2 > /tmp/v_score.txt
@@ -19,19 +19,19 @@ ce=$(python3 -c "import re;print(re.findall(r'\(([0-9.]+)\)',open('/tmp/v_score.
 python3 -c "import sys; sys.exit(0 if float('$st')>=32 else 1)" 2>/dev/null && ok "structure $st >= 32" || no "structure $st >= 32"
 python3 -c "import sys; sys.exit(0 if float('$ce')<=25 else 1)" 2>/dev/null && ok "colour error $ce <= 25" || no "colour error $ce <= 25"
 # 3. Unedited save is byte-identical.
-rm -f "/tmp/v_ar (Hoodoo).br3"; cp $S/arrangingobjectscompleted.br3 /tmp/v_ar.br3
-HOODOO_SNAPSHOT=/tmp/v.ppm HOODOO_SCRIPT="save" timeout 600 target/release/hoodoo /tmp/v_ar.br3 > /dev/null 2>&1
-cmp -s /tmp/v_ar.br3 "/tmp/v_ar (Hoodoo).br3" && ok "unedited save byte-identical" || no "unedited save byte-identical"
-# 4. Saving a NEW object and a NEW scene: Hoodoo re-imports it AND real Bryce 3D loads it (non-blank render).
-rm -f "/tmp/v_ar (Hoodoo).br3"
-HOODOO_SNAPSHOT=/tmp/v.ppm HOODOO_SCRIPT="create:sphere;reposition:40,0;save" timeout 600 target/release/hoodoo /tmp/v_ar.br3 > /tmp/v_new.log 2>&1
-n0=$(target/release/hoodoo-render --info /tmp/v_ar.br3 2>&1 | grep -c "^ *C3dSphere"); n1=$(target/release/hoodoo-render --info "/tmp/v_ar (Hoodoo).br3" 2>&1 | grep -c "^ *C3dSphere")
+rm -f "/tmp/v_ar (Bryce Reborn).br3"; cp $S/arrangingobjectscompleted.br3 /tmp/v_ar.br3
+REBORN_SNAPSHOT=/tmp/v.ppm REBORN_SCRIPT="save" timeout 600 target/release/bryce-reborn /tmp/v_ar.br3 > /dev/null 2>&1
+cmp -s /tmp/v_ar.br3 "/tmp/v_ar (Bryce Reborn).br3" && ok "unedited save byte-identical" || no "unedited save byte-identical"
+# 4. Saving a NEW object and a NEW scene: Bryce Reborn re-imports it AND real Bryce 3D loads it (non-blank render).
+rm -f "/tmp/v_ar (Bryce Reborn).br3"
+REBORN_SNAPSHOT=/tmp/v.ppm REBORN_SCRIPT="create:sphere;reposition:40,0;save" timeout 600 target/release/bryce-reborn /tmp/v_ar.br3 > /tmp/v_new.log 2>&1
+n0=$(target/release/reborn-render --info /tmp/v_ar.br3 2>&1 | grep -c "^ *C3dSphere"); n1=$(target/release/reborn-render --info "/tmp/v_ar (Bryce Reborn).br3" 2>&1 | grep -c "^ *C3dSphere")
 newsaved=0; [ "$n1" -gt "$n0" ] && newsaved=1
 [ $newsaved = 1 ] && ok "new object saved (spheres $n0 -> $n1)" || no "new object saved (spheres $n0 -> $n1)"
-cp "/tmp/v_ar (Hoodoo).br3" $S2/v_new.br3 2>/dev/null
+cp "/tmp/v_ar (Bryce Reborn).br3" $S2/v_new.br3 2>/dev/null
 pgrep -f "Xvfb :8" > /dev/null || (Xvfb :8 -screen 0 1280x1024x24 &> /dev/null &); sleep 1
 rm -f /home/claude/refs2/v_new.png; (cd /home/claude && timeout 590 ./worker.sh 2 8 640 v_new > /dev/null 2>&1)
-[ $newsaved = 1 ] && python3 - <<'PY' && ok "Bryce 3D loads the Hoodoo-saved new-object file" || no "Bryce 3D loads the Hoodoo-saved new-object file"
+[ $newsaved = 1 ] && python3 - <<'PY' && ok "Bryce 3D loads the Bryce Reborn-saved new-object file" || no "Bryce 3D loads the Bryce Reborn-saved new-object file"
 import sys, numpy as np
 from PIL import Image
 try:
@@ -45,15 +45,15 @@ print('    correlation with original render', round(c, 3))
 sys.exit(0 if c > 0.6 else 1)
 PY
 # 5. Feature smoke tests (headless scripts must run and change the picture).
-smoke() { HOODOO_SNAPSHOT=/tmp/v_s.ppm HOODOO_SCRIPT="$2" timeout 900 target/release/hoodoo $3 > /tmp/v_smoke.log 2>&1 && [ -s /tmp/v_s.ppm ] && ok "smoke: $1" || no "smoke: $1"; }
+smoke() { REBORN_SNAPSHOT=/tmp/v_s.ppm REBORN_SCRIPT="$2" timeout 900 target/release/bryce-reborn $3 > /tmp/v_smoke.log 2>&1 && [ -s /tmp/v_s.ppm ] && ok "smoke: $1" || no "smoke: $1"; }
 smoke "materials lab" "pick:520,400;matlab;labvalue:6,60;labok" /tmp/v_ar.br3
 smoke "terrain editor" "pick:300,180;terrain;top:elev smoothing;tok" /tmp/v_ar.br3
 smoke "sky & fog" "tab:2;sky:haze intensity,30/0" /tmp/v_ar.br3
 smoke "time palette" "time:1.0" $S/animatetutorcompleted.br3
 smoke "attributes + booleans" "create:sphere;attrs;attrrole:1;attrok;create:cube;attrs;attrrole:2;attrok;selectall;group;render" ""
 # 6. Every menu command in menus.dat is handled (no "unhandled command" left).
-target/release/hoodoo-ui-dump $B/Data/menus.dat 2>&1 | grep -o '\[[a-zA-Z0-9 ]\{4\}\]' | tr -d '[]' | sort -u | grep -v -x "sepr\|????" > /tmp/v_cmds.txt
-missing=""; while IFS= read -r c; do grep -qF "\"$c\"" crates/hoodoo-app/src/main.rs || missing="$missing $c"; done < /tmp/v_cmds.txt
+target/release/reborn-ui-dump $B/Data/menus.dat 2>&1 | grep -o '\[[a-zA-Z0-9 ]\{4\}\]' | tr -d '[]' | sort -u | grep -v -x "sepr\|????" > /tmp/v_cmds.txt
+missing=""; while IFS= read -r c; do grep -qF "\"$c\"" crates/reborn-app/src/main.rs || missing="$missing $c"; done < /tmp/v_cmds.txt
 [ -z "$missing" ] && ok "all $(wc -l < /tmp/v_cmds.txt) menu commands handled" || no "menu commands not handled:$missing"
 # 7. Every interactive element of every Data/*.dat palette/dialog the app uses has a handler listed in docs/ui-coverage.md.
 if [ -f docs/ui-coverage.md ] && ! grep -q "| TODO" docs/ui-coverage.md; then ok "UI coverage table has no TODO rows"; else no "UI coverage table (docs/ui-coverage.md) missing or has TODO rows"; fi

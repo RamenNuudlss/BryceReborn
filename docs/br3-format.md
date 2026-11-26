@@ -199,7 +199,7 @@ World-space scale: the world hit point is effectively scaled by 1/20.48 before t
 Evidence: duck.br3 rendered by Bryce with every world-mapped texture's x offset shifted by +1.0
 (tools/re/patchoff.py). Our renders correlate with both Bryce renders, original and shifted,
 only at k = 1/20.48 (0.104 / 0.102, against at most 0.09 at 1/40.96, 1/10.24, 1 and the
-mismatched pairs). The constant itself is not yet located in the code; HOODOO_TEXK overrides it.
+mismatched pairs). The constant itself is not yet located in the code; REBORN_TEXK overrides it.
 
 Mode usage, corrected: modes 4, 7 and 8 occur exactly 441 times each. They are the per-scene
 default slots (Nothing, TurbuCloud, Nacra, fuzzy), so the modes that matter are 0, 1 and 2
@@ -213,7 +213,7 @@ default slots (Nothing, TurbuCloud, Nacra, fuzzy), so the modes that matter are 
 
 Hit record: +0 is the world point, +0x18 the object-local point, +0x30 a direction,
 +0x50 the surface (u, v), +0x90/+0x94 the object.
-The approximate bump uses a texture-space gradient; HOODOO_BUMPK defaults to 0.3.
+The approximate bump uses a texture-space gradient; REBORN_BUMPK defaults to 0.3.
 
 ## Session 5: animation time on load
 
@@ -223,8 +223,8 @@ at its saved current time. torusballet (current time 10.04 = end) has its camera
 to the last key, and duck (no block, time 0) matches key 0. Track key layout: key 0's value is
 at 192. Key k's value is at 192 + k·(vlen + 44), and its time is the f64 just before it, at
 +vlen of key k-1, followed by an interpolation word (2 in every sample). Position values are
-48 bytes (value plus tangent). Hoodoo currently holds the latest key at or before the current
-time; Bryce's spline interpolation is not ported yet. HOODOO_TIME0 forces time 0.
+48 bytes (value plus tangent). Bryce Reborn currently holds the latest key at or before the current
+time; Bryce's spline interpolation is not ported yet. REBORN_TIME0 forces time 0.
 
 Torus (C3dTorusType): tube radius at 0x284 and ring radius at 0x28c, in raw local units
 (the sum is 4 in every sample).
@@ -240,7 +240,7 @@ Torus (C3dTorusType): tube radius at 0x284 and ring radius at 0x28c, in raw loca
 * Selector words seen: 0x10000000, 0x20000000 and 0x80000000 with a single brtx slot filled,
   and 4 with three slots. Bits 28 and up are flags rather than slot indices; still undecoded.
 * A transparency-value texture (block 672) gives a small improvement (+0.17). Ambient-colour
-  textures lower the score, so they are opt-in (HOODOO_AMBTEX).
+  textures lower the score, so they are opt-in (REBORN_AMBTEX).
 * Mode 2 parametric mapping is implemented with provisional (u, v) conventions: sphere
   azimuth/polar, cylinder azimuth/height, cube per-face, plane x/z. citydesertdusklanding's
   dome grids are picture textures (pctx), which are not decoded yet.
@@ -252,7 +252,7 @@ Torus (C3dTorusType): tube radius at 0x284 and ring radius at 0x28c, in raw loca
   little-endian 0xAARRGGBB dword. Codes: n < 0x80 means n copies of the next byte; 0x80|n means
   n literal bytes. Afterwards blue and green are stored as offsets from red (byte 0 += byte 2,
   byte 1 += byte 2). Dimensions come from an "imge" "iv32" header elsewhere in the file:
-  channels, width, row bytes = 4·w, height. Hoodoo matches header to image by pixel count.
+  channels, width, row bytes = 4·w, height. Bryce Reborn matches header to image by pixel count.
 * CPictTexture: the placement uses the same offsets as C3dTexture (0x10c mode, 0x114 scale, ...),
   and the image's runtime pointer is at 0x1f8. Picture frequency is 1 - s, not 17 s + 1.
 * Material slots tagged "pctx" point at CPictTexture records.
@@ -284,10 +284,10 @@ downscale (tools: /tmp/score.sh, /tmp/cmp.py).
 
 Method: tools/calib/patchmat.py rewrites a scene's material, both the record and its Mat_e*
 track key 0, since tracks override records. Here earth.br3's sphere got plain colours with
-no textures. The patched scene is rendered by the real Bryce (worker.sh) and by Hoodoo with the
+no textures. The patched scene is rendered by the real Bryce (worker.sh) and by Bryce Reborn with the
 same framing, and the two are compared pixel by pixel.
 * Diffuse (colour 0.8, diffusion 1, ambience 0): Bryce = 0.8·(0.932·N·L + 0.096), rms 3.9/255.
-  This reads as (1 - w)·N·L + w with w = 0.1, the sky record value at 416. Hoodoo applies the
+  This reads as (1 - w)·N·L + w with w = 0.1, the sky record value at 416. Bryce Reborn applies the
   w term inside the shadow factor, which scores best on the 54 scenes.
 * Ambient (ambience 0.25, ambient colour white): a flat +0.249 on every channel, independent of
   the diffuse colour. Ambient = ambient colour · ambience, untinted. Ambience 1 saturates to white.
@@ -314,7 +314,7 @@ frequency 336 ↔ +0x1a8, level 272 ↔ +0x168, wind 304/312 ↔ +0x188/+0x190).
   X = (t·dx + ox + wx)·s; Z = (t·dz + oz + wz)·s. The texture (the first sky texture,
   "high cloud texture") is evaluated at (X + Z/2, Z, height).
   coverage = clamp(cover + (v - 0.5)·amp, 0, 1).
-* Hoodoo blends the cumulus colour (280) over the dome by coverage. Bryce's real colour path
+* Bryce Reborn blends the cumulus colour (280) over the dome by coverage. Bryce's real colour path
   starts from runtime 0x520 = cumulus colour (file 280), 0x52c and 0x538 = file 292 colour,
   then applies a colour adjustment (0x61fba0) that tints the clouds (the pink of watertest).
   That adjustment is still to be decoded. Clouds are off with the atmosphere off (heirspinner).
@@ -325,7 +325,7 @@ frequency 336 ↔ +0x1a8, level 272 ↔ +0x168, wind 304/312 ↔ +0x188/+0x190).
   floor. Transmitted light is filtered by the transparent colour (524), not the diffuse colour.
 * The Bryce dome draws a sun disc (about 2.2°) with a halo.
 * Open: watertest's sky. Bryce shows an almost structureless lavender dome under coverage near
-  0.5, while our cloud texture values vary widely at every scale tried (HOODOO_CLOUDK sweep).
+  0.5, while our cloud texture values vary widely at every scale tried (REBORN_CLOUDK sweep).
   The cloud colour path (0x58fa58: lerps between the time-of-day colour tables at runtime
   0x360 and 0x3d0, then a 0x61fba0 colour transform) needs emulating rather than fitting.
   "Link sun to view" vectors also place the sun too high (watertest).
@@ -340,7 +340,7 @@ falloff still have to be decoded and calibrated.
 
 ## Session 10: saving placements
 
-* Hoodoo writes edited placements back into a copy of the source file ("<stem> (Hoodoo).br3").
+* Bryce Reborn writes edited placements back into a copy of the source file ("<stem> (Bryce Reborn).br3").
   For each object it keeps the record's M1/t1 (0x11c/0x164) and solves for the new
   M2 = M·(M1·k)⁻¹ and t2 = t − M2·t1, written as columns at 0x17c and at 0x1c4. Heightfields use
   M1 = I and k = 1.
@@ -349,7 +349,7 @@ falloff still have to be decoded and calibrated.
   normalised columns. Animated tracks are left alone.
 * Objects whose placement didn't change are skipped, so an unedited save is byte-identical.
 * Checked in Bryce 3D: arrangingobjectscompleted with the Blanket dragged sideways renders with
-  the blanket in the same place as Hoodoo's render. Scaling the blanket ×1.2 about its centre sinks
+  the blanket in the same place as Bryce Reborn's render. Scaling the blanket ×1.2 about its centre sinks
   it below the sand in both programs.
 
 ## Session 11: saving materials, reflection blend
@@ -364,15 +364,15 @@ falloff still have to be decoded and calibrated.
   the track's offset (the 56-byte colour blocks / 40-byte value blocks).
 * Checked in Bryce 3D: the blanket edited to specularity 80 / reflection 60 reflects the ball.
 * Bryce adds reflected light on top of the surface shading rather than mixing it in (the blanket
-  keeps its stripes). Hoodoo now does the same for non-Fresnel surfaces. Over the 54 references,
-  structure goes 23.6 → 23.9 and colour error 34.6 → 34.5. HOODOO_OLDREFL restores the old mix.
+  keeps its stripes). Bryce Reborn now does the same for non-Fresnel surfaces. Over the 54 references,
+  structure goes 23.6 → 23.9 and colour error 34.6 → 34.5. REBORN_OLDREFL restores the old mix.
 
 ## Session 12: writing the container (br3write.rs)
 
 * **Layout.** Bryce writes the file as one contiguous run: the 0x290-byte header, then the tables and blocks with no gaps.
   * Each block is (size + 12, size, 0) followed by its payload.
   * A table entry is (flag byte 01 + 3 zero bytes, size, offset). Flag 01 with size 0 marks an allocated but empty id.
-  * `Writer` keeps the original order and re-serialises it. All 76 sample scenes come back byte-identical (`cargo test identity` with HOODOO_SCENES).
+  * `Writer` keeps the original order and re-serialises it. All 76 sample scenes come back byte-identical (`cargo test identity` with REBORN_SCENES).
 * **Header.**
   * 0x24c: table bytes (12 × capacity)
   * 0x260: id capacity (128 × tables)
@@ -397,7 +397,7 @@ falloff still have to be decoded and calibrated.
   * moving the document block to the new last id
   * laying new blocks out before the object lists
 * **Next idea:** Bryce renumbers everything compactly on save, with each class's instances in creation order. Try renumbering the whole file the same way (remap every id in the registry and class lists) instead of appending ids.
-* Saving new objects is behind HOODOO_EXPERIMENTAL_ADD until this works. Deleting objects is saved normally.
+* Saving new objects is behind REBORN_EXPERIMENTAL_ADD until this works. Deleting objects is saved normally.
 * **Load-order trace** (strace of Bryce opening a file). Bryce reads:
   1. the header (584 bytes, then 72 at 0x248)
   2. every table
@@ -424,7 +424,7 @@ falloff still have to be decoded and calibrated.
 * **Spotlights** (C3dConeLight, C3dCubeLight) now light only inside their beam.
   * The light sits at the apex of the cone object (local +Y end, in the [−1, 1] cube) and shines down local −Y.
   * A point is lit when its radial distance over its axial distance is below 0.5, i.e. the cone's base radius 1 at 2 units. Square spots use max(|x|, |z|).
-  * The outer 20% fades out. HOODOO_SPOTK / SPOTSOFT / SPOTAPEX / SPOTDIR tune this.
+  * The outer 20% fades out. REBORN_SPOTK / SPOTSOFT / SPOTAPEX / SPOTDIR tune this.
   * movingsmoker's floor pool now has the bounded shape of Bryce's render, though dimmer. lightcompleted's colour error drops from 25.2 to 15.6.
   * The falloff setting (ConL_eFallOff track) isn't read yet.
 * **Shadow intensity** is sky record 416 (track Sky_eShadowInt), stored as 1 − intensity. This is the "diffuse floor" calibrated earlier (0.1 = Bryce's default 90%). The Sky & Fog shadow control now edits and saves it.
@@ -436,7 +436,7 @@ falloff still have to be decoded and calibrated.
 * **Interpolation between keys** is a Catmull-Rom spline through the neighbouring keys.
   * Checked by setting animatetutorcompleted's time to 1.1 s and rendering in Bryce: the beach ball sits where the spline puts it. Holding the previous key leaves it too high; linear interpolation leaves it too low.
   * Quaternion keys are sign-aligned before interpolating and normalised after.
-  * HOODOO_TRACKLERP=step|linear switches the interpolation for comparison.
+  * REBORN_TRACKLERP=step|linear switches the interpolation for comparison.
 * **Open.** spacestation's two-key camera move and torusballet's camera at 4 s still differ from Bryce. Bryce may ease two-key moves or use track options not read yet.
 * Reference totals: structure 23.74 → 24.43, colour error 34.2 → 33.9.
 * **Instance counts** (found while comparing with arb.br3, the file Bryce itself grew).
@@ -452,7 +452,7 @@ falloff still have to be decoded and calibrated.
   * 0x10000000 appears on grouped boolean members
 * **When booleans apply.** Only inside groups: kairock's ungrouped terrain carries 0x90 and Bryce draws it normally. A group becomes a boolean solid only when one of its members is negative or intersect. Terrains and meshes stay ordinary objects, since they have no inside test.
 * **Rendering** (`Scene::intersect_csg`). The ray steps across the group members' surfaces until it crosses the boundary of (∪ positives) − (∪ negatives) ∩ (all intersect objects). Cut faces of negative objects use the negative object's material with its normal flipped.
-* **Results.** The beach umbrella (Cone 1 positive, Cone 2 negative) is now hollow underneath like Bryce's. Reference totals: structure 24.43 → 24.98, colour error 33.9 → 33.7. HOODOO_NOCSG turns it off.
+* **Results.** The beach umbrella (Cone 1 positive, Cone 2 negative) is now hollow underneath like Bryce's. Reference totals: structure 24.43 → 24.98, colour error 33.9 → 33.7. REBORN_NOCSG turns it off.
 
 ## Session 16: new objects load in Bryce (SOLVED)
 
@@ -466,12 +466,12 @@ Found by attaching gdb to Bryce under Wine and breaking on Axiom.dll's exported 
 * **The cause.** When resolving an object pointer, Bryce (CResourceEnv::SubResource → CSpoolMem::Link) calls `CCmFile::EntryIsUsed` (0x1001b630) on both ia and ib. That checks id < capacity and the entry's flag byte. An instance whose record was the last allocated block failed the second check, because the block after it had flag 0. The pointer lookup then failed silently and the document came up empty.
 * **Fix.** br3write reserves one spare allocated id after every new record. Verified in Bryce:
   * a sphere copied with its material and tracks loads
-  * a Hoodoo-created, recoloured, moved sphere renders in the same place as in Hoodoo
+  * a Bryce Reborn-created, recoloured, moved sphere renders in the same place as in Bryce Reborn
 * **What the earlier experiments showed.** Moving records into ids already owned by other instances "worked" or crashed depending on which neighbouring entry they landed next to.
 * **Tables, registry and new classes.**
   * Every class list is a table whose header block is list id + 1. The header words are entry size, capacity in entries, growth step and live count: (0x3c, 0x20, 0x20, n) for class lists; (0x20, 0x30, 0x10, classes) for the registry at block 17, whose header is block 18.
   * The "count in the first instance's header" found earlier was just this header, because Bryce lays the first instance out right after its list.
   * A new class needs a registry slot (name, meta id, list id), an empty meta block, a list block, a header block at list + 1, and the registry count bumped.
   * Adding or removing an instance updates count and capacity.
-* **New documents.** These start from one of the user's own scene files (HOODOO_TEMPLATES, or the scenes folder next to the Bryce install) with every shape, light and group stripped (`br3write::strip_scene`). Objects whose class the template lacks are copied from other library files (`add_object_from`), with texture slots cleared.
-* **Verified in Bryce:** a document started in Hoodoo with a sphere, cube, torus (a class the template didn't have) and a recoloured cone, saved as "untitled (Hoodoo).br3", opens and renders.
+* **New documents.** These start from one of the user's own scene files (REBORN_TEMPLATES, or the scenes folder next to the Bryce install) with every shape, light and group stripped (`br3write::strip_scene`). Objects whose class the template lacks are copied from other library files (`add_object_from`), with texture slots cleared.
+* **Verified in Bryce:** a document started in Bryce Reborn with a sphere, cube, torus (a class the template didn't have) and a recoloured cone, saved as "untitled (Bryce Reborn).br3", opens and renders.

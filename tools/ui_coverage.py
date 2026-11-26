@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Generate docs/ui-coverage.md: one row per interactive element of every Bryce dialog/palette
-.dat the app shows. Element names are read from the user's own Bryce install (HOODOO_BRYCE).
+.dat the app shows. Element names are read from the user's own Bryce install (REBORN_BRYCE).
 
 An element counts as handled only when tools/ui-handlers.tsv has a row for it:
     file <TAB> element regex <TAB> behaviour <TAB> verified-by
@@ -9,8 +9,8 @@ Anything else is written as TODO. Usage: tools/ui_coverage.py [out.md]
 import os, re, subprocess, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BRYCE = os.environ.get("HOODOO_BRYCE", "/home/claude/wineprefix/drive_c/Bryce3D")
-DUMP = os.path.join(ROOT, "target/release/hoodoo-ui-dump")
+BRYCE = os.environ.get("REBORN_BRYCE", "/home/claude/wineprefix/drive_c/Bryce3D")
+DUMP = os.path.join(ROOT, "target/release/reborn-ui-dump")
 
 # Every .dat the app shows (palettes, labs, dialogs).
 FILES = [

@@ -365,14 +365,14 @@ Element names are Bryce's own internal identifiers.
 | editcamera | anim check camera up | camera Animation tab options (kept with the camera) | code: tabs.rs |
 | editcamera | anim check auto bank | camera Animation tab options (kept with the camera) | code: tabs.rs |
 | editcamera | anim check align with twist | camera Animation tab options (kept with the camera) | code: tabs.rs |
-| timeroom | drawer 1 | channel drawers: 1 all keys, 2 keys that move, 3-4 keys that turn or resize, 5-8 all keys (Hoodoo keys hold placement only) | script: trclick on a drawer |
-| timeroom | drawer 2 | channel drawers: 1 all keys, 2 keys that move, 3-4 keys that turn or resize, 5-8 all keys (Hoodoo keys hold placement only) | script: trclick on a drawer |
-| timeroom | drawer 3 | channel drawers: 1 all keys, 2 keys that move, 3-4 keys that turn or resize, 5-8 all keys (Hoodoo keys hold placement only) | script: trclick on a drawer |
-| timeroom | drawer 4 | channel drawers: 1 all keys, 2 keys that move, 3-4 keys that turn or resize, 5-8 all keys (Hoodoo keys hold placement only) | script: trclick on a drawer |
-| timeroom | drawer 5 | channel drawers: 1 all keys, 2 keys that move, 3-4 keys that turn or resize, 5-8 all keys (Hoodoo keys hold placement only) | script: trclick on a drawer |
-| timeroom | drawer 6 | channel drawers: 1 all keys, 2 keys that move, 3-4 keys that turn or resize, 5-8 all keys (Hoodoo keys hold placement only) | script: trclick on a drawer |
-| timeroom | drawer 7 | channel drawers: 1 all keys, 2 keys that move, 3-4 keys that turn or resize, 5-8 all keys (Hoodoo keys hold placement only) | script: trclick on a drawer |
-| timeroom | drawer 8 | channel drawers: 1 all keys, 2 keys that move, 3-4 keys that turn or resize, 5-8 all keys (Hoodoo keys hold placement only) | script: trclick on a drawer |
+| timeroom | drawer 1 | channel drawers: 1 all keys, 2 keys that move, 3-4 keys that turn or resize, 5-8 all keys (Bryce Reborn keys hold placement only) | script: trclick on a drawer |
+| timeroom | drawer 2 | channel drawers: 1 all keys, 2 keys that move, 3-4 keys that turn or resize, 5-8 all keys (Bryce Reborn keys hold placement only) | script: trclick on a drawer |
+| timeroom | drawer 3 | channel drawers: 1 all keys, 2 keys that move, 3-4 keys that turn or resize, 5-8 all keys (Bryce Reborn keys hold placement only) | script: trclick on a drawer |
+| timeroom | drawer 4 | channel drawers: 1 all keys, 2 keys that move, 3-4 keys that turn or resize, 5-8 all keys (Bryce Reborn keys hold placement only) | script: trclick on a drawer |
+| timeroom | drawer 5 | channel drawers: 1 all keys, 2 keys that move, 3-4 keys that turn or resize, 5-8 all keys (Bryce Reborn keys hold placement only) | script: trclick on a drawer |
+| timeroom | drawer 6 | channel drawers: 1 all keys, 2 keys that move, 3-4 keys that turn or resize, 5-8 all keys (Bryce Reborn keys hold placement only) | script: trclick on a drawer |
+| timeroom | drawer 7 | channel drawers: 1 all keys, 2 keys that move, 3-4 keys that turn or resize, 5-8 all keys (Bryce Reborn keys hold placement only) | script: trclick on a drawer |
+| timeroom | drawer 8 | channel drawers: 1 all keys, 2 keys that move, 3-4 keys that turn or resize, 5-8 all keys (Bryce Reborn keys hold placement only) | script: trclick on a drawer |
 | timeroom | scale indicator | cycles the visible time span (1 s, 5 s, 10 s, 30 s, whole animation) | script: trclick:600,265 |
 | timeroom | scale indicator arrow | cycles the visible time span (1 s, 5 s, 10 s, 30 s, whole animation) | script: trclick:600,265 |
 | timeroom | bar arrow | per-object track rows (name, key span, key ticks); click selects, drag a key moves it; knob scrolls rows | script: trclick + trdrag |
@@ -518,9 +518,9 @@ Element names are Bryce's own internal identifiers.
 | edit3dtexture | replace cancel | Replace sub-dialog when the name exists: replace it, or back to naming | script: qtclick:texture name;qttype:My Rock (twice) |
 | edit3dtexture | replace info text 1 | Replace sub-dialog when the name exists: replace it, or back to naming | script: qtclick:texture name;qttype:My Rock (twice) |
 | edit3dtexture | replace info text 2 | Replace sub-dialog when the name exists: replace it, or back to naming | script: qtclick:texture name;qttype:My Rock (twice) |
-| edit3dtexture | save ok | Save sub-dialog: name the texture preset (Hoodoo/Textures/<name>.htx) | script: qtclick:texture name;qttype:My Rock |
-| edit3dtexture | save cancel | Save sub-dialog: name the texture preset (Hoodoo/Textures/<name>.htx) | script: qtclick:texture name;qttype:My Rock |
-| edit3dtexture | save text edit | Save sub-dialog: name the texture preset (Hoodoo/Textures/<name>.htx) | script: qtclick:texture name;qttype:My Rock |
+| edit3dtexture | save ok | Save sub-dialog: name the texture preset (Bryce Reborn/Textures/<name>.htx) | script: qtclick:texture name;qttype:My Rock |
+| edit3dtexture | save cancel | Save sub-dialog: name the texture preset (Bryce Reborn/Textures/<name>.htx) | script: qtclick:texture name;qttype:My Rock |
+| edit3dtexture | save text edit | Save sub-dialog: name the texture preset (Bryce Reborn/Textures/<name>.htx) | script: qtclick:texture name;qttype:My Rock |
 | picttextures | scroll knob | scroll the library | script: peclick:scroll down arrow |
 | picttextures | scroll up arrow | scroll the library | script: peclick:scroll down arrow |
 | picttextures | scroll down arrow | scroll the library | script: peclick:scroll down arrow |

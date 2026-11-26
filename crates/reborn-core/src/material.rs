@@ -1,0 +1,440 @@
+//! Materials, modelled on the channels of Bryce's Materials Lab:
+//! diffuse colour, ambience, specularity, reflection, transparency, refraction and bump.
+
+use crate::noise::Noise;
+use glam::Vec3;
+use std::sync::Arc;
+
+#[derive(Clone)]
+pub enum Texture {
+    Solid(Vec3),
+    /// Colour by world altitude (the classic snow-capped-mountain look), with noise jitter.
+    Altitude { stops: Vec<(f32, Vec3)>, min_y: f32, max_y: f32, jitter: f32, slope_rock: Option<Vec3> },
+    /// The infamous checkerboard ground.
+    Checker { a: Vec3, b: Vec3, scale: f32 },
+    /// Mottled 3D noise between two colours (stone, granite).
+    Mottle { a: Vec3, b: Vec3, scale: f32 },
+    /// A Bryce procedural texture evaluated exactly as the original does.
+    Bryce { tex: Arc<crate::btexture::Texture>, perm: Arc<crate::bnoise::Perm>, fallback: Vec3, space: TexSpace },
+    /// Picture texture (CPictTexture): image sampled at the placed (u, v).
+    Picture { pict: Arc<crate::picture::PictTexture>, space: TexSpace },
+}
+
+/// Affine map from a world-space hit point into a texture's evaluation space.
+#[derive(Clone, Copy, Debug)]
+pub struct TexSpace {
+    pub a: glam::DMat3,
+    pub b: glam::DVec3,
+    /// World Top style mappings flatten to (x, z, 1).
+    pub flat: bool,
+    /// Parametric mapping: surface (u, v) of this primitive, from the world point via `to_local`.
+    pub param: Option<(ParamShape, glam::DMat3, glam::DVec3)>,
+    /// Object Top (mode 9): to_local, origin, local bounds, threshold height.
+    pub top: Option<(glam::DMat3, glam::DVec3, glam::DVec3, glam::DVec3, f64)>,
+}
+
+/// Primitive kinds for parametric (u, v). Local points are in Bryce's [-1, 1] cube.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ParamShape {
+    Sphere,
+    Cube,
+    Cylinder,
+    Plane,
+    Other,
+}
+
+impl ParamShape {
+    /// Surface parameters. Conventions are provisional (checked against reference renders only).
+    pub fn uv(self, p: glam::DVec3) -> (f64, f64) {
+        use std::f64::consts::PI;
+        let azim = || p.x.atan2(p.z) / (2.0 * PI) + 0.5;
+        match self {
+            ParamShape::Sphere => (azim(), (p.y / p.length().max(1e-12)).clamp(-1.0, 1.0).acos() / PI),
+            ParamShape::Cylinder => (azim(), (p.y + 1.0) * 0.5),
+            ParamShape::Cube => {
+                let a = p.abs();
+                let (u, v) = if a.x >= a.y && a.x >= a.z { (p.z, p.y) } else if a.y >= a.z { (p.x, p.z) } else { (p.x, p.y) };
+                ((u + 1.0) * 0.5, (v + 1.0) * 0.5)
+            }
+            ParamShape::Plane | ParamShape::Other => ((p.x + 1.0) * 0.5, (p.z + 1.0) * 0.5),
+        }
+    }
+}
+
+impl Default for TexSpace {
+    fn default() -> Self {
+        TexSpace { a: glam::DMat3::IDENTITY, b: glam::DVec3::ZERO, flat: false, param: None, top: None }
+    }
+}
+
+impl TexSpace {
+    /// p -> p (placed later with `Material::place_textures`).
+    pub fn identity() -> Self {
+        TexSpace { a: glam::DMat3::IDENTITY, b: glam::DVec3::ZERO, flat: false, param: None, top: None }
+    }
+
+    /// Build the placement the original renderer uses for this texture on an object
+    /// with world = m * local + t and local bounds lo..hi.
+    pub fn for_object(map: &crate::btexture::Mapping, m: glam::Mat3, t: Vec3, lo: Vec3, hi: Vec3, shape: ParamShape) -> Self {
+        let r = map.rotation();
+        let rot = glam::DMat3::from_cols(r[0].into(), r[1].into(), r[2].into());
+        let f = glam::DVec3::from(map.freq());
+        let off = glam::DVec3::from(map.offset);
+        match map.mode {
+            0 => {
+                // Object space: local point normalised by the local bounding box.
+                let ext = (hi - lo).as_dvec3();
+                let inv = |e: f64| if e == 0.0 { 1.0 } else { 1.0 / e };
+                let s = glam::DMat3::from_diagonal(f * glam::DVec3::new(inv(ext.x), inv(ext.y), inv(ext.z)));
+                let to_local = m.as_dmat3().inverse();
+                let a = s * rot * to_local;
+                TexSpace { a, b: off - a * t.as_dvec3(), flat: false, param: None, top: None }
+            }
+            9 => {
+                // Object Top (0x560a1e): above the threshold (bounding-box bottom; a sphere's middle)
+                // the local (x, z) is placed, then normalised to the local box and clamped.
+                let (lo, hi) = (lo.as_dvec3(), hi.as_dvec3());
+                let thr = if shape == ParamShape::Sphere { 0.5 * (lo.y + hi.y) } else { lo.y };
+                let to_local = m.as_dmat3().inverse();
+                TexSpace {
+                    a: glam::DMat3::from_diagonal(f) * rot,
+                    b: off,
+                    flat: false,
+                    param: None,
+                    top: Some((to_local, t.as_dvec3(), lo, hi, thr)),
+                }
+            }
+            2 if std::env::var_os("REBORN_NOPARAM").is_none() => {
+                // Parametric: (u, v, 1) · R · diag(f) + offset; our primitives are half the size of
+                // Bryce's [-1, 1] cube, hence the factor 2 on the local point.
+                let to_local = m.as_dmat3().inverse() * 2.0;
+                TexSpace { a: glam::DMat3::from_diagonal(f) * rot, b: off, flat: false, param: Some((shape, to_local, t.as_dvec3())), top: None }
+            }
+            mode => {
+                // World space: scene units are 20.48 of the renderer's world units (empirical; unconfirmed).
+                let k: f64 = std::env::var("REBORN_TEXK").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0 / 20.48);
+                // Picture textures: world point times the frequency, without the 0.5 and 1/20.48 factors
+                // (fitted on the beach towel stripes: k = 2 cancels the 0.5).
+                let k = if map.picture { std::env::var("REBORN_PICTK").ok().and_then(|v| v.parse().ok()).unwrap_or(2.0) } else { k };
+                let s = glam::DMat3::from_diagonal(f * 0.5 * k);
+                TexSpace { a: s * rot, b: off, flat: mode == 4, param: None, top: None }
+            }
+        }
+    }
+
+    pub fn apply(&self, p: Vec3) -> [f64; 3] {
+        if let Some((inv, t, lo, hi, thr)) = self.top {
+            let l = inv * (p.as_dvec3() - t);
+            if l.y < thr {
+                return [self.b.x, self.b.y, 1.0];
+            }
+            let q = self.a * glam::DVec3::new(l.x, l.z, 1.0) + self.b;
+            let u = ((q.x - lo.x) / (hi.x - lo.x)).clamp(0.0, 1.0);
+            let v = ((q.y - lo.z) / (hi.z - lo.z)).clamp(0.0, 1.0);
+            return [u, v, 1.0];
+        }
+        if let Some((shape, inv, t)) = self.param {
+            let (u, v) = shape.uv(inv * (p.as_dvec3() - t));
+            let q = self.a * glam::DVec3::new(u, v, 1.0) + self.b;
+            return [q.x, q.y, 1.0];
+        }
+        let q = self.a * p.as_dvec3() + self.b;
+        if self.flat { [q.x, q.z, 1.0] } else { q.to_array() }
+    }
+}
+
+#[derive(Clone)]
+pub struct Bump {
+    pub amount: f32,
+    pub scale: f32,
+    /// Bryce texture driving the bump channel (gradient of its value; approximate for now).
+    pub tex: Option<(Arc<crate::btexture::Texture>, Arc<crate::bnoise::Perm>, TexSpace)>,
+}
+
+#[derive(Clone)]
+pub struct Material {
+    pub texture: Texture,
+    pub ambient: f32,
+    pub diffuse: f32,
+    pub specular: f32,
+    pub shininess: f32,
+    pub specular_color: Vec3,
+    pub reflection: f32,
+    pub transparency: f32,
+    pub ior: f32,
+    /// Use Fresnel to vary reflection with angle (water, glass).
+    pub fresnel: bool,
+    /// Floor for Fresnel reflectance (Bryce water reads as mirror-like even head-on).
+    pub min_reflect: f32,
+    pub bump: Option<Bump>,
+    pub noise: Arc<Noise>,
+    /// Bryce's separate Ambient Color; when unset the surface colour is used.
+    pub ambient_color: Option<Vec3>,
+    /// Bryce's Metallicity: tints reflections by the diffuse colour.
+    pub metallic: f32,
+    /// Texture driving the ambient (glow) colour channel.
+    pub ambient_tex: Option<TexRef>,
+    /// Texture driving the transparency value channel.
+    pub trans_tex: Option<TexRef>,
+    /// Textures driving value channels (texture value output, 0..1): diffusion, ambience,
+    /// specularity, reflection.
+    pub diff_val: Option<TexRef>,
+    pub amb_val: Option<TexRef>,
+    pub spec_val: Option<TexRef>,
+    pub refl_val: Option<TexRef>,
+    /// Bryce's transparent colour: filters light passing through the surface.
+    pub trans_color: Vec3,
+    /// Volumetric material (flag 0x100): density and colour inside the object.
+    pub volume: Option<Volume>,
+    /// Picture driving the ambient (glow) colour channel.
+    pub ambient_pict: Option<(Arc<crate::picture::PictTexture>, TexSpace)>,
+}
+
+/// Bryce volume material. Density per unit length = base · (texture value when textured).
+#[derive(Clone)]
+pub struct Volume {
+    pub base: f32,
+    pub color: Vec3,
+    pub density_tex: Option<TexRef>,
+    pub color_tex: Option<TexRef>,
+}
+
+/// A Bryce procedural texture bound to an object placement.
+pub type TexRef = (Arc<crate::btexture::Texture>, Arc<crate::bnoise::Perm>, TexSpace);
+
+fn globals(n: Vec3) -> crate::btexture::Globals {
+    crate::btexture::Globals { g358: (1.0 - n.y.abs() as f64).clamp(0.0, 1.0), g500: 0.0, g388: n.y.abs() as f64 }
+}
+
+impl Material {
+    /// Place this material's Bryce textures on an object (see `TexSpace::for_object`).
+    pub fn place_textures(&mut self, m: glam::Mat3, t: Vec3, lo: Vec3, hi: Vec3, shape: ParamShape) {
+        if let Texture::Bryce { tex, space, .. } = &mut self.texture {
+            *space = TexSpace::for_object(&tex.mapping, m, t, lo, hi, shape);
+        }
+        if let Texture::Picture { pict, space } = &mut self.texture {
+            *space = TexSpace::for_object(&pict.mapping, m, t, lo, hi, shape);
+        }
+        if let Some(Bump { tex: Some((tex, _, space)), .. }) = &mut self.bump {
+            *space = TexSpace::for_object(&tex.mapping, m, t, lo, hi, shape);
+        }
+        if let Some(v) = &mut self.volume {
+            for (tex, _, space) in v.density_tex.iter_mut().chain(v.color_tex.iter_mut()) {
+                *space = TexSpace::for_object(&tex.mapping, m, t, lo, hi, shape);
+            }
+        }
+        if let Some((pict, space)) = &mut self.ambient_pict {
+            *space = TexSpace::for_object(&pict.mapping, m, t, lo, hi, shape);
+        }
+        for (tex, _, space) in self
+            .ambient_tex
+            .iter_mut()
+            .chain(self.trans_tex.iter_mut())
+            .chain(self.diff_val.iter_mut())
+            .chain(self.amb_val.iter_mut())
+            .chain(self.spec_val.iter_mut())
+            .chain(self.refl_val.iter_mut())
+        {
+            *space = TexSpace::for_object(&tex.mapping, m, t, lo, hi, shape);
+        }
+    }
+
+    /// Texture-driven ambient colour, when that channel has a texture.
+    pub fn ambient_at(&self, p: Vec3, n: Vec3) -> Option<Vec3> {
+        if let Some((pict, space)) = &self.ambient_pict {
+            let [u, v, _] = space.apply(p);
+            let c = pict.image.sample(u, v);
+            return Some(Vec3::new(c[0], c[1], c[2]));
+        }
+        let (tex, perm, space) = self.ambient_tex.as_ref()?;
+        let (_, c) = tex.eval(perm, space.apply(p), &globals(n));
+        Some(Vec3::new(c[2] as f32, c[1] as f32, c[0] as f32) / 255.0)
+    }
+
+    /// Value of a texture-driven value channel at p.
+    pub fn value_at(t: &Option<TexRef>, p: Vec3, n: Vec3) -> Option<f32> {
+        let (tex, perm, space) = t.as_ref()?;
+        let (v, _) = tex.eval(perm, space.apply(p), &globals(n));
+        Some((v as f32).clamp(0.0, 1.0))
+    }
+
+    /// Texture-driven transparency, when that channel has a texture (texture value, 0..1).
+    pub fn trans_at(&self, p: Vec3, n: Vec3) -> Option<f32> {
+        let (tex, perm, space) = self.trans_tex.as_ref()?;
+        let (v, _) = tex.eval(perm, space.apply(p), &globals(n));
+        Some((v as f32).clamp(0.0, 1.0))
+    }
+
+    fn base(texture: Texture) -> Self {
+        Material {
+            texture,
+            ambient: 0.35,
+            diffuse: 0.85,
+            specular: 0.0,
+            shininess: 20.0,
+            specular_color: Vec3::ONE,
+            reflection: 0.0,
+            transparency: 0.0,
+            ior: 1.0,
+            fresnel: false,
+            min_reflect: 0.0,
+            bump: None,
+            noise: Arc::new(Noise::new(7)),
+            ambient_color: None,
+            ambient_tex: None,
+            trans_tex: None,
+            ambient_pict: None,
+            volume: None,
+            trans_color: Vec3::ONE,
+            diff_val: None,
+            amb_val: None,
+            spec_val: None,
+            refl_val: None,
+            metallic: 0.0,
+        }
+    }
+
+    pub fn matte(color: Vec3) -> Self {
+        Self::base(Texture::Solid(color))
+    }
+
+    pub fn chrome() -> Self {
+        Material {
+            diffuse: 0.05,
+            ambient: 0.05,
+            specular: 1.0,
+            shininess: 120.0,
+            reflection: 0.92,
+            ..Self::base(Texture::Solid(Vec3::splat(0.8)))
+        }
+    }
+
+    pub fn glass() -> Self {
+        Material {
+            diffuse: 0.0,
+            ambient: 0.0,
+            specular: 1.0,
+            shininess: 200.0,
+            reflection: 0.1,
+            transparency: 0.92,
+            ior: 1.5,
+            fresnel: true,
+            ..Self::base(Texture::Solid(Vec3::new(0.9, 0.95, 1.0)))
+        }
+    }
+
+    pub fn water() -> Self {
+        Material {
+            diffuse: 0.15,
+            ambient: 0.1,
+            specular: 0.9,
+            shininess: 300.0,
+            reflection: 1.0,
+            transparency: 0.0,
+            ior: 1.33,
+            fresnel: true,
+            bump: Some(Bump { amount: 0.05, scale: 6.0, tex: None }),
+            min_reflect: 0.35,
+            ..Self::base(Texture::Solid(Vec3::new(0.02, 0.10, 0.16)))
+        }
+    }
+
+    pub fn checker(a: Vec3, b: Vec3, scale: f32) -> Self {
+        Self::base(Texture::Checker { a, b, scale })
+    }
+
+    pub fn mountain(min_y: f32, max_y: f32) -> Self {
+        Material {
+            bump: Some(Bump { amount: 0.25, scale: 3.0, tex: None }),
+            ..Self::base(Texture::Altitude {
+                stops: vec![
+                    (0.00, Vec3::new(0.62, 0.55, 0.40)),
+                    (0.10, Vec3::new(0.30, 0.42, 0.16)),
+                    (0.40, Vec3::new(0.52, 0.44, 0.34)),
+                    (0.62, Vec3::new(0.62, 0.58, 0.54)),
+                    (0.70, Vec3::new(0.97, 0.97, 1.0)),
+                    (1.00, Vec3::new(1.0, 1.0, 1.0)),
+                ],
+                min_y,
+                max_y,
+                jitter: 0.08,
+                slope_rock: Some(Vec3::new(0.40, 0.36, 0.32)),
+            })
+        }
+    }
+
+    pub fn color_at(&self, p: Vec3, n: Vec3) -> Vec3 {
+        match &self.texture {
+            Texture::Solid(c) => *c,
+            Texture::Bryce { tex, perm, fallback, space } => {
+                let g = crate::btexture::Globals { g358: (1.0 - n.y.abs() as f64).clamp(0.0, 1.0), g500: 0.0, g388: n.y.abs() as f64 };
+                let (_, col) = tex.eval(perm, space.apply(p), &g);
+                if tex.colour_known() {
+                    Vec3::new(col[2] as f32, col[1] as f32, col[0] as f32) / 255.0
+                } else {
+                    *fallback
+                }
+            }
+            Texture::Picture { pict, space } => {
+                let [u, v, _] = space.apply(p);
+                let c = pict.image.sample(u, v);
+                Vec3::new(c[0], c[1], c[2])
+            }
+            Texture::Checker { a, b, scale } => {
+                let q = (p / *scale).floor();
+                if ((q.x as i64 + q.z as i64) & 1) == 0 { *a } else { *b }
+            }
+            Texture::Mottle { a, b, scale } => {
+                let t = self.noise.fbm(p / *scale, 5, 2.0, 0.5) * 0.5 + 0.5;
+                a.lerp(*b, t.clamp(0.0, 1.0))
+            }
+            Texture::Altitude { stops, min_y, max_y, jitter, slope_rock } => {
+                let j = self.noise.fbm(p * 0.35, 4, 2.0, 0.5) * jitter;
+                let t = ((p.y - min_y) / (max_y - min_y) + j).clamp(0.0, 1.0);
+                let mut c = stops[0].1;
+                for w in stops.windows(2) {
+                    let (t0, c0) = w[0];
+                    let (t1, c1) = w[1];
+                    if t >= t0 && t <= t1 {
+                        c = c0.lerp(c1, (t - t0) / (t1 - t0).max(1e-6));
+                        break;
+                    }
+                    if t > t1 {
+                        c = c1;
+                    }
+                }
+                // Steep faces shed snow and grass and show bare rock.
+                if let Some(rock) = slope_rock {
+                    let steep = ((0.75 - n.y) / 0.2).clamp(0.0, 1.0);
+                    c = c.lerp(*rock, steep);
+                }
+                c
+            }
+        }
+    }
+
+    /// Perturb the shading normal with noise, like the Bump channel.
+    pub fn bumped_normal(&self, p: Vec3, n: Vec3) -> Vec3 {
+        let Some(b) = &self.bump else { return n };
+        if let Some((tex, perm, space)) = &b.tex {
+            let g0 = crate::btexture::Globals::default();
+            let v = |q: Vec3| tex.eval(perm, space.apply(q), &g0).0 as f32;
+            let e = 0.002;
+            let base = v(p);
+            let g = Vec3::new(v(p + Vec3::X * e) - base, v(p + Vec3::Y * e) - base, v(p + Vec3::Z * e) - base) / e;
+            let g_t = g - n * g.dot(n);
+            return (n - g_t * b.amount).normalize_or_zero();
+        }
+        let e = 0.01 * b.scale;
+        let q = p / b.scale;
+        let f = |v: Vec3| self.noise.fbm(v, 4, 2.0, 0.5);
+        let base = f(q);
+        let g = Vec3::new(
+            f(q + Vec3::X * e / b.scale) - base,
+            f(q + Vec3::Y * e / b.scale) - base,
+            f(q + Vec3::Z * e / b.scale) - base,
+        ) / e;
+        let g_t = g - n * g.dot(n);
+        (n - g_t * b.amount).normalize()
+    }
+}

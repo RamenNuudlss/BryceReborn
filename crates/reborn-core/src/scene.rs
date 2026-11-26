@@ -1,0 +1,650 @@
+//! Scene objects and ray intersection.
+
+use crate::material::Material;
+use crate::sky::Sky;
+use crate::terrain::HeightField;
+use glam::{Mat3, Vec3};
+use std::sync::Arc;
+
+#[derive(Clone, Copy)]
+pub struct Ray {
+    pub o: Vec3,
+    pub d: Vec3,
+}
+
+#[derive(Clone, Copy)]
+pub struct Hit {
+    pub t: f32,
+    pub n: Vec3,
+    pub obj: usize,
+}
+
+#[derive(Clone)]
+pub struct TerrainShape {
+    pub field: Arc<HeightField>,
+    /// Corner of the terrain's bounding box with the smallest coordinates.
+    pub min: Vec3,
+    /// Box extents; heights 0..1 map to min.y..min.y+size.y.
+    pub size: Vec3,
+    normals: Vec<Vec3>,
+}
+
+impl TerrainShape {
+    pub fn new(field: HeightField, min: Vec3, size: Vec3) -> Self {
+        let n = field.res;
+        let mut normals = Vec::with_capacity(n * n);
+        for z in 0..n {
+            for x in 0..n {
+                normals.push(field.local_normal(x, z));
+            }
+        }
+        TerrainShape { field: Arc::new(field), min, size, normals }
+    }
+
+    fn vnormal(&self, x: usize, z: usize) -> Vec3 {
+        self.normals[z * self.field.res + x]
+    }
+
+    /// Intersect a world ray: walk the grid cells the ray crosses (2D DDA) and
+    /// test the two triangles in each.
+    fn intersect(&self, ray: &Ray, t_max: f32) -> Option<(f32, Vec3)> {
+        let n = self.field.res;
+        let s = (n - 1) as f32;
+        let scale = Vec3::new(s / self.size.x, 1.0 / self.size.y, s / self.size.z);
+        let o = (ray.o - self.min) * scale;
+        let d = ray.d * scale;
+
+        // Clip to the box [0,s] x [0,1] x [0,s].
+        let hi = Vec3::new(s, 1.0, s);
+        let inv = d.recip();
+        let t0 = (Vec3::ZERO - o) * inv;
+        let t1 = (hi - o) * inv;
+        let tmin = t0.min(t1).max_element().max(1e-4);
+        let tmax = t0.max(t1).min_element().min(t_max);
+        if tmin > tmax {
+            return None;
+        }
+
+        let start = o + d * tmin;
+        let mut cx = (start.x.floor() as i64).clamp(0, n as i64 - 2);
+        let mut cz = (start.z.floor() as i64).clamp(0, n as i64 - 2);
+        let step_x: i64 = if d.x >= 0.0 { 1 } else { -1 };
+        let step_z: i64 = if d.z >= 0.0 { 1 } else { -1 };
+        let dt_x = if d.x.abs() > 1e-12 { (1.0 / d.x).abs() } else { f32::INFINITY };
+        let dt_z = if d.z.abs() > 1e-12 { (1.0 / d.z).abs() } else { f32::INFINITY };
+        let next_bx = if step_x > 0 { cx as f32 + 1.0 } else { cx as f32 };
+        let next_bz = if step_z > 0 { cz as f32 + 1.0 } else { cz as f32 };
+        let mut tx = if d.x.abs() > 1e-12 { (next_bx - o.x) / d.x } else { f32::INFINITY };
+        let mut tz = if d.z.abs() > 1e-12 { (next_bz - o.z) / d.z } else { f32::INFINITY };
+        let mut t_enter = tmin;
+
+        loop {
+            let t_exit = tx.min(tz).min(tmax);
+            let (ux, uz) = (cx as usize, cz as usize);
+            let h00 = self.field.get(ux, uz);
+            let h10 = self.field.get(ux + 1, uz);
+            let h01 = self.field.get(ux, uz + 1);
+            let h11 = self.field.get(ux + 1, uz + 1);
+            let cell_max = h00.max(h10).max(h01).max(h11);
+            let y_a = o.y + d.y * t_enter;
+            let y_b = o.y + d.y * t_exit;
+            if y_a.min(y_b) <= cell_max + 1e-4 {
+                let (fx, fz) = (cx as f32, cz as f32);
+                let p00 = Vec3::new(fx, h00, fz);
+                let p10 = Vec3::new(fx + 1.0, h10, fz);
+                let p01 = Vec3::new(fx, h01, fz + 1.0);
+                let p11 = Vec3::new(fx + 1.0, h11, fz + 1.0);
+                let mut best: Option<(f32, Vec3)> = None;
+                let tris = [
+                    (p00, p10, p11, (ux, uz), (ux + 1, uz), (ux + 1, uz + 1)),
+                    (p00, p11, p01, (ux, uz), (ux + 1, uz + 1), (ux, uz + 1)),
+                ];
+                for (a, b, c, ia, ib, ic) in tris {
+                    if let Some((t, u, v)) = tri_hit(o, d, a, b, c) {
+                        if t > 1e-4 && t <= tmax + 1e-3 && best.map_or(true, |(bt, _)| t < bt) {
+                            let nl = self.vnormal(ia.0, ia.1) * (1.0 - u - v)
+                                + self.vnormal(ib.0, ib.1) * u
+                                + self.vnormal(ic.0, ic.1) * v;
+                            // Local normal -> world (inverse-transpose of the box scale).
+                            let nw = Vec3::new(nl.x / self.size.x, nl.y / self.size.y, nl.z / self.size.z)
+                                .normalize();
+                            best = Some((t, nw));
+                        }
+                    }
+                }
+                if best.is_some() {
+                    return best;
+                }
+            }
+            if t_exit >= tmax {
+                return None;
+            }
+            if tx < tz {
+                cx += step_x;
+                t_enter = tx;
+                tx += dt_x;
+            } else {
+                cz += step_z;
+                t_enter = tz;
+                tz += dt_z;
+            }
+            if cx < 0 || cz < 0 || cx > n as i64 - 2 || cz > n as i64 - 2 {
+                return None;
+            }
+        }
+    }
+}
+
+fn tri_hit(o: Vec3, d: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<(f32, f32, f32)> {
+    let e1 = b - a;
+    let e2 = c - a;
+    let p = d.cross(e2);
+    let det = e1.dot(p);
+    if det.abs() < 1e-12 {
+        return None;
+    }
+    let inv = 1.0 / det;
+    let s = o - a;
+    let u = s.dot(p) * inv;
+    if !(-1e-5..=1.0 + 1e-5).contains(&u) {
+        return None;
+    }
+    let q = s.cross(e1);
+    let v = d.dot(q) * inv;
+    if v < -1e-5 || u + v > 1.0 + 1e-5 {
+        return None;
+    }
+    Some((e2.dot(q) * inv, u, v))
+}
+
+#[derive(Clone)]
+pub enum Shape {
+    Sphere { center: Vec3, radius: f32 },
+    /// Infinite horizontal plane (water, ground, cloud planes).
+    Plane { y: f32 },
+    Cube { min: Vec3, max: Vec3 },
+    /// Unit cylinder: radius 0.5 around Y, capped at y = ±0.5.
+    Cylinder,
+    /// Unit cone: base radius 0.5 at y = -0.5, apex at y = +0.5.
+    Cone,
+    /// Ring around Y in the XZ plane: ring radius `ring`, tube radius `tube` (local units).
+    Torus { ring: f32, tube: f32 },
+    Terrain(TerrainShape),
+    Mesh(std::sync::Arc<crate::mesh::MeshShape>),
+    /// Flat 2D disk: radius 0.5 in the local XZ plane (Bryce C3dDisk).
+    Disk,
+    /// Flat 2D square: ±0.5 in the local XZ plane (Bryce C3dSquare).
+    Square,
+}
+
+/// Affine placement of a shape: local = to_local * (world - origin).
+#[derive(Clone, Copy)]
+pub struct Xform {
+    pub to_local: Mat3,
+    pub origin: Vec3,
+}
+
+impl Xform {
+    /// Build from Bryce's object-to-world form: world = m * local + t.
+    pub fn from_world(m: Mat3, t: Vec3) -> Option<Self> {
+        if m.determinant().abs() < 1e-12 {
+            return None;
+        }
+        Some(Xform { to_local: m.inverse(), origin: t })
+    }
+}
+
+/// Bryce boolean role (object word 0x110: 0x08 positive, 0x10 negative, 0x20 intersect).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Role {
+    Positive,
+    Negative,
+    Intersect,
+}
+
+#[derive(Clone)]
+pub struct Object {
+    /// Boolean group (the enclosing group's id) and role; None for neutral objects.
+    pub csg: Option<(u32, Role)>,
+    pub name: String,
+    pub shape: Shape,
+    pub material: Material,
+    pub xform: Option<Xform>,
+}
+
+impl Object {
+    /// Is the world point inside this object's solid? (Planes: below; terrains and meshes: never.)
+    pub fn contains(&self, p: Vec3) -> bool {
+        let l = match &self.xform {
+            Some(x) => x.to_local * (p - x.origin),
+            None => p,
+        };
+        match &self.shape {
+            Shape::Sphere { center, radius } => (l - *center).length_squared() < radius * radius,
+            Shape::Plane { y } => l.y < *y,
+            Shape::Cube { min, max } => l.cmpgt(*min).all() && l.cmplt(*max).all(),
+            Shape::Cylinder => l.y.abs() < 0.5 && l.x * l.x + l.z * l.z < 0.25,
+            Shape::Cone => l.y.abs() < 0.5 && (l.x * l.x + l.z * l.z).sqrt() < 0.5 * (0.5 - l.y),
+            Shape::Torus { ring, tube } => {
+                let q = (l.x * l.x + l.z * l.z).sqrt() - ring;
+                q * q + l.y * l.y < tube * tube
+            }
+            Shape::Terrain(_) | Shape::Mesh(_) | Shape::Disk | Shape::Square => false,
+        }
+    }
+
+    pub fn intersect(&self, ray: &Ray, t_max: f32) -> Option<(f32, Vec3)> {
+        match &self.xform {
+            None => self.intersect_local(ray, t_max),
+            Some(x) => {
+                // Ray parameter t is preserved because the direction is not renormalised.
+                let local = Ray { o: x.to_local * (ray.o - x.origin), d: x.to_local * ray.d };
+                let (t, n) = self.intersect_local(&local, t_max)?;
+                Some((t, (x.to_local.transpose() * n).normalize()))
+            }
+        }
+    }
+
+    fn intersect_local(&self, ray: &Ray, t_max: f32) -> Option<(f32, Vec3)> {
+        match &self.shape {
+            Shape::Sphere { center, radius } => {
+                let oc = ray.o - *center;
+                let a = ray.d.length_squared();
+                let b = oc.dot(ray.d);
+                let c = oc.length_squared() - radius * radius;
+                let disc = b * b - a * c;
+                if disc < 0.0 {
+                    return None;
+                }
+                let sq = disc.sqrt();
+                let mut t = (-b - sq) / a;
+                if t < 1e-4 {
+                    t = (-b + sq) / a;
+                }
+                if t < 1e-4 || t > t_max {
+                    return None;
+                }
+                Some((t, (ray.o + ray.d * t - *center) / *radius))
+            }
+            Shape::Plane { y } => {
+                if ray.d.y.abs() < 1e-8 {
+                    return None;
+                }
+                let t = (y - ray.o.y) / ray.d.y;
+                if t < 1e-4 || t > t_max {
+                    return None;
+                }
+                Some((t, Vec3::Y))
+            }
+            Shape::Cube { min, max } => {
+                let inv = ray.d.recip();
+                let t0 = (*min - ray.o) * inv;
+                let t1 = (*max - ray.o) * inv;
+                let tn = t0.min(t1);
+                let tf = t0.max(t1);
+                let t_near = tn.max_element();
+                let t_far = tf.min_element();
+                if t_near > t_far || t_far < 1e-4 {
+                    return None;
+                }
+                let (t, tv) = if t_near > 1e-4 { (t_near, tn) } else { (t_far, tf) };
+                if t > t_max {
+                    return None;
+                }
+                let n = if tv.x == t {
+                    Vec3::new(-ray.d.x.signum(), 0.0, 0.0)
+                } else if tv.y == t {
+                    Vec3::new(0.0, -ray.d.y.signum(), 0.0)
+                } else {
+                    Vec3::new(0.0, 0.0, -ray.d.z.signum())
+                };
+                Some((t, n))
+            }
+            Shape::Cylinder => cyl_cone(ray, t_max, false),
+            Shape::Cone => cyl_cone(ray, t_max, true),
+            Shape::Torus { ring, tube } => torus(ray, t_max, *ring as f64, *tube as f64),
+            Shape::Terrain(ts) => ts.intersect(ray, t_max),
+            Shape::Mesh(m) => m.intersect(ray, t_max),
+            Shape::Disk | Shape::Square => {
+                // Two-sided face in the local y = 0 plane.
+                if ray.d.y.abs() < 1e-9 {
+                    return None;
+                }
+                let t = -ray.o.y / ray.d.y;
+                if t <= 1e-4 || t > t_max {
+                    return None;
+                }
+                let q = ray.o + ray.d * t;
+                let inside = if matches!(self.shape, Shape::Disk) { q.x * q.x + q.z * q.z <= 0.25 } else { q.x.abs() <= 0.5 && q.z.abs() <= 0.5 };
+                inside.then(|| (t, Vec3::new(0.0, -ray.d.y.signum(), 0.0)))
+            }
+        }
+    }
+}
+
+/// Ray/torus by bracketing sign changes of the implicit function inside the bounding box,
+/// refined by bisection (robust where the quartic's closed form loses precision).
+fn torus(ray: &Ray, t_max: f32, rr: f64, r: f64) -> Option<(f32, Vec3)> {
+    use glam::DVec3;
+    let (o, d) = (ray.o.as_dvec3(), ray.d.as_dvec3());
+    let ext = DVec3::new(rr + r, r, rr + r) * (1.0 + 1e-6);
+    // Clip the ray to the bounding box.
+    let inv = d.recip();
+    let t0 = (-ext - o) * inv;
+    let t1 = (ext - o) * inv;
+    let (mut a, b) = (t0.min(t1).max_element().max(1e-4), t0.max(t1).min_element().min(t_max as f64));
+    if a >= b {
+        return None;
+    }
+    let f = |t: f64| {
+        let p = o + d * t;
+        let q = p.length_squared() + rr * rr - r * r;
+        q * q - 4.0 * rr * rr * (p.x * p.x + p.z * p.z)
+    };
+    // Step no larger than a fraction of the tube so thin rings are not skipped.
+    let len = d.length();
+    let step = (r * 0.25 / len).max((b - a) / 4096.0);
+    let mut fa = f(a);
+    while a < b {
+        let nb = (a + step).min(b);
+        let fb = f(nb);
+        if fa.signum() != fb.signum() {
+            let (mut lo, mut hi) = (a, nb);
+            for _ in 0..60 {
+                let m = 0.5 * (lo + hi);
+                if f(m).signum() == fa.signum() { lo = m } else { hi = m }
+            }
+            let t = 0.5 * (lo + hi);
+            let p = o + d * t;
+            let k = p.length_squared() - rr * rr - r * r;
+            let n = DVec3::new(4.0 * p.x * k, 4.0 * p.y * (k + 2.0 * rr * rr), 4.0 * p.z * k).normalize();
+            return Some((t as f32, n.as_vec3()));
+        }
+        a = nb;
+        fa = fb;
+    }
+    None
+}
+
+/// Capped cylinder or cone in the unit cube.
+fn cyl_cone(ray: &Ray, t_max: f32, cone: bool) -> Option<(f32, Vec3)> {
+    let (o, d) = (ray.o, ray.d);
+    let mut best: Option<(f32, Vec3)> = None;
+    let mut consider = |t: f32, n: Vec3| {
+        if t > 1e-4 && t < t_max && best.map_or(true, |(b, _)| t < b) {
+            best = Some((t, n));
+        }
+    };
+    // Side: x^2 + z^2 = r(y)^2, with r = 0.5 (cylinder) or r = 0.5 * (0.5 - y) (cone).
+    let (a, b, c) = if cone {
+        let k = 0.25f32; // (0.5)^2 slope factor: r = 0.5*(0.5-y)
+        let oy = 0.5 - o.y;
+        (
+            d.x * d.x + d.z * d.z - k * d.y * d.y,
+            o.x * d.x + o.z * d.z + k * oy * d.y,
+            o.x * o.x + o.z * o.z - k * oy * oy,
+        )
+    } else {
+        (d.x * d.x + d.z * d.z, o.x * d.x + o.z * d.z, o.x * o.x + o.z * o.z - 0.25)
+    };
+    if a.abs() > 1e-12 {
+        let disc = b * b - a * c;
+        if disc >= 0.0 {
+            let sq = disc.sqrt();
+            for t in [(-b - sq) / a, (-b + sq) / a] {
+                let p = o + d * t;
+                if p.y >= -0.5 && p.y <= 0.5 {
+                    let n = if cone {
+                        let r = (p.x * p.x + p.z * p.z).sqrt().max(1e-6);
+                        Vec3::new(p.x / r, 0.5, p.z / r)
+                    } else {
+                        Vec3::new(p.x, 0.0, p.z)
+                    };
+                    consider(t, n.normalize());
+                }
+            }
+        }
+    }
+    // Caps.
+    if d.y.abs() > 1e-12 {
+        let t = (-0.5 - o.y) / d.y;
+        let p = o + d * t;
+        if p.x * p.x + p.z * p.z <= 0.25 {
+            consider(t, -Vec3::Y);
+        }
+        if !cone {
+            let t = (0.5 - o.y) / d.y;
+            let p = o + d * t;
+            if p.x * p.x + p.z * p.z <= 0.25 {
+                consider(t, Vec3::Y);
+            }
+        }
+    }
+    best
+}
+
+pub(crate) fn pan_k() -> (f32, f32) {
+    std::env::var("REBORN_PANK")
+        .ok()
+        .and_then(|v| {
+            let mut it = v.split(',').map(|x| x.parse::<f32>().ok());
+            Some((it.next()??, it.next()??))
+        })
+        .unwrap_or((-2.0, 2.0))
+}
+
+#[derive(Clone)]
+pub struct Camera {
+    pub position: Vec3,
+    pub target: Vec3,
+    pub fov_deg: f32,
+    /// true: `fov_deg` spans the image width (Bryce); false: the image height.
+    /// True: `fov_deg` spans the image diagonal (Bryce). False: it spans the image height.
+    pub fov_horizontal: bool,
+    /// Explicit up vector (camera bank); None = world up.
+    pub up: Option<Vec3>,
+    /// Bryce 2D zoom (x, y) and pan (x, y) applied on the image plane.
+    pub zoom: (f32, f32),
+    pub pan: (f32, f32),
+    /// Orthographic view (Bryce's top/front/side views): half the image height in world units.
+    pub ortho: Option<f32>,
+}
+
+impl Camera {
+    pub fn look(position: Vec3, target: Vec3, fov_deg: f32) -> Self {
+        Camera { position, target, fov_deg, fov_horizontal: false, up: None, zoom: (1.0, 1.0), pan: (0.0, 0.0), ortho: None }
+    }
+
+    /// Ray through normalised screen coords (sx, sy in [-1,1], y up).
+    pub fn ray(&self, sx: f32, sy: f32, aspect: f32) -> Ray {
+        let fwd = (self.target - self.position).normalize();
+        let up0 = self.up.unwrap_or(Vec3::Y);
+        let right = up0.cross(fwd).normalize();
+        let up = fwd.cross(right);
+        let t = (self.fov_deg.to_radians() * 0.5).tan();
+        // Bryce measures its field of view across the image diagonal (fitted against original
+        // renders: a 60 degree camera spans 0.8 * tan(30 deg) horizontally at 4:3).
+        let (mut hx, mut hy) = if self.fov_horizontal {
+            // REBORN_FOV43: the vertical extent is that of a 4:3 frame whatever the document's
+            // proportions (tested against square and wide documents).
+            let a = if std::env::var_os("REBORN_FOV43").is_some() { 4.0 / 3.0 } else { aspect };
+            let diag = (1.0 + a * a).sqrt();
+            (t * aspect / diag, t / diag)
+        } else {
+            (t * aspect, t)
+        };
+        if let Some(k) = std::env::var("REBORN_HXK").ok().and_then(|v| v.parse::<f32>().ok()) {
+            hx *= k;
+            hy *= k;
+        }
+        // Bryce's 2D zoom scales the image plane (a zoom below 1 narrows the view). Pan is in
+        // half-image units with X mirrored; both were fitted against original Bryce renders.
+        let (kx, ky) = pan_k();
+        // Pan is measured in half-image units.
+        let px = (sx + self.pan.0 * kx) * hx * self.zoom.0;
+        let py = (sy + self.pan.1 * ky) * hy * self.zoom.1;
+        if let Some(hh) = self.ortho {
+            let o = self.position + right * (sx * hh * aspect) + up * (sy * hh);
+            return Ray { o, d: fwd };
+        }
+        let d = (fwd + right * px + up * py).normalize();
+        Ray { o: self.position, d }
+    }
+}
+
+/// Bryce light object (radial, spot, square spot): colour (record 644) times intensity (656).
+#[derive(Clone)]
+pub struct Light {
+    pub position: Vec3,
+    pub color: Vec3,
+    pub intensity: f32,
+    /// Spotlights: world-to-local matrix of the light object and whether the beam is square.
+    /// The beam runs down the local −Y axis; None for radial lights.
+    pub cone: Option<(Mat3, bool)>,
+    /// Parallel lights: the (unit) direction the light travels; position is then only a marker.
+    pub parallel: Option<Vec3>,
+    /// Light Lab: edge softness of a spotlight's beam (0 hard .. 1 soft).
+    pub softness: f32,
+    /// Light Lab falloff: 0 none, 1 linear, 2 squared (physical; the default).
+    pub falloff: u8,
+    /// Picture gel: the image a spotlight projects (tints the beam by it).
+    pub gel: Option<std::sync::Arc<crate::picture::Image>>,
+    /// Visible light (record word 0x110 bit 0x80000000): the radius of the light object, inside which
+    /// the glow is flat; the air around the light scatters it (see Scene::light_glow).
+    pub visible: Option<f32>,
+}
+
+impl Light {
+    /// 0..1: how much of this light reaches a point in direction `d` (unit, light → point).
+    pub fn beam(&self, d: Vec3) -> f32 {
+        let Some((to_local, square)) = self.cone else { return 1.0 };
+        let env = |k: &str, v: f32| std::env::var(k).ok().and_then(|s| s.parse().ok()).unwrap_or(v);
+        let l = to_local * d;
+        let a = -l.y * env("REBORN_SPOTDIR", 1.0);
+        if a <= 1e-6 {
+            return 0.0;
+        }
+        let r = if square { l.x.abs().max(l.z.abs()) } else { (l.x * l.x + l.z * l.z).sqrt() } / a;
+        // The light sits at the apex of Bryce's cone object: base radius 1 at 2 units down.
+        let k = env("REBORN_SPOTK", 0.5);
+        // Light Lab softness widens the soft edge inward (Bryce's default edge when 0).
+        let soft = env("REBORN_SPOTSOFT", 0.8) * (1.0 - self.softness.clamp(0.0, 1.0));
+        1.0 - ((r - k * soft) / (k * (1.0 - soft)).max(1e-4)).clamp(0.0, 1.0)
+    }
+
+    /// Picture gel tint in direction `d` (white without a gel or outside a spotlight).
+    pub fn gel_tint(&self, d: Vec3) -> Vec3 {
+        let (Some(img), Some((to_local, _))) = (&self.gel, self.cone) else { return Vec3::ONE };
+        let l = to_local * d;
+        if l.y >= -1e-6 {
+            return Vec3::ONE;
+        }
+        // Project across the beam: the cone's base (radius 1 at 2 units) spans the picture.
+        let (u, v) = (l.x / -l.y, l.z / -l.y);
+        let k = 0.5;
+        let c = img.sample((u / k * 0.5 + 0.5) as f64, (v / k * 0.5 + 0.5) as f64);
+        Vec3::new(c[0], c[1], c[2])
+    }
+
+    /// Distance falloff divisor for squared distance `d2`.
+    pub fn falloff(&self, d2: f32) -> f32 {
+        match self.falloff {
+            0 => 1.0,
+            1 => d2.sqrt().max(1e-2),
+            _ => d2,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Scene {
+    pub objects: Vec<Object>,
+    pub sky: Sky,
+    pub camera: Camera,
+    pub lights: Vec<Light>,
+}
+
+impl Scene {
+    pub fn intersect(&self, ray: &Ray) -> Option<Hit> {
+        let mut best: Option<Hit> = None;
+        let mut t_max = f32::INFINITY;
+        let mut groups: Vec<u32> = Vec::new();
+        for (i, obj) in self.objects.iter().enumerate() {
+            // Group 0 = not grouped: the role is kept but does nothing (as in Bryce).
+            if let Some((g, _)) = obj.csg.filter(|(g, _)| *g != 0) {
+                if !groups.contains(&g) {
+                    groups.push(g);
+                }
+                continue;
+            }
+            if let Some((t, n)) = obj.intersect(ray, t_max) {
+                t_max = t;
+                best = Some(Hit { t, n, obj: i });
+            }
+        }
+        if std::env::var_os("REBORN_NOCSG").is_none() {
+            for g in groups {
+                if let Some(h) = self.intersect_csg(ray, g, t_max) {
+                    t_max = h.t;
+                    best = Some(h);
+                }
+            }
+        } else {
+            for (i, obj) in self.objects.iter().enumerate().filter(|(_, o)| o.csg.is_some_and(|(g, r)| g != 0 && r != Role::Negative)) {
+                if let Some((t, n)) = obj.intersect(ray, t_max) {
+                    t_max = t;
+                    best = Some(Hit { t, n, obj: i });
+                }
+            }
+        }
+        best
+    }
+
+    /// Inside the boolean solid of group `g`: in some positive, in no negative, and in every
+    /// intersect object.
+    fn csg_inside(&self, g: u32, p: Vec3) -> bool {
+        let mut pos = false;
+        for o in &self.objects {
+            match o.csg {
+                Some((gg, Role::Positive)) if gg == g => pos |= o.contains(p),
+                Some((gg, Role::Negative)) if gg == g && o.contains(p) => return false,
+                Some((gg, Role::Intersect)) if gg == g && !o.contains(p) => return false,
+                _ => {}
+            }
+        }
+        pos
+    }
+
+    /// Walk the ray across the group's member surfaces until it crosses the boolean solid's
+    /// boundary.
+    fn intersect_csg(&self, ray: &Ray, g: u32, t_max: f32) -> Option<Hit> {
+        let len = ray.d.length().max(1e-9);
+        let eps = 1e-3 / len;
+        let mut t0 = 0.0f32;
+        for _ in 0..48 {
+            let start = Ray { o: ray.o + ray.d * t0, d: ray.d };
+            let mut near: Option<(f32, Vec3, usize)> = None;
+            for (i, o) in self.objects.iter().enumerate() {
+                if o.csg.is_some_and(|(gg, _)| gg == g) {
+                    if let Some((t, n)) = o.intersect(&start, near.map_or(t_max - t0, |h| h.0)) {
+                        near = Some((t, n, i));
+                    }
+                }
+            }
+            let (t, n, i) = near?;
+            let th = t0 + t;
+            if th >= t_max {
+                return None;
+            }
+            let p_in = self.csg_inside(g, ray.o + ray.d * (th - eps));
+            let p_out = self.csg_inside(g, ray.o + ray.d * (th + eps));
+            if p_in != p_out {
+                // Cut faces of negative objects face the other way.
+                let n = if self.objects[i].csg.is_some_and(|(_, r)| r == Role::Negative) { -n } else { n };
+                return Some(Hit { t: th, n, obj: i });
+            }
+            t0 = th + eps;
+        }
+        None
+    }
+}

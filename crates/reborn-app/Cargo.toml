@@ -1,0 +1,15 @@
+[package]
+name = "reborn-app"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+reborn-core = { path = "../reborn-core" }
+winit = "0.30"
+softbuffer = "0.4"
+font8x8 = "0.3"
+png = "0.18.1"
+
+[[bin]]
+name = "bryce-reborn"
+path = "src/main.rs"

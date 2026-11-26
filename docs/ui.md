@@ -1,6 +1,6 @@
 # Interface resources (Bryce 3D Data/*.dat)
 
-Hoodoo draws Bryce's interface from the user's own install at runtime. Set HOODOO_BRYCE to the
+Bryce Reborn draws Bryce's interface from the user's own install at runtime. Set REBORN_BRYCE to the
 folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository.
 
 * Data/*.dat are CCmF composites, the same container as scenes. Classes:
@@ -15,13 +15,13 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
 * Workspace (measured by template matching on a screenshot of the original): 800×600 with the
   control palette at (0,0), create/edit/sky tabs at (140,0), time palette at (300,560), display
   palette at (780,200), doc view 640×480 at (140,80).
-* Tools: `hoodoo-ui-dump <file.dat> [out.png]` lists elements and composes a palette.
-  `hoodoo [scene.br3]` opens the workspace window (winit + softbuffer). It shows hover states
+* Tools: `reborn-ui-dump <file.dat> [out.png]` lists elements and composes a palette.
+  `bryce-reborn [scene.br3]` opens the workspace window (winit + softbuffer). It shows hover states
   and renders the scene into the doc view; render buttons re-render.
-  HOODOO_SNAPSHOT=out.ppm writes one frame headless.
+  REBORN_SNAPSHOT=out.ppm writes one frame headless.
 * Next: the wireframe view (Bryce opens in wireframe), palette tab switching (Create / Edit /
   Sky&Fog), and the control palette's camera tools.
-* The doc view opens in wireframe (hoodoo-core::wire): sphere latitude and longitude rings,
+* The doc view opens in wireframe (reborn-core::wire): sphere latitude and longitude rings,
   cube edges, cylinder and cone rings, torus rings, thinned mesh edges, terrain grids, and
   ground planes as a magenta grid. Projection matches the renderer's camera. A render button
   switches to the rendered image.
@@ -33,8 +33,8 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
     ground, water and cloud planes. A new document uses Bryce's factory camera, at (-10, 3, 10)
     looking level toward the origin.
   * Dragging the trackball orbits the camera; the XY, XZ and YZ cross controls move it.
-  * HOODOO_SCRIPT ("create:sphere;pick:460,320;orbit:40,0;pan:5,5;tab:2;render") drives these
-    steps headless together with HOODOO_SNAPSHOT.
+  * REBORN_SCRIPT ("create:sphere;pick:460,320;orbit:40,0;pan:5,5;tab:2;render") drives these
+    steps headless together with REBORN_SNAPSHOT.
 * Menus come from Data/menus.dat "menu" records: 40-byte items holding a 32-byte name, flags,
   the key equivalent at 33, a modifier at 35 and a four-character command at 36 ("sepr" is a
   separator). Ids below 100 are the Windows menus (File, Edit, Objects, Help); 1xx are the Mac
@@ -83,7 +83,7 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
   * cloud height = level 272
   * fog = 484 × 100
   * fog height = 476
-* Edits re-derive the render densities the way the importer does. Saving writes only the changed fields. Checked in Bryce: haze 60 / cover 40 saved from Hoodoo renders hazier than the original.
+* Edits re-derive the render densities the way the importer does. Saving writes only the changed fields. Checked in Bryce: haze 60 / cover 40 saved from Bryce Reborn renders hazier than the original.
 * Shadow intensity changes only the render for now; its record field is not known yet.
 
 ## Terrain Editor (terraineditor.dat)
@@ -105,7 +105,7 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
 * Shift-click adds or removes an object from the selection. Select All (`sela`), Deselect All (`desa`) and Invert Selection (`invs`) work.
 * Several selected objects move together, and rotate and resize about their common centre. Delete and Duplicate act on the whole selection.
 * Objects ▸ Group Objects (`grup`) / UnGroup Objects (`ugrp`): grouped objects select together.
-* Groups made in Hoodoo live only in the session for now. They aren't written into the .br3, and groups already in a file are imported flattened.
+* Groups made in Bryce Reborn live only in the session for now. They aren't written into the .br3, and groups already in a file are imported flattened.
 
 ## Time palette (timepalette.dat)
 
@@ -145,10 +145,10 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
   * The nine filter buttons pick a height curve (`tedit::filter_curve`): identity, invert, square, square root, smooth step, terraces, ridge, plateau, spikes.
   * Source and filtered previews (128×128) sit in the "filter src image" / "filter dest image" rects.
   * Apply runs the curve over the grid; Smooth smooths it; Reset returns to the identity curve.
-  * The curve shapes are Hoodoo's own approximations of Bryce's icons; Bryce's filter is a hand-drawn curve.
+  * The curve shapes are Bryce Reborn's own approximations of Bryce's icons; Bryce's filter is a hand-drawn curve.
 * **Terrain resolution.** The resolution control cycles the grid through 16, 32, 64, 128, 256, 512 and 1024, resampling bilinearly. Saving a resized grid hasn't been checked in Bryce yet. Run-length records store the side at 0x2e0; plain records may keep it elsewhere in the header.
 * **Materials Lab volume mode.**
   * Clicking the surface knob beside "SURFACE" (37×37, at (183, 126)) switches to volume mode. The knob then shows the "volume pre" art.
   * Volume mode keeps Diffusion, Ambience and Specularity and replaces the other rows with Base Density, Edge Softness, Fuzzy Factor and Quality/Speed, at the density, edge, fuzziness and quality slider rects (y 68, 86, 104, 122).
   * Base density drives `Volume::base`. Edge softness, fuzzy factor and quality are shown but don't affect the render yet.
-  * The darkened overlay behind the volume rows is Hoodoo's stand-in for Bryce's volume panel art, whose placement isn't known yet.
+  * The darkened overlay behind the volume rows is Bryce Reborn's stand-in for Bryce's volume panel art, whose placement isn't known yet.

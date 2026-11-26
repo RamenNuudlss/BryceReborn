@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/hoodoo-core", "crates/hoodoo-cli", "crates/hoodoo-app"]
+members = ["crates/reborn-core", "crates/reborn-cli", "crates/reborn-app"]
 
 [profile.release]
 opt-level = 3

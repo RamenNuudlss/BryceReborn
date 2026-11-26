@@ -1,4 +1,4 @@
-"""Side-by-side: original Bryce 3D render (left) vs Hoodoo (right) for every reference."""
+"""Side-by-side: original Bryce 3D render (left) vs Bryce Reborn (right) for every reference."""
 import glob, os, subprocess, sys
 from PIL import Image, ImageDraw
 SC = '/home/claude/wineprefix/drive_c/scenes'
@@ -10,13 +10,13 @@ for n in names:
     if not os.path.exists(ref) or not os.path.exists(f'{SC}/{n}.br3'):
         continue
     r = Image.open(ref).convert('RGB'); w, h = r.size
-    hp = f'{OUT}/{n}_hoodoo.png'
-    p = subprocess.run(['/home/claude/hoodoo/target/release/hoodoo-render', f'{SC}/{n}.br3', hp, str(w), str(h), '1'], capture_output=True, text=True)
+    hp = f'{OUT}/{n}_reborn.png'
+    p = subprocess.run(['/home/claude/bryce-reborn/target/release/reborn-render', f'{SC}/{n}.br3', hp, str(w), str(h), '1'], capture_output=True, text=True)
     if not os.path.exists(hp):
         print(n, 'FAILED', p.stderr[-300:]); continue
     o = Image.open(hp).convert('RGB')
     sbs = Image.new('RGB', (w * 2 + 8, h + 18), 'black'); sbs.paste(r, (0, 18)); sbs.paste(o, (w + 8, 18))
-    d = ImageDraw.Draw(sbs); d.text((4, 3), f'{n}: Bryce 3D (1997)', fill='white'); d.text((w + 12, 3), 'Hoodoo', fill='white')
+    d = ImageDraw.Draw(sbs); d.text((4, 3), f'{n}: Bryce 3D (1997)', fill='white'); d.text((w + 12, 3), 'Bryce Reborn', fill='white')
     sbs.save(f'{OUT}/{n}_cmp.png'); rows.append(f'{OUT}/{n}_cmp.png')
     # mean abs error per channel
     import numpy as np

@@ -1,0 +1,16 @@
+[package]
+name = "reborn-cli"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+reborn-core = { version = "0.1.0", path = "../reborn-core" }
+png = "0.18.1"
+
+[[bin]]
+name = "reborn-render"
+path = "src/main.rs"
+
+[[bin]]
+name = "reborn-ui-dump"
+path = "src/uidump.rs"
