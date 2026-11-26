@@ -847,3 +847,14 @@ the default (REBORN_OLDVOL reverts; REBORN_OLDFREQ restores the old scale).
 
 Picture textures (same routine): without flag 2 the stored scale becomes 17·s + 1, with flag 2
 1 − s (previously every picture used 1 − s). REBORN_PICT1MS restores the old rule.
+
+## Camera projection (0x52e150; primary rays captured in technocity)
+
+Image-plane half-width = zoom_x · tan(0.4 · fov), half-height = half-width / (width/height)
+(square pixels), whatever the document's proportions. Checked against 128 primary rays from
+Bryce's tracer entry 0x5e3f40 in technocity (64×38 render): 0.3546 · tan 24° = 0.1579, matching
+to 4 decimals. Replaces the fitted diagonal model (REBORN_FOVDIAG keeps it).
+
+Note: brkdump.sh, brkwatch.sh and brkprobe.sh opened "C:\scenes$S.br3" (a quoting slip), so
+Bryce started without the scene and they probed the default document; fixed. Earlier findings
+from those three probes should be re-checked.

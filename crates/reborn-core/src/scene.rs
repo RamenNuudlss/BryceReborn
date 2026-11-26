@@ -481,7 +481,13 @@ impl Camera {
         let t = (self.fov_deg.to_radians() * 0.5).tan();
         // Bryce measures its field of view across the image diagonal (fitted against original
         // renders: a 60 degree camera spans 0.8 * tan(30 deg) horizontally at 4:3).
-        let (mut hx, mut hy) = if self.fov_horizontal {
+        let (mut hx, mut hy) = if self.fov_horizontal && std::env::var_os("REBORN_FOVDIAG").is_none() {
+            // Bryce's projection (0x52e150, checked against primary rays captured from Bryce under
+            // a debugger in technocity): half-width tan(0.4·fov) whatever the proportions, and
+            // square pixels.
+            let hx = (self.fov_deg.to_radians() * 0.4).tan();
+            (hx, hx / aspect)
+        } else if self.fov_horizontal {
             // REBORN_FOV43: the vertical extent is that of a 4:3 frame whatever the document's
             // proportions (tested against square and wide documents).
             let a = if std::env::var_os("REBORN_FOV43").is_some() { 4.0 / 3.0 } else { aspect };

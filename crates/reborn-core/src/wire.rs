@@ -46,7 +46,11 @@ impl Projector {
         let right = up0.cross(fwd).normalize();
         let up = fwd.cross(right);
         let t = (cam.fov_deg.to_radians() * 0.5).tan();
-        let (hx, hy) = if cam.fov_horizontal {
+        let (hx, hy) = if cam.fov_horizontal && std::env::var_os("REBORN_FOVDIAG").is_none() {
+            // Same projection as the renderer (Bryce 0x52e150).
+            let hx = (cam.fov_deg.to_radians() * 0.4).tan();
+            (hx, hx / aspect)
+        } else if cam.fov_horizontal {
             let diag = (1.0 + aspect * aspect).sqrt();
             (t * aspect / diag, t / diag)
         } else {

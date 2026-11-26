@@ -6,7 +6,7 @@ P=/home/claude/wineprefix2; export DISPLAY=:8
 S=$1; V=$2; FROM=$3; TO=$4; RS=${5:-60}; REG=${REG:-esi}; UNIQ=${UNIQ:-}
 pkill -f "Bryce 3D.exe"; sleep 2
 rm -f $P/drive_c/renders/bpk_$S.bmp
-(env -i HOME=/home/claude PATH=/usr/bin:/bin WINEPREFIX=$P WINEARCH=win32 DISPLAY=:8 WINEDEBUG=-all LANG=C bash -c "ulimit -s 8192; cd $P/drive_c/Bryce3D && wine 'Bryce 3D.exe' 'C:\\scenes\$S.br3'" >/dev/null 2>&1 &)
+(env -i HOME=/home/claude PATH=/usr/bin:/bin WINEPREFIX=$P WINEARCH=win32 DISPLAY=:8 WINEDEBUG=-all LANG=C bash -c "ulimit -s 8192; cd $P/drive_c/Bryce3D && wine 'Bryce 3D.exe' 'C:\\scenes\\$S.br3'" >/dev/null 2>&1 &)
 sleep 30; xdotool key Escape; sleep 1
 PID=$(pgrep -x "Bryce 3D.exe" | head -1)
 cat > /tmp/brkdump.py <<PY
