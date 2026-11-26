@@ -197,6 +197,21 @@ pub struct Volume {
     pub color: Vec3,
     pub density_tex: Option<TexRef>,
     pub color_tex: Option<TexRef>,
+    /// Bryce's own volume march (0x5e7ce0), when the inputs are known.
+    pub exact: Option<VolExact>,
+}
+
+/// Inputs of Bryce's volume march (material record offsets in br3.rs).
+#[derive(Clone, Copy, Debug)]
+pub struct VolExact {
+    /// Density threshold: density = max(texture value − threshold, 0) (record 860).
+    pub threshold: f32,
+    /// Exponent applied to each sample's opacity (record 892).
+    pub fuzz: f32,
+    /// Quality/speed (record 896): step = 0.001 + 0.999·s^(log10(2)·11.54).
+    pub quality: f32,
+    /// Material flag 0x2000: the volume adds to what lies behind instead of covering it.
+    pub additive: bool,
 }
 
 /// A Bryce procedural texture bound to an object placement.

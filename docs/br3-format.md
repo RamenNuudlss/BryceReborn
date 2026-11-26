@@ -733,3 +733,33 @@ With d.y > 0 and sky flag 0x10:
   c52c = lerp(ambient 424, H, 0.75e). The low height texture coordinates switch to fixed
   9.765625 / 34.18 with flag 0x400000, and winds follow the camera with flag 0x80000 (not ported).
 Ported in sky.rs (ExactClouds). Structure 39.21 -> 40.06, colour 20.6 -> 19.2.
+
+## Texture evaluator fixes (Bryce's evaluator 0x5a8170 run on memory snapshots: tools/re/texcheck.py)
+
+* **Turbulence amount** (component +0x24) is an integer in the file; Bryce converts it to float on
+  load and scales it by 0.1. Reading the bits as a float had switched turbulence off everywhere.
+  The turbulence displacement itself (0x5a5830) matches Bryce's to float precision.
+* **Texture-level filter** (0x2c..) is enabled by bit 0 of the word at file 0x414 (memory 0x418;
+  the file layout of this tail sits 4 bytes below memory). clouds' Rocky gray (kind 7, gain 2)
+  now matches Bryce's values exactly. REBORN_GFILTER418 reads the old offset.
+* **Blend value selector**: the blend routine 0x5a7180 takes a selector (file 0x40c for the first
+  blend, 0x410 for the second): 6 takes the later component's value, 7 keeps the earlier one,
+  anything else applies the blend mode. randomspheres' LowSmogg20 and oldcanyon's low cloud
+  texture now match. REBORN_NOVSEL ignores it.
+* Still open: noise type 1 (1 − sin) differs from Bryce's routine 0x5aa880 (wetdune2's CheckBlue65,
+  oldcanyon's WAVE60); the emulator call of the accumulator alone did not run cleanly yet.
+
+## Volumes (Bryce's volume march 0x5e7ce0)
+
+Material flag 0x100 (memory 0x324 = file 268) selects this march; 0x200 and 0x400 select two other
+routines (0x5e8610, 0x5e9f20), not yet read. For a sphere:
+* step = 0.001 + 0.999·s^(log10 2 · 11.5416), s = file 896 (memory 0x340); march in the object's unit
+  space from entry to exit, at most 200 units, fading after 100.
+* density d = max(T − threshold, 0), T the density channel's texture value, threshold = file 860.
+* opacity d·(1 − exp(−(e^{6d} + 5)·w)), w = 1 − |p| (the sphere's own routine 0x59c2e0), raised to the
+  power file 892 (memory 0x33c) when that is not 1; per step 1 − (1 − α)^(20·step).
+* colours: the material's unlit diffuse colour, accumulated front to back with the opacities; the
+  caller covers what lies behind as behind·(1 − A) + C·A (C premultiplied), or adds C·A with
+  material flag 0x2000.
+Implemented as REBORN_EXACTVOL (sphere volumes). Not the default yet: clouds' blobs come out finer
+than Bryce's, which points at texture detail (octaves) during the march, not yet found.

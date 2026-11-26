@@ -375,6 +375,8 @@ struct BrMaterial {
     /// Volume parameters: density texture (HTDensity block 832), base density (860), volume colour (872).
     density_tex: Option<u32>,
     base_density: f32,
+    vol_fuzz: f32,
+    vol_quality: f32,
     vol_c: Vec3,
     /// Runtime pointer of a procedural texture driving the diffuse colour ("brtx" block).
     diffuse_tex: Option<u32>,
@@ -456,6 +458,8 @@ fn read_material(d: &[u8]) -> Option<BrMaterial> {
         },
         density_tex: tex_ptr(832),
         base_density: r.f32(860),
+        vol_fuzz: r.f32(892),
+        vol_quality: r.f32(896),
         vol_c: r.col(872),
         diffuse_pict: pict_ptr(MAT_DIFFUSE_C - 28),
         ambient_pict: pict_ptr(MAT_AMBIENT_C - 28),
@@ -565,11 +569,23 @@ impl BrMaterial {
         }
         if self.flags & 0x100 != 0 && std::env::var_os("REBORN_NOVOLUME").is_none() {
             let base = if self.base_density.is_finite() && self.base_density > 0.0 { self.base_density } else { 0.5 };
+            if std::env::var_os("REBORN_TEXDEBUG").is_some() {
+                if let Some(t) = self.density_tex.and_then(|p| textures.get(&p)) {
+                    let comps: Vec<String> = t.comps.iter().take(t.ncomp).map(|c| format!("n{} acc{} tt{} tacc{} turb{:.2} cm{}", c.ntype, c.acc, c.t_type, c.t_acc, c.turb, c.colour.mode)).collect();
+                    eprintln!("volume density texture: supported={} base {base} vol_c {:?} blend {:?} comps {comps:?} mapping {:?}", t.supported(), self.vol_c, t.blend, t.mapping);
+                } else { eprintln!("volume density texture {:?} missing", self.density_tex); }
+            }
             m.volume = Some(crate::material::Volume {
                 base,
                 color: if self.vol_c.length() > 0.01 { self.vol_c } else { self.diffuse_c },
                 density_tex: bind(self.density_tex),
                 color_tex: bind(self.diffuse_tex).filter(|t: &crate::material::TexRef| t.0.colour_known()),
+                exact: (self.base_density.is_finite() && self.vol_fuzz.is_finite() && self.vol_quality.is_finite() && std::env::var_os("REBORN_EXACTVOL").is_some()).then(|| crate::material::VolExact {
+                    threshold: self.base_density,
+                    fuzz: self.vol_fuzz,
+                    quality: self.vol_quality,
+                    additive: self.flags & 0x2000 != 0,
+                }),
             });
         }
         if self.bump > 0.01 {

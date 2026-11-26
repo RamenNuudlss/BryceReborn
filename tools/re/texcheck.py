@@ -1,0 +1,39 @@
+"""texcheck.py scene core: compare every C3dTexture's value from Bryce's evaluator (run on a memory
+snapshot of Bryce with the scene loaded) with Reborn's (examples/texval) at random points."""
+import sys, struct, random, subprocess, os
+sys.path.insert(0, os.path.dirname(__file__)); sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+from coreemu import CoreEmu
+from skymodel import tex_eval
+from br3py import Comp
+scene, core = sys.argv[1], sys.argv[2]
+c = Comp('/home/claude/wineprefix/drive_c/scenes/%s.br3' % scene)
+e = CoreEmu(core)
+segs = [(lo, hi) for lo, hi in e.segs if hi - lo <= 64 << 20 and 0x1000000 <= lo < 0x7f000000]
+mem = {lo: e.rd(lo, hi - lo) for lo, hi in segs}
+random.seed(5)
+pts = [(random.uniform(-30, 30), random.uniform(-30, 30), random.uniform(-30, 30)) for _ in range(10)]
+seen = set()
+for cl, n, m, d in c.objects():
+    if cl != 'C3dTexture' or len(d) < 0x620 or n in seen: continue
+    seen.add(n)
+    le = d[:4] == b'\x01\0\0\0'
+    ncomp = struct.unpack('<i' if le else '>i', d[0x1f8:0x1fc])[0]
+    open('/tmp/tc_rec.bin', 'wb').write(d)
+    ours = [float(l.split()[0]) for l in subprocess.run(['/home/claude/bryce-reborn/target/release/examples/texval', '/tmp/tc_rec.bin'] + [str(v) for p in pts for v in p],
+            capture_output=True, text=True, env=dict(os.environ, REBORN_BRYCE='/home/claude/wineprefix/drive_c/Bryce3D')).stdout.split('\n') if l.strip()]
+    best = None
+    for lo, b in mem.items():
+        i = b.find(n.encode('latin1') + b'\0')
+        while i >= 0:
+            T = lo + i - 0xc + 0x1d0
+            try:
+                if struct.unpack('<i', e.rd(T, 4))[0] == ncomp:
+                    br = [tex_eval(e, T, *p)[0] for p in pts]
+                    dmax = max(abs(a - b2) for a, b2 in zip(ours, br))
+                    if best is None or dmax < best[0]: best = (dmax, br)
+            except Exception:
+                pass
+            i = b.find(n.encode('latin1') + b'\0', i + 1)
+    if best is None: print(f'{n:30} not found'); continue
+    flag = 'OK ' if best[0] < 1e-4 else 'BAD'
+    print(f'{flag} {n:30} ncomp {ncomp} maxdiff {best[0]:.5f}', '' if best[0] < 1e-4 else f'ours {[round(x,3) for x in ours[:4]]} bryce {[round(x,3) for x in best[1][:4]]}')

@@ -270,6 +270,9 @@ impl Scene {
             let e = ray.o + ray.d * t0;
             (e, o.intersect(&Ray { o: e + ray.d * 1e-3, d: ray.d }, f32::INFINITY).map(|(t, _)| t + 1e-3).unwrap_or(0.0))
         };
+        if let (Some(ex), crate::scene::Shape::Sphere { center, radius }) = (v.exact, &o.shape) {
+            return self.trace_volume_exact(ray, o, entry, exit_t, v, &ex, *center, *radius, depth, max_depth);
+        }
         let len = exit_t * ray.d.length();
         let steps = 48;
         let dt = exit_t / steps as f32;
@@ -313,6 +316,88 @@ impl Scene {
             Vec3::ZERO
         };
         acc + behind * trans
+    }
+
+    /// Bryce's volume march (0x5e7ce0, sphere volumes): steps of a fixed length in the sphere's
+    /// unit space from entry to exit; each sample's density d = max(T − threshold, 0) (T the
+    /// density texture's value), its opacity d·(1 − exp(−(e^{6d} + 5)·w)) with w = 1 − |p| the
+    /// depth below the surface, raised to the fuzz exponent, then made per-step as
+    /// 1 − (1 − α)^(20·step). Colours (the material's unlit diffuse colour) and opacities
+    /// accumulate front to back; the result covers what lies behind as behind·(1 − A) + C·A, with C
+    /// the accumulated (premultiplied) colour, or adds C·A to it (flag 0x2000).
+    #[allow(clippy::too_many_arguments)]
+    fn trace_volume_exact(&self, ray: &Ray, o: &crate::scene::Object, entry: Vec3, exit_t: f32, v: &crate::material::Volume, ex: &crate::material::VolExact, center: Vec3, radius: f32, depth: u32, max_depth: u32) -> Vec3 {
+        let exit = entry + ray.d * exit_t;
+        let to_unit = |p: Vec3| {
+            let l = match &o.xform {
+                Some(x) => x.to_local * (p - x.origin),
+                None => p,
+            };
+            (l - center) / radius
+        };
+        let (l0, l1) = (to_unit(entry), to_unit(exit));
+        let dist = (l1 - l0).length() as f64;
+        let s = ex.quality as f64;
+        let step = if s.abs() < 1e-10 { 0.001 + 0.999 * (2f64).powf(-10.0 * 11.541560327111707) } else { 0.001 + 0.999 * (2f64).powf(s.log2() * 0.3010299956639812 * 11.541560327111707) };
+        let (mut acc, mut a_sum) = (glam::DVec3::ZERO, 0.0f64);
+        let mut t = 0.0f64;
+        let mut cur = step;
+        let mut exp20 = step * 20.0;
+        while t <= dist && t < 200.0 {
+            let f = if dist > 0.0 { (t / dist) as f32 } else { 0.0 };
+            let p = entry.lerp(exit, f);
+            let lp = l0.lerp(l1, f);
+            let tv = crate::material::Material::value_at(&v.density_tex, p, Vec3::Y).unwrap_or(1.0) as f64;
+            if std::env::var_os("REBORN_VOLTDEBUG").is_some() { eprintln!("T {tv:.3}"); }
+            let d = (tv - ex.threshold as f64).max(0.0).min(1.0);
+            let mut alpha = 0.0;
+            if d > 0.0 {
+                let w = 1.0 - lp.length() as f64;
+                alpha = d * (1.0 - (-((6.0 * d).exp() + 5.0) * w).exp());
+                if t > 100.0 {
+                    alpha *= 1.0 - (t - 100.0) * 0.01;
+                }
+                if ex.fuzz != 1.0 {
+                    alpha = alpha.max(0.0).powf(ex.fuzz as f64).min(1.0);
+                }
+            }
+            let a2 = 1.0 - (1.0 - alpha).powf(exp20);
+            if a2 > 0.0 {
+                let col = match v.color_tex.as_ref() {
+                    Some((tex, perm, space)) => {
+                        let (_, c) = tex.eval(perm, space.apply(p), &crate::btexture::Globals::default());
+                        glam::DVec3::new(c[2] as f64, c[1] as f64, c[0] as f64) / 255.0
+                    }
+                    None => v.color.as_dvec3(),
+                };
+                let k = a2 * (1.0 - a_sum);
+                acc += col * k;
+                a_sum += k;
+                if a_sum > 0.999 {
+                    a_sum = 1.0;
+                    break;
+                }
+            }
+            if t + cur > dist {
+                cur = dist - t;
+                if cur == 0.0 {
+                    break;
+                }
+                exp20 = cur * 20.0;
+            }
+            t += cur;
+        }
+        if std::env::var_os("REBORN_VOLDEBUG").is_some() {
+            eprintln!("volx l0 {l0:?} l1 {l1:?} dist {dist:.3} step {step:.5} A {a_sum:.3} acc {acc:?} thr {:?}", ex);
+        }
+        let acc = acc.min(glam::DVec3::ONE).as_vec3();
+        let a = a_sum.min(1.0) as f32;
+        let behind = if a < 0.999 && depth < max_depth + 8 {
+            self.trace(&Ray { o: exit + ray.d * 1e-3, d: ray.d }, depth + 1, max_depth)
+        } else {
+            Vec3::ZERO
+        };
+        if ex.additive { behind + acc * a } else { behind * (1.0 - a) + acc * a }
     }
 
     /// Render to 8-bit RGB.

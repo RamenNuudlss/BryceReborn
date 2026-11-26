@@ -239,7 +239,7 @@ impl MatLab {
             let base = (self.values[8] / 100.0).max(0.001);
             match &mut m.volume {
                 Some(v) => v.base = base,
-                None => m.volume = Some(reborn_core::material::Volume { base, color: self.colors[5], density_tex: None, color_tex: None }),
+                None => m.volume = Some(reborn_core::material::Volume { base, color: self.colors[5], density_tex: None, color_tex: None, exact: None }),
             }
         } else {
             m.volume = None;

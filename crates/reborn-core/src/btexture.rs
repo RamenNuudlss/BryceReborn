@@ -62,6 +62,9 @@ pub struct Texture {
     pub outputs: i32,
     pub blend: [i32; 2],
     pub ops: [i32; 2],
+    /// Per-blend value selector (Bryce's blend 0x5a7180, last argument): 6 takes the later
+    /// component's value, 7 keeps the earlier one, anything else applies the blend mode.
+    pub vsel: [i32; 2],
     pub gfilter: Option<Filter>,
     pub colour: ColourMap,
     pub stored_colour: [u8; 3],
@@ -173,7 +176,8 @@ impl Texture {
                     octaves: ((w >> 8) % 10) as u32,
                     acc: ((w >> 8) / 10) as u32,
                     m: r.m9(c + 0x60),
-                    turb: r.f(c + 0x24) as f64 * 0.1,
+                    // Turbulence amount: an integer in the file (Bryce converts it to float on load).
+                    turb: if std::env::var_os("REBORN_TURBBITS").is_some() { r.f(c + 0x24) as f64 * 0.1 } else { r.i(c + 0x24) as f64 * std::env::var("REBORN_TURBK").ok().and_then(|v| v.parse().ok()).unwrap_or(0.1) },
                     t_type: ((tw >> 2) & 63) as u32,
                     t_mode: tw & 3,
                     t_oct: ((tw >> 8) % 10) as u32,
@@ -189,7 +193,11 @@ impl Texture {
             outputs: r.i(4),
             blend: [r.i(8), r.i(0xc)],
             ops: [r.i(0x400), r.i(0x404)],
-            gfilter: (r.i(0x418) & 1 != 0).then(|| r.filter(0x2c)),
+            vsel: [r.i(0x40c), r.i(0x410)],
+            // Texture-level filter enable: bit 0 of the word at 0x414 (Bryce's in-memory 0x418, the
+            // file layout sitting 4 bytes lower here: clouds' Rocky gray, kind 7 gain 2, doubles
+            // every value in Bryce's evaluator). REBORN_GFILTER418 reads the old offset.
+            gfilter: (r.i(if std::env::var_os("REBORN_GFILTER418").is_some() { 0x418 } else { 0x414 }) & 1 != 0).then(|| r.filter(0x2c)),
             colour: r.cmap(0x3c),
             stored_colour: r.col(0x380),
             comps,
@@ -252,13 +260,21 @@ impl Texture {
     /// Component value and the point buffer as the accumulator leaves it (used by colour mode 7).
     fn comp_value_q(&self, c: &Component, pm: &Perm, p: [f64; 3], g: &Globals) -> (f64, [f64; 3]) {
         let m = &c.m;
+        let pre = std::env::var_os("REBORN_TURBPRE").is_some();
+        let mut p = p;
+        if pre && c.turb != 0.0 && c.t_type != 0 {
+            turbulence(&mut p, c, pm);
+        }
         let mut q = [
             m[0] * p[0] + m[1] * p[1] + m[2] * p[2],
             m[3] * p[0] + m[4] * p[1] + m[5] * p[2],
             m[6] * p[0] + m[7] * p[1] + m[8] * p[2],
         ];
-        if c.turb != 0.0 && c.t_type != 0 {
+        if !pre && c.turb != 0.0 && c.t_type != 0 {
             turbulence(&mut q, c, pm);
+            if std::env::var_os("REBORN_TURBF32").is_some() {
+                q = q.map(|v| v as f32 as f64);
+            }
         }
         let raw = accumulate(pm, c.ntype, &mut q, c.mode, c.octaves, c.acc).unwrap_or(0.0);
         (filter(raw, &c.filter, g), q)
@@ -276,7 +292,11 @@ impl Texture {
         }
         for k in 1..self.ncomp {
             let vb = self.comp_value(&self.comps[k], pm, p, g);
-            v = blend(self.blend[k - 1], v, vb, g);
+            v = match self.vsel[k - 1] {
+                6 if std::env::var_os("REBORN_NOVSEL").is_none() => vb,
+                7 if std::env::var_os("REBORN_NOVSEL").is_none() => v,
+                _ => blend(self.blend[k - 1], v, vb, g),
+            };
         }
         if let Some(f) = &self.gfilter {
             v = filter(v, f, g);
@@ -290,7 +310,7 @@ impl Texture {
     }
 }
 
-fn turbulence(p: &mut [f64; 3], c: &Component, pm: &Perm) {
+pub fn turbulence(p: &mut [f64; 3], c: &Component, pm: &Perm) {
     let t = &c.t;
     let mut b = [
         t[0] * p[0] + t[1] * p[1] + t[2] * p[2],
