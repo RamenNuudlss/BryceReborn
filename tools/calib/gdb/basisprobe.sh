@@ -3,7 +3,7 @@
 # (camera / object frames Bryce built after loading the scene).
 P=/home/claude/wineprefix2; export DISPLAY=:8
 S=$1
-pkill -f "Bryce 3D.exe"; sleep 2
+pkill -f "Bryce 3D.exe"; sleep 2; rm -f $P/drive_c/renders/bp.bmp
 (env -i HOME=/home/claude PATH=/usr/bin:/bin WINEPREFIX=$P WINEARCH=win32 DISPLAY=:8 WINEDEBUG=-all LANG=C bash -c "ulimit -s 8192; cd $P/drive_c/Bryce3D && wine 'Bryce 3D.exe' 'C:\\scenes\\$S.br3'" >/dev/null 2>&1 &)
 sleep 30; xdotool key Escape; sleep 1
 if [ -n "$RENDER_FIRST" ]; then

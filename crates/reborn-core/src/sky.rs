@@ -264,8 +264,10 @@ impl ExactDome {
         let c3f0 = (-10.0 * c324.max_element()).exp();
         let avg = (haze_color.x + haze_color.y + haze_color.z) * 0.333_333;
         let r = 1.0 - (-2.4 * b.haze_amount).exp();
-        let aa = (2.0 - 4.0 * y).max(0.5);
-        let mm = (4.0 * y).max(0.5);
+        // The haze colours use the selected light's height: the sun by day, the moon (-sun) by night.
+        let ys = y.abs();
+        let aa = (2.0 - 4.0 * ys).max(0.5);
+        let mm = (4.0 * ys).max(0.5);
         let c574 = Vec3::new(((aa - 1.0) * avg + 1.0) * r, r, ((mm - 1.0) * avg + 1.0) * r);
         ExactDome {
             sun,
@@ -368,10 +370,15 @@ impl Sky {
                 // Verified so far: day skies in Soft mode (terrain1 matches Bryce's sky to ~0.005).
                 // Verified so far: day skies in Soft and Darker modes (terrain1, discogateway: every
                 // set-up value equals Bryce's in memory).
-                _ => matches!(b.mode, SkyMode::Soft | SkyMode::Darker) && self.sun_dir.y >= 0.0 && self.night == 0.0,
+                // Night: the same routine (lighttut's night sky checked in memory and against its
+                // reference pixels to ~0.03).
+                _ => matches!(b.mode, SkyMode::Soft | SkyMode::Darker),
             };
             if exact_ok {
-                let ex = ExactDome::new(b, self.sun_dir, self.haze_color);
+                // At night the importer turns sun_dir into the moon's direction; Bryce's sky works
+                // from the sun itself.
+                let sun = if self.night > 0.0 { -self.sun_dir } else { self.sun_dir };
+                let ex = ExactDome::new(b, sun, self.haze_color);
                 let mut c = ex.color(dir);
                 if let Some(cl) = &self.bryce_clouds {
                     if let Some(k) = cl.coverage(origin, dir) {

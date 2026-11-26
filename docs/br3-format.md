@@ -672,3 +672,9 @@ c574 (0.309, 0.617, 1.375).
 The in-memory object is not a byte copy of the record: fields move by different amounts
 (record 0x10c -> +0x54, 0x110..0x154 -> +0x58, 0x16c..0x1a4 -> +0x68, 0x1c8 -> +0x70). Next: the
 setup formulas (0x58ef90, 0x58ff..0x590460) from record fields, then replace the fitted sky.
+* Set-up formulas confirmed against memory (terrain1 Soft day, discogateway Darker day, lighttut
+  Soft night): Darker c378 = 4 + 6(1-y) - 2k; the haze extinction (c574) uses the selected light's
+  height |y| (the moon at night); at night c324 = 0 when 1 + 2y <= 0, c330 = (y+1, 0, 0),
+  c3f0 = exp(-10·max(c324)). Bryce Reborn now draws Soft and Darker skies, day and night, with this
+  routine (sky.rs ExactDome); Custom skies (flag 8: colours at 368/380, c378 = 6) still use the
+  fitted model until checked.
