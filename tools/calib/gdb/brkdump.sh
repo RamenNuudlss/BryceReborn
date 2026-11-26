@@ -24,7 +24,7 @@ def on_stop(ev):
             mem = bytes(inf.read_memory(esi + $FROM, $TO - $FROM))
             print(f"HIT pc={pc:#x} esi={esi:#x}")
             for o in range(0, len(mem) - 11, 12):
-                print("  F +%#x" % ($FROM + o), [round(x, 4) for x in struct.unpack("<3f", mem[o:o+12])])
+                print("  F +%#x" % ($FROM + o), [round(x, 4) for x in struct.unpack("<3f", mem[o:o+12])], mem[o:o+12].hex())
     except Exception as e:
         print("ERR", e)
 gdb.events.stop.connect(on_stop)

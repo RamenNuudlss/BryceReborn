@@ -8,6 +8,17 @@ pkill -f "Bryce 3D.exe"; sleep 2
 (env -i HOME=/home/claude PATH=/usr/bin:/bin WINEPREFIX=$P WINEARCH=win32 DISPLAY=:8 WINEDEBUG=-all LANG=C bash -c "ulimit -s 8192; cd $P/drive_c/Bryce3D && wine 'Bryce 3D.exe' 'C:\\scenes\\$S.br3'" >/dev/null 2>&1 &)
 sleep 30; xdotool key Escape; sleep 1
 PID=$(pgrep -x "Bryce 3D.exe" | head -1)
+if [ -n "$PRE" ]; then
+  # Render once first so values computed at render time exist before the watchpoints go in.
+  hc0(){ xdotool mousemove $1 $2; sleep 0.4; xdotool click 1; }
+  rm -f $P/drive_c/renders/wrpre.bmp
+  xdotool mousemove 400 5; sleep 1; import -window root -crop 640x120+0+0 /tmp/mb_wr0.png
+  MY0=$(python3 /home/claude/menubar.py /tmp/mb_wr0.png); [ "$MY0" -lt 0 ] && MY0=36
+  hc0 14 $MY0; sleep 1.2; xdotool key Up; sleep 0.4; xdotool key Up; sleep 0.6; xdotool key Return; sleep 3
+  xdotool type --delay 50 "64"; xdotool key Tab; sleep 0.5; hc0 758 629; sleep 2.5
+  hc0 636 589; xdotool key End shift+Home BackSpace; xdotool type --delay 60 "C:\\renders\\wrpre.bmp"; xdotool key Return
+  sleep $PRE
+fi
 cat > /tmp/watchread.py <<PY
 import gdb, re
 pid = gdb.selected_inferior().pid; inf = gdb.selected_inferior()
@@ -56,7 +67,7 @@ xdotool mousemove 400 5; sleep 1; import -window root -crop 640x120+0+0 /tmp/mb_
 MY=$(python3 /home/claude/menubar.py /tmp/mb_wr.png); [ "$MY" -lt 0 ] && MY=36
 hc 14 $MY; sleep 1.2; xdotool key Up; sleep 0.4; xdotool key Up; sleep 0.6; xdotool key Return; sleep 3
 xdotool type --delay 50 "64"; xdotool key Tab; sleep 0.5; hc 758 629; sleep 2.5
-hc 636 589; xdotool key End shift+Home BackSpace; xdotool type --delay 60 "C:\\renders\\wr.bmp"; xdotool key Return
+hc 636 589; xdotool key End shift+Home BackSpace; xdotool type --delay 60 "C:\\renders\\wr2.bmp"; xdotool key Return
 fi
 sleep $RS
 pkill -f "Bryce 3D.exe"
