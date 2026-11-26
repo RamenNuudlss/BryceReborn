@@ -33,6 +33,45 @@ fn schlick(cos: f32, ior: f32) -> f32 {
 }
 
 impl Scene {
+    /// Bryce's shadow ray (0x5e7070 → tracer → 0x5e32f0 per transparent hit): returns the light
+    /// amount T and the filter colour. Each transparent surface multiplies the colour by its
+    /// transparent colour, and T by transparency·(1 + c·((0.98·|cos|)^0.8 − 1))·(1 + c·|cos|⁴),
+    /// with c = 1 − e^(−10·(ior − 1)) (gdb: c = 0.99448 at ior 1.52, 0.09516 at 1.01). T can exceed 1:
+    /// Bryce's glass brightens what lies behind it. Opaque surfaces stop the light; volumes pass it.
+    fn transmit(&self, o: Vec3, d: Vec3, max_t: f32) -> (f32, Vec3) {
+        let mut ray = Ray { o, d };
+        let mut travelled = 0.0;
+        let (mut t, mut col) = (1.0f32, Vec3::ONE);
+        for _ in 0..8 {
+            let Some(h) = self.intersect(&ray) else { break };
+            if travelled + h.t >= max_t {
+                break;
+            }
+            let m = &self.objects[h.obj].material;
+            let vol = m.volume.is_some() && std::env::var_os("REBORN_VOLSHADOW").is_none();
+            if !vol {
+                if m.transparency <= 0.0 {
+                    return (0.0, Vec3::ZERO);
+                }
+                let c = 1.0 - (-10.0 * (m.ior - 1.0).max(0.0)).exp();
+                let cos = h.n.dot(d).abs();
+                let mut k = m.transparency;
+                if c > 0.0 {
+                    k *= 1.0 + c * ((0.98 * cos).powf(0.8) - 1.0);
+                    k *= 1.0 + c * cos.powi(4);
+                }
+                t *= k;
+                col *= m.trans_color;
+                if t <= 1e-4 {
+                    return (0.0, Vec3::ZERO);
+                }
+            }
+            travelled += h.t + 1e-3;
+            ray.o = ray.o + ray.d * (h.t + 1e-3);
+        }
+        (t, col)
+    }
+
     /// Fraction of sunlight reaching point `p` (transparent blockers let some through).
     /// Whether an opaque surface lies on the ray within `max_t`. Volumes (clouds, glows) and
     /// mostly transparent surfaces let light through (dockworld4's lamp sits inside a glow sphere).
@@ -171,7 +210,15 @@ impl Scene {
             Ok("inside") if inside => Some(hit.obj),
             _ => None,
         };
-        let vis = if ndotl > 0.0 { self.sun_visibility(p, n, own) } else { 0.0 };
+        let (vis, sun_tint) = if ndotl <= 0.0 {
+            (0.0, Vec3::ONE)
+        } else if std::env::var_os("REBORN_SUNTRANSMIT").is_none() || own.is_some() {
+            // The sun keeps the scalar test for now: with Bryce's transmit rule it gains on some
+            // scenes and loses on others (volumes on the shadow ray are not decoded yet).
+            (self.sun_visibility(p, n, own), Vec3::ONE)
+        } else {
+            self.transmit(p + n * 1e-3, self.sky.sun_dir, f32::INFINITY)
+        };
         let shadow = 1.0 - self.sky.shadow_intensity * (1.0 - vis);
         let amb_k = Material::value_at(&m.amb_val, p, ns).unwrap_or(m.ambient);
         let diff_k = Material::value_at(&m.diff_val, p, ns).unwrap_or(m.diffuse);
@@ -183,7 +230,7 @@ impl Scene {
         let diffuse = if self.sky.exact_fill {
             // Bryce's light loop (0x5e2680) has no diffuse floor: the sun adds N·L only; the sky fill
             // below is its only light from above.
-            base * diff_k * ndotl * self.sky.sun_color * shadow
+            base * diff_k * ndotl * self.sky.sun_color * sun_tint * shadow
         } else if std::env::var_os("REBORN_FLOORLIT").is_none() {
             base * diff_k * (ndotl * (1.0 - w) + w) * self.sky.sun_color * shadow
         } else {
@@ -191,7 +238,7 @@ impl Scene {
         };
         let h = (l - ray.d).normalize();
         let spec = if spec_k > 0.0 && ndotl > 0.0 {
-            m.specular_color * Vec3::ONE.lerp(base, if std::env::var_os("REBORN_NOMETALSPEC").is_some() { 0.0 } else { m.metallic }) * spec_k * std::env::var("REBORN_SPECK").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0) * ns.dot(h).max(0.0).powf(m.shininess) * vis * self.sky.sun_color
+            m.specular_color * Vec3::ONE.lerp(base, if std::env::var_os("REBORN_NOMETALSPEC").is_some() { 0.0 } else { m.metallic }) * spec_k * std::env::var("REBORN_SPECK").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0) * ns.dot(h).max(0.0).powf(m.shininess) * vis * self.sky.sun_color * sun_tint
         } else {
             Vec3::ZERO
         };
@@ -215,17 +262,27 @@ impl Scene {
                 continue;
             }
             let shadow_ray = Ray { o: p + n * 1e-3, d: ld };
-            let blocked = std::env::var_os("REBORN_NOLIGHTSHADOW").is_none() && self.light_blocked(shadow_ray.o, shadow_ray.d, if far { f32::INFINITY } else { d2.sqrt() });
-            let beam = l.beam_at(p, -ld);
+            let old_shadow = std::env::var_os("REBORN_OLDSHADOW").is_some();
+            let (tr, tcol) = if std::env::var_os("REBORN_NOLIGHTSHADOW").is_some() {
+                (1.0, Vec3::ONE)
+            } else if old_shadow {
+                let b = self.light_blocked(shadow_ray.o, shadow_ray.d, if far { f32::INFINITY } else { d2.sqrt() });
+                (if b { 0.0 } else { 1.0 }, Vec3::ONE)
+            } else {
+                self.transmit(shadow_ray.o, shadow_ray.d, if far { f32::INFINITY } else { d2.sqrt() })
+            };
+            let blocked = tr <= 0.0;
+            let beam = l.beam_at(p, -ld) * tr;
             if beam <= 0.0 {
                 continue;
             }
+            let tint = l.gel_tint(-ld) * tcol;
             if !blocked {
                 let fall = if far { 1.0 } else { l.falloff(d2) };
-                lit += l.color * l.gel_tint(-ld) * (l.intensity * lk * nl * beam / fall);
+                lit += l.color * tint * (l.intensity * lk * nl * beam / fall);
                 if spec_k > 0.0 && std::env::var_os("REBORN_NOLIGHTSPEC").is_none() {
                     let h = (ld - ray.d).normalize();
-                    lit_spec += l.color * l.gel_tint(-ld) * (l.intensity * lk * beam / fall * ns.dot(h).max(0.0).powf(m.shininess));
+                    lit_spec += l.color * tint * (l.intensity * lk * beam / fall * ns.dot(h).max(0.0).powf(m.shininess));
                 }
             }
         }

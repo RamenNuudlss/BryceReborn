@@ -946,3 +946,18 @@ A + clamp(q², 0, 1)·(B − A). Both mixes now drive the diffuse and ambient co
   material.
 - thelight: Bryce's primary rays match ours (projection and pan; the forward direction falls at
   pixel (47.98, 28.30) of 64×48). The remaining difference is in the objects or materials, not the camera.
+
+### Shadow rays through transparent objects (0x5e2b62 → 0x5e7070 → tracer → 0x5e32f0)
+
+- A shadow ray is traced through the scene. At each transparent hit, the shading sample S supplies
+  a filter colour (S+0x54, the transparent colour) and a transparency T (S+0x60). If S+0xc0 > 0,
+  then T ×= 1 + c·((0.98·|cos|)^S+0xc8 − 1); if S+0xd0 > 0, then T ×= 1 + c·|cos|^S+0xd8. Here
+  cos = shadow ray · hit normal, S+0xc8 = 0.8 and S+0xd8 = 4.
+- c (S+0xc0 = S+0xd0) = 1 − e^(−10·(ior − 1)): 0.99448 for ior 1.52 (torusballet) and 0.09516 for
+  1.01 (thelight's glass). T can exceed 1, so glass brightens what is behind it.
+- The light loop multiplies the light colour by the filter colour, separately from the amount T,
+  which goes into the shadow lerp A·(T + (1 − T)·S_light).
+- Implemented for light objects (`Scene::transmit`; REBORN_OLDSHADOW restores the binary test).
+  torusballet 0.600/21.0 → 0.693/17.6. The sun still uses the scalar test: switching it
+  (REBORN_SUNTRANSMIT) is mixed, probably because of volumes on the shadow ray (flag 8 path,
+  0x5e4ddc), which is not decoded yet.
