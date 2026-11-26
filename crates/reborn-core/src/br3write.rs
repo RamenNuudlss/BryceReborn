@@ -494,6 +494,52 @@ pub fn add_object_from(w: &mut Writer, library: Option<&[Writer]>, class: &str, 
     Some(ib)
 }
 
+/// Group the top-level objects whose records are blocks `members` under a new C3dGroupType named
+/// `name` (copied from this file or the library, keeping that group's placement): the group joins
+/// the root list, the members leave it for the group's own C3dObjList. Members keep their records;
+/// the caller re-expresses their placements relative to the group (a re-import shows them grouped).
+pub fn make_group(w: &mut Writer, library: Option<&[Writer]>, name: &str, members: &[u32]) -> Option<u32> {
+    let inst = w.instances();
+    let ptrs: Vec<u32> = members.iter().filter_map(|ib| inst.values().flatten().find(|i| i.ib == *ib).map(|i| i.ptr)).collect();
+    if ptrs.len() < 2 {
+        return None;
+    }
+    // An object list to copy the header and class entry from.
+    let src_list = |src: &Writer| src.instances().get("C3dObjList").and_then(|v| v.first().copied()).map(|i| (src.block(i.ib)[..12].to_vec(), src.block(i.list)[i.at..i.at + 60].to_vec()));
+    let (header, entry) = src_list(w).or_else(|| library?.iter().find_map(src_list))?;
+    let gib = add_object_from(w, library, "C3dGroupType", name)?;
+    let gptr = w.instances().values().flatten().find(|i| i.ib == gib)?.ptr;
+    // Move the members' entries from the root list into the group's list.
+    let root = w.instances().get("C3dRootObjList")?.first().copied()?;
+    let rl = w.block(root.ib).to_vec();
+    let mut keep = rl[..12].to_vec();
+    let mut moved = Vec::new();
+    for e in rl[12..].chunks(16) {
+        if e.len() == 16 && ptrs.contains(&le32(e, 8)) {
+            moved.extend_from_slice(e);
+        } else {
+            keep.extend_from_slice(e);
+        }
+    }
+    let nm = (moved.len() / 16) as u32;
+    if nm < 2 {
+        return None;
+    }
+    let nk = ((keep.len() - 12) / 16) as u32;
+    keep[8..12].copy_from_slice(&nk.to_le_bytes());
+    w.put_block(root.ib, &keep);
+    w.set_list_count(&root, nk);
+    let mut list = header;
+    list[8..12].copy_from_slice(&nm.to_le_bytes());
+    list.extend_from_slice(&moved);
+    // The list must follow its members and the group record: lay it out just before the root list.
+    w.anchor = Some(root.ib);
+    let lib = add_instance_like(w, "C3dObjList", &entry, gptr, list, None)?;
+    let li = w.instances().get("C3dObjList")?.iter().find(|i| i.ib == lib).copied()?;
+    w.set_list_count(&li, nm);
+    Some(gib)
+}
+
 /// Remove the object whose record is block `ib` from the scene's object lists (its records stay in
 /// the file, unreferenced, as Bryce's own deletes leave them).
 pub fn remove_object(w: &mut Writer, ib: u32) {

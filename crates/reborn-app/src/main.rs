@@ -944,6 +944,37 @@ impl App {
                 None => eprintln!("bryce-reborn: can't save {} yet (no object of its kind in the file to copy)", o.name),
             }
         }
+        // Groups made in Bryce Reborn: each becomes a C3dGroupType with its own object list. Only
+        // top-level members can move into one (objects already in a file group stay where they are).
+        {
+            let mut ids: Vec<u32> = self.groups.iter().copied().filter(|&g| g != 0).collect();
+            ids.sort();
+            ids.dedup();
+            let mut gn = 1;
+            for g in ids {
+                let idx: Vec<usize> = (0..n).filter(|&i| self.groups.get(i) == Some(&g)).collect();
+                let blocks: Vec<Option<u32>> = idx
+                    .iter()
+                    .map(|&i| match links[i] {
+                        Some(k) => sources.get(k).cloned().flatten().filter(|s| s.group.is_none()).map(|s| s.block),
+                        None => added.iter().find(|(j, _)| *j == i).map(|(_, ib)| *ib),
+                    })
+                    .collect();
+                if idx.len() < 2 || blocks.iter().any(|b| b.is_none()) {
+                    eprintln!("bryce-reborn: group of {} objects not saved (a member is already in a group from the file)", idx.len());
+                    continue;
+                }
+                let names: std::collections::HashSet<String> = w.instances().get("C3dGroupType").into_iter().flatten().map(|i| String::from_utf8_lossy(&w.block(i.ib)[8..40]).trim_end_matches('\0').to_string()).collect();
+                while names.contains(&format!("Group {gn}")) {
+                    gn += 1;
+                }
+                let blocks: Vec<u32> = blocks.into_iter().flatten().collect();
+                if reborn_core::br3write::make_group(&mut w, Some(&library), &format!("Group {gn}"), &blocks).is_none() {
+                    eprintln!("bryce-reborn: couldn't write a group (no group in the file or library to copy)");
+                }
+                gn += 1;
+            }
+        }
         // New terrains (copies, replicas, new terrain objects): write their own grid into the copied record.
         for &(i, ib) in &added {
             if let (reborn_core::scene::Shape::Terrain(t), None) = (&scene.objects[i].shape, std::env::var_os("REBORN_NOHFREC")) {
@@ -3907,8 +3938,8 @@ fn main() {
                         }
                     }
                     "select" => {
-                        // select:<object index>
-                        app.set_selection(vec![arg.parse().unwrap_or(0)]);
+                        // select:<object index>[,<index>...]
+                        app.set_selection(arg.split(',').filter_map(|v| v.trim().parse().ok()).collect());
                     }
                     "labcolordlg" => {
                         // labcolordlg:<channel> opens the numeric colour dialog in the Materials Lab.

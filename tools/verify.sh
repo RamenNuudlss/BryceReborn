@@ -52,6 +52,14 @@ nb=$(target/release/examples/fieldsum "/tmp/v_hf (Bryce Reborn).br3" 2>/dev/null
 nc=$(target/release/examples/fieldsum "/tmp/v_hf (Bryce Reborn).br3" 2>/dev/null | grep -c "^Blanket")
 [ "$nc" = 3 ] && [ "$nb" = 1 ] && ok "replicated height fields saved ($nc blankets, same grid)" || no "replicated height fields saved ($nc blankets, $nb distinct grids)"
 
+# 4c. A group made in Bryce Reborn is written as a C3dGroupType; its members keep their places.
+cp $S/arrangingobjectscompleted.br3 /tmp/v_gr.br3; rm -f "/tmp/v_gr (Bryce Reborn).br3"
+REBORN_SNAPSHOT=/tmp/v.ppm REBORN_SCRIPT="select:4,0;cmd:grup;save" timeout 600 target/release/bryce-reborn /tmp/v_gr.br3 > /tmp/v_gr.log 2>&1
+g0=$(target/release/reborn-render --info /tmp/v_gr.br3 2>&1 | grep -c "^ *C3dGroupType"); g1=$(target/release/reborn-render --info "/tmp/v_gr (Bryce Reborn).br3" 2>&1 | grep -c "^ *C3dGroupType")
+p0=$(REBORN_DUMP=1 target/release/reborn-render /tmp/v_gr.br3 /tmp/v_gr0.png 8 6 1 2>&1 | grep -E "^(Beach Ball|Plane 1) " | sed 's/-0\.00/0.00/g' | tr -s " ")
+p1=$(REBORN_DUMP=1 target/release/reborn-render "/tmp/v_gr (Bryce Reborn).br3" /tmp/v_gr1.png 8 6 1 2>&1 | grep -E "^(Beach Ball|Plane 1) " | sed 's/-0\.00/0.00/g' | tr -s " ")
+[ "$g1" -gt "$g0" ] && [ -n "$p0" ] && [ "$p0" = "$p1" ] && ok "new group saved (groups $g0 -> $g1, members in place)" || no "new group saved (groups $g0 -> $g1)"
+
 # 5. Feature smoke tests (headless scripts must run and change the picture).
 smoke() { REBORN_SNAPSHOT=/tmp/v_s.ppm REBORN_SCRIPT="$2" timeout 900 target/release/bryce-reborn $3 > /tmp/v_smoke.log 2>&1 && [ -s /tmp/v_s.ppm ] && ok "smoke: $1" || no "smoke: $1"; }
 smoke "materials lab" "pick:520,400;matlab;labvalue:6,60;labok" /tmp/v_ar.br3
