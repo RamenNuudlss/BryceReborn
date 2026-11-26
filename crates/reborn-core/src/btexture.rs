@@ -6,7 +6,7 @@
 //! result with a filter, and may map it to colour. Components are blended pairwise, then an
 //! optional texture-level filter and colour mapping are applied.
 
-use crate::bnoise::{accumulate, supported, Perm};
+use crate::bnoise::{accumulate, noise, supported, Perm};
 
 /// Runtime offset 0 of the texture object inside a C3dTexture record.
 const BASE: usize = 0x1f8;
@@ -65,6 +65,16 @@ pub struct Texture {
     /// Per-blend value selector (Bryce's blend 0x5a7180, last argument): 6 takes the later
     /// component's value, 7 keeps the earlier one, anything else applies the blend mode.
     pub vsel: [i32; 2],
+    /// Texture-wide turbulence applied to the point before every component (header 0x10..0x28),
+    /// carried as a component whose t-matrix / t_type / turb fields drive `turbulence`.
+    pub gturb: Option<Box<Component>>,
+    /// Header word 0x41c set: the texture-wide turbulence restarts each axis (see `turbulence_with`).
+    pub gturb_fresh: bool,
+    /// Output selector (file 0x414; Bryce's in-memory 0x418).
+    pub sel: i32,
+    /// Per-blend colour operation (file 0x3fc / 0x400; Bryce blend 0x5a7180's op argument).
+    /// 6: the colour becomes the later component's colour map at its value.
+    pub cops: [i32; 2],
     pub gfilter: Option<Filter>,
     pub colour: ColourMap,
     pub stored_colour: [u8; 3],
@@ -164,7 +174,7 @@ impl Texture {
         if !(1..=3).contains(&ncomp) {
             return None;
         }
-        let comps = COMPS
+        let comps: Vec<Component> = COMPS
             .iter()
             .map(|&c| {
                 let w = r.i(c + 8);
@@ -188,12 +198,38 @@ impl Texture {
                 }
             })
             .collect();
+        let comps_first: Component = comps[0].clone();
         Some(Texture {
             ncomp: ncomp as usize,
             outputs: r.i(4),
             blend: [r.i(8), r.i(0xc)],
             ops: [r.i(0x400), r.i(0x404)],
             vsel: [r.i(0x40c), r.i(0x410)],
+            sel: r.i(0x414),
+            cops: [r.i(0x3fc), r.i(0x400)],
+            gturb_fresh: r.i(0x41c) != 0 && std::env::var_os("REBORN_GTURBHALVED").is_none(),
+            gturb: {
+                // Bryce (texture setup 0x5b0920; evaluator prologue 0x5a6570): word at 0x10 as a
+                // component's noise word, amount (integer) at 0x14 scaled by 1/3600, angles at
+                // 0x18 / 0x1c (degrees; the first offset by 90), scales at 0x20..0x28.
+                let amount = r.i(0x14);
+                let w = r.i(0x10);
+                (amount != 0 && ((w >> 2) & 63) != 0 && std::env::var_os("REBORN_NOGTURB").is_none()).then(|| {
+                    let a = (r.i(0x18) as f64 + 90.0).to_radians();
+                    let b = (r.i(0x1c) as f64).to_radians();
+                    let (s0, s1, s2) = (r.i(0x20) as f64, r.i(0x24) as f64, r.i(0x28) as f64);
+                    let (c1, sn1, cb, sb) = (a.cos(), a.sin(), b.cos(), b.sin());
+                    let t = [s0 * c1, cb * sn1 * s0, -s0 * sn1 * sb, -s1 * sn1, cb * c1 * s1, sb * c1 * s1, 0.0, s2 * sb, s2 * cb];
+                    let mut c = comps_first.clone();
+                    c.turb = amount as f64 / 3600.0;
+                    c.t_type = ((w >> 2) & 63) as u32;
+                    c.t_mode = w & 3;
+                    c.t_oct = ((w >> 8) % 10) as u32;
+                    c.t_acc = ((w >> 8) / 10) as u32;
+                    c.t = t;
+                    Box::new(c)
+                })
+            },
             // Texture-level filter enable: bit 0 of the word at 0x414 (Bryce's in-memory 0x418, the
             // file layout sitting 4 bytes lower here: clouds' Rocky gray, kind 7 gain 2, doubles
             // every value in Bryce's evaluator). REBORN_GFILTER418 reads the old offset.
@@ -211,9 +247,9 @@ impl Texture {
             supported(c.ntype)
                 && ACC_OK.contains(&c.acc)
                 && (c.turb == 0.0 || c.t_type == 0 || (supported(c.t_type) && ACC_OK.contains(&c.t_acc)))
-                && (c.colour.mode == 0 || !c.has_colour || matches!(c.colour.mode, 4 | 5 | 6 | 7))
+                && (c.colour.mode == 0 || !c.has_colour || matches!(c.colour.mode, 1 | 2 | 3 | 4 | 5 | 6 | 7 | 9 | 10 | 12))
         }) && self.blend.iter().take(self.ncomp.saturating_sub(1)).all(|&b| b != 14)
-            && matches!(self.colour.mode, 0 | 4 | 5 | 6 | 7)
+            && matches!(self.colour.mode, 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 9 | 10 | 12)
     }
 
     /// A stand-in for a texture with parts the renderer can't evaluate exactly: unknown noise
@@ -233,7 +269,7 @@ impl Texture {
             if c.turb != 0.0 && c.t_type != 0 && !(supported(c.t_type) && ACC_OK.contains(&c.t_acc)) {
                 c.turb = 0.0;
             }
-            if c.has_colour && c.colour.mode != 0 && !matches!(c.colour.mode, 4 | 5 | 6 | 7) {
+            if c.has_colour && c.colour.mode != 0 && !matches!(c.colour.mode, 1 | 2 | 3 | 4 | 5 | 6 | 7 | 9 | 10 | 12) {
                 c.colour.mode = 6;
             }
         }
@@ -242,7 +278,7 @@ impl Texture {
                 *b = 0;
             }
         }
-        if !matches!(t.colour.mode, 0 | 4 | 5 | 6 | 7) {
+        if !matches!(t.colour.mode, 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 9 | 10 | 12) {
             t.colour.mode = 6;
         }
         t
@@ -282,16 +318,43 @@ impl Texture {
 
     /// Scalar texture value and colour ([b, g, r]) at `p`.
     pub fn eval(&self, pm: &Perm, p: [f64; 3], g: &Globals) -> (f64, [u8; 3]) {
+        let mut p = p;
+        if let Some(gt) = &self.gturb {
+            turbulence_with(&mut p, gt, pm, self.gturb_fresh);
+        }
         let mut col = self.stored_colour;
         let a = &self.comps[0];
         let (mut v, qa) = self.comp_value_q(a, pm, p, g);
         if a.has_colour {
-            if let Some(c) = lookup(&a.colour, v, pm, qa) {
+            if let Some(c) = lookup(&a.colour, v, pm, qa, qa) {
                 col = c;
             }
         }
         for k in 1..self.ncomp {
-            let vb = self.comp_value(&self.comps[k], pm, p, g);
+            let (vb, qb) = self.comp_value_q(&self.comps[k], pm, p, g);
+            // Colour operations of Bryce's blend 0x5a7180 (op 6; op 1 with blend mode 1): the
+            // colour becomes the later component's colour map at its value. Other ops: open.
+            let cop = self.cops[k - 1];
+            let bmode = self.blend[k - 1];
+            if std::env::var_os("REBORN_NOCOPS").is_none() {
+                if cop == 6 || (cop == 1 && bmode == 1) {
+                    let mut m = self.comps[k].colour;
+                    // Every map mode starts from the colour it is handed (normally the map's first
+                    // colour; op 1 with blend mode 1 hands it the earlier component's colour).
+                    if cop == 1 {
+                        m.c[0] = col;
+                    }
+                    if let Some(c) = lookup(&m, vb, pm, qb, qa) {
+                        col = c;
+                    }
+                } else if cop == 1 {
+                    // Op 1, other modes: the later component's colour (its own map), then the colour
+                    // blend of the two by the blend mode on the components' own values.
+                    if let Some(cb) = lookup(&self.comps[k].colour, vb, pm, qb, qa) {
+                        col = cblend(bmode, col, cb, v, vb, g);
+                    }
+                }
+            }
             v = match self.vsel[k - 1] {
                 6 if std::env::var_os("REBORN_NOVSEL").is_none() => vb,
                 7 if std::env::var_os("REBORN_NOVSEL").is_none() => v,
@@ -301,22 +364,64 @@ impl Texture {
         if let Some(f) = &self.gfilter {
             v = filter(v, f, g);
         }
-        if self.outputs & 2 != 0 && self.colour.mode != 0 {
-            if let Some(ct) = lookup(&self.colour, v, pm, qa) {
-                col = mix(col, ct, 0.25);
+        // Texture-level output (Bryce 0x5a7e50): the selector word (file 0x414, whose bit 0 also
+        // enables the filter above) picks how the value and colour leave the texture.
+        let tail = |col: [u8; 3], v: f64| {
+            if self.outputs & 2 != 0 && self.colour.mode != 0 {
+                if let Some(ct) = lookup(&self.colour, v, pm, qa, qa) {
+                    return mix(col, ct, 0.25);
+                }
             }
+            col
+        };
+        if std::env::var_os("REBORN_OLDTEXOUT").is_some() {
+            return (v, tail(col, v));
+        }
+        match self.sel {
+            1 | 5 => {
+                if self.outputs & 2 != 0 {
+                    if let Some(ct) = lookup(&self.colour, v, pm, qa, qa) {
+                        col = ct;
+                    }
+                }
+            }
+            2 => {
+                if self.outputs & 1 != 0 {
+                    v = (col[0] as f64 + col[1] as f64 + col[2] as f64) * 0.00130718954248366;
+                }
+                col = tail(col, v);
+            }
+            _ => col = tail(col, v),
         }
         (v, col)
     }
 }
 
 pub fn turbulence(p: &mut [f64; 3], c: &Component, pm: &Perm) {
+    turbulence_with(p, c, pm, false)
+}
+
+/// `fresh`: every axis starts from the untouched turned point (Bryce's 0x5a5970, used for the
+/// texture-wide turbulence when header word 0x41c is set) instead of the buffer the previous
+/// axis' octaves halved in place (0x5a5830).
+pub fn turbulence_with(p: &mut [f64; 3], c: &Component, pm: &Perm, fresh: bool) {
     let t = &c.t;
-    let mut b = [
+    let b0 = [
         t[0] * p[0] + t[1] * p[1] + t[2] * p[2],
         t[3] * p[0] + t[4] * p[1] + t[5] * p[2],
         t[6] * p[0] + t[7] * p[1] + t[8] * p[2],
     ];
+    let mut b = b0;
+    if fresh {
+        for axis in 0..3 {
+            if axis > 0 && c.t_mode < axis as i32 {
+                break;
+            }
+            let mut q = [b0[axis], b0[(axis + 1) % 3], b0[(axis + 2) % 3]];
+            p[axis] += accumulate(pm, c.t_type, &mut q, c.t_mode, c.t_oct, c.t_acc).unwrap_or(0.0) * c.turb;
+        }
+        return;
+    }
     for axis in 0..3 {
         if axis > 0 {
             if c.t_mode < axis as i32 {
@@ -419,6 +524,39 @@ pub fn filter(v: f64, f: &Filter, gl: &Globals) -> f64 {
     }
 }
 
+/// Weight of blend modes 8..16 (Bryce keeps it in a global for the colour blend too).
+fn blend_weight(mode: i32, va: f64, vb: f64, g: &Globals) -> f64 {
+    match mode - 8 {
+        0 => va,
+        1 => vb,
+        2 => g.g358,
+        3 => c01(g.g500),
+        4 => g.g388,
+        5 => sm(c01(g.g358 * 4.0 - 0.125)),
+        7 => c01((va - vb) * 3.0),
+        8 => c01((vb - va) * 3.0),
+        _ => 0.0,
+    }
+}
+
+/// Bryce's colour blend (0x5a6ae0), colours as [b, g, r] bytes, by the same mode numbers as the
+/// value blend.
+fn cblend(mode: i32, a: [u8; 3], b: [u8; 3], va: f64, vb: f64, g: &Globals) -> [u8; 3] {
+    let per = |f: &dyn Fn(i32, i32) -> u8| -> [u8; 3] { std::array::from_fn(|k| f(a[k] as i32, b[k] as i32)) };
+    match mode {
+        2 => per(&|x, y| ((x + y) >> 1) as u8),
+        3 => per(&|x, y| ((x * y) >> 8) as u8),
+        4 => if vb > va { b } else { a },
+        5 => if vb < va { b } else { a },
+        6 => per(&|x, y| (x + y).min(255) as u8),
+        7 => per(&|x, y| (x as u8).wrapping_sub(y as u8)),
+        8..=16 => mix(a, b, blend_weight(mode, va, vb, g)),
+        17 => per(&|x, y| if x < 128 { ((x * y) >> 7) as u8 } else { 255u8.wrapping_sub((((255 - y) * (255 - x)) >> 7) as u8) }),
+        18 => per(&|x, y| (x - y).unsigned_abs() as u8),
+        _ => a,
+    }
+}
+
 fn blend(mode: i32, va: f64, vb: f64, g: &Globals) -> f64 {
     match mode {
         2 => (vb + va) * 0.5,
@@ -431,20 +569,7 @@ fn blend(mode: i32, va: f64, vb: f64, g: &Globals) -> f64 {
         }
         6 => c01(vb - 0.5 + va),
         7 => c01(va - vb),
-        8..=16 => {
-            let w = match mode - 8 {
-                0 => va,
-                1 => vb,
-                2 => g.g358,
-                3 => c01(g.g500),
-                4 => g.g388,
-                5 => sm(c01(g.g358 * 4.0 - 0.125)),
-                7 => c01((va - vb) * 3.0),
-                8 => c01((vb - va) * 3.0),
-                _ => 0.0,
-            };
-            (vb - va) * w + va
-        }
+        8..=16 => (vb - va) * blend_weight(mode, va, vb, g) + va,
         17 => {
             if va < 0.5 { (vb * va) * 2.0 } else { 1.0 - (1.0 - vb) * (1.0 - va) * 2.0 }
         }
@@ -473,9 +598,36 @@ fn grad(c: &[[u8; 3]; 3], t: f64, smooth: bool) -> [u8; 3] {
     std::array::from_fn(|k| (a[k] as i32 + trunc_i((b[k] as i32 - a[k] as i32) as f64 * s)) as u8)
 }
 
-fn lookup(m: &ColourMap, t: f64, pm: &Perm, q: [f64; 3]) -> Option<[u8; 3]> {
+/// `q0`: component A's point as its accumulator left it (Bryce's global 0x637398, read by mode 10).
+fn lookup(m: &ColourMap, t: f64, pm: &Perm, q: [f64; 3], q0: [f64; 3]) -> Option<[u8; 3]> {
     match m.mode {
+        9 => {
+            // Bryce 0x5a4fa3: towards the third colour by (sin 2πt + 1)/2, then towards the second
+            // by (sin 4πt + 1)/2.
+            let a = t * 6.2831853072;
+            let c1 = mix(m.c[0], m.c[2], (a.sin() + 1.0) * 0.5);
+            Some(mix(c1, m.c[1], ((a + a).sin() + 1.0) * 0.5))
+        }
+        10 => {
+            // Bryce 0x5a5026: the value jittered by noise type 9 at component A's point, then the
+            // mode-7 gradient.
+            let n = noise(pm, 9, q0[0], q0[1], q0[2], 2) - 0.5 + t;
+            Some(grad(&m.c, n.clamp(0.0, 1.0), false))
+        }
         7 => Some(jitter(pm, grad(&m.c, t, false), q)),
+        // Bryce 0x5a5547 / 0x5a556d / 0x5a5593: the map's first colour with red, green or blue
+        // replaced by the value.
+        1..=3 => {
+            let mut c = m.c[0];
+            c[(3 - m.mode) as usize] = trunc_i(t * 255.0) as u8;
+            Some(c)
+        }
+        12 => {
+            // Bryce 0x5a51a8: the mode-7 gradient with per-channel sine ripples (r 4π, g 6π, b 8π).
+            let c = grad(&m.c, t, false);
+            let w = |k: usize, f: f64| (trunc_i(c[k] as f64 + 64.0 * (t * f).sin())).clamp(0, 255) as u8;
+            Some([w(0, 25.132741228718103), w(1, 18.849555921538578), w(2, 12.566370614)])
+        }
         4 => Some(grad(&m.c, t, true)),
         6 => Some(grad(&m.c, t, false)),
         5 => Some(std::array::from_fn(|k| trunc_i(m.c[0][k] as f64 + (m.c[1][k] as i32 - m.c[0][k] as i32) as f64 * t) as u8)),

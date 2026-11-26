@@ -763,3 +763,27 @@ routines (0x5e8610, 0x5e9f20), not yet read. For a sphere:
   material flag 0x2000.
 Implemented as REBORN_EXACTVOL (sphere volumes). Not the default yet: clouds' blobs come out finer
 than Bryce's, which points at texture detail (octaves) during the march, not yet found.
+
+## Texture evaluator, round 2 (all verified with tools/re/texcheck.py / noisecheck.py)
+
+Textures in wetdune2, oldcanyon, technocity, randomspheres, kairock, booleanwaist, skeletondream and
+lavalake now match Bryce's evaluator in value (to float precision) and colour (exactly).
+* **Texture-wide turbulence** (header 0x10..0x28): word at 0x10 as a component's noise word, integer
+  amount at 0x14 scaled by 1/3600, angles at 0x18 (offset by 90°) / 0x1c, scales at 0x20..0x28
+  (matrix as Bryce's 0x5b0920). Applied to the point before every component. With header word 0x41c
+  set, each axis starts from the untouched turned point (0x5a5970) instead of the buffer the
+  previous axis' octaves halved (0x5a5830). REBORN_NOGTURB / REBORN_GTURBHALVED.
+* **Noise types** 14, 18, 21 and 22 ported (0x5ab5d0, 0x5ad120, 0x5ab0d0, 0x5ae810); every other type
+  but 3, 8 and 13 was re-checked against Bryce's routines (types 3 / 8 / 13 still open).
+* **Output selector** (file 0x414): 1 and 5 replace the colour with the texture's colour map; 2 turns
+  the colour into the value when output bit 1 is set; others mix the map in by a quarter.
+* **Colour maps**: modes 1–3 (the first colour with one channel set to the value), 9 (two sine
+  mixes), 10 (value jittered by noise type 9), 12 (sine ripples per channel). Every mode starts
+  from the colour it is handed, normally the map's first colour.
+* **Blend colour operation** (file 0x3fc / 0x400): 6 takes the later component's colour map at its
+  value; 1 with blend mode 1 does the same starting from the earlier colour; 1 with any other mode
+  blends the two colours by Bryce's colour blend 0x5a6ae0 (average, product, the colour of the
+  higher / lower value, saturating add, byte subtract, weighted mix for 8..16, overlay, difference).
+  Other operations (2–5) are still open.
+* Harness note: Unicorn caches translated code, so a call stub must not be rewritten in place;
+  noisecheck.py writes one stub and passes the function and arguments through memory.

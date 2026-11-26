@@ -180,6 +180,37 @@ fn n1raw(pm: &Perm, x: f64) -> f64 {
     a + (b - a) * smooth(f)
 }
 
+/// Sparse 1D lattice (Bryce's type 21 helper): lattice values only at multiples of `step`
+/// (4 or 8), smoothstep between neighbours; truncation toward zero as Bryce's _ftol.
+fn sparse1(pm: &Perm, u: f64, mask: i32) -> f64 {
+    let i = u as i32;
+    let f = u - i as f64;
+    let s = -((2.0 * f - 3.0) * f * f);
+    let at = |k: i32| if k & mask == 0 { pm.p(pm.a(k)) as f64 } else { 0.0 };
+    let (a, b) = (at(i), at(i + 1));
+    a + (b - a) * s
+}
+
+/// Noise type 21 (Bryce 0x5ab0d0): ridges from sparse lattice lines warped by value noise.
+fn noise21(pm: &Perm, x: f64, y: f64, z: f64, mode: i32) -> f64 {
+    let n6 = |a: f64, b: f64, c: f64, m: i32| value_raw(pm, a, b, c, m, true) * K255;
+    let n1 = n6(x * 0.5, z * 0.5, y * 0.5, 1);
+    let r = n1 + 8.0 * n6(z * 0.1, x * 0.1, y * 0.1, 2);
+    let s = n1 + 7.0 * n6(x * 0.1, z * 0.1, y * 0.1 + 12.7, 2);
+    let mut v = sparse1(pm, s + y * 0.5, 3).max(sparse1(pm, r + y * 0.5 + 2.5, 7));
+    if mode > 0 {
+        v = v.max(sparse1(pm, x * 0.5 + s, 3));
+    }
+    if mode == 2 {
+        v = v.max(sparse1(pm, z * 0.5 + r, 3));
+    }
+    let t = (255.0 - v) * 0.01568627451;
+    let g = 1.0 - (-(t * t)).exp();
+    let h = g - 0.2 * n6(x, y, z, 2);
+    let hv = sparse1(pm, (r + x) * 0.2, 3);
+    (h - n6(x * 0.75, z * 0.75, y * 0.75, 2) * hv * K255).max(0.0)
+}
+
 fn floor_div_i(v: f64) -> i32 {
     let t = v as i32;
     if v < 0.0 { t - 1 } else { t }
@@ -375,7 +406,7 @@ fn c01(t: f64) -> f64 {
 
 /// Is a noise type implemented (verified) here?
 pub fn supported(t: u32) -> bool {
-    matches!(t, 0 | 1 | 2 | 4 | 5 | 6 | 7 | 9 | 10 | 11 | 12 | 15 | 16 | 17 | 19 | 20 | 23 | 24 | 25 | 26)
+    matches!(t, 0 | 1 | 2 | 4 | 5 | 6 | 7 | 9 | 10 | 11 | 12 | 14 | 15 | 16 | 17 | 19 | 18 | 20 | 21 | 22 | 23 | 24 | 25 | 26)
 }
 
 /// Evaluate Bryce noise type `t` at (x, y, z) with dimension mode 0 (1D), 1 (2D) or 2 (3D).
@@ -431,6 +462,47 @@ pub fn noise(pm: &Perm, t: u32, x: f64, y: f64, z: f64, mode: i32) -> f64 {
             1.0 - (-(v * v)).exp()
         }
         4 => cell_noise(pm, x, y, z, mode),
+        21 => noise21(pm, x, y, z, mode),
+        22 => {
+            // Bryce 0x5ae810: two value noises blended by a third (in 2D / 3D after two warps on
+            // axes turned 60 degrees).
+            let n6 = |a: f64, b: f64, c: f64| value_raw(pm, a, b, c, mode, true) * K255;
+            if mode == 0 {
+                let n1 = n6(x, y, z);
+                let n2 = n6(77.33 + 1.2 * x, y, z);
+                return n1 + n6(177.66 + 0.075 * x, y, z) * (n2 - n1);
+            }
+            if !(1..=2).contains(&mode) {
+                return 0.0;
+            }
+            let (a, b, c) = ((0.5 * x + 0.866025 * y) * 0.0333, (-0.866025 * x + 0.5 * y) * 0.0333, z * 0.0333);
+            let w1 = (n6(a, b, c) + 1.0) * 0.5;
+            let w2 = (n6(a + 123.15, b + 123.15, c + 123.15) + 2.0) * 0.5;
+            let n3 = n6(x * w2, y * w2, z * w2);
+            let n4 = n6((0.5 * x - 0.866025 * y) * w1, (0.866025 * x + 0.5 * y) * w1, z * w1);
+            let n5 = n6((0.5 * x + 0.866025 * y) * 0.33, (0.5 * x - 0.866025 * y) * 0.33, z * 0.33);
+            n3 + n5 * (n4 - n3)
+        }
+        14 => {
+            // Bryce 0x5ab5d0: the smallest 1D lattice value over the active axes, through a bell.
+            let v = match mode {
+                0 => n1raw(pm, x),
+                1 => n1raw(pm, x).min(n1raw(pm, y)),
+                2 => n1raw(pm, x).min(n1raw(pm, y)).min(n1raw(pm, z)),
+                _ => return 0.0,
+            } * 0.01176470586;
+            1.0 - (-(v * v)).exp()
+        }
+        18 => {
+            // Bryce 0x5ad120: two value noises (the second on axes turned 120 degrees) summed,
+            // scaled by 12 and read through a 1D lattice.
+            let n6 = |a: f64, b: f64, c: f64| value_raw(pm, a, b, c, mode, true) * K255;
+            let v = (n6(x, y, z) + n6(-0.25 * x + 0.433018 * y, -0.25 * y - 0.433018 * x, z)) * 12.0;
+            let i = v as i32;
+            let f = v - i as f64;
+            let (a, b) = (pm.p(pm.a(i)) as f64, pm.p(pm.a(i + 1)) as f64);
+            ((a + (b - a) * smooth(f)) * K255).clamp(0.0, 1.0)
+        }
         7 => {
             const K: f64 = -0.03137254902;
             let s = match mode {
