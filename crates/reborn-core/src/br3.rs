@@ -1589,6 +1589,13 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
             sky.sun_dir = w.normalize();
         }
     }
+    match std::env::var("REBORN_SUNMIRROR").as_deref() {
+        Ok("x") => sky.sun_dir.x = -sky.sun_dir.x,
+        Ok("z") => sky.sun_dir.z = -sky.sun_dir.z,
+        Ok("xunlinked") if !link_sun => sky.sun_dir.x = -sky.sun_dir.x,
+        Ok("zunlinked") if !link_sun => sky.sun_dir.z = -sky.sun_dir.z,
+        _ => {}
+    }
     notes.push(format!("sun direction {:.2?} (elevation {:.1}°), colour {:.2?}, ambient {:.2?}", sky.sun_dir.to_array(), sky.sun_dir.y.clamp(-1.0, 1.0).asin().to_degrees(), sky.sun_color.to_array(), sky.ambient.to_array()));
     // Sun below the horizon: Bryce switches to night; the moon (opposite the sun) lights the scene.
     if sky.sun_dir.y < 0.0 && sky.bryce.is_some_and(|b| b.mode != crate::sky::SkyMode::AtmosphereOff) && std::env::var_os("REBORN_NONIGHT").is_none() {

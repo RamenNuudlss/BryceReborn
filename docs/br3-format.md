@@ -475,3 +475,24 @@ Found by attaching gdb to Bryce under Wine and breaking on Axiom.dll's exported 
   * Adding or removing an instance updates count and capacity.
 * **New documents.** These start from one of the user's own scene files (REBORN_TEMPLATES, or the scenes folder next to the Bryce install) with every shape, light and group stripped (`br3write::strip_scene`). Objects whose class the template lacks are copied from other library files (`add_object_from`), with texture slots cleared.
 * **Verified in Bryce:** a document started in Bryce Reborn with a sphere, cube, torus (a class the template didn't have) and a recoloured cone, saved as "untitled (Bryce Reborn).br3", opens and renders.
+
+## Haze colour (measured)
+
+Rendered in Bryce 3D: discorock with its lights off, "link sun to view" cleared, the floor made black
+and non-reflective (Materials Lab save), and the sun vector (record 860 and its SunL_eSunVctr track)
+set to elevations 5, 15, 25, 35, 50, 70 and 88 degrees, at azimuths 0/90/180 for 5-35 degrees. Over
+the black floor only haze shows. Its fall-off with distance matches ours exactly; its colour for
+white haze (relative to our haze fraction) is:
+
+| elevation | 5 | 15 | 25 | 35 | 50 | 70 | 88 |
+|---|---|---|---|---|---|---|---|
+| R | 1.246 | 0.802 | 0.444 | 0.444 | 0.444 | 0.444 | 0.444 |
+| G | 0.826 | 0.826 | 0.826 | 0.826 | 0.826 | 0.826 | 0.826 |
+| B | 0.444 | 0.851 | 1.270 | 1.578 | 1.911 | 2.146 | 2.220 |
+
+Azimuth makes no difference. Sky::haze_tint interpolates this table (Soft and Darker skies; Custom
+skies keep the earlier fit, which scores better on the references).
+
+Light objects: discorock rendered with its lights on and off shows Bryce's default light falloff is
+close to linear with distance (pools under lights 6.8 units up); lights are imported with linear
+falloff, strength 0.6.

@@ -264,6 +264,29 @@ impl Sky {
     }
 
     /// 0..1: how much sunset colour a low sun gives (1 below 6° elevation, 0 above 18°).
+    /// Colour Bryce gives white haze over surfaces, by sun elevation. Measured by rendering a
+    /// black floor in Bryce with the sun at 5-88° (and at three azimuths, which don't matter):
+    /// green stays at 0.826, red falls from 1.246 at 5° to 0.444 at 25°, blue rises from 0.444 at
+    /// 5° to 2.22 overhead (docs/br3-format.md "Haze colour").
+    pub fn haze_tint(&self) -> Vec3 {
+        let el = self.sun_dir.y.clamp(-1.0, 1.0).asin().to_degrees();
+        let interp = |xs: &[f32], ys: &[f32], x: f32| {
+            if x <= xs[0] {
+                return ys[0];
+            }
+            for k in 1..xs.len() {
+                if x <= xs[k] {
+                    let t = (x - xs[k - 1]) / (xs[k] - xs[k - 1]);
+                    return ys[k - 1] + (ys[k] - ys[k - 1]) * t;
+                }
+            }
+            ys[ys.len() - 1]
+        };
+        let r = interp(&[5.0, 15.0, 25.0], &[1.246, 0.802, 0.444], el);
+        let b = interp(&[5.0, 15.0, 25.0, 35.0, 50.0, 70.0, 88.0], &[0.444, 0.851, 1.27, 1.578, 1.911, 2.146, 2.22], el);
+        Vec3::new(r, 0.826, b)
+    }
+
     pub fn sunset(&self) -> f32 {
         if std::env::var_os("REBORN_NOSUNSET").is_some() {
             return 0.0;
@@ -325,7 +348,11 @@ impl Sky {
             if b.mode != SkyMode::AtmosphereOff && b.haze_amount > 0.0 {
                 let k = 0.00279 * b.haze_amount.powf(0.541) * dist;
                 let f = 1.0 - (-k.powf(1.017)).exp();
-                let target = self.haze_color * Vec3::new(0.931, 1.185, 1.755) * (1.0 - 0.75 * self.night);
+                let target = if std::env::var_os("REBORN_OLDHAZE").is_some() || !matches!(b.mode, SkyMode::Soft | SkyMode::Darker) {
+                    self.haze_color * Vec3::new(0.931, 1.185, 1.755)
+                } else {
+                    self.haze_color * self.haze_tint()
+                } * (1.0 - 0.75 * self.night);
                 c = c.lerp(target, f.clamp(0.0, 1.0)).min(Vec3::ONE.max(c));
             }
             return self.fog(c, origin, hit, dist);
