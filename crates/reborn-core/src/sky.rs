@@ -40,6 +40,8 @@ pub struct Sky {
     pub bryce: Option<BryceDome>,
     /// Exact Bryce cloud layer, when the scene has one.
     pub bryce_clouds: Option<BryceClouds>,
+    /// Bryce's two cloud layers as its sky routine draws them (0x592c43..), when known.
+    pub exact_clouds: Option<ExactClouds>,
     /// 0..1: how far the sun is below the horizon (Bryce then shows a night sky lit by the moon).
     pub night: f32,
     /// The Sky & Fog palette's values as stored in the scene's sky record, for editing.
@@ -165,6 +167,90 @@ impl BryceClouds {
         let z = (t * d.z + o.z + self.wind.1) * self.scale;
         let (v, _) = self.tex.eval(&self.perm, [x - z * -0.5, z, self.height], &crate::btexture::Globals::default());
         Some((self.cover + (v - 0.5) * self.amp).clamp(0.0, 1.0) as f32)
+    }
+}
+
+/// Bryce's cloud layers (sky flags 0x10 with 0x20 for the high layer, 0x40 for the low one),
+/// transcribed from 0x592c43..0x593792 and checked in the emulator (oldcanyon: 6e-6 with the low
+/// layer's bump term, 0.02 without it; the bump term is not ported yet).
+#[derive(Clone)]
+pub struct ExactClouds {
+    pub high: Option<std::sync::Arc<crate::btexture::Texture>>,
+    pub low: Option<std::sync::Arc<crate::btexture::Texture>>,
+    pub perm: std::sync::Arc<crate::bnoise::Perm>,
+    /// Sky record values: level (272), frequency (336), wind (304, 312), cover (320),
+    /// amplitude (328), cloud colour (280), ambient colour (424).
+    pub level: f64,
+    pub freq: f64,
+    pub wind: (f64, f64),
+    pub cover: f64,
+    pub amp: f64,
+    pub cloud_color: Vec3,
+    pub ambient: Vec3,
+}
+
+impl std::fmt::Debug for ExactClouds {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExactClouds").field("level", &self.level).field("cover", &self.cover).finish()
+    }
+}
+
+impl ExactClouds {
+    /// Applies the cloud layers to `col` for a ray from `o` along `d` (d.y > 0). `y` is the sun's
+    /// height, `a` the light colour, `horizon` the c330 colour.
+    pub fn apply(&self, col: Vec3, o: Vec3, d: Vec3, y: f32, a: Vec3, horizon: Vec3, flags: u32, u: f32) -> Vec3 {
+        if d.y <= 0.0 || flags & 0x10 == 0 {
+            return col;
+        }
+        let g = crate::btexture::Globals::default();
+        let (o, dd) = (o.as_dvec3(), d.as_dvec3());
+        let sc = self.freq * 0.00256;
+        let mut col = col;
+        // Set-up (0x58fa58..0x58fca7): cloud colours pulled toward a sun-height hue.
+        let hue = (((255.0 + 150.0 * y) as i32).rem_euclid(255)) as f32 / 255.0;
+        let hcol = hls(hue, 0.51, 1.0);
+        let e = (-10.0 * y.abs()).exp();
+        let mut c520 = self.cloud_color.lerp(hcol, e);
+        let c52c = self.ambient.lerp(hcol, e * 0.75);
+        c520 *= if -y < 0.125 { 1.0 + 3.0 * y } else { 0.625 };
+        let w = (1.0 - d.y.abs()).powi(2);
+        if flags & 0x20 != 0 {
+            if let Some(tex) = &self.high {
+                let h = self.level + 24.414_062_5;
+                let t = (h - o.y) / dd.y;
+                let x = (t * dd.x + o.x + self.wind.0 * 0.5) * sc;
+                let z = (t * dd.z + o.z + self.wind.1 * 0.5) * sc;
+                let (v, _) = tex.eval(&self.perm, [x + 0.5 * z, z, h], &g);
+                let k = (self.cover + 0.5 * (2.0 * v - 1.0) * self.amp).clamp(0.0, 1.0) as f32;
+                let cc = a.lerp(horizon, w * w);
+                col = col.lerp(cc, k);
+            }
+        }
+        if flags & 0x40 != 0 {
+            if let Some(tex) = &self.low {
+                let h = self.level;
+                let t = (h - o.y) / dd.y;
+                let x = (t * dd.x + o.x + self.wind.0) * sc;
+                let z = (t * dd.z + o.z + self.wind.1) * sc;
+                let (v1, _) = tex.eval(&self.perm, [x + 360.3, z + 360.3, h], &g);
+                let k = (self.cover + (2.0 * v1 - 1.0) * self.amp) as f32;
+                if k > 0.0 {
+                    let u2 = u * u;
+                    let (v2, _) = tex.eval(&self.perm, [x * 0.5, z * 0.5, h], &g);
+                    let l = (u2 + v2 as f32 - 0.5).clamp(0.0, 1.0);
+                    let mut cl = c52c.lerp(a, l);
+                    let (v3, _) = tex.eval(&self.perm, [x, z, h * 0.5], &g);
+                    let dk = (2.0 * v3 as f32 - 1.0 + 0.4).clamp(0.0, 1.0);
+                    cl = c520.lerp(cl, dk);
+                    // (Bryce also shades by the texture's bump normal here, within 0.125..1.5.)
+                    let m = 1.0 - k.min(4.0) * 0.15 - u * 0.5;
+                    cl *= m;
+                    cl = cl.lerp(a, ((1.0 - k) * u2).clamp(0.0, 1.0));
+                    col = col.lerp(cl, k.min(1.0));
+                }
+            }
+        }
+        col
     }
 }
 
@@ -321,6 +407,11 @@ impl ExactDome {
 
     /// Sky colour along `d` for a ray starting at height `oy` (ground fog depends on it).
     pub fn color_from(&self, d: Vec3, oy: f32) -> Vec3 {
+        self.color_full(d, Vec3::new(0.0, oy, 0.0), None)
+    }
+
+    pub fn color_full(&self, d: Vec3, origin: Vec3, clouds: Option<&ExactClouds>) -> Vec3 {
+        let oy = origin.y;
         let pw = |x: f32, e: f32| if x > 0.0 { x.powf(e) } else { 0.0 };
         let s = d.dot(self.sun);
         let u = (s + 1.0) * 0.5;
@@ -355,6 +446,9 @@ impl ExactDome {
         let q = pw(v, self.c378);
         col = col.lerp(self.c, q * q * self.c3f0);
         col += (self.c + Vec3::new(0.054_688_33, 0.066_407_26, 0.125_001_9)) * (pw(v, 120.0) * self.c3f0);
+        if let Some(cl) = clouds {
+            col = cl.apply(col, origin, d, self.sun.y.clamp(-1.0, 1.0), self.a, self.c330, f, u);
+        }
         // Ground fog and haze along the ray (0x594620).
         if f & 0x80 != 0 && f & 0x400 == 0 && f & 0x800 == 0 && d.y != 0.0 && std::env::var_os("REBORN_NOSKYFOG").is_none() && self.fog_height > 0.0 && self.fog_density > 0.0 {
             let t = (self.scale / (2.0 * d.y)).abs();
@@ -398,6 +492,7 @@ impl Default for Sky {
             sun_size: 0.9995,
             surface_ambient: 1.0,
             fill: Vec3::ZERO,
+            exact_clouds: None,
             sun_rec_a: Vec3::ONE,
             fog_density_raw: 0.0,
             sun_rec_b: Vec3::ONE,
@@ -453,8 +548,8 @@ impl Sky {
                 // from the sun itself.
                 let sun = if self.night > 0.0 { -self.sun_dir } else { self.sun_dir };
                 let ex = ExactDome::new(b, sun, self.haze_color, self.sun_rec_a, self.sun_rec_b, (self.fog_height, self.fog_density_raw, self.fog_color));
-                let mut c = ex.color_from(dir, origin.y);
-                if let Some(cl) = &self.bryce_clouds {
+                let mut c = ex.color_full(dir, origin, self.exact_clouds.as_ref());
+                if let (None, Some(cl)) = (&self.exact_clouds, &self.bryce_clouds) {
                     if let Some(k) = cl.coverage(origin, dir) {
                         c = c.lerp(cl.color * (1.0 - 0.75 * self.night), k);
                     }

@@ -1338,6 +1338,23 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                     if flags & 0x50 == 0 {
                         sky.cloud_cover = 0.0;
                     }
+                    if flags & 0x10 != 0 && mode != SkyMode::AtmosphereOff && std::env::var_os("REBORN_NOCLOUDS").is_none() && std::env::var_os("REBORN_OLDCLOUDS").is_none() {
+                        let find = |name: &str| raw.iter().find(|t| t.class == "C3dTexture" && t.name == name).and_then(|t| textures.get(&t.ptr)).cloned();
+                        if let Some(perm) = perm.as_ref() {
+                            sky.exact_clouds = Some(crate::sky::ExactClouds {
+                                high: find("high cloud texture"),
+                                low: find("low cloud texture"),
+                                perm: perm.clone(),
+                                level: r.f64(SKY_LEVEL),
+                                freq: r.f64(SKY_FREQUENCY),
+                                wind: (r.f64(304), r.f64(312)),
+                                cover: r.f64(SKY_COVER),
+                                amp: r.f64(SKY_AMPLITUDE),
+                                cloud_color: r.col(SKY_COLOR),
+                                ambient: r.col(SKY_AMBIENT),
+                            });
+                        }
+                    }
                     // Exact cloud layer (flag 0x10): level + 24.414 high, frequency · 0.00256, wind · 0.5.
                     if flags & 0x10 != 0 && mode != SkyMode::AtmosphereOff && std::env::var_os("REBORN_NOCLOUDS").is_none() {
                         let name = std::env::var("REBORN_CLOUDTEX").unwrap_or_else(|_| "high cloud texture".into());

@@ -111,3 +111,71 @@ def dome2(P,d):
     r=(v**120)*P[0x3f0]; C=P[0x3dc]
     col=[col[0]+(C[0]+0.05468833447776)*r, col[1]+(C[1]+0.06640726329442)*r, col[2]+(C[2]+0.12500190737777)*r]
     return col
+
+def cdecl(e, fn, argbytes, max_insn=50_000_000):
+    """Call a cdecl routine with raw stack argument bytes."""
+    from unicorn.x86_const import UC_X86_REG_ESP
+    uc = e.uc
+    sp = e.STACK + 0x1f0000
+    sp -= len(argbytes); uc.mem_write(sp, argbytes)
+    sp -= 4; uc.mem_write(sp, struct.pack('<I', e.SCR))
+    uc.reg_write(UC_X86_REG_ESP, sp)
+    uc.emu_start(fn, e.SCR, count=max_insn)
+
+def tex_eval(e, texobj, x, z, y):
+    cdecl(e, 0x5a8170, struct.pack('<3dI', x, z, y, texobj))
+    v = struct.unpack('<d', e.rd(texobj + 0x3a0, 8))[0]
+    n = struct.unpack('<3d', e.rd(texobj + 0x388, 24))
+    flag = e.rd(texobj + 4, 1)[0]
+    return v, n, flag
+
+def cumulus(e, S, P, d, col, oy=0.0, ox=0.0, oz=0.0):
+    f = P['flags']
+    if not (f & 0x40) or d[1] <= 0: return col
+    g = lambda o: struct.unpack('<d', e.rd(S + o, 8))[0]
+    c3 = lambda o: list(struct.unpack('<3f', e.rd(S + o, 12)))
+    tex = struct.unpack('<I', e.rd(S + 0x5ac, 4))[0] + 0x1d0
+    h = g(0x4c8); sc = g(0x508); yy = g(0x4d8)
+    t = (h - oy) / d[1]
+    X = (t * d[0] + ox + g(0x4e8)) * sc
+    Z = (t * d[2] + oz + g(0x4f0)) * sc
+    v1, _, _ = tex_eval(e, tex, X + 360.3, Z + 360.3, yy)
+    k = g(0x198) + (2 * v1 - 1) * g(0x1a0)
+    if k <= 0: return col
+    s = dot(d, P[0x348]); u = (s + 1) * 0.5; u2 = u * u
+    v2, _, _ = tex_eval(e, tex, X * 0.5, Z * 0.5, yy)
+    L = min(max(u2 + v2 - 0.5, 0.0), 1.0)
+    c4a8 = c3(0x4a8); c52c = c3(0x52c); c520 = c3(0x520)
+    CL = lerp(c52c, c4a8, L)
+    v3, n3, fl3 = tex_eval(e, tex, X, Z, yy * 0.5)
+    D = min(max(2 * v3 - 1 + 0.4, 0.0), 1.0)
+    CL = lerp(c520, CL, D)
+    if fl3 & 4:
+        sel = struct.unpack('<3d', e.rd(S + 0x490, 24))
+        gg = 1 + 2 * (sel[0] * n3[0] + sel[1] * n3[1] + sel[2] * n3[2])
+        gg = min(max(gg, 0.125), 1.5)
+        CL = [c * gg for c in CL]
+    kk = min(k, 4.0)
+    m = 1 - kk * 0.15 - u * 0.5
+    CL = [c * m for c in CL]
+    a = min(max((1 - k) * u2, 0.0), 1.0)
+    CL = lerp(CL, c4a8, a)
+    o = min(k, 1.0)
+    return lerp(col, CL, o)
+
+def cirrus(e, S, P, d, col, oy=0.0, ox=0.0, oz=0.0):
+    f = P['flags']
+    if not (f & 0x20) or d[1] <= 0: return col
+    g = lambda o: struct.unpack('<d', e.rd(S + o, 8))[0]
+    c3 = lambda o: list(struct.unpack('<3f', e.rd(S + o, 12)))
+    tex = struct.unpack('<I', e.rd(S + 0x5a8, 4))[0] + 0x1d0
+    h = g(0x4d0); sc = g(0x508); yy = g(0x4e0)
+    t = (h - oy) / d[1]
+    X = (t * d[0] + ox + g(0x4f8)) * sc
+    Z = (t * d[2] + oz + g(0x500)) * sc
+    v, _, _ = tex_eval(e, tex, X + 0.5 * Z, Z, yy)
+    k = g(0x198) + 0.5 * (2 * v - 1) * g(0x1a0)
+    k = min(max(k, 0.0), 1.0)
+    w = (1 - abs(d[1])) ** 2
+    CC = lerp(c3(0x538), c3(0x330), w * w)
+    return lerp(col, CC, k)

@@ -695,3 +695,23 @@ setup formulas (0x58ef90, 0x58ff..0x590460) from record fields, then replace the
   height 476, density 484 and colour 464, with constants 0.390625 and 19.53125. Python model
   dome2() matches oldcanyon's routine to 2e-5 with clouds off.
   Custom skies by day now use this routine too. Clouds (0x592c76..) are not ported yet.
+
+## Clouds (0x592c43..0x593792, checked in the emulator on oldcanyon)
+
+With d.y > 0 and sky flag 0x10:
+* High layer (flag 0x20, "high cloud texture"): height h = level (272) + 24.414; t = (h - o.y)/d.y;
+  X = (t·d.x + o.x + 0.5·wind.x (304))·s, Z = (t·d.z + o.z + 0.5·wind.z (312))·s with
+  s = frequency (336)·0.00256; v = texture(X + 0.5Z, Z, h); coverage
+  k = clamp(cover (320) + 0.5·(2v - 1)·amplitude (328)); colour lerp(A, c330, w²) with
+  w = (1 - |d.y|)²; col = lerp(col, that, k).
+* Low layer (flag 0x40, "low cloud texture"): h = level, wind unscaled;
+  k = cover + (2·tex(X + 360.3, Z + 360.3, h) - 1)·amplitude; when k > 0:
+  L = clamp(u² + tex(X/2, Z/2, h) - 0.5); CL = lerp(c52c, A, L);
+  D = clamp(2·tex(X, Z, h/2) - 0.6); CL = lerp(c520, CL, D); CL *= the texture's bump shading
+  1 + 2·light·normal clamped to 0.125..1.5 (not ported; 0.02 at most in oldcanyon);
+  CL *= 1 - 0.15·min(k, 4) - 0.5u; CL = lerp(CL, A, clamp((1-k)·u²)); col = lerp(col, CL, min(k, 1)).
+* Set-up (0x58fa58..): H = HLS(trunc(255 + 150y) mod 255 / 255, 0.51, 1); e = exp(-10|y|);
+  c520 = lerp(cloud colour 280, H, e) · (1 + 3y while -y < 0.125, else 0.625);
+  c52c = lerp(ambient 424, H, 0.75e). The low height texture coordinates switch to fixed
+  9.765625 / 34.18 with flag 0x400000, and winds follow the camera with flag 0x80000 (not ported).
+Ported in sky.rs (ExactClouds). Structure 39.21 -> 40.06, colour 20.6 -> 19.2.
