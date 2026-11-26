@@ -687,3 +687,11 @@ setup formulas (0x58ef90, 0x58ff..0x590460) from record fields, then replace the
   h0 = 1 - (c580·d.y + o.y)/c250, h1 = max(0, 1 - (t·d.y + o.y)/c250); D = x·(h0 + h1)/2;
   E = (1 - c588)·c258 + c588; when c258 < 0.1, D *= 10·c258; f = min(D/E, 1);
   col = lerp(col, c590, f). tools/re/skymodel.py haze_all().
+* Ported (sky.rs ExactDome): sun halos at 22° (flag 0x10000) and 46° (0x2000000): with W the width
+  (record 0x2f0 / 0x2f8), between cos((R + 0.8W)°) and cos((R - 0.2W)°) the colour
+  lerp(HLS(position, 0.5, 0.5), B, 0.95) is blended in by a tent peaking at R, times
+  record 0x2e8 · (0.9 or 0.06). Flag 0x100000 grows the sun from record 0x2c8 to 0x2d0 by
+  (1 - |y|)^3. A = sun record 836, B = sun record 848 for Custom. Ground fog over the sky uses fog
+  height 476, density 484 and colour 464, with constants 0.390625 and 19.53125. Python model
+  dome2() matches oldcanyon's routine to 2e-5 with clouds off.
+  Custom skies by day now use this routine too. Clouds (0x592c76..) are not ported yet.

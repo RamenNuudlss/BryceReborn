@@ -17,6 +17,11 @@ pub struct Sky {
     /// Sky fill light (sky flag 0x100): lights surfaces facing up, (diffusion + ambience)/2 · n.y ·
     /// fill · surface colour (Bryce 0x5e3232).
     pub fill: Vec3,
+    /// Sun record colours at 836 (light, Bryce's A) and 848 (Bryce's B source).
+    pub sun_rec_a: Vec3,
+    /// Fog density as stored (sky record 484), before the renderer's own scaling.
+    pub fog_density_raw: f32,
+    pub sun_rec_b: Vec3,
     /// 0..1, how much of the sky the cloud layer covers.
     pub cloud_cover: f32,
     pub cloud_height: f32,
@@ -175,6 +180,9 @@ pub struct BryceDome {
     pub flags: u32,
     /// Record double at 0x110 (in-memory +0x4c8): the haze path scale for sky rays.
     pub scale: f32,
+    /// Record doubles at 0x2c8, 0x2d0, 0x2e8, 0x2f0, 0x2f8 (in memory +0x418 ..): sun size, its
+    /// low-sun size (flag 0x100000), halo strength, 22° and 46° halo widths.
+    pub sizes: [f32; 5],
 }
 
 fn hls(h: f32, l: f32, s: f32) -> Vec3 {
@@ -217,6 +225,10 @@ pub struct ExactDome {
     c3f0: f32,
     c4c0: f32,
     c418: f32,
+    c420: f32,
+    c438: f32,
+    c440: f32,
+    c448: f32,
     haze: f32,
     scale: f32,
     c558: f32,
@@ -224,13 +236,17 @@ pub struct ExactDome {
     c568: Vec3,
     c574: Vec3,
     flags: u32,
+    fog_height: f32,
+    fog_density: f32,
+    fog_color: Vec3,
 }
 
 impl ExactDome {
-    pub fn new(b: &BryceDome, sun: Vec3, haze_color: Vec3) -> Self {
+    pub fn new(b: &BryceDome, sun: Vec3, haze_color: Vec3, sun_a: Vec3, sun_b: Vec3, fog: (f32, f32, Vec3)) -> Self {
         let f = b.flags;
         let y = sun.y.clamp(-1.0, 1.0);
-        let a = Vec3::ONE;
+        // A: the sun record's light colour (836); B starts as its colour at 848 (oldcanyon's memory).
+        let a = sun_a;
         let k = if f & 0x80 != 0 && f & 0x400 == 0 { 0.2 * b.haze_amount } else { 0.0 };
         let (c324, c330, c378) = if f & 8 != 0 {
             (b.sky_color, b.horizon_color, 6.0)
@@ -257,9 +273,10 @@ impl ExactDome {
         } else if f & 2 != 0 {
             if y >= 0.0 { hls((160.0 + 60.0 * (1.0 - y)) / 255.0, 0.784_313_7, 1.0) } else { hls(0.862_745_1, (200.0 + 128.0 * y) / 255.0, y + 1.0) }
         } else {
-            Vec3::ONE
+            sun_b
         };
-        let bcol = (a + braw) * 0.5;
+        // Soft and Darker average their B with A; Custom keeps the sun's colour as it is.
+        let bcol = if f & 6 != 0 { (a + braw) * 0.5 } else { braw };
         let c = Vec3::new(-0.5 * y, -0.5 * y, -0.625 * y);
         let c3f0 = (-10.0 * c324.max_element()).exp();
         let avg = (haze_color.x + haze_color.y + haze_color.z) * 0.333_333;
@@ -280,7 +297,11 @@ impl ExactDome {
             c380: 1.0,
             c3f0,
             c4c0: 0.5 * k,
-            c418: 1.0,
+            c418: b.sizes[0],
+            c420: b.sizes[1],
+            c438: b.sizes[2],
+            c440: b.sizes[3],
+            c448: b.sizes[4],
             haze: b.haze_amount,
             scale: b.scale,
             c558: 4.882_812_5,
@@ -288,25 +309,72 @@ impl ExactDome {
             c568: haze_color,
             c574,
             flags: f,
+            fog_height: fog.0,
+            fog_density: fog.1,
+            fog_color: fog.2,
         }
     }
 
     pub fn color(&self, d: Vec3) -> Vec3 {
+        self.color_from(d, 0.0)
+    }
+
+    /// Sky colour along `d` for a ray starting at height `oy` (ground fog depends on it).
+    pub fn color_from(&self, d: Vec3, oy: f32) -> Vec3 {
         let pw = |x: f32, e: f32| if x > 0.0 { x.powf(e) } else { 0.0 };
         let s = d.dot(self.sun);
         let u = (s + 1.0) * 0.5;
         let w = (1.0 - d.y.abs()).powi(2);
+        let f = self.flags;
+        let (mut dsun, mut _dmoon) = (self.c418, self.c418);
+        if f & 0x100000 != 0 {
+            dsun = self.c418 + (self.c420 - self.c418) * (1.0 - self.sun.y.abs()).powi(3);
+            _dmoon = dsun;
+        }
         let mut col = self.c324.lerp(self.c330, (self.c4c0 * w).min(1.0));
         col = col.lerp(self.b, self.c380 * pw(u, self.c378));
-        let thr = (1.22f32 * self.c418).to_radians().cos().min(0.999_402_95);
+        // Sun halos at 22° (flag 0x10000) and 46° (0x2000000), rainbow-tinted (0x5917b4, 0x5919fe).
+        for (flag, r, wd, k) in [(0x10000u32, 22.0f32, self.c440, 0.9f32), (0x200_0000, 46.0, self.c448, 0.06)] {
+            if f & flag == 0 {
+                continue;
+            }
+            let c30 = (r - 0.2 * wd).to_radians().cos();
+            let c48 = r.to_radians().cos();
+            let c38 = (0.8 * wd + r).to_radians().cos();
+            if s > c38 && s < c30 {
+                let hc = hls(((s - c38) / (c30 - c38)).rem_euclid(1.0), 0.5, 0.5);
+                let h = hc.lerp(self.b, 0.95);
+                let fr = if s < c48 { 1.0 - (c48 - s) / (c48 - c38) } else { 1.0 - (s - c48) / (c30 - c48) };
+                col = col.lerp(h, fr * self.c438 * k * self.c380);
+            }
+        }
+        let thr = (1.22f32 * dsun).to_radians().cos().min(0.999_402_95);
         col = if s < thr { col.lerp(self.a, pw(u * u, 85.0) * self.c380) } else { col.lerp(self.a, self.c380) };
         col *= 0.7 + 0.5 * u;
         let v = (1.0 - s) * 0.5; // night direction is -sun
         let q = pw(v, self.c378);
         col = col.lerp(self.c, q * q * self.c3f0);
         col += (self.c + Vec3::new(0.054_688_33, 0.066_407_26, 0.125_001_9)) * (pw(v, 120.0) * self.c3f0);
-        // Haze along the ray (0x594620).
-        let f = self.flags;
+        // Ground fog and haze along the ray (0x594620).
+        if f & 0x80 != 0 && f & 0x400 == 0 && f & 0x800 == 0 && d.y != 0.0 && std::env::var_os("REBORN_NOSKYFOG").is_none() && self.fog_height > 0.0 && self.fog_density > 0.0 {
+            let t = (self.scale / (2.0 * d.y)).abs();
+            let (c580, c588) = (0.390_625f32, 19.531_25f32);
+            let x = t - c580;
+            if x > 0.0 {
+                let h0 = 1.0 - (c580 * d.y + oy) / self.fog_height;
+                let h1 = (1.0 - (t * d.y + oy) / self.fog_height).max(0.0);
+                if h0 > 0.0 {
+                    let mut dd = x * (h0 + h1) * 0.5;
+                    let e = (1.0 - c588) * self.fog_density + c588;
+                    if self.fog_density < 0.1 {
+                        dd *= self.fog_density * 10.0;
+                    }
+                    if dd > 0.0 {
+                        col = col.lerp(self.fog_color, (dd / e).min(1.0));
+                    }
+                }
+            }
+        }
         if f & 0x80 != 0 && f & 0x400 == 0 && f & 0x800 == 0 && d.y != 0.0 && self.haze > 0.0 {
             let t = (self.scale / (2.0 * d.y)).abs();
             let x = t - self.c558;
@@ -330,6 +398,9 @@ impl Default for Sky {
             sun_size: 0.9995,
             surface_ambient: 1.0,
             fill: Vec3::ZERO,
+            sun_rec_a: Vec3::ONE,
+            fog_density_raw: 0.0,
+            sun_rec_b: Vec3::ONE,
             ambient: Vec3::new(0.45, 0.52, 0.65),
             cloud_cover: 0.45,
             cloud_height: 400.0,
@@ -372,14 +443,17 @@ impl Sky {
                 // set-up value equals Bryce's in memory).
                 // Night: the same routine (lighttut's night sky checked in memory and against its
                 // reference pixels to ~0.03).
-                _ => matches!(b.mode, SkyMode::Soft | SkyMode::Darker),
+                // Custom skies by day (flag 8 colours, halos; oldcanyon checked in memory). Custom
+                // nights and fogged skies (oldcanyon's ground fog) are not verified yet.
+                Ok("softdark") => matches!(b.mode, SkyMode::Soft | SkyMode::Darker),
+                _ => matches!(b.mode, SkyMode::Soft | SkyMode::Darker) || (b.mode == SkyMode::Custom && self.night == 0.0),
             };
             if exact_ok {
                 // At night the importer turns sun_dir into the moon's direction; Bryce's sky works
                 // from the sun itself.
                 let sun = if self.night > 0.0 { -self.sun_dir } else { self.sun_dir };
-                let ex = ExactDome::new(b, sun, self.haze_color);
-                let mut c = ex.color(dir);
+                let ex = ExactDome::new(b, sun, self.haze_color, self.sun_rec_a, self.sun_rec_b, (self.fog_height, self.fog_density_raw, self.fog_color));
+                let mut c = ex.color_from(dir, origin.y);
                 if let Some(cl) = &self.bryce_clouds {
                     if let Some(k) = cl.coverage(origin, dir) {
                         c = c.lerp(cl.color * (1.0 - 0.75 * self.night), k);

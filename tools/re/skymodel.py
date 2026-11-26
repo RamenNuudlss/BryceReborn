@@ -77,3 +77,37 @@ def haze_all(P,d,col,oy=0.0,k70=10.0):
     x=min(x,1e9)/P[0x560]
     fr=[1-math.exp(-P[0x574][i]*x) for i in range(3)]
     return [c+(h-c)*k for c,h,k in zip(col,P[0x568],fr)]
+import colorsys
+def params4(e,S,P):
+    for k in (0x420,0x438,0x440,0x448): P[k]=rdd(e,S+k)
+    return P
+def dome2(P,d):
+    f=P['flags']
+    s=dot(d,P[0x348]); u=(s+1)*0.5; u2=u*u
+    w=(1-abs(d[1]))**2
+    D1=P[0x418]; Dsun=Dmoon=D1
+    if f&0x100000:
+        Dsun=D1+(P[0x420]-D1)*(1-abs(P[0x348][1]))**3
+        Dmoon=D1+(P[0x420]-D1)*(1-abs(P[0x3b8][1]))**3
+    col=lerp(P[0x324],P[0x330],min(P[0x4c0]*w,1.0))
+    col=lerp(col,P[0x36c],(u**P[0x378] if u>0 else 0)*P[0x380])
+    B=P[0x36c]
+    for flag,R,W,k in ((0x10000,22.0,P[0x440],0.9),(0x2000000,46.0,P[0x448],0.06)):
+        if not f&flag: continue
+        c30=math.cos(math.radians(R-0.2*W)); c48=math.cos(math.radians(R)); c38=math.cos(math.radians(0.8*W+R))
+        if c38<s<c30:
+            hc=colorsys.hls_to_rgb(((s-c38)/(c30-c38))%1.0,0.5,0.5)
+            H=lerp(list(hc),B,0.95)
+            fr=(1-(c48-s)/(c48-c38)) if s<c48 else (1-(s-c48)/(c30-c48))
+            fr*=P[0x438]*k*P[0x380]
+            col=lerp(col,H,fr)
+    thr=min(math.cos(math.radians(Dsun*1.22)),0.999402948355)
+    if s<thr: col=lerp(col,P[0x360],(u2**85)*P[0x380])
+    else: col=lerp(col,P[0x360],P[0x380])
+    col=[c*(0.7+0.5*u) for c in col]
+    s2=dot(d,P[0x3b8]); v=(s2+1)*0.5
+    q=(v**P[0x3e8] if v>0 else 0.0)
+    col=lerp(col,P[0x3dc],q*q*P[0x3f0])
+    r=(v**120)*P[0x3f0]; C=P[0x3dc]
+    col=[col[0]+(C[0]+0.05468833447776)*r, col[1]+(C[1]+0.06640726329442)*r, col[2]+(C[2]+0.12500190737777)*r]
+    return col

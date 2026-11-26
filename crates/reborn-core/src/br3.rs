@@ -1273,6 +1273,11 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                     sky.sun_color = c * 1.1;
                 }
                 let _halo = r.col(SUN_HALO);
+                let (ca, cb) = (r.col(836), r.col(848));
+                if ca.is_finite() && cb.is_finite() && ca.max_element() <= 4.0 && cb.max_element() <= 4.0 && ca.min_element() >= 0.0 && cb.min_element() >= 0.0 {
+                    sky.sun_rec_a = ca;
+                    sky.sun_rec_b = cb;
+                }
             }
             "C3dBaseSky" if o.data.len() >= SKY_FOG + 8 => {
                 let r = Rec { d: &o.data, le: best_endian(&o.data, sky_score) };
@@ -1281,6 +1286,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                     sky.haze_color = r.col(SKY_HAZE_COLOR);
                     sky.fog_color = r.col(SKY_FOG_COLOR);
                     sky.fog_height = r.f64(SKY_FOG_HEIGHT) as f32;
+                    sky.fog_density_raw = r.f64(SKY_FOG) as f32;
                     sky.fog_density = r.f64(SKY_FOG) as f32 * std::env::var("REBORN_FOGK").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(4.0);
                     let amb_int = r.f64(SKY_AMBIENT_INT) as f32;
                     // Ambient colour times intensity, unscaled: the earlier 0.35 factor left every scene too dark
@@ -1368,6 +1374,10 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                         cloud_color: r.col(SKY_CIRRUS),
                         flags,
                         scale: { let v = r.f64(0x110) as f32; if v.is_finite() && v > 0.0 && v < 1e6 { v } else { 9.765_625 } },
+                        sizes: {
+                            let g = |o: usize, d: f32| { let v = r.f64(o) as f32; if v.is_finite() && v.abs() < 1e4 { v } else { d } };
+                            [g(0x2c8, 1.0), g(0x2d0, 4.0), g(0x2e8, 1.0), g(0x2f0, 5.0), g(0x2f8, 2.5)]
+                        },
                     });
                     notes.push(format!(
                         "sky: colour {:.2} horizon {:.2} haze {:.2} {:.2} fog {:.3}@{:.2}",
