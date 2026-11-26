@@ -1759,7 +1759,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                     continue;
                 }
                 if std::env::var_os("REBORN_DUMP").is_some() {
-                    eprintln!("{:<20} {:<16} t {:>7.2?} rows {:>6.2?}", o.name, c, t.to_array(), [m.x_axis.to_array(), m.y_axis.to_array(), m.z_axis.to_array()]);
+                    eprintln!("{:<20} {:<16} {:#x} t {:>7.2?} rows {:>6.2?}", o.name, c, o.ptr, t.to_array(), [m.x_axis.to_array(), m.y_axis.to_array(), m.z_axis.to_array()]);
                 }
                 let shape = match c {
                     "C3dSphere" => Shape::Sphere { center: Vec3::ZERO, radius: 0.5 },
@@ -2427,6 +2427,9 @@ fn group_parents(raw: &[RawObject]) -> Groups {
             // A group's member list shares the group's runtime pointer.
             "C3dObjList" => {
                 for c in object_list(&o.data) {
+                    if std::env::var_os("REBORN_DUMP").is_some() {
+                        eprintln!("objlist {:#x} child {:#x}", o.ptr, c);
+                    }
                     if c != 0 && c != o.ptr {
                         parent.insert(c, o.ptr);
                     }

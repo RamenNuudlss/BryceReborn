@@ -930,3 +930,17 @@ A + clamp(q², 0, 1)·(B − A). Both mixes now drive the diffuse and ambient co
   u = (q.x − box.min.x)/(box.max.x − box.min.x) and v = (q.y − box.min.z)/(box.max.z − box.min.z), both
   clamped to [0, 1]. Points below the threshold height take the offset. This is the same as ours;
   only the picture lookup changed.
+
+### Open: linked children with keyframes (torusballet), and thelight
+
+- Object matrices at render time can be read at the tracer (0x5e4865): esi+0x88 is the hit object.
+  Its world 3×4 matrix is the 12 doubles at object+0x388 (0x604cb0 result, transform at +0x168).
+  The in-memory matrix is half the record's rows.
+- torusballet: Torus 2 is linked to Torus 1 (C3dObjList 0x548ffa0 → 0x5329da0). Bryce renders
+  Torus 1 at its record placement (t = (−0.161, 2.63, 0.006)) and Torus 2 at
+  t = (−2.899, 4.828, 2.080). Torus 2's record t is (−3.06, 7.36, 0.02), and its position track at
+  t = 10.04 is (−3.12, 1.79, 4.24). Neither, composed with Torus 1's matrix, gives Bryce's
+  value, so how linked children with tracks are evaluated is still to be decoded. The camera
+  matches: rays captured at 0x5e3f51 agree with ours.
+- thelight: Bryce's primary rays match ours (projection and pan; the forward direction falls at
+  pixel (47.98, 28.30) of 64×48). The remaining difference is in the objects or materials, not the camera.
