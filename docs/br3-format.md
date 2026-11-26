@@ -496,3 +496,19 @@ skies keep the earlier fit, which scores better on the references).
 Light objects: discorock rendered with its lights on and off shows Bryce's default light falloff is
 close to linear with distance (pools under lights 6.8 units up); lights are imported with linear
 falloff, strength 0.6.
+
+## Sky with flag 0x200 clear (measured)
+
+Sky flag bit 0x200 was taken to be "link sun to view". Bryce renders with that bit set agree with
+our camera-space reading of the sun vector (sun along each camera axis, checked by sphere shading).
+Clearing it also changes the Soft sky completely: a bright lavender dome with a wide glow around the
+sun (camerascene and camerascenecompleted are the references with it clear). Measured through a
+137-degree lens (Bryce's wide-angle projection differs from ours: the horizon lines up at 0.899 x
+our field of view) with the sun at 3, 10, 20, 35, 60 and 85 degrees: per channel,
+colour = a + b exp(-angle_to_sun / 50) + c exp(-view_elevation / 4), fitted per sun elevation
+(Sky::soft_open_dome; mean error under 0.02). camerascene 27.9 -> 14.8, camerascenecompleted
+24.4 -> 12.1.
+
+Camera orientation: Bryce ignored edits to the perspective camera's orientation track key, its
+record field 0x284 and its placement matrix 0x17c (the view did not change), but followed its
+field of view (record 0x2d4 and the Cam_eFOV keys). Where it keeps the view direction is still open.

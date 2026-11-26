@@ -287,6 +287,37 @@ impl Sky {
         Vec3::new(r, 0.826, b)
     }
 
+    /// Soft sky with sky flag 0x200 clear (camerascene, camerascenecompleted): a much brighter,
+    /// lavender dome with a wide glow around the sun. Measured in Bryce (default sky colour, haze
+    /// 0.4) with the sun at 3-85 degrees through a 137-degree lens; per sun elevation and channel,
+    /// colour = a + b·exp(-angle_to_sun/50°) + c·exp(-view_elevation/4°), haze included
+    /// (mean error under 0.02). docs/br3-format.md "Sky with flag 0x200 clear".
+    fn soft_open_dome(&self, dir: Vec3) -> Vec3 {
+        const SE: [f32; 6] = [3.0, 10.0, 20.0, 35.0, 60.0, 85.0];
+        // [sun elevation][channel] = (a, b, c)
+        const T: [[(f32, f32, f32); 3]; 6] = [
+            [(0.355, 1.256, 0.107), (0.176, 1.027, 0.141), (0.457, 1.114, 0.021)],
+            [(0.322, 1.265, 0.097), (0.201, 0.980, 0.135), (0.509, 1.081, 0.023)],
+            [(0.264, 1.222, 0.062), (0.217, 0.945, 0.139), (0.608, 0.910, 0.035)],
+            [(0.159, 1.178, 0.074), (0.195, 0.986, 0.180), (0.736, 0.681, 0.029)],
+            [(-0.087, 1.589, 0.176), (0.306, 1.022, 0.203), (0.945, 0.144, 0.007)],
+            [(-0.225, 2.040, 0.284), (0.375, 1.236, 0.215), (0.752, 1.039, 0.060)],
+        ];
+        let se = self.sun_dir.y.clamp(-1.0, 1.0).asin().to_degrees().clamp(SE[0], SE[5]);
+        let k = (0..5).find(|&k| se <= SE[k + 1]).unwrap_or(4);
+        let t = (se - SE[k]) / (SE[k + 1] - SE[k]);
+        let de = dir.y.clamp(-1.0, 1.0).asin().to_degrees().max(0.0);
+        let gamma = dir.normalize_or_zero().dot(self.sun_dir).clamp(-1.0, 1.0).acos().to_degrees();
+        let (g, h) = ((-gamma / 50.0).exp(), (-de / 4.0).exp());
+        let ch = |i: usize| {
+            let (a0, b0, c0) = T[k][i];
+            let (a1, b1, c1) = T[k + 1][i];
+            let (a, b, c) = (a0 + (a1 - a0) * t, b0 + (b1 - b0) * t, c0 + (c1 - c0) * t);
+            (a + b * g + c * h).clamp(0.0, 1.0)
+        };
+        Vec3::new(ch(0), ch(1), ch(2))
+    }
+
     pub fn sunset(&self) -> f32 {
         if std::env::var_os("REBORN_NOSUNSET").is_some() {
             return 0.0;
@@ -305,6 +336,9 @@ impl Sky {
         let sun_h = Vec3::new(self.sun_dir.x, 0.0, self.sun_dir.z).normalize_or_zero();
         let toward_sun = horiz.dot(sun_h);
         let c = b.sky_color.max(Vec3::ZERO);
+        if b.mode == SkyMode::Soft && b.flags & 0x200 == 0 && self.night == 0.0 && std::env::var_os("REBORN_OLDSOFT").is_none() {
+            return self.soft_open_dome(dir);
+        }
         let dome = match b.mode {
             SkyMode::Soft => Vec3::new(c.x.powf(1.6), c.y.powf(1.6), c.z.powf(1.6)) * 0.68 * (1.0 + 0.12 * toward_sun),
             SkyMode::Darker => Vec3::new(c.x.powf(1.8), c.y.powf(1.8), c.z.powf(1.8)) * 0.62 * (1.0 + 0.08 * toward_sun),
