@@ -191,6 +191,58 @@ pub struct Material {
     /// Diffuse colour from several of the material's textures (channel selector 2 or 4): the
     /// colours of `a` and `b` mixed by the value of the third.
     pub colour_mix: Option<(MixSrc, MixSrc, MixSrc)>,
+    /// Selector 2 (altitude mix): A, B and the object's world bounding-box top (set on placement).
+    pub alt_mix: Option<(MixSrc, MixSrc, f32)>,
+    /// Ambient colour channel mixed the same way (selector 4: by C's value; 2: by altitude).
+    pub amb_mix: Option<ChanMix>,
+}
+
+/// A colour channel built by Bryce's mixer (0x561110) from two or three slots.
+#[derive(Clone)]
+pub enum ChanMix {
+    /// Selector 4: A + clamp(value of C)·(B − A).
+    Value(MixSrc, MixSrc, MixSrc),
+    /// Selector 2: A + clamp((y / bbox top)²)·(B − A).
+    Alt(MixSrc, MixSrc, f32),
+}
+
+impl ChanMix {
+    pub fn eval(&self, p: Vec3, n: Vec3) -> Vec3 {
+        match self {
+            ChanMix::Value(a, b, c) => a.eval(p, n).1.lerp(b.eval(p, n).1, c.eval(p, n).0.clamp(0.0, 1.0)),
+            ChanMix::Alt(a, b, top) => {
+                let q = if *top != 0.0 { p.y / *top } else { 0.0 };
+                a.eval(p, n).1.lerp(b.eval(p, n).1, (q * q).clamp(0.0, 1.0))
+            }
+        }
+    }
+    fn place(&mut self, m: glam::Mat3, t: Vec3, lo: Vec3, hi: Vec3, shape: ParamShape) {
+        match self {
+            ChanMix::Value(a, b, c) => {
+                for s in [a, b, c] {
+                    s.place(m, t, lo, hi, shape);
+                }
+            }
+            ChanMix::Alt(a, b, top) => {
+                a.place(m, t, lo, hi, shape);
+                b.place(m, t, lo, hi, shape);
+                *top = bbox_top(m, t, lo, hi);
+            }
+        }
+    }
+}
+
+/// World bounding-box top of a placed object (its local box through m, t).
+fn bbox_top(m: glam::Mat3, t: Vec3, lo: Vec3, hi: Vec3) -> f32 {
+    let mut y = f32::NEG_INFINITY;
+    for cx in [lo.x, hi.x] {
+        for cy in [lo.y, hi.y] {
+            for cz in [lo.z, hi.z] {
+                y = y.max((m * Vec3::new(cx, cy, cz) + t).y);
+            }
+        }
+    }
+    y
 }
 
 /// One texture slot of a mixed channel: procedural or picture.
@@ -291,6 +343,23 @@ impl Material {
                 src.place(m, t, lo, hi, shape);
             }
         }
+        if let Some(mx) = &mut self.amb_mix {
+            mx.place(m, t, lo, hi, shape);
+        }
+        if let Some((a, b, top)) = &mut self.alt_mix {
+            a.place(m, t, lo, hi, shape);
+            b.place(m, t, lo, hi, shape);
+            // World bounding-box top of the placed object.
+            let mut y = f32::NEG_INFINITY;
+            for cx in [lo.x, hi.x] {
+                for cy in [lo.y, hi.y] {
+                    for cz in [lo.z, hi.z] {
+                        y = y.max((m * Vec3::new(cx, cy, cz) + t).y);
+                    }
+                }
+            }
+            *top = y;
+        }
         for (tex, _, space) in self
             .ambient_tex
             .iter_mut()
@@ -306,6 +375,9 @@ impl Material {
 
     /// Texture-driven ambient colour, when that channel has a texture.
     pub fn ambient_at(&self, p: Vec3, n: Vec3) -> Option<Vec3> {
+        if let Some(mx) = &self.amb_mix {
+            return Some(mx.eval(p, n));
+        }
         if let Some((pict, space)) = &self.ambient_pict {
             let [u, v, _] = space.apply(p);
             let c = pict.image.sample(u, v);
@@ -358,6 +430,8 @@ impl Material {
             trans_tex: None,
             ambient_pict: None,
             colour_mix: None,
+            alt_mix: None,
+            amb_mix: None,
             volume: None,
             trans_color: Vec3::ONE,
             diff_val: None,
@@ -444,6 +518,13 @@ impl Material {
             let (_, cb) = b.eval(p, n);
             let (wv, _) = w.eval(p, n);
             return ca.lerp(cb, wv.clamp(0.0, 1.0));
+        }
+        if let Some((a, b, top)) = &self.alt_mix {
+            // Selector 2 (0x561110 with 0x561a4f): A + clamp((y / bbox top)², 0, 1)·(B − A).
+            let (_, ca) = a.eval(p, n);
+            let (_, cb) = b.eval(p, n);
+            let q = if *top != 0.0 { p.y / *top } else { 0.0 };
+            return ca.lerp(cb, (q * q).clamp(0.0, 1.0));
         }
         match &self.texture {
             Texture::Solid(c) => *c,

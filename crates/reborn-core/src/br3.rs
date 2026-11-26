@@ -382,6 +382,7 @@ struct BrMaterial {
     diffuse_tex: Option<u32>,
     /// Diffuse channel: its three texture slots and selector word.
     diffuse_slots: ([Option<u32>; 3], u32),
+    ambient_slots: ([Option<u32>; 3], u32),
     /// Texture driving the bump channel.
     bump_tex: Option<u32>,
     ambient_tex: Option<u32>,
@@ -493,6 +494,7 @@ fn read_material(d: &[u8]) -> Option<BrMaterial> {
         ambient_pict: pict_ptr(MAT_AMBIENT_C - 28),
         diffuse_tex: tex_ptr(MAT_DIFFUSE_C - 28),
         diffuse_slots: slots(MAT_DIFFUSE_C - 28),
+        ambient_slots: slots(MAT_AMBIENT_C - 28),
         bump_tex: tex_ptr(MAT_VALUES + 40 * 5 - 28),
         ambient_tex: tex_ptr(MAT_AMBIENT_C - 28),
         trans_tex: tex_ptr(MAT_VALUES + 40 * 3 - 28),
@@ -561,6 +563,29 @@ impl BrMaterial {
                 if let (Some(a), Some(b), Some(c)) = (src(0), src(1), src(2)) {
                     m.colour_mix = Some((a, b, c));
                 }
+            } else if sel & 0xf == 2 && std::env::var_os("REBORN_SEL2B").is_none() {
+                if let (Some(a), Some(b)) = (src(0), src(1)) {
+                    m.alt_mix = Some((a, b, 0.0));
+                }
+            }
+            // The ambient colour channel, mixed the same way.
+            let (asl, asel) = self.ambient_slots;
+            let asrc = |k: usize| -> Option<crate::material::MixSrc> {
+                let p = asl[k]?;
+                if let Some(t) = textures.get(&p).filter(|t| t.supported()) {
+                    return Some(crate::material::MixSrc::Proc((t.clone(), perm.clone(), crate::material::TexSpace::default())));
+                }
+                picts.get(&p).map(|pc| crate::material::MixSrc::Pict(pc.clone(), crate::material::TexSpace::default()))
+            };
+            if std::env::var_os("REBORN_NOAMBMIX").is_none() {
+                m.amb_mix = match asel & 0xf {
+                    4 => match (asrc(0), asrc(1), asrc(2)) {
+                        (Some(a), Some(b), Some(c)) => Some(crate::material::ChanMix::Value(a, b, c)),
+                        _ => None,
+                    },
+                    2 if std::env::var_os("REBORN_SEL2B").is_none() => asrc(0).zip(asrc(1)).map(|(a, b)| crate::material::ChanMix::Alt(a, b, 0.0)),
+                    _ => None,
+                };
             }
         }
         m.diffuse = self.diffusion;

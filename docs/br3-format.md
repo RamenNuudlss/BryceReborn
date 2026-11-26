@@ -874,3 +874,8 @@ colour at +0x10 when A is empty). Selector bits 2|4 mix in B (or the colour at +
 - 4: A + clamp(value of C, 0, 1)·(B − A); a picture's value is its fourth byte (0x5c7a69).
 - 2: A + clamp(q², 0, 1)·(B − A), q a per-hit quantity (hit +8 / arg +0x20, not decoded yet).
 The diffuse channel now uses the selector-4 mix; selector 2 still takes B.
+
+Selector 2's quantity (gdb at 0x561a5f, animatetutor): q = hit world y / the object's world
+bounding-box top (7.054 / 7.25 = 0.97297 = st0). So selector 2 is an altitude blend
+A + clamp(q², 0, 1)·(B − A). Both mixes now drive the diffuse and ambient colour channels
+(the ambient channel is where selector 2 appears in the tutorial scenes).
