@@ -2442,7 +2442,14 @@ fn group_parents(raw: &[RawObject]) -> Groups {
                     || (std::env::var_os("REBORN_NOLINKXFORM").is_none() && (c == "C3dBaseCamera" || c == "C3dPath" || PLACED.contains(&c)))) =>
             {
                 let r = Rec { d: &o.data, le: record_le(&o.class, &o.data) };
-                let (m, t) = r.placement();
+                // A placed parent passes on only its keyframed transform (rotation·scale at 0x17c,
+                // position at 0x1c4), not its own origin offset (0x11c/0x164): Bryce's child world
+                // matrix is origin_c · L_c · L_parent (gdb, torusballet: object+0x268 / +0x2c8 / +0x388).
+                let (m, t) = if PLACED.contains(&c) && std::env::var_os("REBORN_OLDLINKPARENT").is_none() {
+                    (r.mat3(0x17c), r.vec3(0x1c4))
+                } else {
+                    r.placement()
+                };
                 if m.is_finite() && t.is_finite() && m.determinant().abs() > 1e-12 {
                     xform.insert(o.ptr, (m, t));
                 }
