@@ -645,3 +645,30 @@ HLS(h, l, s) = 0x5cbd60 (standard HLS to RGB, h in 0..1):
   for y > 0, (255(y+1)/255, 0, 0) below.
 The night set (+0x3b8..) is the negated direction with colours 0.5 and 0.625 scales.
 Still to read: how the sky dome and haze use these (0x594d00..).
+
+## Sky dome, exact (0x5913c0, verified in an emulator)
+
+tools/re/coreemu.py runs Bryce routines in Unicorn on a gdb core of the live program
+(tools/calib/gdb/snapshot.sh). In terrain1's snapshot the document's sky object (vtable 0x62abd8)
+is at 0x1913e18. Called with a ray whose direction is at +0x18, 0x5913c0 gives the sky colour at
++0x21c. It matches the reference render's sky pixels to about 0.01. tools/re/skymodel.py
+reproduces it to 2e-5 over random directions for the usual flags (0x3e000283: no clouds, halo
+(0x10000) or 0x100000):
+* s = d·sun (sky +0x348), u = (s+1)/2; w = (1-|d.y|)^2;
+  col = lerp(c324, c330, min(c4c0·w, 1));
+  col = lerp(col, B (+0x36c), c380·u^c378);
+  sun: if s < min(cos(1.22°·c418), 0.99940) then col = lerp(col, A (+0x360), c380·u^170) else
+  lerp to A by c380 (disc);
+  col *= 0.7 + 0.5u;
+  v = (d·night + 1)/2 (night = -sun, +0x3b8); q = v^c3e8; col = lerp(col, C (+0x3dc), q²·c3f0);
+  col += (C + (0.0547, 0.0664, 0.1250))·v^120·c3f0.
+* Haze along the ray (0x594620, flag 0x80 without 0x400/0x800, c250 <= 0, c238 > 0):
+  t = |c4c8 / (2·d.y)|, x = (t - c558)/c560 when positive, then per channel
+  col = lerp(col, c568, 1 - exp(-c574_i · x)).
+terrain1's values: c324 (0.023, 0.034, 0.759), c330 (1, 1, 0.559), B (0.868, 0.784, 1), A (1, 1, 1),
+C (-0.279, -0.279, -0.348), c378 = c3e8 = 2.92, c380 = 1, c3f0 = 0.000507, c4c0 = 0.04,
+c418 = 1, c4c8 = 9.765625, c238 (haze) 0.4, c558 4.8828, c560 360.16, c568 (1, 1, 1),
+c574 (0.309, 0.617, 1.375).
+The in-memory object is not a byte copy of the record: fields move by different amounts
+(record 0x10c -> +0x54, 0x110..0x154 -> +0x58, 0x16c..0x1a4 -> +0x68, 0x1c8 -> +0x70). Next: the
+setup formulas (0x58ef90, 0x58ff..0x590460) from record fields, then replace the fitted sky.
