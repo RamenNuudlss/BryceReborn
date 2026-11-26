@@ -787,3 +787,15 @@ lavalake now match Bryce's evaluator in value (to float precision) and colour (e
   Other operations (2–5) are still open.
 * Harness note: Unicorn caches translated code, so a call stub must not be rewritten in place;
   noisecheck.py writes one stub and passes the function and arguments through memory.
+
+## Light objects (decoded from 0x5e2680, 0x59cf60, 0x539bc0, 0x56e600)
+
+- Only lights with object flag 0x100 (record 0x110) contribute. Falloff by the same word:
+  0x400 none, 0x80000000 1/(d+1)², otherwise 1/(d+1); d measured from the object's centre
+  (0x56e600), not a cone's apex.
+- Light colour is the record colour (644) times the light material's colour when that material has
+  flag 0x40; intensity is record 656.
+- Cone light (0x539bc0): in the light's local frame, v = normalize(p - (0,1,0)), cos = -v.y; no light
+  below cos 0.8944272 (26.57°). Softness S is the f64 at record 836 (memory 0xb60): full intensity
+  when S = 0, else t = (cos - 0.8944272)·9.472136 and the intensity is scaled by t^S. Checked against
+  the emulated routine on a 9×9 floor grid in statue (exact). REBORN_OLDBEAM keeps the fitted model.

@@ -529,14 +529,45 @@ pub struct Light {
     /// Visible light (record word 0x110 bit 0x80000000): the radius of the light object, inside which
     /// the glow is flat; the air around the light scatters it (see Scene::light_glow).
     pub visible: Option<f32>,
+    /// Cone lights: the beam's apex in world space (local y = 1). Bryce lights from the object's
+    /// centre (0x56e600) but shapes the beam from the apex (0x539bc0).
+    pub apex: Option<Vec3>,
 }
 
 impl Light {
+    /// Beam factor at world point `p` (direction `d` light → point, for the older models).
+    pub fn beam_at(&self, p: Vec3, d: Vec3) -> f32 {
+        match (self.apex, self.cone) {
+            (Some(a), Some((_, false))) if std::env::var_os("REBORN_OLDBEAM").is_none() => self.beam(p - a),
+            _ => self.beam(d),
+        }
+    }
+
     /// 0..1: how much of this light reaches a point in direction `d` (unit, light → point).
     pub fn beam(&self, d: Vec3) -> f32 {
         let Some((to_local, square)) = self.cone else { return 1.0 };
         let env = |k: &str, v: f32| std::env::var(k).ok().and_then(|s| s.parse().ok()).unwrap_or(v);
         let l = to_local * d;
+        if !square && std::env::var_os("REBORN_OLDBEAM").is_none() {
+            // Bryce's cone light (0x539bc0): in the light's local frame, from the apex at y = 1,
+            // cos = -normalize(p - apex).y; dark outside 26.57° (cos 0.8944); softness S scales the
+            // intensity by t^S with t running 0..1 from the edge to the axis.
+            let n = l.length();
+            if n <= 1e-12 {
+                return 0.0;
+            }
+            let c = -l.y / n;
+            const EDGE: f32 = 0.894_427_2;
+            if c < EDGE {
+                return 0.0;
+            }
+            let s = self.softness;
+            if s == 0.0 {
+                return 1.0;
+            }
+            let t = ((c - EDGE) * 9.472_136).min(1.0);
+            return if s == 1.0 { t } else { t.powf(s) };
+        }
         let a = -l.y * env("REBORN_SPOTDIR", 1.0);
         if a <= 1e-6 {
             return 0.0;
@@ -568,6 +599,9 @@ impl Light {
         match self.falloff {
             0 => 1.0,
             1 => d2.sqrt().max(1e-2),
+            // Bryce: distance plus one, linear or squared.
+            3 => d2.sqrt() + 1.0,
+            4 => (d2.sqrt() + 1.0).powi(2),
             _ => match std::env::var("REBORN_FALLP").ok().and_then(|v| v.parse::<f32>().ok()) {
                 Some(p) => d2.powf(p),
                 None => d2,

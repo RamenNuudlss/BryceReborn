@@ -1695,22 +1695,41 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                     let pos = if spot { centre + mw * Vec3::new(0.0, apex, 0.0) } else { centre };
                     centres.insert(o.ptr, centre);
                     let cone = spot.then(|| (mw.inverse(), o.class == "C3dCubeLight"));
-                    let color = r.col(644);
+                    let mut color = r.col(644);
+                    // The light's own material tints it when that material has flag 0x40 (Bryce's
+                    // light routine 0x59cf60 multiplies by the material's colour at the point).
+                    if std::env::var_os("REBORN_NOLIGHTMAT").is_none() {
+                        if let Some(m) = material_for(o.id).filter(|m| m.flags & 0x40 != 0) {
+                            color *= m.diffuse_c;
+                        }
+                    }
                     let intensity = r.f64(656) as f32;
                     if pos.is_finite() && intensity.is_finite() && intensity > 0.0 && intensity < 1000.0 {
                         // Parallel lights shine down their local −Y axis everywhere, with no falloff.
                         let parallel = par.then(|| (mw * Vec3::NEG_Y).normalize_or_zero()).filter(|d| *d != Vec3::ZERO);
                         let flags = r.u32(0x110);
+                        if std::env::var_os("REBORN_LIGHTDEBUG").is_some() { eprintln!("light record flags {flags:#x} class {} len {} f64@656.. {:?}", o.class, o.data.len(), (0..8).filter(|k| 656 + 8 * k + 8 <= o.data.len()).map(|k| r.f64(656 + 8 * k)).collect::<Vec<_>>()); }
                         let vismask: u32 = std::env::var("REBORN_VISMASK").ok().and_then(|v| u32::from_str_radix(&v, 16).ok()).unwrap_or(0x8000_0000);
                         let visible = (flags & vismask != 0 && std::env::var_os("REBORN_NOVISLIGHT").is_none())
                             .then(|| (mw * Vec3::X).length().max((mw * Vec3::Y).length()).max((mw * Vec3::Z).length()));
                         // Bryce lights fall off linearly with distance (fitted on 16 scenes with light objects:
                         // discorock's lights 6.8 units up still pool on the floor).
-                        let falloff = std::env::var("REBORN_FALLOFF").ok().and_then(|v| v.parse().ok()).unwrap_or(1u8);
+                        // Falloff from the object flags (Bryce's light loop 0x5e2680, memory 0x87c = record
+                        // 0x110): 0x400 none, 0x80000000 1/(d+1)², otherwise 1/(d+1).
+                        let falloff = std::env::var("REBORN_FALLOFF").ok().and_then(|v| v.parse().ok()).unwrap_or(
+                            if std::env::var_os("REBORN_OLDFALL").is_some() { 1u8 } else if flags & 0x400 != 0 { 0 } else if flags & 0x8000_0000 != 0 { 4 } else { 3 });
                         if spot {
                             spot_frames.push((lights.len(), o.ptr, centre, mw, apex));
                         }
-                        lights.push(crate::scene::Light { position: pos, color, intensity, cone, parallel, softness: 0.0, falloff, gel: None, visible });
+                        // Cone softness exponent (memory 0xb60 = record 836, the cone light's own tail).
+                        let softness = if o.class == "C3dConeLight" && o.data.len() >= 844 && std::env::var_os("REBORN_OLDBEAM").is_none() {
+                            let v = r.f64(836) as f32;
+                            if v.is_finite() && (0.0..100.0).contains(&v) { v } else { 0.0 }
+                        } else { 0.0 };
+                        // Bryce lights a cone from the object's centre and shapes the beam from the apex.
+                        let centre_pos = spot && o.class == "C3dConeLight" && std::env::var_os("REBORN_SPOTAPEXPOS").is_none() && std::env::var_os("REBORN_OLDBEAM").is_none();
+                        let (position, apex_w) = if centre_pos { (centre, Some(pos)) } else { (pos, None) };
+                        lights.push(crate::scene::Light { position, color, intensity, cone, parallel, softness, falloff, gel: None, visible, apex: apex_w });
                     }
                 }
             }
@@ -1875,6 +1894,9 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                         _ => c.pos + delta * (centre - rt),
                     };
                     l.position += nc - centre;
+                    if let Some(a) = l.apex.as_mut() {
+                        *a += nc - centre;
+                    }
                     centres.insert(ptr, nc);
                 }
             }
@@ -1908,6 +1930,10 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
             let m = Mat3::from_cols(x * sx, y * sy, z * sz);
             if let Some(l) = lights.get_mut(k) {
                 l.position = centre + m * Vec3::new(0.0, apex, 0.0);
+                if l.apex.is_some() {
+                    l.apex = Some(l.position);
+                    l.position = centre;
+                }
                 if let Some((_, square)) = l.cone {
                     l.cone = Some((m.inverse(), square));
                 }
@@ -2026,6 +2052,11 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
     }
     if std::env::var_os("REBORN_LIGHTDEBUG").is_some() {
         for (i, l) in lights.iter().enumerate() {
+            if let Ok(v) = std::env::var("REBORN_BEAMPROBE") {
+                let c: Vec<f32> = v.split(',').filter_map(|x| x.parse().ok()).collect();
+                let p = Vec3::new(c[0], c[1], c[2]);
+                eprintln!("probe light {i}: beam {:.3} apex {:?}", l.beam_at(p, (p - l.position).normalize()), l.apex);
+            }
             eprintln!("light {i}: pos {:.2} col {:.2} int {:.2} soft {:.2} falloff {} cone {:?} vis {:?}", l.position, l.color, l.intensity, l.softness, l.falloff, l.cone.map(|(m, _)| m.inverse()), l.visible);
         }
     }

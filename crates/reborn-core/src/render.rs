@@ -115,7 +115,7 @@ impl Scene {
                 let d2 = to.length_squared().max(r * r);
                 let d = d2.sqrt();
                 let ld = to / to.length().max(1e-6);
-                let beam = l.beam(-ld);
+                let beam = l.beam_at(p, -ld);
                 if beam <= 0.0 {
                     continue;
                 }
@@ -182,7 +182,7 @@ impl Scene {
         // Light objects: colour · intensity · k / d², shadowed (k fitted on reference renders).
         let mut lit = Vec3::ZERO;
         let mut lit_spec = Vec3::ZERO;
-        let lk = envk("REBORN_LIGHTK", 0.6);
+        let lk = envk("REBORN_LIGHTK", if std::env::var_os("REBORN_OLDFALL").is_some() { 0.6 } else { 1.0 });
         for l in &self.lights {
             let to = l.position - p;
             // Parallel lights: a fixed direction, no distance falloff (lit as if at unit distance).
@@ -199,7 +199,7 @@ impl Scene {
             }
             let shadow_ray = Ray { o: p + n * 1e-3, d: ld };
             let blocked = std::env::var_os("REBORN_NOLIGHTSHADOW").is_none() && self.light_blocked(shadow_ray.o, shadow_ray.d, if far { f32::INFINITY } else { d2.sqrt() });
-            let beam = l.beam(-ld);
+            let beam = l.beam_at(p, -ld);
             if beam <= 0.0 {
                 continue;
             }
@@ -405,6 +405,8 @@ impl Scene {
         let aspect = s.width as f32 / s.height as f32;
         let aa = s.aa.max(1);
         let mut out = vec![0u8; s.width * s.height * 3];
+        // REBORN_PIXPROBE=x,y prints that pixel's colour and hit point.
+        let probe: Option<Vec<usize>> = std::env::var("REBORN_PIXPROBE").ok().map(|pp| pp.split(',').filter_map(|t| t.parse().ok()).collect());
         out.par_chunks_mut(s.width * 3).enumerate().for_each(|(y, row)| {
             for x in 0..s.width {
                 let mut acc = Vec3::ZERO;
@@ -415,7 +417,14 @@ impl Scene {
                         let u = fx / s.width as f32 * 2.0 - 1.0;
                         let v = 1.0 - fy / s.height as f32 * 2.0;
                         let ray = self.camera.ray(u, v, aspect);
-                        acc += self.trace(&ray, 0, s.max_depth);
+                        let c = self.trace(&ray, 0, s.max_depth);
+                        if let Some(q) = &probe {
+                            if q.len() == 2 && q[0] == x && q[1] == y && sx == 0 && sy == 0 {
+                                let hit = self.intersect(&ray);
+                                eprintln!("pixprobe {x},{y}: colour {c:.3} hit {:?}", hit.map(|h| (ray.o + ray.d * h.t, h.obj)));
+                            }
+                        }
+                        acc += c;
                     }
                 }
                 let c = acc / (aa * aa) as f32;
