@@ -625,7 +625,7 @@ impl BrMaterial {
                 color: if self.vol_c.length() > 0.01 { self.vol_c } else { self.diffuse_c },
                 density_tex: bind(self.density_tex),
                 color_tex: bind(self.diffuse_tex).filter(|t: &crate::material::TexRef| t.0.colour_known()),
-                exact: (self.base_density.is_finite() && self.vol_fuzz.is_finite() && self.vol_quality.is_finite() && std::env::var_os("REBORN_EXACTVOL").is_some()).then(|| crate::material::VolExact {
+                exact: (self.base_density.is_finite() && self.vol_fuzz.is_finite() && self.vol_quality.is_finite() && std::env::var_os("REBORN_OLDVOL").is_none()).then(|| crate::material::VolExact {
                     threshold: self.base_density,
                     fuzz: self.vol_fuzz,
                     quality: self.vol_quality,

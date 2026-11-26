@@ -112,7 +112,7 @@ impl TexSpace {
             }
             mode => {
                 // World space: scene units are 20.48 of the renderer's world units (empirical; unconfirmed).
-                let k: f64 = std::env::var("REBORN_TEXK").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0 / 20.48);
+                let k: f64 = std::env::var("REBORN_TEXK").ok().and_then(|v| v.parse().ok()).unwrap_or(if std::env::var_os("REBORN_OLDFREQ").is_some() { 1.0 / 20.48 } else { 1.0 });
                 // Picture textures: world point times the frequency, without the 0.5 and 1/20.48 factors
                 // (fitted on the beach towel stripes: k = 2 cancels the 0.5).
                 let k = if map.picture { std::env::var("REBORN_PICTK").ok().and_then(|v| v.parse().ok()).unwrap_or(2.0) } else { k };
@@ -239,6 +239,18 @@ impl Material {
         if let Some(v) = &mut self.volume {
             for (tex, _, space) in v.density_tex.iter_mut().chain(v.color_tex.iter_mut()) {
                 *space = TexSpace::for_object(&tex.mapping, m, t, lo, hi, shape);
+                // Bryce's volume march (0x5e7ce0) samples in the object's local frame (its inverse
+                // matrix, 0x5c8a60) before the texture mapping: world-space modes see local points
+                // (Bryce's [-1, 1] cube, twice ours).
+                if let Ok(k) = std::env::var("REBORN_VOLLOCAL").map(|v| v.parse::<f64>().unwrap_or(1.0)) {
+                    if !matches!(tex.mapping.mode, 0 | 2 | 9) {
+                        let r = tex.mapping.rotation();
+                        let rot = glam::DMat3::from_cols(r[0].into(), r[1].into(), r[2].into());
+                        let f = glam::DVec3::from(tex.mapping.freq());
+                        let a = glam::DMat3::from_diagonal(f * 0.5 * 2.0 * k) * rot * m.as_dmat3().inverse();
+                        *space = TexSpace { a, b: glam::DVec3::from(tex.mapping.offset) - a * t.as_dvec3(), flat: false, param: None, top: None };
+                    }
+                }
             }
         }
         if let Some((pict, space)) = &mut self.ambient_pict {

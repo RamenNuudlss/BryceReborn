@@ -835,3 +835,12 @@ Fill for flag 0x100 without 8 (0x5900a3): F = 0.5·(0.2·(2·c324 + B + c520 + A
 c324, A (memory 0x360), B (0x36c) the dome set-up colours already in ExactDome and c520 the cloud
 colour pulled to the sun's hue (ExactClouds' set-up). Matches memory to 1e-3 in watertest,
 skeletondream and technocity. The fitted diffuse floor is no longer used anywhere it applies.
+
+## Texture mapping scale (0x55f440, emulated on the clouds snapshot)
+
+The mapping routine converts the stored scale only for picture textures (1 − s with flag 2,
+otherwise 17·s + 1). Procedural textures use s as stored, and world-space modes map
+texture point = R·(world point · s · 0.5) + offset in scene units: no 1/20.48 factor (the old
+17s+1 and 1/20.48 nearly cancelled, which is why the fit worked). Clouds' Rocky gray gives
+0.01492 per unit for s = 0.02985 in Bryce. With this, Bryce's own volume march (0x5e7ce0) is
+the default (REBORN_OLDVOL reverts; REBORN_OLDFREQ restores the old scale).
