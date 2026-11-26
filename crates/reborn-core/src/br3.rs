@@ -688,9 +688,20 @@ fn track_value(d: &[u8], kind: Lerp) -> Option<(std::borrow::Cow<'_, [u8]>, bool
     let v0 = keys[k.saturating_sub(1)].0;
     let v2 = keys[k + 1].0;
     let v3 = keys[(k + 2).min(keys.len() - 1)].0;
+    let (first, last) = (k == 0, k + 2 >= keys.len());
     let spline = |p0: f64, p1: f64, p2: f64, p3: f64| {
         if mode == "linear" {
             return p1 + (p2 - p1) * f;
+        }
+        if mode != "catmull" {
+            // Bryce (channelmarker's camera sampled in memory at u = 0.25 / 0.5 / 0.75 / 0.86 between
+            // its two keys: 0.297 / 0.500 / 0.703 / 0.819): Hermite with tangents 0.75·(next − previous),
+            // the missing neighbour at either end reflected (2·p1 − p2), as on motion paths.
+            let p0 = if first { 2.0 * p1 - p2 } else { p0 };
+            let p3 = if last { 2.0 * p2 - p1 } else { p3 };
+            let (m1, m2) = (0.75 * (p2 - p0), 0.75 * (p3 - p1));
+            let (f2, f3) = (f * f, f * f * f);
+            return (2.0 * f3 - 3.0 * f2 + 1.0) * p1 + (f3 - 2.0 * f2 + f) * m1 + (-2.0 * f3 + 3.0 * f2) * p2 + (f3 - f2) * m2;
         }
         let (f2, f3) = (f * f, f * f * f);
         0.5 * (2.0 * p1 + (p2 - p0) * f + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * f2 + (3.0 * p1 - p0 - 3.0 * p2 + p3) * f3)

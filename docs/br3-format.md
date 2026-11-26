@@ -572,3 +572,10 @@ parent basis · camera record, for position and axes alike.
   toward haze colour · (0.29, 0.37, 0.80).
 * Darker: black apart from haze, which goes toward haze colour · (0.18, 0.26, 0.72).
 * Haze amount and colour change the night dome only near the horizon.
+
+## Track interpolation (channelmarker's camera, sampled in Bryce's memory)
+
+Between keys Bryce uses a Hermite curve with tangents 0.75·(next − previous); at the first and
+last key the missing neighbour is the reflection 2·p1 − p2. Two keys at 0 and 10.02 s give
+fractions 0.297 / 0.500 / 0.703 / 0.819 at 2.505 / 5.01 / 7.515 / 8.633 s, which this matches
+to three decimals. (Catmull-Rom remains as REBORN_TRACKLERP=catmull.)
