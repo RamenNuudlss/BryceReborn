@@ -553,3 +553,22 @@ followed by its position.
 A light or object linked to a camera is placed by its own record translation in the camera's
 evaluated frame: world = camera position + right·x + up·y + forward·z. The spotlights keep
 tracking their target after that move.
+
+## Document time
+
+Bryce opens a document at its saved current time (doc block float at 0x44) and renders there,
+whatever the document size: its time display after opening reads 00:00:05.03 for dockworld4
+(5 s + 3 frames at 12 fps = 5.25) and 4.00 for eteggs. The older "time 0 unless 480x360" rule
+was a fit and is gone (REBORN_ANIMSIZE restores it).
+
+## Cameras linked to objects (eteggs, Bryce's memory after rendering)
+
+A camera linked to an object is placed by that object's frame: world = parent position +
+parent basis · camera record, for position and axes alike.
+
+## Night sky (lighttut patched: night1..night6, rendered by Bryce)
+
+* Soft: the dome is (0.8, 0.8, 1.0)·(0.072 + 0.22·y) for elevations y up to about 0.5; haze adds
+  toward haze colour · (0.29, 0.37, 0.80).
+* Darker: black apart from haze, which goes toward haze colour · (0.18, 0.26, 0.72).
+* Haze amount and colour change the night dome only near the horizon.

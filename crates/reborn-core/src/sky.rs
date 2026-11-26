@@ -204,6 +204,9 @@ impl Default for Sky {
 impl Sky {
     /// Colour seen looking along `dir` with nothing in the way.
     pub fn background(&self, origin: Vec3, dir: Vec3) -> Vec3 {
+        if std::env::var_os("REBORN_SKYELEV").is_some() {
+            return Vec3::splat(dir.y.max(0.0));
+        }
         let up = dir.y.max(0.0);
         let t = up.powf(0.45);
         let mut c = self.horizon.lerp(self.zenith, t);
@@ -353,7 +356,16 @@ impl Sky {
             dome
         };
         // Sun below the horizon: night dome (references: about (0.13, 0.13, 0.18) at the zenith).
-        let night_col = Vec3::new(0.13, 0.135, 0.19);
+        // Measured on lighttut renders by Bryce with the sky patched (night1..night6): the Soft night
+        // dome is (0.8, 0.8, 1.0)·(0.072 + 0.22·y) for elevations y up to about 0.5; the Darker one
+        // is black apart from its haze. (Custom keeps the older fitted colour.)
+        let old_night = std::env::var_os("REBORN_OLDNIGHT").is_some();
+        let night_col = match b.mode {
+            _ if old_night => Vec3::new(0.13, 0.135, 0.19),
+            SkyMode::Soft => Vec3::new(0.8, 0.8, 1.0) * (0.072 + 0.22 * dir.y.clamp(0.0, 0.6)),
+            SkyMode::Darker => Vec3::ZERO,
+            _ => Vec3::new(0.13, 0.135, 0.19),
+        };
         let dome = dome.lerp(night_col, self.night);
         if b.mode == SkyMode::AtmosphereOff || b.haze_amount <= 0.0 {
             return dome;
@@ -369,7 +381,13 @@ impl Sky {
         let y = dir.y.max(0.0);
         let t = y / (1.0 - y * y).max(1e-6).sqrt();
         let f = 1.0 - (-a / (t + bb).powf(0.8)).exp();
-        let haze = self.haze_color * Vec3::new(1.071 + 0.094 * amt, 1.731, 1.463) * (1.0 - 0.75 * self.night);
+        let night_haze = match b.mode {
+            _ if old_night => Vec3::new(1.071 + 0.094 * amt, 1.731, 1.463) * 0.25,
+            SkyMode::Soft => Vec3::new(0.29, 0.37, 0.80),
+            SkyMode::Darker => Vec3::new(0.18, 0.26, 0.72),
+            _ => Vec3::new(1.071 + 0.094 * amt, 1.731, 1.463) * 0.25,
+        };
+        let haze = self.haze_color * Vec3::new(1.071 + 0.094 * amt, 1.731, 1.463).lerp(night_haze, self.night);
         dome.lerp(haze, f.clamp(0.0, 1.0)).min(Vec3::ONE)
     }
 

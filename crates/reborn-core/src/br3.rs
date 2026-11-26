@@ -97,9 +97,10 @@ impl Composite {
     /// f32 fields at 0x3c: duration, frames per second, current time, range start, range end.
     pub fn anim_settings(&self) -> Option<[f32; 5]> {
         let (d, le) = self.doc_block()?;
-        // The saved current time only matches the reference renders in documents at Bryce's
-        // default 480x360 size; the others (channelmarker, dockworld4) render at time 0.
-        if std::env::var_os("REBORN_ANIMALL").is_none() && self.doc_size() != Some((480, 360)) {
+        // Bryce opens a document at its saved current time and renders there (its time display
+        // after opening: dockworld4 00:00:05.03, i.e. 5 s + 3 frames at 12 fps; eteggs 4.00).
+        // REBORN_ANIMSIZE restores the older rule (time 0 unless the document is 480x360).
+        if std::env::var_os("REBORN_ANIMSIZE").is_some() && self.doc_size() != Some((480, 360)) {
             return None;
         }
         let w = |o: usize| {
@@ -496,7 +497,7 @@ impl BrMaterial {
                     textures.get(&ptr).is_some_and(|t| t.supported()), textures.get(&ptr).is_some_and(|t| t.colour_known()));
                 if let Some(t) = textures.get(&ptr) {
                     let comps: Vec<String> = t.comps.iter().take(t.ncomp).map(|c| format!("n{} acc{} tt{} tacc{} turb{:.2} cm{}", c.ntype, c.acc, c.t_type, c.t_acc, c.turb, c.colour.mode)).collect();
-                    eprintln!("   blend {:?} colour mode {} comps {comps:?}", t.blend, t.colour.mode);
+                    eprintln!("   blend {:?} colour mode {} comps {comps:?} mapping {:?}", t.blend, t.colour.mode, t.mapping);
                 }
             }
             if let Some(tex) = textures.get(&ptr) {
@@ -1644,6 +1645,22 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
         }).collect();
         let now = f64::from_bits(EVAL_TIME.load(std::sync::atomic::Ordering::Relaxed)) as f32;
         let duration = anim.map_or(0.0, |a| a[0]);
+        // A camera linked to an object (eteggs: to a sphere) is placed by the parent's frame: Bryce's
+        // memory after rendering holds parent position + parent basis * camera record, for both the
+        // position and the axes.
+        if std::env::var_os("REBORN_NOCAMPARENT").is_none() {
+            for c in &mut cams {
+                if groups.parent.get(&c.ptr).is_some_and(|p| !paths.contains_key(p)) {
+                    let (m, t) = groups.to_world(c.ptr, Mat3::IDENTITY, c.pos);
+                    if m.determinant().abs() > 1e-9 && m != Mat3::IDENTITY || t != c.pos {
+                        c.pos = t;
+                        c.fwd = (m * c.fwd).normalize_or_zero();
+                        c.up = (m * c.up).normalize_or_zero();
+                        notes.push(format!("camera linked to an object, at {:.2} (parent frame {:.3?})", c.pos, m));
+                    }
+                }
+            }
+        }
         for c in &mut cams {
             if let Some(nodes) = groups.parent.get(&c.ptr).and_then(|p| paths.get(p)) {
                 let u = if duration > 0.0 { (now / duration).clamp(0.0, 1.0) } else { 0.0 };
@@ -1741,8 +1758,8 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
             let mode = std::env::var("REBORN_PANZOOM").unwrap_or_else(|_| "1".into());
             let (zoom, pan) = if mode == "0" { ((1.0, 1.0), (0.0, 0.0)) } else { (zoom, pan) };
             notes.push(format!(
-                "camera {}/{} at {:.2}, looking {:.2}, fov {:.1}°, zoom {:.3?}, pan {:.3?}",
-                pick, cams.len(), c.pos, c.fwd, c.fov.to_degrees(), zoom, pan
+                "camera {}/{} at {:.2}, looking {:.2}, up {:.2}, fov {:.1}°, zoom {:.3?}, pan {:.3?}",
+                pick, cams.len(), c.pos, c.fwd, c.up, c.fov.to_degrees(), zoom, pan
             ));
             let flip = |v: Vec3| if std::env::var_os("REBORN_CAMFLIP").is_some() { Vec3::new(-v.x, v.y, -v.z) } else { v };
             Camera {

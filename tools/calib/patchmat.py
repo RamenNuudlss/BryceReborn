@@ -76,7 +76,7 @@ if skyc:
     for idx,(ib,cl,nm,base,z) in enumerate(recs):
         if cl=='C3dBaseSky':
             en='<' if d[base]==1 else '>'
-            for key,(off,trk) in {'ambient':(424,'Sky_eAmbientC')}.items():
+            for key,(off,trk) in {'ambient':(424,'Sky_eAmbientC'),'haze':(444,'Sky_eHazeC'),'sky':(280,'Sky_eSkyC'),'horizon':(380,'Sky_eHorizC'),'fog':(464,'Sky_eFogC')}.items():
                 if key in skyc:
                     struct.pack_into(en+'3f',d,base+off,*skyc[key])
                     t=track_before(idx,trk)
