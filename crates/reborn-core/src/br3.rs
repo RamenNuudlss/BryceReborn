@@ -612,6 +612,43 @@ struct BrCamera {
 }
 
 /// Rotation matrix (row-vector convention rows) from a quaternion (x, y, z, w).
+/// Orientation track (Obj_eOrient, keys of 4 f64 + an f32 spin count): Bryce's 0x514c90 slerps
+/// key k to key k+1 over the linear time fraction, the shortest way plus `spin` half-turns
+/// (spin from key k+1): phi = acos|q0.q1| + spin*pi, out = sin(theta - phi*t)/sin(theta)*q0
+/// ± sin(phi*t)/sin(theta)*q1. Matched pendulum's cylinder in Bryce's memory exactly.
+fn orient_slerp(d: &[u8]) -> Option<[f64; 4]> {
+    let (keys, k, f, _) = track_bracket_tcb(d)?;
+    let q = |i: usize| -> Option<[f64; 4]> {
+        let (v, le) = *keys.get(i)?;
+        (v.len() >= 32).then(|| [0, 1, 2, 3].map(|j| get_f64(v, 8 * j, le)))
+    };
+    let a = q(k)?;
+    if f <= 0.0 || k + 1 >= keys.len() {
+        return Some(a);
+    }
+    let b = q(k + 1)?;
+    let (v1, l1) = keys[k + 1];
+    let spin = if v1.len() >= 36 { get_f32(v1, 32, l1) as f64 } else { 0.0 };
+    let spin = if spin.is_finite() && spin.abs() < 1000.0 { spin } else { 0.0 };
+    let mut dot: f64 = (0..4).map(|i| a[i] * b[i]).sum();
+    let flip = dot < 0.0;
+    if flip {
+        dot = -dot;
+    }
+    let (wa, mut wb) = if 1.0 - dot < 1e-10 {
+        (1.0 - f, f)
+    } else {
+        let th = dot.min(1.0).acos();
+        let ph = th + spin * std::f64::consts::PI;
+        let s = 1.0 / th.sin();
+        ((th - ph * f).sin() * s, (ph * f).sin() * s)
+    };
+    if flip {
+        wb = -wb;
+    }
+    Some([0, 1, 2, 3].map(|i| wa * a[i] + wb * b[i]))
+}
+
 fn quat_rows(q: [f32; 4]) -> Mat3 {
     // Interpolated keys are not unit length: normalise so the rotation stays a rotation.
     let len = q.iter().map(|v| v * v).sum::<f32>().sqrt();
@@ -1131,7 +1168,30 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
                         }
                     }
                 }
-            } else if let (Some((q, qle)), Some((sc, sle))) = (get("Obj_eOrient", 4), get("Obj_eScale", 3)) {
+            } else if let (Some((q, qle)), Some((sc, sle))) = (
+                get("Obj_eOrient", 4).map(|(q, qle)| {
+                    let exact = std::env::var_os("REBORN_QUATKB").is_none().then(|| tracks.iter().rev().find(|t| t.class == "Obj_eOrient").and_then(|t| orient_slerp(&t.data))).flatten();
+                    match exact {
+                        Some(e) => {
+                            let mut b = vec![0u8; 32];
+                            (0..4).for_each(|i| put_f64(&mut b, 8 * i, e[i], qle));
+                            (b, qle)
+                        }
+                        None => (q, qle),
+                    }
+                }),
+                get("Obj_eScale", 3),
+            ) {
+                if std::env::var_os("REBORN_OBJTRACKDEBUG").is_some() && q.len() >= 32 && sc.len() >= 24 {
+                    if let Some(t) = tracks.iter().rev().find(|t| t.class == "Obj_eOrient") {
+                        if let Some((keys, k, f, _)) = track_bracket_tcb(&t.data) {
+                            for (i, (v, l)) in keys.iter().enumerate() {
+                                eprintln!("  orient key {i}{}: {:?} tcb {:?}", if i == k { format!(" (k, f {f:.3})") } else { String::new() }, (0..4).map(|j| get_f64(v, 8 * j, *l)).collect::<Vec<_>>(), (0..1).filter(|_| v.len() >= 36).map(|_| get_f32(v, 32, *l)).collect::<Vec<_>>());
+                            }
+                        }
+                    }
+                    eprintln!("objtrack {} orient {:?} scale {:?}", o.name, (0..4).map(|i| get_f64(&q, 8 * i, qle)).collect::<Vec<_>>(), (0..3).map(|i| get_f64(&sc, 8 * i, sle)).collect::<Vec<_>>());
+                }
                 if q.len() >= 32 && sc.len() >= 24 {
                     let rot = quat_rows([0, 1, 2, 3].map(|i| get_f64(&q, 8 * i, qle) as f32));
                     let s = [0, 1, 2].map(|i| get_f64(&sc, 8 * i, sle));

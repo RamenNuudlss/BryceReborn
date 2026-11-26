@@ -799,3 +799,11 @@ lavalake now match Bryce's evaluator in value (to float precision) and colour (e
   below cos 0.8944272 (26.57°). Softness S is the f64 at record 836 (memory 0xb60): full intensity
   when S = 0, else t = (cos - 0.8944272)·9.472136 and the intensity is scaled by t^S. Checked against
   the emulated routine on a 9×9 floor grid in statue (exact). REBORN_OLDBEAM keeps the fitted model.
+
+## Orientation tracks (decoded from 0x514c90)
+
+Obj_eOrient keys are 4 f64 (x, y, z, w) plus an f32 spin count. Between keys k and k+1 Bryce
+slerps over the linear time fraction t, the short way plus `spin` half-turns, spin taken from key
+k+1: θ = acos|q0·q1|, φ = θ + spin·π, q = sin(θ − φt)/sinθ · q0 ± sin(φt)/sinθ · q1 (minus when
+q0·q1 < 0). Checked exactly against pendulum's cylinder in Bryce's memory (spin 3, t 0.915).
+REBORN_QUATKB keeps the older per-component spline.
