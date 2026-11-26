@@ -905,9 +905,8 @@ A + clamp(q², 0, 1)·(B − A). Both mixes now drive the diffuse and ambient co
   use our provisional choice.
 - The picture lookup (0x5c789a) uses x = w·u and y = h − h·v, so v runs up the image. It truncates
   to the pixel, wraps, and blends bilinearly with pixels x+1 and y+1 (no half-pixel offset).
-  `Image::sample_bryce` implements this for material mixer slots. The older picture paths
-  (`sample`) still use their fitted orientation; switching them (REBORN_PICTALL) helps earth's
-  structure but hurts its colour and citydesertdusklanding, so their mappings need re-deriving first.
+  `Image::sample_bryce` implements this and is used by every material picture path (REBORN_OLDPICTSAMPLE
+  restores the old lookup).
 
 ### Cube normals and the bump sign; picture bump vectors
 
@@ -921,3 +920,13 @@ A + clamp(q², 0, 1)·(B − A). Both mixes now drive the diffuse and ambient co
   (du, dv, 0). Other modes use du·U + dv·V, where U and V are the surface tangents normalised in
   world space. In selector 4, the weight slot C's vector is not used (0x5616c0), so kairock's
   picture affects only the weight.
+
+### Sphere parametric (u, v) (gdb, earth)
+
+- Unit local sphere: u = atan2(z, x)/2π wrapped to [0, 1), v = 1 − acos(y)/π.
+  dP/du = normalize(−z, 0, x), dP/dv = (0, 1, 0). With the exact picture lookup, earth matches
+  (0.891/10.7 → 1.000/0.7).
+- Object Top (mode 9, 0x560a1e) maps (local x, local z, 1) through the placement, then
+  u = (q.x − box.min.x)/(box.max.x − box.min.x) and v = (q.y − box.min.z)/(box.max.z − box.min.z), both
+  clamped to [0, 1]. Points below the threshold height take the offset. This is the same as ours;
+  only the picture lookup changed.

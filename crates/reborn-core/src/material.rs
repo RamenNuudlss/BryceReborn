@@ -53,6 +53,8 @@ impl ParamShape {
                 let a = p.abs();
                 if a.x >= a.y && a.x >= a.z { (V::Z, V::Y) } else if a.y >= a.z { (V::X, V::Z) } else { (V::X, V::Y) }
             }
+            // dP/du = (−z, 0, x) normalised, dP/dv = +y (gdb, earth).
+            ParamShape::Sphere => (V::new(-p.z, 0.0, p.x).normalize_or_zero(), V::Y),
             _ => (V::ZERO, V::ZERO),
         }
     }
@@ -62,6 +64,10 @@ impl ParamShape {
         use std::f64::consts::PI;
         let azim = || p.x.atan2(p.z) / (2.0 * PI) + 0.5;
         match self {
+            // gdb, earth: u = atan2(z, x)/2π (wrapped), v = 1 − acos(y)/π on the unit local sphere.
+            ParamShape::Sphere if std::env::var_os("REBORN_OLDSPHEREUV").is_none() => {
+                ((p.z.atan2(p.x) / (2.0 * PI)).rem_euclid(1.0), 1.0 - (p.y / p.length().max(1e-12)).clamp(-1.0, 1.0).acos() / PI)
+            }
             ParamShape::Sphere => (azim(), (p.y / p.length().max(1e-12)).clamp(-1.0, 1.0).acos() / PI),
             ParamShape::Cylinder => (azim(), (p.y + 1.0) * 0.5),
             ParamShape::Cube => {
@@ -454,7 +460,7 @@ impl Material {
         }
         if let Some((pict, space)) = &self.ambient_pict {
             let [u, v, _] = space.apply(p);
-            let c = if std::env::var_os("REBORN_PICTALL").is_some() { pict.image.sample_bryce(u, v) } else { pict.image.sample(u, v) };
+            let c = if std::env::var_os("REBORN_OLDPICTSAMPLE").is_some() { pict.image.sample(u, v) } else { pict.image.sample_bryce(u, v) };
             return Some(Vec3::new(c[0], c[1], c[2]));
         }
         let (tex, perm, space) = self.ambient_tex.as_ref()?;
@@ -613,7 +619,7 @@ impl Material {
             }
             Texture::Picture { pict, space } => {
                 let [u, v, _] = space.apply(p);
-                let c = if std::env::var_os("REBORN_PICTALL").is_some() { pict.image.sample_bryce(u, v) } else { pict.image.sample(u, v) };
+                let c = if std::env::var_os("REBORN_OLDPICTSAMPLE").is_some() { pict.image.sample(u, v) } else { pict.image.sample_bryce(u, v) };
                 Vec3::new(c[0], c[1], c[2])
             }
             Texture::Checker { a, b, scale } => {

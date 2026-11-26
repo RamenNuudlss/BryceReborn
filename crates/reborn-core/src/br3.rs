@@ -1467,6 +1467,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
             if std::env::var_os("REBORN_TEXDEBUG").is_some() {
                 eprintln!("   mapping {mapping:?} freq {:?}", mapping.freq());
             }
+            if std::env::var_os("REBORN_SLOTDEBUG").is_some() { eprintln!("pict {:#x} {:?}", o.ptr, mapping); }
             picts.insert(o.ptr, Arc::new(crate::picture::PictTexture { mapping, image: img.clone() }));
         }
     }
