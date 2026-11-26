@@ -44,6 +44,19 @@ pub enum ParamShape {
 }
 
 impl ParamShape {
+    /// Local dP/du, dP/dv matching `uv` (cube: Bryce's −z face has (1,0,0), (0,1,0); the other faces
+    /// follow our provisional axes). Zero for shapes not decoded yet.
+    pub fn tangents(self, p: glam::DVec3) -> (glam::DVec3, glam::DVec3) {
+        use glam::DVec3 as V;
+        match self {
+            ParamShape::Cube => {
+                let a = p.abs();
+                if a.x >= a.y && a.x >= a.z { (V::Z, V::Y) } else if a.y >= a.z { (V::X, V::Z) } else { (V::X, V::Y) }
+            }
+            _ => (V::ZERO, V::ZERO),
+        }
+    }
+
     /// Surface parameters. Conventions are provisional (checked against reference renders only).
     pub fn uv(self, p: glam::DVec3) -> (f64, f64) {
         use std::f64::consts::PI;
@@ -161,6 +174,10 @@ pub struct Bump {
     pub exact: bool,
     /// Bump channel built from two slots (selector 4 by C's value, 2 by altitude), as 0x561540.
     pub mix: Option<ChanMix>,
+    /// Cubes: world -> local. Bryce's cube normals are +axis on every face (gdb, technocity and
+    /// kairock: hit+0x30 is (1,0,0) on both x faces), so the bump is applied to the inward normal on
+    /// the negative faces before the normal is turned towards the viewer.
+    pub cube_local: Option<glam::Mat3>,
 }
 
 #[derive(Clone)]
@@ -296,7 +313,26 @@ impl MixSrc {
                 let g = tex.bump(perm, space.apply(p), &globals(n));
                 Vec3::new(g[0] as f32, g[1] as f32, g[2] as f32)
             }
-            MixSrc::Pict(..) => Vec3::ZERO,
+            MixSrc::Pict(pict, space) => {
+                if std::env::var_os("REBORN_NOPICTBUMP").is_some() {
+                    return Vec3::ZERO;
+                }
+                let [u, v, _] = space.apply(p);
+                let (du, dv) = pict.image.bump_bryce(u, v);
+                match (pict.mapping.mode, space.param) {
+                    // Object and world mappings pass (du, dv, 0) on unchanged (0x5c7b79).
+                    (0 | 1, _) => Vec3::new(du as f32, dv as f32, 0.0),
+                    // Parametric: du·U + dv·V with the surface's dP/du, dP/dv taken to world space and
+                    // normalised (0x55fb23).
+                    (_, Some((shape, to_local, t))) => {
+                        let (lu, lv) = shape.tangents(to_local * (p.as_dvec3() - t));
+                        let m = to_local.inverse();
+                        let (wu, wv) = ((m * lu).normalize_or_zero(), (m * lv).normalize_or_zero());
+                        (wu * du + wv * dv).as_vec3()
+                    }
+                    _ => Vec3::ZERO,
+                }
+            }
         }
     }
     fn place(&mut self, m: glam::Mat3, t: Vec3, lo: Vec3, hi: Vec3, shape: ParamShape) {
@@ -352,6 +388,9 @@ impl Material {
         }
         if let Some(Bump { mix: Some(mx), .. }) = &mut self.bump {
             mx.place(m, t, lo, hi, shape);
+        }
+        if let Some(b) = &mut self.bump {
+            b.cube_local = (shape == ParamShape::Cube && std::env::var_os("REBORN_CUBESIGNEDN").is_none()).then(|| m.inverse());
         }
         if let Some(v) = &mut self.volume {
             for (tex, _, space) in v.density_tex.iter_mut().chain(v.color_tex.iter_mut()) {
@@ -516,7 +555,7 @@ impl Material {
             transparency: 0.0,
             ior: 1.33,
             fresnel: true,
-            bump: Some(Bump { amount: 0.05, scale: 6.0, tex: None, exact: false, mix: None }),
+            bump: Some(Bump { amount: 0.05, scale: 6.0, tex: None, exact: false, mix: None, cube_local: None }),
             min_reflect: 0.35,
             ..Self::base(Texture::Solid(Vec3::new(0.02, 0.10, 0.16)))
         }
@@ -528,7 +567,7 @@ impl Material {
 
     pub fn mountain(min_y: f32, max_y: f32) -> Self {
         Material {
-            bump: Some(Bump { amount: 0.25, scale: 3.0, tex: None, exact: false, mix: None }),
+            bump: Some(Bump { amount: 0.25, scale: 3.0, tex: None, exact: false, mix: None, cube_local: None }),
             ..Self::base(Texture::Altitude {
                 stops: vec![
                     (0.00, Vec3::new(0.62, 0.55, 0.40)),
@@ -613,15 +652,25 @@ impl Material {
     /// Perturb the shading normal with noise, like the Bump channel.
     pub fn bumped_normal(&self, p: Vec3, n: Vec3) -> Vec3 {
         let Some(b) = &self.bump else { return n };
+        // Negative cube faces: Bryce bumps the +axis normal, i.e. the inward one.
+        let sgn = match b.cube_local {
+            Some(inv) => {
+                let l = inv * n;
+                let a = l.abs();
+                let c = if a.x >= a.y && a.x >= a.z { l.x } else if a.y >= a.z { l.y } else { l.z };
+                if c < 0.0 { -1.0 } else { 1.0 }
+            }
+            None => 1.0,
+        };
         if let (true, Some(mx)) = (b.exact, &b.mix) {
-            return (n - mx.bump(p, n) * b.amount).normalize_or_zero();
+            return (n - mx.bump(p, n) * b.amount * sgn).normalize_or_zero();
         }
         if let (true, Some((tex, perm, space))) = (b.exact, &b.tex) {
             // The texture's bump vector (verified against Bryce's evaluator, tools/re/bumpcheck.py)
             // is used as it is for object and world mappings (0x5b12d8).
             let g = tex.bump(perm, space.apply(p), &globals(n));
             let g = Vec3::new(g[0] as f32, g[1] as f32, g[2] as f32);
-            return (n - g * b.amount).normalize_or_zero();
+            return (n - g * b.amount * sgn).normalize_or_zero();
         }
         if let Some((tex, perm, space)) = &b.tex {
             let g0 = crate::btexture::Globals::default();

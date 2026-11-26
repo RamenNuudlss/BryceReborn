@@ -686,7 +686,7 @@ impl BrMaterial {
                     _ => None,
                 }
             });
-            m.bump = Some(crate::material::Bump { amount, scale: 1.0, tex, exact, mix });
+            m.bump = Some(crate::material::Bump { amount, scale: 1.0, tex, exact, mix, cube_local: None });
         }
         m
     }
@@ -1411,7 +1411,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
             let le = o.data[0] == 1;
             if let Some(t) = crate::btexture::Texture::parse(&o.data, le) {
                 if std::env::var_os("REBORN_SLOTDEBUG").is_some() {
-                    eprintln!("texture {:#x} {}", o.ptr, o.name);
+                    eprintln!("texture {:#x} {} mapping {:?}", o.ptr, o.name, t.mapping);
                 }
                 textures.insert(o.ptr, Arc::new(t));
             }

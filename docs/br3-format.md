@@ -908,3 +908,16 @@ A + clamp(q², 0, 1)·(B − A). Both mixes now drive the diffuse and ambient co
   `Image::sample_bryce` implements this for material mixer slots. The older picture paths
   (`sample`) still use their fitted orientation; switching them (REBORN_PICTALL) helps earth's
   structure but hurts its colour and citydesertdusklanding, so their mappings need re-deriving first.
+
+### Cube normals and the bump sign; picture bump vectors
+
+- Bryce's cube hit normal (hit+0x30) is the +axis on both faces of an axis: (1,0,0) on ±x, (0,0,1) on
+  ±z (gdb, technocity and kairock). The bump (0x5617e2) computes N − amount·G from that normal
+  and turns the result towards the viewer later. On a negative face that is −(n_out − amount·G):
+  the bump vector's sign flips relative to the outward normal. `Bump::cube_local` reproduces this
+  (REBORN_CUBESIGNEDN turns it off).
+- Picture slots (vtable+0x8c = 0x5c77f0) give a bump pair from the fourth byte, with a at the
+  looked-up pixel: du = (a − a(x+1,y))/255 and dv = (a(x,y+1) − a)/255. Mapping modes 0/1 use
+  (du, dv, 0). Other modes use du·U + dv·V, where U and V are the surface tangents normalised in
+  world space. In selector 4, the weight slot C's vector is not used (0x5616c0), so kairock's
+  picture affects only the weight.

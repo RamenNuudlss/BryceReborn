@@ -136,6 +136,22 @@ impl Image {
     }
 }
 
+impl Image {
+    /// The picture's bump pair (0x5c7adc): with a = fourth byte at the looked-up pixel (x, y),
+    /// du = (a − a(x + 1, y)) / 255 and dv = (a(x, y + 1) − a) / 255 (y + 1 is one row down, i.e. lower v).
+    pub fn bump_bryce(&self, u: f64, v: f64) -> (f64, f64) {
+        let x = (self.w as f64 * u).trunc() as i64;
+        let y = (self.h as f64 - self.h as f64 * v).trunc() as i64;
+        let at = |xi: i64, yi: i64| {
+            let xi = xi.rem_euclid(self.w as i64) as usize;
+            let yi = yi.rem_euclid(self.h as i64) as usize;
+            self.px[yi * self.w + xi][3] as f64
+        };
+        let a = at(x, y);
+        ((a - at(x + 1, y)) / 255.0, (at(x, y + 1) - a) / 255.0)
+    }
+}
+
 /// CPictTexture: placement (same layout as procedural textures) plus the image pointer at 0x1f8.
 pub struct PictTexture {
     pub mapping: crate::btexture::Mapping,
