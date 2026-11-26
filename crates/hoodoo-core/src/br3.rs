@@ -1298,6 +1298,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                         horizon_color: r.col(SKY_HORIZON),
                         haze_amount: haze,
                         cloud_color: r.col(SKY_CIRRUS),
+                        flags,
                     });
                     notes.push(format!(
                         "sky: colour {:.2} horizon {:.2} haze {:.2} {:.2} fog {:.3}@{:.2}",

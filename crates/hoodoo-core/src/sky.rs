@@ -168,6 +168,8 @@ pub struct BryceDome {
     pub horizon_color: Vec3,
     pub haze_amount: f32,
     pub cloud_color: Vec3,
+    /// Sky record flags (see bryce_dome for bit 0x10000).
+    pub flags: u32,
 }
 
 impl Default for Sky {
@@ -302,7 +304,10 @@ impl Sky {
         // Haze over the dome, fitted to original renders (rms 0.015):
         // f = 1 - exp(-A / (tan(elevation) + B)^0.8), A = 0.0628 a^0.652, B = 0.0048 a^2.
         let amt = b.haze_amount;
-        let a = 0.0628 * amt.powf(0.652);
+        // Sky flag 0x10000 with the sun not linked to the view (0x200 clear): Bryce hazes the whole
+        // dome much more (camerascene, camerascenecompleted, oldcanyon; fitted, k = 10).
+        let k16: f32 = if b.flags & 0x10000 != 0 && b.flags & 0x200 == 0 { std::env::var("HOODOO_HAZE16").ok().and_then(|v| v.parse().ok()).unwrap_or(10.0) } else { 1.0 };
+        let a = 0.0628 * amt.powf(0.652) * k16;
         let bb = 0.0048 * amt * amt;
         let y = dir.y.max(0.0);
         let t = y / (1.0 - y * y).max(1e-6).sqrt();
