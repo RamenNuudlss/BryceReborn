@@ -383,6 +383,7 @@ struct BrMaterial {
     /// Diffuse channel: its three texture slots and selector word.
     diffuse_slots: ([Option<u32>; 3], u32),
     ambient_slots: ([Option<u32>; 3], u32),
+    bump_slots: ([Option<u32>; 3], u32),
     /// Texture driving the bump channel.
     bump_tex: Option<u32>,
     ambient_tex: Option<u32>,
@@ -495,6 +496,7 @@ fn read_material(d: &[u8]) -> Option<BrMaterial> {
         diffuse_tex: tex_ptr(MAT_DIFFUSE_C - 28),
         diffuse_slots: slots(MAT_DIFFUSE_C - 28),
         ambient_slots: slots(MAT_AMBIENT_C - 28),
+        bump_slots: slots(MAT_VALUES + 40 * 5 - 28),
         bump_tex: tex_ptr(MAT_VALUES + 40 * 5 - 28),
         ambient_tex: tex_ptr(MAT_AMBIENT_C - 28),
         trans_tex: tex_ptr(MAT_VALUES + 40 * 3 - 28),
@@ -663,8 +665,28 @@ impl BrMaterial {
         if self.bump > 0.01 {
             let tex = self.bump_tex.and_then(|p| textures.get(&p)).filter(|t| t.supported()).zip(perm).map(|(t, p)| (t.clone(), p.clone(), Default::default()));
             let k: f32 = std::env::var("REBORN_BUMPK").ok().and_then(|v| v.parse().ok()).unwrap_or(0.3);
-            let amount = if tex.is_some() { self.bump * k } else { (self.bump * 0.15).min(0.6) };
-            m.bump = Some(crate::material::Bump { amount, scale: 1.0, tex });
+            let exact = tex.is_some() && std::env::var_os("REBORN_OLDBUMP").is_none();
+            let amount = if exact { self.bump * 20.0 } else if tex.is_some() { self.bump * k } else { (self.bump * 0.15).min(0.6) };
+            // Two- or three-slot bump channels mix the slots' vectors like the colour mixer.
+            let mix = perm.filter(|_| exact && std::env::var_os("REBORN_NOBUMPMIX").is_none()).and_then(|perm| {
+                let (sl, sel) = self.bump_slots;
+                let src = |k: usize| -> Option<crate::material::MixSrc> {
+                    let p = sl[k]?;
+                    if let Some(t) = textures.get(&p).filter(|t| t.supported()) {
+                        return Some(crate::material::MixSrc::Proc((t.clone(), perm.clone(), crate::material::TexSpace::default())));
+                    }
+                    picts.get(&p).map(|pc| crate::material::MixSrc::Pict(pc.clone(), crate::material::TexSpace::default()))
+                };
+                match sel & 0xf {
+                    4 => match (src(0), src(1), src(2)) {
+                        (Some(a), Some(b), Some(c)) => Some(crate::material::ChanMix::Value(a, b, c)),
+                        _ => None,
+                    },
+                    2 => src(0).zip(src(1)).map(|(a, b)| crate::material::ChanMix::Alt(a, b, 0.0)),
+                    _ => None,
+                }
+            });
+            m.bump = Some(crate::material::Bump { amount, scale: 1.0, tex, exact, mix });
         }
         m
     }

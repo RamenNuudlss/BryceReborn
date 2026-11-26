@@ -106,6 +106,8 @@ pub fn from_text(s: &str) -> Option<Texture> {
                 tm.copy_from_slice(&a[19..28]);
                 t.comps.push(Component {
                     has_colour: a[0] != 0.0,
+                    flags: if a[0] != 0.0 { 2 } else { 0 },
+                    bump_on: false,
                     ntype: a[1] as u32,
                     mode: a[2] as i32,
                     octaves: a[3] as u32,

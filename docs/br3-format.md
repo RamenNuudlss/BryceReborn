@@ -879,3 +879,19 @@ Selector 2's quantity (gdb at 0x561a5f, animatetutor): q = hit world y / the obj
 bounding-box top (7.054 / 7.25 = 0.97297 = st0). So selector 2 is an altitude blend
 A + clamp(q², 0, 1)·(B − A). Both mixes now drive the diffuse and ambient colour channels
 (the ambient channel is where selector 2 appears in the tutorial scenes).
+
+## Bump (0x5a68a0, 0x5a6ea0, 0x5b10c0, 0x561540)
+
+- Per texture component with word c+4 set: d_i = value(p + 0.001·e_i) − value(p) in texture
+  space (the shifted point goes through the texture-wide turbulence on its own), vector
+  d / sqrt(d·d + 0.5/(octaves+1)). Only such components take part: the first sets the vector,
+  later ones blend in by their blend mode (2 average, 3 product, 4/5 the max/min component's,
+  6 clamped sum, 7/18 difference, 17 screen-like, 8..16 mix by the value blend's weight).
+  Verified against Bryce's evaluator on every texture of kairock and eteggs
+  (tools/re/bumpcheck.py, examples/bumpval).
+- The texture hands the vector on unchanged for object and world mappings; other mappings use
+  n.x·U + n.y·V (surface tangents).
+- The material (0x561540) mixes its bump slots' vectors with the colour mixer's weights, then
+  normal' = normalize(normal − 20·bump·vector); material flag 0x10 also fades it with distance
+  (not modelled). Texture point for object mapping: hit local point (±0.5 of the memory matrix)
+  times the scale, offset (emulated 0x55f440 on kairock's cube).

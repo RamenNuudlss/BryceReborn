@@ -149,6 +149,10 @@ pub struct Bump {
     pub scale: f32,
     /// Bryce texture driving the bump channel (gradient of its value; approximate for now).
     pub tex: Option<(Arc<crate::btexture::Texture>, Arc<crate::bnoise::Perm>, TexSpace)>,
+    /// Bryce's bump (0x561540): normal − amount·(texture bump vector), amount = 20·bump height.
+    pub exact: bool,
+    /// Bump channel built from two slots (selector 4 by C's value, 2 by altitude), as 0x561540.
+    pub mix: Option<ChanMix>,
 }
 
 #[derive(Clone)]
@@ -207,6 +211,16 @@ pub enum ChanMix {
 }
 
 impl ChanMix {
+    /// Mixed bump vector (0x561540 mixes the slots' vectors with the colour mixer's weights).
+    pub fn bump(&self, p: Vec3, n: Vec3) -> Vec3 {
+        match self {
+            ChanMix::Value(a, b, c) => a.bump(p, n).lerp(b.bump(p, n), c.eval(p, n).0.clamp(0.0, 1.0)),
+            ChanMix::Alt(a, b, top) => {
+                let q = if *top != 0.0 { p.y / *top } else { 0.0 };
+                a.bump(p, n).lerp(b.bump(p, n), (q * q).clamp(0.0, 1.0))
+            }
+        }
+    }
     pub fn eval(&self, p: Vec3, n: Vec3) -> Vec3 {
         match self {
             ChanMix::Value(a, b, c) => a.eval(p, n).1.lerp(b.eval(p, n).1, c.eval(p, n).0.clamp(0.0, 1.0)),
@@ -267,6 +281,16 @@ impl MixSrc {
             }
         }
     }
+    /// Bump vector of this slot (pictures: not decoded yet, none).
+    pub fn bump(&self, p: Vec3, n: Vec3) -> Vec3 {
+        match self {
+            MixSrc::Proc((tex, perm, space)) => {
+                let g = tex.bump(perm, space.apply(p), &globals(n));
+                Vec3::new(g[0] as f32, g[1] as f32, g[2] as f32)
+            }
+            MixSrc::Pict(..) => Vec3::ZERO,
+        }
+    }
     fn place(&mut self, m: glam::Mat3, t: Vec3, lo: Vec3, hi: Vec3, shape: ParamShape) {
         match self {
             MixSrc::Proc((tex, _, space)) => *space = TexSpace::for_object(&tex.mapping, m, t, lo, hi, shape),
@@ -317,6 +341,9 @@ impl Material {
         }
         if let Some(Bump { tex: Some((tex, _, space)), .. }) = &mut self.bump {
             *space = TexSpace::for_object(&tex.mapping, m, t, lo, hi, shape);
+        }
+        if let Some(Bump { mix: Some(mx), .. }) = &mut self.bump {
+            mx.place(m, t, lo, hi, shape);
         }
         if let Some(v) = &mut self.volume {
             for (tex, _, space) in v.density_tex.iter_mut().chain(v.color_tex.iter_mut()) {
@@ -481,7 +508,7 @@ impl Material {
             transparency: 0.0,
             ior: 1.33,
             fresnel: true,
-            bump: Some(Bump { amount: 0.05, scale: 6.0, tex: None }),
+            bump: Some(Bump { amount: 0.05, scale: 6.0, tex: None, exact: false, mix: None }),
             min_reflect: 0.35,
             ..Self::base(Texture::Solid(Vec3::new(0.02, 0.10, 0.16)))
         }
@@ -493,7 +520,7 @@ impl Material {
 
     pub fn mountain(min_y: f32, max_y: f32) -> Self {
         Material {
-            bump: Some(Bump { amount: 0.25, scale: 3.0, tex: None }),
+            bump: Some(Bump { amount: 0.25, scale: 3.0, tex: None, exact: false, mix: None }),
             ..Self::base(Texture::Altitude {
                 stops: vec![
                     (0.00, Vec3::new(0.62, 0.55, 0.40)),
@@ -578,6 +605,16 @@ impl Material {
     /// Perturb the shading normal with noise, like the Bump channel.
     pub fn bumped_normal(&self, p: Vec3, n: Vec3) -> Vec3 {
         let Some(b) = &self.bump else { return n };
+        if let (true, Some(mx)) = (b.exact, &b.mix) {
+            return (n - mx.bump(p, n) * b.amount).normalize_or_zero();
+        }
+        if let (true, Some((tex, perm, space))) = (b.exact, &b.tex) {
+            // The texture's bump vector (verified against Bryce's evaluator, tools/re/bumpcheck.py)
+            // is used as it is for object and world mappings (0x5b12d8).
+            let g = tex.bump(perm, space.apply(p), &globals(n));
+            let g = Vec3::new(g[0] as f32, g[1] as f32, g[2] as f32);
+            return (n - g * b.amount).normalize_or_zero();
+        }
         if let Some((tex, perm, space)) = &b.tex {
             let g0 = crate::btexture::Globals::default();
             let v = |q: Vec3| tex.eval(perm, space.apply(q), &g0).0 as f32;

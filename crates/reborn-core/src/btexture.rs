@@ -41,6 +41,10 @@ pub struct ColourMap {
 #[derive(Clone, Debug)]
 pub struct Component {
     pub has_colour: bool,
+    /// Component flag word (file c+0): bit 1 colour, bit 2 bump.
+    pub flags: i32,
+    /// Word c+4 (Bryce tests it before building the component's bump vector, 0x5a693e).
+    pub bump_on: bool,
     pub ntype: u32,
     pub mode: i32,
     pub octaves: u32,
@@ -196,6 +200,8 @@ impl Texture {
                 let tw = r.i(c + 0x20);
                 Component {
                     has_colour: r.i(c) & 2 != 0,
+                    flags: r.i(c),
+                    bump_on: r.i(c + 4) != 0,
                     ntype: ((w >> 2) & 63) as u32,
                     mode: w & 3,
                     octaves: ((w >> 8) % 10) as u32,
@@ -335,6 +341,71 @@ impl Texture {
     }
 
     /// Scalar texture value and colour ([b, g, r]) at `p`.
+    /// Bump vector (Bryce's texture +0x388, built by 0x5a68a0 per component and blended by
+    /// 0x5a6ea0): each component's value at the point shifted by −0.001 along each axis, minus
+    /// its value at the point, scaled by 1/sqrt(d·d + 0.5/(octaves+1)); components combine by
+    /// the blend mode (average, product, max/min by value, clamped sum, difference, mix).
+    pub fn bump(&self, pm: &Perm, p: [f64; 3], g: &Globals) -> [f64; 3] {
+        // Shifted points go through the texture-wide turbulence on their own (kk sandstone1:
+        // Bryce's vector is the finite difference of its full value).
+        let warp = |mut q: [f64; 3]| {
+            if let Some(gt) = &self.gturb {
+                turbulence_with(&mut q, gt, pm, self.gturb_fresh);
+            }
+            q
+        };
+        let h = std::env::var("REBORN_BUMPH").ok().and_then(|v| v.parse().ok()).unwrap_or(0.001);
+        let comp = |c: &Component| -> (f64, [f64; 3]) {
+            let v0 = self.comp_value(c, pm, warp(p), g);
+            if !c.bump_on && std::env::var_os("REBORN_BUMPALL").is_none() {
+                return (v0, [0.0; 3]);
+            }
+            let mut d = [0.0; 3];
+            for i in 0..3 {
+                let mut q = p;
+                q[i] += h;
+                d[i] = self.comp_value(c, pm, warp(q), g) - v0;
+            }
+            let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] + 0.5 / (c.octaves as f64 + 1.0)).sqrt();
+            if std::env::var_os("REBORN_BUMPDEBUG").is_some() {
+                eprintln!("bump comp v0 {v0:.5} d {d:?} oct {}", c.octaves);
+            }
+            (v0, d.map(|x| x / len))
+        };
+        // Only components with a bump vector take part: the first one sets it, later ones blend in
+        // by their blend mode (alienred38, DesertBump3D: no blend call for bump-less components).
+        let (mut v, n0) = comp(&self.comps[0]);
+        let mut n = self.comps[0].bump_on.then_some(n0);
+        for k in 1..self.ncomp {
+            let (vb, nb) = comp(&self.comps[k]);
+            if self.comps[k].bump_on {
+                n = Some(match n {
+                    None => nb,
+                    Some(n) => {
+                        let w = blend_weight(self.blend[k - 1], v, vb, g);
+                        match self.blend[k - 1] {
+                            2 => [0, 1, 2].map(|i| (n[i] + nb[i]) * 0.5),
+                            3 => [0, 1, 2].map(|i| n[i] * nb[i]),
+                            4 => if vb > v { nb } else { n },
+                            5 => if vb < v { nb } else { n },
+                            6 => [0, 1, 2].map(|i| (n[i] + nb[i]).clamp(-1.0, 1.0)),
+                            7 | 18 => [0, 1, 2].map(|i| n[i] - nb[i]),
+                            17 => [0, 1, 2].map(|i| if n[i] < 0.0 { n[i] * nb[i] } else { 1.0 - (1.0 - nb[i]) * (1.0 - n[i]) }),
+                            8..=16 => [0, 1, 2].map(|i| n[i] + (nb[i] - n[i]) * w),
+                            _ => n,
+                        }
+                    }
+                });
+            }
+            v = match self.vsel[k - 1] {
+                6 => vb,
+                7 => v,
+                _ => blend(self.blend[k - 1], v, vb, g),
+            };
+        }
+        n.unwrap_or([0.0; 3])
+    }
+
     pub fn eval(&self, pm: &Perm, p: [f64; 3], g: &Globals) -> (f64, [u8; 3]) {
         let mut p = p;
         if let Some(gt) = &self.gturb {

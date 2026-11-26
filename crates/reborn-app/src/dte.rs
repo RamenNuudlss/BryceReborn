@@ -61,6 +61,8 @@ fn opaque(i: &Image) -> Image {
 pub fn default_component() -> Component {
     Component {
         has_colour: true,
+        flags: 2,
+        bump_on: false,
         ntype: 12,
         mode: 2,
         octaves: 4,

@@ -257,7 +257,7 @@ impl MatLab {
         let bump = v(4);
         if bump > 0.01 {
             let amount = if bump_tex.is_some() { bump * 0.3 } else { (bump * 0.15).min(0.6) };
-            m.bump = Some(reborn_core::material::Bump { amount, scale: 1.0, tex: bump_tex });
+            m.bump = Some(reborn_core::material::Bump { amount, scale: 1.0, tex: bump_tex, exact: false, mix: None });
         } else {
             m.bump = None;
         }
