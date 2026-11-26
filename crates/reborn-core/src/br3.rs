@@ -636,11 +636,11 @@ enum Lerp {
 
 /// The keys of a track around the evaluation time: every key's (value, le), the key at or before
 /// the time, and the fraction (0..1) towards the next key.
-fn track_bracket(d: &[u8]) -> Option<(Vec<(&[u8], bool)>, usize, f64)> {
+fn track_bracket_tcb(d: &[u8]) -> Option<(Vec<(&[u8], bool)>, usize, f64, Vec<[f64; 3]>)> {
     let t = f64::from_bits(EVAL_TIME.load(std::sync::atomic::Ordering::Relaxed));
     let first = track_key0(d)?;
     if d.len() < 240 || track_nkeys(d) < 2 {
-        return Some((vec![first], 0, 0.0));
+        return Some((vec![first], 0, 0.0, vec![[0.0; 3]]));
     }
     let le = first.1;
     let u32at = |o: usize| {
@@ -649,19 +649,50 @@ fn track_bracket(d: &[u8]) -> Option<(Vec<(&[u8], bool)>, usize, f64)> {
     };
     let n = u32at(8) as usize;
     let f64at = |o: usize| get_f64(d, o, le);
-    let Some(mark) = (196..d.len().saturating_sub(4)).step_by(4).find(|&p| u32at(p) == 2 && f64at(p - 8) > 0.0) else {
-        return Some((vec![first], 0, 0.0));
+    // The value length: the first spacing at which every later key carries its interpolation word
+    // (2) after a non-decreasing time. Searching only for a later key with time > 0
+    // (REBORN_TRACKMARK) misread tracks whose second key also sits at time 0 (watertest's sun).
+    let n_all = u32at(8) as usize;
+    let valid_w = |vlen: usize, words: &[u32]| {
+        let stride = vlen + 44;
+        let mut prev = 0.0;
+        (1..n_all).all(|k| {
+            let at = 192 + k * stride;
+            if at + vlen > d.len() || !words.contains(&u32at(at - 36)) {
+                return false;
+            }
+            let t = f64at(at - 44);
+            let ok = t.is_finite() && t >= prev;
+            prev = t;
+            ok
+        })
     };
-    let vlen = mark - 8 - 192;
+    let valid = |vlen: usize| valid_w(vlen, &[2]);
+    let vlen = if std::env::var_os("REBORN_TRACKMARK").is_some() {
+        let Some(mark) = (196..d.len().saturating_sub(4)).step_by(4).find(|&p| u32at(p) == 2 && f64at(p - 8) > 0.0) else {
+            return Some((vec![first], 0, 0.0, vec![[0.0; 3]]));
+        };
+        mark - 8 - 192
+    } else {
+        // Keys all at time 0 carry no interpolation word (asteroidcloud's material channels): fall
+        // back to the length implied by the key count when that layout holds.
+        match (196..d.len().saturating_sub(4)).step_by(4).find(|&p| u32at(p) == 2 && f64at(p - 8) >= 0.0 && valid(p - 8 - 192)) {
+            Some(mark) => mark - 8 - 192,
+            None if valid_w(first.0.len(), &[0, 2]) => first.0.len(),
+            None => return Some((vec![first], 0, 0.0, vec![[0.0; 3]])),
+        }
+    };
     let stride = vlen + 44;
     let mut keys = Vec::new();
     let mut times = Vec::new();
+    let mut tcb = Vec::new();
     for k in 0..n {
         let at = 192 + k * stride;
         if at + vlen > d.len() {
             break;
         }
         keys.push((&d[at..at + vlen], le));
+        tcb.push([0.0; 3]);
         times.push(if k == 0 { 0.0 } else { f64at(at - 44) });
     }
     let k = times.iter().rposition(|&kt| kt <= t + 1e-6).unwrap_or(0);
@@ -673,15 +704,69 @@ fn track_bracket(d: &[u8]) -> Option<(Vec<(&[u8], bool)>, usize, f64)> {
         Some(&t1) if t1 > times[k] + 1e-9 && t > times[k] => ((t - times[k]) / (t1 - times[k])).clamp(0.0, 1.0),
         _ => 0.0,
     };
-    Some((keys, k, f))
+    Some((keys, k, f, tcb))
 }
 
 /// A track's value at the evaluation time. Between keys Bryce moves smoothly through them: a
 /// Catmull-Rom spline over the neighbouring keys (REBORN_TRACKLERP=step|linear for comparison).
 fn track_value(d: &[u8], kind: Lerp) -> Option<(std::borrow::Cow<'_, [u8]>, bool)> {
-    let (keys, k, f) = track_bracket(d)?;
+    track_value_mode(d, kind, None)
+}
+
+/// `track_value` with the interpolation forced (`Some("linear")` for the sun direction, which
+/// Bryce interpolates linearly between keys and then normalises: watertest's sun in memory).
+fn track_value_mode<'a>(d: &'a [u8], kind: Lerp, force: Option<&str>) -> Option<(std::borrow::Cow<'a, [u8]>, bool)> {
+    let (keys, k, f, tcb) = track_bracket_tcb(d)?;
     let (v1, le) = keys[k];
-    let mode = std::env::var("REBORN_TRACKLERP").unwrap_or_default();
+    let env_mode = std::env::var("REBORN_TRACKLERP").unwrap_or_default();
+    let mode = match force {
+        Some(m) if env_mode.is_empty() && std::env::var_os("REBORN_SUNVKB").is_none() => m.to_string(),
+        _ => env_mode,
+    };
+    let n_keys = keys.len();
+    // Tension / continuity / bias: three f32s right after the key's doubles, when present.
+    let tcb: Vec<[f64; 3]> = match kind {
+        Lerp::F64(n) => keys.iter().map(|(v, kle)| if v.len() >= 8 * n + 12 { [0, 1, 2].map(|i| get_f32(v, 8 * n + 4 * i, *kle) as f64) } else { [0.0; 3] }).collect(),
+        _ => tcb,
+    };
+    let tcb: Vec<[f64; 3]> = tcb.into_iter().map(|a| if a.iter().all(|x| x.is_finite() && x.abs() <= 1.0) { a } else { [0.0; 3] }).collect();
+    // Bryce's track segments (0x5171e0, verified against it in an emulator): a cubic Bézier in the
+    // segment's time fraction. At an inner key the handles are the key ± a Kochanek–Bartels
+    // tangent scaled by 0.19:
+    //   out = 0.19·(1−T)·[(1+C)(1+B)·(p − prev) + (1−C)(1−B)·(next − p)]
+    //   in  = 0.19·(1−T)·[(1−C)(1+B)·(p − prev) + (1+C)(1−B)·(next − p)]
+    // At an end key the handle is p + a·(q − p) + a·(1+C)·(h − q), with a = 0.19 + T, q the
+    // neighbouring key and h that key's handle on this segment (B unused). With two keys both
+    // handles sit at the midpoint. Times do not scale the tangents.
+    let kb = |p: [f64; 4], k1: usize| -> f64 {
+        // p = values of keys k1-1, k1, k1+1, k1+2 (missing ones unused).
+        let tan = |i: usize, pm: f64, p0: f64, pp: f64, out: bool| {
+            let [t, c, b] = tcb.get(i).copied().unwrap_or([0.0; 3]);
+            let (a1, a2) = if out { ((1.0 + c) * (1.0 + b), (1.0 - c) * (1.0 - b)) } else { ((1.0 - c) * (1.0 + b), (1.0 + c) * (1.0 - b)) };
+            0.19 * (1.0 - t) * (a1 * (p0 - pm) + a2 * (pp - p0))
+        };
+        let (p1, p2) = (p[1], p[2]);
+        let (h1, h2);
+        if n_keys == 2 {
+            h1 = 0.5 * (p1 + p2);
+            h2 = h1;
+        } else {
+            let first = k1 == 0;
+            let last = k1 + 2 >= n_keys;
+            let out1 = if first { None } else { Some(p1 + tan(k1, p[0], p1, p2, true)) };
+            let in2 = if last { None } else { Some(p2 - tan(k1 + 1, p1, p2, p[3], false)) };
+            let end = |pe: f64, q: f64, h: f64, i: usize| {
+                let [t, c, _] = tcb.get(i).copied().unwrap_or([0.0; 3]);
+                let a = 0.19 + t;
+                pe + a * (q - pe) + a * (1.0 + c) * (h - q)
+            };
+            h1 = out1.unwrap_or_else(|| end(p1, p2, in2.unwrap_or(p1), k1));
+            h2 = in2.unwrap_or_else(|| end(p2, p1, out1.unwrap_or(p2), k1 + 1));
+        }
+        let u = f;
+        let v = 1.0 - u;
+        v * v * v * p1 + 3.0 * u * v * v * h1 + 3.0 * u * u * v * h2 + u * u * u * p2
+    };
     if f <= 0.0 || k + 1 >= keys.len() || mode == "step" {
         return Some((std::borrow::Cow::Borrowed(v1), le));
     }
@@ -693,8 +778,11 @@ fn track_value(d: &[u8], kind: Lerp) -> Option<(std::borrow::Cow<'_, [u8]>, bool
         if mode == "linear" {
             return p1 + (p2 - p1) * f;
         }
+        if mode.is_empty() || mode == "kb" {
+            return kb([p0, p1, p2, p3], k);
+        }
         if mode != "catmull" {
-            // Bryce (channelmarker's camera sampled in memory at u = 0.25 / 0.5 / 0.75 / 0.86 between
+            // Earlier fit (REBORN_TRACKLERP=hermite): (channelmarker's camera sampled in memory at u = 0.25 / 0.5 / 0.75 / 0.86 between
             // its two keys: 0.297 / 0.500 / 0.703 / 0.819): Hermite with tangents 0.75·(next − previous),
             // the missing neighbour at either end reflected (2·p1 − p2), as on motion paths.
             let p0 = if first { 2.0 * p1 - p2 } else { p0 };
@@ -980,7 +1068,8 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
                 Kind::F => Lerp::F32(0, 1),
                 Kind::Blk(_, n) => Lerp::F32(28, n),
             };
-            let Some((v, tle)) = track_value(&t.data, lerp) else { continue };
+            let force = (t.class == "SunL_eSunVctr").then_some("linear");
+            let Some((v, tle)) = track_value_mode(&t.data, lerp, force) else { continue };
             let v: &[u8] = &v;
             match kind {
                 Kind::D if v.len() >= 8 => put_f64(d, off, get_f64(v, 0, tle), le),

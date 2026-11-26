@@ -573,12 +573,30 @@ parent basis · camera record, for position and axes alike.
 * Darker: black apart from haze, which goes toward haze colour · (0.18, 0.26, 0.72).
 * Haze amount and colour change the night dome only near the horizon.
 
-## Track interpolation (channelmarker's camera, sampled in Bryce's memory)
+## Track interpolation (Bryce's segment builder 0x5171e0, run in an emulator)
 
-Between keys Bryce uses a Hermite curve with tangents 0.75·(next − previous); at the first and
-last key the missing neighbour is the reflection 2·p1 − p2. Two keys at 0 and 10.02 s give
-fractions 0.297 / 0.500 / 0.703 / 0.819 at 2.505 / 5.01 / 7.515 / 8.633 s, which this matches
-to three decimals. (Catmull-Rom remains as REBORN_TRACKLERP=catmull.)
+Each segment between two keys is a cubic Bézier in the segment's time fraction u = (t − t0)/(t1 − t0);
+times never scale the tangents. Each key carries tension T, continuity C and bias B (three f32s right
+after the key's doubles; zero in every sample so far). Handles, with the constant 0.19:
+
+* Inner key p (neighbours prev, next):
+  out = p + 0.19·(1−T)·[(1+C)(1+B)·(p − prev) + (1−C)(1−B)·(next − p)],
+  in  = p − 0.19·(1−T)·[(1−C)(1+B)·(p − prev) + (1+C)(1−B)·(next − p)].
+* End key p (neighbour q, whose handle on this segment is h): p + a·(q − p) + a·(1+C)·(h − q) with
+  a = 0.19 + T (bias unused).
+* Two keys only: both handles at the midpoint (channelmarker: 0.297 / 0.5 / 0.703 / 0.819 at
+  u = 0.25 / 0.5 / 0.75 / 0.86).
+
+Checked against watertest's camera: Bryce's in-memory segment controls and camera position
+(−8.808, 1.413, 4.156) at t = 3.263 are reproduced to 1e−5. The sun direction track (SunL_eSunVctr)
+is the exception: linear between keys, then normalised (watertest's sun matches Bryce's to 1e−6).
+REBORN_TRACKLERP=hermite|catmull|linear|step keeps the older curves.
+
+Key spacing: value + 44 bytes; key k ≥ 1 has its time (f64) and an interpolation word (2) in the
+44 bytes before its value. Several keys can share time 0 (watertest's sun has two), so the spacing is
+the first one at which every key has the word after non-decreasing times. Tracks whose keys are all
+at time 0 carry no word (asteroidcloud's material channels); there the key count and record length
+give the spacing, and the last key is in effect.
 
 ## Seen from inside
 
