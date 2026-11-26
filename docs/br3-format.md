@@ -512,3 +512,28 @@ colour = a + b exp(-angle_to_sun / 50) + c exp(-view_elevation / 4), fitted per 
 Camera orientation: Bryce ignored edits to the perspective camera's orientation track key, its
 record field 0x284 and its placement matrix 0x17c (the view did not change), but followed its
 field of view (record 0x2d4 and the Cam_eFOV keys). Where it keeps the view direction is still open.
+
+## Tracking, linking and paths (read from Bryce under a debugger)
+
+Method: load a scene in Bryce 3D (Wine), attach gdb, and read the objects Bryce built in memory
+(tools/calib/gdb/camprobe.sh finds copies of a known position; basisprobe.sh lists every
+orthonormal frame plus position). In memory a camera is right, up and forward unit vectors
+followed by its position.
+
+* C3dObjTrackList: count at +8, then 24-byte entries (tracker tag 8, tracker pointer, target tag
+  8, target pointer). discorock's camera tracks Sphere 1: moving the camera's record position made
+  Bryce turn its in-memory view to keep the sphere centred, and edits to its orientation track,
+  record field 0x284 and matrix 0x17c changed nothing. A tracking camera therefore looks at its
+  target's centre with world up (matches Bryce's vectors to 4 decimals). Targets are often hidden
+  spheres (word 0x110 = 1). Tracking spotlights aim their beam at the target (statue 22.0 -> 18.5).
+  Tracking ordinary objects keep their saved orientation (a moved cone in storm kept its matrix).
+* Linking: an object list whose pointer is a camera, a path or a placed object holds that
+  object's children; they are stored relative to the parent like group members (heirspinner's
+  chained spheres otherwise collapse onto one point; 9.0 -> 6.5).
+* Paths (C3dPath, record 1000 bytes): node count at 0x288, bounding box 0x28c-0x2bb, node
+  positions every 100 bytes from 0x2bc, in path space (path placement applies). statue's camera is a
+  child of Path 1; Bryce renders it at the last node (camera position = node 3 + path offset,
+  exact), with the path-position track (Obj_ePathT, 0..1) at 1.0. A camera on a path is not re-aimed
+  by tracking. Evaluating the curve between nodes and the current time of old files is still to do.
+* Render time: Bryce evaluates animation when rendering (dockworld4's camera in memory after load
+  is the record's, but its render differs), so memory read after load shows the saved state only.

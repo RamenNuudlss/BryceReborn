@@ -567,6 +567,8 @@ impl BrMaterial {
 }
 
 struct BrCamera {
+    /// Runtime pointer of the camera record (tracking links name it).
+    ptr: u32,
     pos: Vec3,
     fwd: Vec3,
     up: Vec3,
@@ -1097,6 +1099,12 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
     let mut objects = Vec::new();
     let mut lights: Vec<crate::scene::Light> = Vec::new();
     let mut cams: Vec<BrCamera> = Vec::new();
+    // World centre of every placed object, by runtime pointer (targets of tracking links).
+    let mut centres: HashMap<u32, Vec3> = HashMap::new();
+    // Runtime pointer of each imported object (same order as `objects`).
+    let mut object_ptrs: Vec<u32> = Vec::new();
+    // Spotlights: (index in lights, pointer, centre, world matrix, apex) for tracking links.
+    let mut spot_frames: Vec<(usize, u32, Vec3, Mat3, f32)> = Vec::new();
     let mut lo = Vec3::splat(f32::MAX);
     let mut hi = Vec3::splat(f32::MIN);
     let mut skipped: HashMap<String, usize> = HashMap::new();
@@ -1191,6 +1199,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                 let r = Rec { d: &o.data, le: best_endian(&o.data, camera_score) };
                 let (m, t) = r.placement();
                 let cam = BrCamera {
+                    ptr: o.ptr,
                     pos: t,
                     fwd: m.z_axis.normalize(),
                     up: m.y_axis.normalize(),
@@ -1330,6 +1339,12 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                 })
                 && std::env::var_os("REBORN_SHOWHIDDEN").is_none() =>
             {
+                // Hidden spheres are usually tracking targets: keep their centres.
+                if let Some(le) = record_endian(&o.data).filter(|_| o.data.len() >= 0x1dc) {
+                    let r = Rec { d: &o.data, le };
+                    let (m, t) = r.placement();
+                    centres.insert(o.ptr, groups.to_world(o.ptr, m, t).1);
+                }
                 *skipped.entry(format!("{c} (hidden)")).or_default() += 1;
             }
             c if PLACED.contains(&c) && unlisted(o) => {
@@ -1478,6 +1493,8 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                     if f & 0x10 != 0 { Some(Negative) } else if f & 0x20 != 0 { Some(Intersect) } else if f & 0x08 != 0 { Some(Positive) } else { None }
                 };
                 let csg = role.map(|r| (groups.parent.get(&o.ptr).copied().unwrap_or(0), r));
+                centres.insert(o.ptr, x.origin);
+                object_ptrs.push(o.ptr);
                 objects.push(Object { csg, name: o.name.clone(), shape, material, xform: Some(x) });
                 sources.push(save);
             }
@@ -1492,6 +1509,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                     let spot = !par && o.class != "C3dSphereLight" && mw.determinant().abs() > 1e-9;
                     let apex: f32 = std::env::var("REBORN_SPOTAPEX").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0);
                     let pos = if spot { centre + mw * Vec3::new(0.0, apex, 0.0) } else { centre };
+                    centres.insert(o.ptr, centre);
                     let cone = spot.then(|| (mw.inverse(), o.class == "C3dCubeLight"));
                     let color = r.col(644);
                     let intensity = r.f64(656) as f32;
@@ -1505,6 +1523,9 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                         // Bryce lights fall off linearly with distance (fitted on 16 scenes with light objects:
                         // discorock's lights 6.8 units up still pool on the floor).
                         let falloff = std::env::var("REBORN_FALLOFF").ok().and_then(|v| v.parse().ok()).unwrap_or(1u8);
+                        if spot {
+                            spot_frames.push((lights.len(), o.ptr, centre, mw, apex));
+                        }
                         lights.push(crate::scene::Light { position: pos, color, intensity, cone, parallel, softness: 0.0, falloff, gel: None, visible });
                     }
                 }
@@ -1548,6 +1569,83 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
     }
     let pick: usize = std::env::var("REBORN_CAM").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
     // The rendered camera is the first "director" record; "perspective" is a fallback.
+    // Tracking links (Linking ▸ Track): C3dObjTrackList holds (tracker, target) pairs; a tracking
+    // camera's stored orientation is ignored and it looks at the target's centre with world up.
+    // Found by loading discorock in Bryce under a debugger: moving the camera turned its in-memory
+    // view basis to keep Sphere 1 centred, and edits to its orientation fields changed nothing.
+    let track_links: Vec<(u32, u32)> = raw.iter().filter(|o| o.class == "C3dObjTrackList").flat_map(|o| track_list(&o.data)).collect();
+    let mut cams = cams;
+    if std::env::var_os("REBORN_NOTRACKLINK").is_none() {
+        // Tracking objects: Bryce keeps their saved orientation on load (a moved cone in storm kept
+        // its matrix in memory), so they are left as saved; REBORN_TRACKAXIS=±x/±y/±z re-aims them.
+        let axis = std::env::var("REBORN_TRACKAXIS").unwrap_or_else(|_| "off".into());
+        if axis != "off" {
+            for (k, ptr) in object_ptrs.iter().enumerate() {
+                let Some(t) = track_links.iter().find(|(a, _)| a == ptr).and_then(|(_, b)| centres.get(b)) else { continue };
+                let Some(o) = objects.get_mut(k) else { continue };
+                let Some(x) = o.xform else { continue };
+                let mw = x.to_local.inverse();
+                let d = (*t - x.origin).normalize_or_zero();
+                if d == Vec3::ZERO {
+                    continue;
+                }
+                let cols = [mw.x_axis, mw.y_axis, mw.z_axis];
+                let lens = cols.map(|c| c.length());
+                let (ai, sign) = match axis.as_str() {
+                    "-y" => (1, -1.0),
+                    "+z" => (2, 1.0),
+                    "-z" => (2, -1.0),
+                    "+x" => (0, 1.0),
+                    _ => (1, 1.0),
+                };
+                // Rotate the whole frame by the shortest rotation taking the chosen axis onto d.
+                let from = cols[ai].normalize_or_zero() * sign;
+                let rot = glam::Quat::from_rotation_arc(from, d);
+                let m = Mat3::from_quat(rot) * mw;
+                let _ = lens;
+                if let Some(nx) = crate::scene::Xform::from_world(m, x.origin) {
+                    o.xform = Some(nx);
+                }
+            }
+        }
+        // A tracking spotlight turns its beam (local -Y) toward the target, keeping its size.
+        for &(k, ptr, centre, mw, apex) in spot_frames.iter().filter(|_| std::env::var_os("REBORN_NOSPOTTRACK").is_none()) {
+            let Some(t) = track_links.iter().find(|(a, _)| *a == ptr).and_then(|(_, b)| centres.get(b)) else { continue };
+            let d = (*t - centre).normalize_or_zero();
+            if d == Vec3::ZERO {
+                continue;
+            }
+            let (sx, sy, sz) = (mw.x_axis.length(), mw.y_axis.length(), mw.z_axis.length());
+            let y = -d;
+            let x0 = mw.x_axis.normalize_or_zero();
+            let x = (x0 - y * x0.dot(y)).try_normalize().unwrap_or_else(|| y.any_orthonormal_vector());
+            let z = x.cross(y);
+            let m = Mat3::from_cols(x * sx, y * sy, z * sz);
+            if let Some(l) = lights.get_mut(k) {
+                l.position = centre + m * Vec3::new(0.0, apex, 0.0);
+                if let Some((_, square)) = l.cone {
+                    l.cone = Some((m.inverse(), square));
+                }
+                notes.push(format!("spotlight tracks an object at {:.2}", t));
+            }
+        }
+        let class_of: HashMap<u32, &str> = raw.iter().filter(|o| o.class.starts_with("C3d") && !o.class.contains("ObjList")).map(|o| (o.ptr, o.class.as_str())).collect();
+        for c in &mut cams {
+            // A camera riding a motion path keeps its saved aim (statue: Bryce's camera in memory
+            // matches the record, not the tracked sphere).
+            if groups.parent.get(&c.ptr).and_then(|p| class_of.get(p)).is_some_and(|k| *k == "C3dPath") {
+                continue;
+            }
+            if let Some(t) = track_links.iter().find(|(a, _)| *a == c.ptr).and_then(|(_, b)| centres.get(b)) {
+                let f = (*t - c.pos).normalize_or_zero();
+                if f != Vec3::ZERO {
+                    c.fwd = f;
+                    c.up = Vec3::Y;
+                    notes.push(format!("camera tracks an object at {:.2}", t));
+                }
+            }
+        }
+    }
     let camera = match cams.get(pick).or(cams.first()) {
         Some(c) if c.pos.is_finite() && c.fwd.is_finite() => {
             let ok = |v: f32| v.is_finite() && v.abs() > 1e-3 && v.abs() < 100.0;
@@ -1761,6 +1859,21 @@ impl Groups {
     }
 }
 
+/// Tracking links: count at +8, then 24-byte entries (tracker tag 8, tracker pointer, target tag 8,
+/// target pointer). Byte order from the tags, as for object lists.
+fn track_list(d: &[u8]) -> Vec<(u32, u32)> {
+    if d.len() < 12 {
+        return Vec::new();
+    }
+    let le = d.len() >= 16 && !d[12..16].iter().all(|c| c.is_ascii_alphanumeric());
+    let rd = |o: usize| {
+        let b = [d[o], d[o + 1], d[o + 2], d[o + 3]];
+        if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
+    };
+    let n = rd(8) as usize;
+    (0..n).filter(|k| 12 + 24 * k + 24 <= d.len()).map(|k| (rd(12 + 24 * k + 8), rd(12 + 24 * k + 20))).collect()
+}
+
 /// Decode an object list (count at +8, then 16-byte entries: 8-char tag, pointer). The tag
 /// tells the byte order: "3dob"/"lght"/"camr" read forwards in big-endian records.
 fn object_list(d: &[u8]) -> Vec<u32> {
@@ -1794,7 +1907,12 @@ fn group_parents(raw: &[RawObject]) -> Groups {
                     }
                 }
             }
-            "C3dGroupType" if o.data.len() >= 0x1dc => {
+            // Linking: objects attached to a camera, a path or another object are stored relative
+            // to their parent like group members (statue's spotlights ride its path camera).
+            c if o.data.len() >= 0x1dc
+                && (c == "C3dGroupType"
+                    || (std::env::var_os("REBORN_NOLINKXFORM").is_none() && (c == "C3dBaseCamera" || c == "C3dPath" || PLACED.contains(&c)))) =>
+            {
                 let r = Rec { d: &o.data, le: record_le(&o.class, &o.data) };
                 let (m, t) = r.placement();
                 if m.is_finite() && t.is_finite() && m.determinant().abs() > 1e-12 {
