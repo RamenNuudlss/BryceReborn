@@ -1388,7 +1388,11 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                 let r = Rec { d: &o.data, le };
                 let (m2, t2) = (r.mat3(0x17c), r.vec3(0x1c4));
                 let (m, t) = if c == "C3dHeightField" {
-                    (m2, t2)
+                    if std::env::var_os("REBORN_HFMIRROR").is_some() && m2.determinant() < 0.0 {
+                        (Mat3::from_cols(m2.x_axis, -m2.y_axis, m2.z_axis), t2)
+                    } else {
+                        (m2, t2)
+                    }
                 } else if c == "C3dTriMeshType2" {
                     // Mesh vertices are stored in object space directly.
                     let (m1, t1) = (r.mat3(0x11c), r.vec3(0x164));
@@ -1422,7 +1426,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                     }
                 });
                 let (m, t) = (mg, tg);
-                if std::env::var("REBORN_SKIPOBJ").is_ok_and(|v| v.split(',').any(|n| n == o.name)) {
+                if std::env::var("REBORN_SKIPOBJ").is_ok_and(|v| v.split(',').any(|n| n == o.name || n == c)) {
                     continue;
                 }
                 if std::env::var_os("REBORN_DUMP").is_some() {
@@ -1765,6 +1769,8 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
         Some(c) if c.pos.is_finite() && c.fwd.is_finite() => {
             let ok = |v: f32| v.is_finite() && v.abs() > 1e-3 && v.abs() < 100.0;
             let zoom = if ok(c.zoom.0) && ok(c.zoom.1) { c.zoom } else { (1.0, 1.0) };
+            let zp: f32 = std::env::var("REBORN_ZOOMPOW").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0);
+            let zoom = (zoom.0.powf(zp), zoom.1.powf(zp));
             let pan = if c.pan.0.is_finite() && c.pan.1.is_finite() && c.pan.0.abs() < 10.0 && c.pan.1.abs() < 10.0 { c.pan } else { (0.0, 0.0) };
             let mode = std::env::var("REBORN_PANZOOM").unwrap_or_else(|_| "1".into());
             let (zoom, pan) = if mode == "0" { ((1.0, 1.0), (0.0, 0.0)) } else { (zoom, pan) };

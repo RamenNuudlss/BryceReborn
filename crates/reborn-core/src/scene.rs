@@ -598,6 +598,12 @@ impl Scene {
                 continue;
             }
             if let Some((t, n)) = obj.intersect(ray, t_max) {
+                // A ray leaving an opaque solid from inside does not see its inner faces (sulfurplanet:
+                // the camera sits inside a large sphere and Bryce shows the planet and clouds beyond it;
+                // kairock: inside a cube). REBORN_SEEINNER restores the faces.
+                if std::env::var_os("REBORN_SEEINNER").is_none() && n.dot(ray.d) > 0.0 && obj.material.volume.is_none() && obj.material.transparency < 0.5 {
+                    continue;
+                }
                 t_max = t;
                 best = Some(Hit { t, n, obj: i });
             }

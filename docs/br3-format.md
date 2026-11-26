@@ -579,3 +579,10 @@ Between keys Bryce uses a Hermite curve with tangents 0.75·(next − previous);
 last key the missing neighbour is the reflection 2·p1 − p2. Two keys at 0 and 10.02 s give
 fractions 0.297 / 0.500 / 0.703 / 0.819 at 2.505 / 5.01 / 7.515 / 8.633 s, which this matches
 to three decimals. (Catmull-Rom remains as REBORN_TRACKLERP=catmull.)
+
+## Seen from inside
+
+A ray that starts inside an opaque solid does not see that solid's inner faces, and neither do
+shadow rays (sulfurplanet: the camera sits inside a large sphere and Bryce shows the planet and
+clouds beyond it). Volumes and mostly transparent objects are unaffected. REBORN_SEEINNER
+restores the inner faces.
