@@ -586,3 +586,19 @@ A ray that starts inside an opaque solid does not see that solid's inner faces, 
 shadow rays (sulfurplanet: the camera sits inside a large sphere and Bryce shows the planet and
 clouds beyond it). Volumes and mostly transparent objects are unaffected. REBORN_SEEINNER
 restores the inner faces.
+
+## Open: the sun's second light term (eteggs, in progress)
+
+eteggs' ground is about 1.6x brighter in Bryce than here. Experiments with every material set
+to plain white (tools/calib/e*.json, Bryce renders etw*):
+* Sun light colour (sun record 836) to black: the ground keeps (0.48, 0.47, 0.46), so a second
+  term lights it independently of the sun colour. It scales with the diffuse colour (black diffuse
+  gives ~0), does not depend on the material ambient colour, the sky ambient colour (424), the sky
+  colour (280), haze, the shadow value (416) or the ambient intensity (436); with fog off it is a
+  neutral 0.50, and with the atmosphere off it is (0.36, 0.34, 0.39).
+* With the sun overhead the sun term is light colour times (0.93 + 0.096), as calibrated before.
+* Code: 0x58ef90 (sky object method, esi = sky) finds the 'sunl' object and copies two colour
+  triples from it (sun object +0xb68 and +0xb74, both (1, 1, 1) here) into sky +0x360 / +0x36c
+  for day and +0x3d0 / +0x3dc for night; 0x58fd73.. then picks the day or night set into +0x490..
+  At render the day set holds (1, 1, 1) and (0.868, 0.784, 1.0). These are the next thing to read.
+Probes: tools/calib/gdb/brkdump.sh (registers' memory at a breakpoint), memdump.sh, vecprobe.sh.

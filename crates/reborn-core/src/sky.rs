@@ -393,6 +393,9 @@ impl Sky {
 
     /// Apply aerial perspective (haze) and ground fog to a surface colour seen at distance `dist`.
     pub fn atmosphere(&self, color: Vec3, origin: Vec3, hit: Vec3, dist: f32) -> Vec3 {
+        if std::env::var_os("REBORN_NOATMOS").is_some() {
+            return color;
+        }
         let mut c = color;
         if let Some(b) = &self.bryce {
             // Surface haze fitted to original renders (rms 0.0085):

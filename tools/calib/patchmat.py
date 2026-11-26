@@ -66,6 +66,8 @@ if sun:
                 struct.pack_into(en+'3f',d,base+644,*sun['color'])
                 t=track_before(idx,'SunL_eDiscClr')
                 if t: struct.pack_into(en+'3f',d,t[3]+192,*sun['color'])
+            if 'light' in sun:
+                struct.pack_into(en+'3f',d,base+836,*sun['light'])
             if 'vec' in sun:
                 struct.pack_into(en+'3d',d,base+860,*sun['vec'])
                 t=track_before(idx,'SunL_eSunVctr')
@@ -92,7 +94,7 @@ if sky:
                 fl=struct.unpack_from(en+'I',d,base+268)[0]; struct.pack_into(en+'I',d,base+268,(fl&~0xf)|sky['mode'])
             if 'clear' in sky:
                 fl=struct.unpack_from(en+'I',d,base+268)[0]; struct.pack_into(en+'I',d,base+268,fl&~sky['clear'])
-            for key,off in (('haze',456),('fog',484)):
+            for key,off in (('haze',456),('fog',484),('shadow',416)):
                 if key in sky: struct.pack_into(en+'d',d,base+off,sky[key])
             print('patched sky')
 open(dst,'wb').write(d)

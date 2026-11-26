@@ -23,7 +23,7 @@ for line in open(f"/proc/{pid}/maps"):
     while i != -1:
         hits.append(lo + i); i = mem.find(pat, i + 1)
 print("COPIES", [hex(h) for h in hits])
-for h in hits[:4]:
+for h in [x for x in hits if x > 0x1000000][:4]:
     gdb.execute(f"rwatch *(int*){h + 4:#x}")
 seen = {}
 def on_stop(ev):
