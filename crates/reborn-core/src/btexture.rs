@@ -117,7 +117,18 @@ impl Mapping {
         // else 17·s + 1); procedural textures use it as it is (clouds' Rocky gray: texture point =
         // world point · s · 0.5, from Bryce's mapping routine 0x55f440 in an emulator).
         let raw = std::env::var_os("REBORN_OLDFREQ").is_none();
-        self.scale.map(|s| if raw && !self.picture { s } else if self.picture || self.flags & 2 != 0 { 1.0 - s } else { s * 17.0 + 1.0 })
+        let pict17 = std::env::var_os("REBORN_PICT1MS").is_none();
+        self.scale.map(|s| {
+            if raw && !self.picture {
+                s
+            } else if self.picture && pict17 {
+                if self.flags & 2 != 0 { 1.0 - s } else { s * 17.0 + 1.0 }
+            } else if self.picture || self.flags & 2 != 0 {
+                1.0 - s
+            } else {
+                s * 17.0 + 1.0
+            }
+        })
     }
     /// Rotation as rows for p' = p * R (row-vector, as the original's matrices).
     pub fn rotation(&self) -> [[f64; 3]; 3] {

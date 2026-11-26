@@ -1389,6 +1389,14 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
             }
         };
         if let Some(img) = crate::picture::decode_rle2(&o.data, w, h) {
+            if let Ok(dir) = std::env::var("REBORN_DUMPIMG") {
+                // Debug: the decoded image as a PPM (channels 0..2 as stored).
+                let mut f = format!("P6 {} {} 255\n", img.w, img.h).into_bytes();
+                for p in &img.px {
+                    f.extend_from_slice(&p[..3]);
+                }
+                let _ = std::fs::write(format!("{dir}/img_{:x}.ppm", o.ptr), f);
+            }
             images.insert(o.ptr, Arc::new(img));
         }
     }
@@ -1404,6 +1412,9 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
         }
         if let Some(img) = images.get(&ip) {
             let mapping = crate::btexture::Mapping::parse(&o.data, le, true);
+            if std::env::var_os("REBORN_TEXDEBUG").is_some() {
+                eprintln!("   mapping {mapping:?} freq {:?}", mapping.freq());
+            }
             picts.insert(o.ptr, Arc::new(crate::picture::PictTexture { mapping, image: img.clone() }));
         }
     }

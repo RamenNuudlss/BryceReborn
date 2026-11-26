@@ -844,3 +844,6 @@ texture point = R·(world point · s · 0.5) + offset in scene units: no 1/20.48
 17s+1 and 1/20.48 nearly cancelled, which is why the fit worked). Clouds' Rocky gray gives
 0.01492 per unit for s = 0.02985 in Bryce. With this, Bryce's own volume march (0x5e7ce0) is
 the default (REBORN_OLDVOL reverts; REBORN_OLDFREQ restores the old scale).
+
+Picture textures (same routine): without flag 2 the stored scale becomes 17·s + 1, with flag 2
+1 − s (previously every picture used 1 − s). REBORN_PICT1MS restores the old rule.
