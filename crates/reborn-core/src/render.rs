@@ -55,12 +55,15 @@ impl Scene {
         false
     }
 
-    fn sun_visibility(&self, p: Vec3, n: Vec3) -> f32 {
+    fn sun_visibility(&self, p: Vec3, n: Vec3, own: Option<usize>) -> f32 {
         let mut ray = Ray { o: p + n * 1e-3, d: self.sky.sun_dir };
         let mut vis = 1.0;
         for _ in 0..4 {
             match self.intersect(&ray) {
                 None => return vis,
+                Some(h) if Some(h.obj) == own => {
+                    ray.o = ray.o + ray.d * (h.t + 1e-3);
+                }
                 Some(h) => {
                     let m = &self.objects[h.obj].material;
                     vis *= m.transparency;
@@ -162,7 +165,13 @@ impl Scene {
         // Local illumination.
         let l = self.sky.sun_dir;
         let ndotl = ns.dot(l).max(0.0);
-        let vis = if ndotl > 0.0 { self.sun_visibility(p, n) } else { 0.0 };
+        // Experiment (REBORN_SELFSKIP=inside|all): leave the shaded object out of its own sun test.
+        let own = match std::env::var("REBORN_SELFSKIP").as_deref() {
+            Ok("all") => Some(hit.obj),
+            Ok("inside") if inside => Some(hit.obj),
+            _ => None,
+        };
+        let vis = if ndotl > 0.0 { self.sun_visibility(p, n, own) } else { 0.0 };
         let shadow = 1.0 - self.sky.shadow_intensity * (1.0 - vis);
         let amb_k = Material::value_at(&m.amb_val, p, ns).unwrap_or(m.ambient);
         let diff_k = Material::value_at(&m.diff_val, p, ns).unwrap_or(m.diffuse);
