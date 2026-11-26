@@ -3,7 +3,7 @@
 # Breaks at addr while Bryce renders the scene and logs the f32 triples at esi+from .. esi+to
 # (first 3 hits) to /tmp/brkdump_<scene>.log.
 P=/home/claude/wineprefix2; export DISPLAY=:8
-S=$1; V=$2; FROM=$3; TO=$4; RS=${5:-60}; REG=${REG:-esi}
+S=$1; V=$2; FROM=$3; TO=$4; RS=${5:-60}; REG=${REG:-esi}; UNIQ=${UNIQ:-}
 pkill -f "Bryce 3D.exe"; sleep 2
 rm -f $P/drive_c/renders/bpk_$S.bmp
 (env -i HOME=/home/claude PATH=/usr/bin:/bin WINEPREFIX=$P WINEARCH=win32 DISPLAY=:8 WINEDEBUG=-all LANG=C bash -c "ulimit -s 8192; cd $P/drive_c/Bryce3D && wine 'Bryce 3D.exe' 'C:\\scenes\$S.br3'" >/dev/null 2>&1 &)
@@ -18,10 +18,11 @@ seen = {}
 def on_stop(ev):
     try:
         pc = int(gdb.parse_and_eval("\$pc"))
-        seen[pc] = seen.get(pc, 0) + 1
-        if seen[pc] <= 3:
-            esi = int(gdb.parse_and_eval("\$" + "$REG"))
-            mem = bytes(inf.read_memory(esi + $FROM, $TO - $FROM))
+        esi = int(gdb.parse_and_eval("\$" + "$REG"))
+        mem = bytes(inf.read_memory(esi + $FROM, $TO - $FROM))
+        key = (pc, mem[:16]) if "$UNIQ" else pc
+        seen[key] = seen.get(key, 0) + 1
+        if seen[key] <= 1 and len(seen) <= 60:
             print(f"HIT pc={pc:#x} esi={esi:#x}")
             for o in range(0, len(mem) - 11, 12):
                 print("  F +%#x" % ($FROM + o), [round(x, 4) for x in struct.unpack("<3f", mem[o:o+12])], mem[o:o+12].hex())
@@ -34,7 +35,7 @@ set pagination off
 handle SIGUSR1 SIGUSR2 SIG34 SIG35 SIGSEGV nostop noprint pass
 source /tmp/brkdump.py
 python
-for n in range(400):
+for n in range(4000):
     try: gdb.execute("continue")
     except Exception as e: print("cont", e); break
 end
