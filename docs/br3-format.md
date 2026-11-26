@@ -678,3 +678,12 @@ setup formulas (0x58ef90, 0x58ff..0x590460) from record fields, then replace the
   c3f0 = exp(-10·max(c324)). Bryce Reborn now draws Soft and Darker skies, day and night, with this
   routine (sky.rs ExactDome); Custom skies (flag 8: colours at 368/380, c378 = 6) still use the
   fitted model until checked.
+* Custom skies (oldcanyon, flags 0x3e1700f9): c324 = sky record 368, c330 = 380, c378 = 6,
+  A (+0x360) = sun record 836 (the light colour), B (+0x36c) = sun record 848 used as is (no
+  averaging; that only happens on the Soft/Darker path). These skies also take branches not
+  ported yet: 0x10000 (sun halo, 0x5917b4..), 0x100000 (0x591506..) and the cloud flags, so the
+  dome alone is still off by up to 0.8 there.
+* Ground fog over sky rays (0x594695.., when c250 > 0 and c258 > 0): x = t - c580;
+  h0 = 1 - (c580·d.y + o.y)/c250, h1 = max(0, 1 - (t·d.y + o.y)/c250); D = x·(h0 + h1)/2;
+  E = (1 - c588)·c258 + c588; when c258 < 0.1, D *= 10·c258; f = min(D/E, 1);
+  col = lerp(col, c590, f). tools/re/skymodel.py haze_all().
