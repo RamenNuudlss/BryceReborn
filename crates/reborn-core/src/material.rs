@@ -262,7 +262,15 @@ impl Material {
     pub fn trans_at(&self, p: Vec3, n: Vec3) -> Option<f32> {
         let (tex, perm, space) = self.trans_tex.as_ref()?;
         let (v, _) = tex.eval(perm, space.apply(p), &globals(n));
-        Some((v as f32).clamp(0.0, 1.0))
+        let v = (v as f32).clamp(0.0, 1.0);
+        // The texture scales the material's transparency value (b3dboxanim's cloud spheres,
+        // thelight's glass, discogateway); the plain texture value left them nearly opaque.
+        Some(match std::env::var("REBORN_TRANSMODE").as_deref() {
+            Ok("inv") => 1.0 - v,
+            Ok("plain") => v,
+            Ok("invmul") => 1.0 - (1.0 - v) * (1.0 - self.transparency),
+            _ => v * self.transparency,
+        })
     }
 
     fn base(texture: Texture) -> Self {
