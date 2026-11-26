@@ -1,10 +1,10 @@
 #!/bin/bash
 # usage: N=hits brkexpr.sh scene addr 'expr1;expr2;...' [render_seconds]
 # Breaks at addr while Bryce renders the scene (64 px wide) and prints the gdb expressions for the
-# first N hits (e.g. '$st0;*(double*)(*(int*)($ebp+8)+8)'). Log: /tmp/brkexpr_<scene>.log.
+# first N hits (SKIP=k ignores k hits between samples) (e.g. '$st0;*(double*)(*(int*)($ebp+8)+8)'). Log: /tmp/brkexpr_<scene>.log.
 P=/home/claude/wineprefix2; export DISPLAY=:8
 S=$1; V=$2; EX=$3; RS=${4:-90}
-pkill -f "Bryce 3D.exe"; sleep 2
+pkill -f "Bryce 3D.exe"; sleep 2; rm -f "$P/drive_c/renders/be_$S.bmp"
 (env -i HOME=/home/claude PATH=/usr/bin:/bin WINEPREFIX=$P WINEARCH=win32 DISPLAY=:8 WINEDEBUG=-all LANG=C bash -c "ulimit -s 8192; cd $P/drive_c/Bryce3D && wine 'Bryce 3D.exe' 'C:\\scenes\\$S.br3'" >/dev/null 2>&1 &)
 sleep 30; xdotool key Escape; sleep 1
 PID=$(pgrep -x "Bryce 3D.exe" | head -1)
@@ -20,6 +20,8 @@ def on_stop(ev):
         try: out.append(str(gdb.parse_and_eval(e)))
         except Exception as x: out.append("ERR " + str(x))
     print("HIT", state["n"], " | ".join(out))
+    if ${SKIP:-0} > 0:
+        gdb.execute("ignore 1 ${SKIP:-0}", to_string=True)
 gdb.events.stop.connect(on_stop)
 PY
 cat > /tmp/brkexpr.gdb <<G

@@ -895,3 +895,16 @@ A + clamp(q², 0, 1)·(B − A). Both mixes now drive the diffuse and ambient co
   normal' = normalize(normal − 20·bump·vector); material flag 0x10 also fades it with distance
   (not modelled). Texture point for object mapping: hit local point (±0.5 of the memory matrix)
   times the scale, offset (emulated 0x55f440 on kairock's cube).
+
+### Parametric picture mapping on the cube, and picture lookup (gdb, kairock)
+
+- Mapping mode 2 (0x55f9c8) reads the hit record's surface parameters: (u, v) at hit+0x50/+0x58,
+  dP/du at +0x60, dP/dv at +0x78, and maps (u, v, 1) through scale, rotation and offset.
+- On the cube's −z face Bryce sets u = local x + 0.5, v = local y + 0.5 on the ±0.5 memory cube
+  (dP/du = (1,0,0), dP/dv = (0,1,0)). Only that face was visible in kairock; the other faces still
+  use our provisional choice.
+- The picture lookup (0x5c789a) uses x = w·u and y = h − h·v, so v runs up the image. It truncates
+  to the pixel, wraps, and blends bilinearly with pixels x+1 and y+1 (no half-pixel offset).
+  `Image::sample_bryce` implements this for material mixer slots. The older picture paths
+  (`sample`) still use their fitted orientation; switching them (REBORN_PICTALL) helps earth's
+  structure but hurts its colour and citydesertdusklanding, so their mappings need re-deriving first.

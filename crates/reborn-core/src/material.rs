@@ -107,7 +107,15 @@ impl TexSpace {
             2 if std::env::var_os("REBORN_NOPARAM").is_none() => {
                 // Parametric: (u, v, 1) · R · diag(f) + offset; our primitives are half the size of
                 // Bryce's [-1, 1] cube, hence the factor 2 on the local point.
-                let to_local = m.as_dmat3().inverse() * 2.0;
+                // Bryce's cube is half its siblings' size (±0.25 of the record rows), and its
+                // parametric (u, v) is local + 0.5 on the ±0.5 memory cube (gdb, kairock): rescale the
+                // local point by the box so the face spans [-1, 1].
+                let k = if shape == ParamShape::Cube && std::env::var_os("REBORN_CUBEPARAM2").is_none() {
+                    glam::DVec3::new(2.0 / (hi.x - lo.x).max(1e-9) as f64, 2.0 / (hi.y - lo.y).max(1e-9) as f64, 2.0 / (hi.z - lo.z).max(1e-9) as f64)
+                } else {
+                    glam::DVec3::splat(2.0)
+                };
+                let to_local = glam::DMat3::from_diagonal(k) * m.as_dmat3().inverse();
                 TexSpace { a: glam::DMat3::from_diagonal(f) * rot, b: off, flat: false, param: Some((shape, to_local, t.as_dvec3())), top: None }
             }
             mode => {
@@ -276,7 +284,7 @@ impl MixSrc {
             }
             MixSrc::Pict(pict, space) => {
                 let [u, v, _] = space.apply(p);
-                let c = pict.image.sample(u, v);
+                let c = if std::env::var_os("REBORN_OLDPICTSAMPLE").is_some() { pict.image.sample(u, v) } else { pict.image.sample_bryce(u, v) };
                 (c[3], Vec3::new(c[0], c[1], c[2]))
             }
         }
@@ -407,7 +415,7 @@ impl Material {
         }
         if let Some((pict, space)) = &self.ambient_pict {
             let [u, v, _] = space.apply(p);
-            let c = pict.image.sample(u, v);
+            let c = if std::env::var_os("REBORN_PICTALL").is_some() { pict.image.sample_bryce(u, v) } else { pict.image.sample(u, v) };
             return Some(Vec3::new(c[0], c[1], c[2]));
         }
         let (tex, perm, space) = self.ambient_tex.as_ref()?;
@@ -566,7 +574,7 @@ impl Material {
             }
             Texture::Picture { pict, space } => {
                 let [u, v, _] = space.apply(p);
-                let c = pict.image.sample(u, v);
+                let c = if std::env::var_os("REBORN_PICTALL").is_some() { pict.image.sample_bryce(u, v) } else { pict.image.sample(u, v) };
                 Vec3::new(c[0], c[1], c[2])
             }
             Texture::Checker { a, b, scale } => {

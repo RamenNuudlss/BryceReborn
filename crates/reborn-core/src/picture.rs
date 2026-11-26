@@ -112,6 +112,30 @@ impl Image {
     }
 }
 
+impl Image {
+    /// The renderer's picture lookup (0x5c789a): x = w·u, y = h·(1 − v) (row 0 at the top, so v runs
+    /// up the image), truncated to the pixel, wrapped, and blended bilinearly with pixels x + 1 and
+    /// y + 1 by the fractions.
+    pub fn sample_bryce(&self, u: f64, v: f64) -> [f32; 4] {
+        let x = self.w as f64 * u;
+        let y = self.h as f64 - self.h as f64 * v;
+        let (x0, y0) = (x.trunc(), y.trunc());
+        let (fx, fy) = ((x - x0) as f32, (y - y0) as f32);
+        let at = |xi: i64, yi: i64| {
+            let xi = xi.rem_euclid(self.w as i64) as usize;
+            let yi = yi.rem_euclid(self.h as i64) as usize;
+            self.px[yi * self.w + xi]
+        };
+        let (xi, yi) = (x0 as i64, y0 as i64);
+        let (a, b, c, d) = (at(xi, yi), at(xi + 1, yi), at(xi, yi + 1), at(xi + 1, yi + 1));
+        std::array::from_fn(|k| {
+            let top = a[k] as f32 * (1.0 - fx) + b[k] as f32 * fx;
+            let bot = c[k] as f32 * (1.0 - fx) + d[k] as f32 * fx;
+            (top * (1.0 - fy) + bot * fy) / 255.0
+        })
+    }
+}
+
 /// CPictTexture: placement (same layout as procedural textures) plus the image pointer at 0x1f8.
 pub struct PictTexture {
     pub mapping: crate::btexture::Mapping,

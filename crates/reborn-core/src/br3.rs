@@ -1445,6 +1445,9 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                     f.extend_from_slice(&p[..3]);
                 }
                 let _ = std::fs::write(format!("{dir}/img_{:x}.ppm", o.ptr), f);
+                let mut a = format!("P5 {} {} 255\n", img.w, img.h).into_bytes();
+                a.extend(img.px.iter().map(|p| p[3]));
+                let _ = std::fs::write(format!("{dir}/img_{:x}_a.pgm", o.ptr), a);
             }
             images.insert(o.ptr, Arc::new(img));
         }
