@@ -26,10 +26,13 @@ def on_stop(ev):
             state["armed"] = True
             print(f"ARMED {base + $FROM:#x}")
             return
-        seen[pc] = seen.get(pc, 0) + 1
-        if seen[pc] <= 2:
-            ret = int(gdb.parse_and_eval("*(unsigned int*)\$esp"))
-            print(f"READ pc={pc:#x} [esp]={ret:#x} n={seen[pc]}")
+        esp = int(gdb.parse_and_eval("\$esp"))
+        st = struct.unpack("<8I", bytes(inf.read_memory(esp, 32)))
+        rets = tuple(r for r in st if 0x401000 <= r < 0x620000)[:2]
+        key = (pc, rets)
+        seen[key] = seen.get(key, 0) + 1
+        if seen[key] <= 2:
+            print(f"READ pc={pc:#x} rets={[hex(r) for r in rets]} n={seen[key]}")
     except Exception as e:
         print("ERR", e)
 gdb.events.stop.connect(on_stop)
@@ -39,7 +42,7 @@ set pagination off
 handle SIGUSR1 SIGUSR2 SIG34 SIG35 SIGSEGV nostop noprint pass
 source /tmp/brkwatch.py
 python
-for n in range(400):
+for n in range(3000):
     try: gdb.execute("continue")
     except Exception as e: print("cont", e); break
 end

@@ -16,8 +16,24 @@ hc 14 $MY; sleep 1.2; xdotool key Up; sleep 0.4; xdotool key Up; sleep 0.6; xdot
 xdotool type --delay 50 "$W"; xdotool key Tab; sleep 0.5; hc 758 629; sleep 2.5
 hc 636 589; xdotool key End shift+Home BackSpace; xdotool type --delay 60 "C:\\renders\\pcs_$S.bmp"; xdotool key Return
 sleep 2
+cat > /tmp/pcs.py <<'PY'
+import gdb, struct
+inf = gdb.selected_inferior()
+for th in inf.threads():
+    th.switch()
+    f = gdb.newest_frame()
+    pcs = []
+    try:
+        esp = int(gdb.parse_and_eval("$esp"))
+        stack = bytes(inf.read_memory(esp, 256))
+        rets = [struct.unpack_from("<I", stack, o)[0] for o in range(0, 256, 4)]
+        rets = [r for r in rets if 0x401000 <= r < 0x620000]
+    except Exception:
+        rets = []
+    print("PC %08x" % (int(gdb.parse_and_eval("$pc")) & 0xffffffff), " ".join("%08x" % r for r in rets[:8]))
+PY
 for i in $(seq $N); do
-  timeout 20 gdb -q -batch -p $PID -ex "thread apply all printf \"PC %08x %08x %08x\\n\", \$pc, *(unsigned*)\$esp, *(unsigned*)(\$ebp+4)" 2>/dev/null | grep "^PC"
-  sleep 0.3
+  timeout 20 gdb -q -batch -p $PID -ex "source /tmp/pcs.py" 2>/dev/null | grep "^PC"
+  sleep 0.2
 done
 pkill -f "Bryce 3D.exe"

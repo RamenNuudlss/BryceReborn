@@ -602,3 +602,14 @@ to plain white (tools/calib/e*.json, Bryce renders etw*):
   for day and +0x3d0 / +0x3dc for night; 0x58fd73.. then picks the day or night set into +0x490..
   At render the day set holds (1, 1, 1) and (0.868, 0.784, 1.0). These are the next thing to read.
 Probes: tools/calib/gdb/brkdump.sh (registers' memory at a breakpoint), memdump.sh, vecprobe.sh.
+* Surface shading (found by watching the sun's light colour during a render): 0x5e2780.. loops
+  over the lights (scene list +0x10, count +0xb4; a light is used when its flags +0x87c have
+  0x100) and gets each one's colour and intensity through vtable slot 0x1b4 (the sun: 0x5a0270,
+  colour at +0xbb0, a double at +0xbc0). After the loop (0x5e31bd) it adds
+  ambient = light(+8..+0x10) · its double (+0x18) · material ambient colour (+0x18..) · material
+  ambience (+0x28), where the first struct comes from the render context (+4) and held (1, 1, 1)
+  and 1.0 in eteggs. A second "sky fill" term (sky +0x33c, set up at 0x590073: either a sky colour
+  directly when flag 8 is set, or (2·c324 + B + c520 + A)·0.2 + c1f0, halved) is only added when
+  sky flag 0x100 is set; in eteggs it is not taken (no breakpoint hits at 0x5e3245).
+* Next: dump the shading context for a ground hit (watch for the patched white material) to see
+  which value gives the extra 0.47.
