@@ -597,8 +597,9 @@ impl App {
             "sphere" => (Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, Vec3::splat(2.0)),
             "ellipsoid" => (Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, Vec3::new(4.0, 2.0, 2.0)),
             "squashed sphere" => (Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, Vec3::new(2.0, 1.0, 2.0)),
-            "cube" => (Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) }, Vec3::splat(2.0)),
-            "brickoid" | "stretched cube" => (Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) }, Vec3::new(4.0, 2.0, 2.0)),
+            // Bryce's cube spans ±0.25 of its record rows (see br3.rs): same world size as before.
+            "cube" => (Shape::Cube { min: Vec3::splat(-0.25), max: Vec3::splat(0.25) }, Vec3::splat(4.0)),
+            "brickoid" | "stretched cube" => (Shape::Cube { min: Vec3::splat(-0.25), max: Vec3::splat(0.25) }, Vec3::new(8.0, 4.0, 4.0)),
             "cylinder" => (Shape::Cylinder, Vec3::splat(2.0)),
             "squashed cylinder" => (Shape::Cylinder, Vec3::new(2.0, 1.0, 2.0)),
             "stretched cylinder" => (Shape::Cylinder, Vec3::new(2.0, 4.0, 2.0)),

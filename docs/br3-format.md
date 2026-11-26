@@ -858,3 +858,19 @@ to 4 decimals. Replaces the fitted diagonal model (REBORN_FOVDIAG keeps it).
 Note: brkdump.sh, brkwatch.sh and brkprobe.sh opened "C:\scenes$S.br3" (a quoting slip), so
 Bryce started without the scene and they probed the default document; fixed. Earlier findings
 from those three probes should be re-checked.
+
+## Cube size (technocity's centre ray, caught at the tracer 0x5e3f96 under gdb)
+
+Bryce's cube spans ±0.5 of its in-memory object matrix (bbox routine 0x53ee00 returns
+[-0.5, 0.5]³), and that matrix is half the record's rows: in record terms a cube is ±0.25.
+The centre ray hits cube 68 at t = 12.749, at local x = +0.5 of the memory matrix. Spheres and
+other primitives keep their sizes. Texture bounding boxes follow the cube's extents.
+Technocity 0.228 → 0.883, spacestation 0.848 → 0.999 (structure).
+
+## Channel mixer (0x561110)
+
+Each channel holds slots A/B/C and a selector. The colour starts as A (or the channel's own
+colour at +0x10 when A is empty). Selector bits 2|4 mix in B (or the colour at +0x1c):
+- 4: A + clamp(value of C, 0, 1)·(B − A); a picture's value is its fourth byte (0x5c7a69).
+- 2: A + clamp(q², 0, 1)·(B − A), q a per-hit quantity (hit +8 / arg +0x20, not decoded yet).
+The diffuse channel now uses the selector-4 mix; selector 2 still takes B.

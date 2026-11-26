@@ -463,7 +463,7 @@ fn read_material(d: &[u8]) -> Option<BrMaterial> {
         let le = tag == b"xtrb";
         let sl = [0, 1, 2].map(|k| {
             let st = &d[blk + 8 * k..blk + 8 * k + 4];
-            (st == b"brtx" || st == b"xtrb").then(|| rd(blk + 8 * k + 4, le))
+            (st == b"brtx" || st == b"xtrb" || st == b"pctx" || st == b"xtcp").then(|| rd(blk + 8 * k + 4, le))
         });
         (sl, rd(blk + 24, le))
     };
@@ -545,20 +545,22 @@ impl BrMaterial {
                 }
             }
         }
-        // Selector 4 with three textures / 2 with two: A's and B's colours mixed by the value of
-        // the last texture (eteggs' sand: C's value 0 leaves A's colour, as Bryce renders it).
-        if let (Some(perm), Ok(rule)) = (perm, std::env::var("REBORN_MIXRULE")) {
+        // Bryce's channel mixer (0x561110): selector 4 gives A + clamp(value of C)·(B − A) (pictures
+        // too: their value is the fourth byte). Selector 2 mixes A and B by a hit quantity squared
+        // (not decoded yet: B stands in).
+        if let Some(perm) = perm.filter(|_| std::env::var("REBORN_MIXRULE").map_or(true, |v| v != "off")) {
             let (sl, sel) = self.diffuse_slots;
-            let get = |k: usize| sl[k].and_then(|p| textures.get(&p)).filter(|t| t.supported()).map(|t| (t.clone(), perm.clone(), crate::material::TexSpace::default()));
-            // Rule "xyz": colours of slots x and y mixed by the value of slot z ("c" = "abc").
-            let r: Vec<usize> = if rule == "c" { vec![0, 1, 2] } else { rule.bytes().filter_map(|c| c.checked_sub(b'a').map(|v| v as usize)).filter(|&v| v < 3).collect() };
-            let mix = match sel & 0xf {
-                4 if r.len() == 3 => get(r[0]).zip(get(r[1])).zip(get(r[2])).map(|((a, b), c)| (a, b, c)),
-                2 if std::env::var_os("REBORN_MIX2").is_some() && r.len() == 3 && r.iter().all(|&k| k < 2) => get(r[0]).zip(get(r[1])).zip(get(r[2])).map(|((a, b), c)| (a, b, c)),
-                _ => None,
+            let src = |k: usize| -> Option<crate::material::MixSrc> {
+                let p = sl[k]?;
+                if let Some(t) = textures.get(&p).filter(|t| t.supported()) {
+                    return Some(crate::material::MixSrc::Proc((t.clone(), perm.clone(), crate::material::TexSpace::default())));
+                }
+                picts.get(&p).map(|pc| crate::material::MixSrc::Pict(pc.clone(), crate::material::TexSpace::default()))
             };
-            if mix.is_some() && rule != "off" {
-                m.colour_mix = mix;
+            if sel & 0xf == 4 {
+                if let (Some(a), Some(b), Some(c)) = (src(0), src(1), src(2)) {
+                    m.colour_mix = Some((a, b, c));
+                }
             }
         }
         m.diffuse = self.diffusion;
@@ -1710,7 +1712,14 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                 }
                 let shape = match c {
                     "C3dSphere" => Shape::Sphere { center: Vec3::ZERO, radius: 0.5 },
-                    "C3dCube" | "C3dSlab" => Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) },
+                    "C3dCube" | "C3dSlab" => {
+                        // Bryce's cube spans ±0.5 of its in-memory matrix, which is half the record's
+                        // rows: ±0.25 of the record rows (technocity's centre ray, caught at the
+                        // tracer under gdb, meets cube 68 at local x = +0.5 of its memory matrix).
+                        let d = if c == "C3dCube" { 0.25 } else { 0.5 };
+                        let h = std::env::var("REBORN_CUBEH").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(d);
+                        Shape::Cube { min: Vec3::splat(-h), max: Vec3::splat(h) }
+                    }
                     "C3dCylinder" => Shape::Cylinder,
                     "C3dCone" => Shape::Cone,
                     "C3dTorusType" => {
@@ -1740,6 +1749,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                 let (blo, bhi) = match &shape {
                     Shape::Mesh(ms) => ms.bounds(),
                     Shape::Torus { ring, tube } => (Vec3::new(-ring - tube, -tube, -ring - tube), Vec3::new(ring + tube, *tube, ring + tube)),
+                    Shape::Cube { min, max } if std::env::var_os("REBORN_CUBEBOX5").is_none() => (*min, *max),
                     _ => (Vec3::splat(-0.5), Vec3::splat(0.5)),
                 };
                 if c != "C3dPlane" {
