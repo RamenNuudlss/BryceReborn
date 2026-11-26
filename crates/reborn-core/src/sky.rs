@@ -249,7 +249,7 @@ impl ExactDome {
             } else {
                 Vec3::new(y + 1.0, 0.0, 0.0)
             };
-            let c378 = if f & 4 != 0 { 4.0 - 6.0 * (1.0 - y) - 2.0 * k } else { 3.0 - k };
+            let c378 = if f & 4 != 0 { 4.0 + 6.0 * (1.0 - y) - 2.0 * k } else { 3.0 - k };
             (c324, c330, c378)
         };
         let braw = if f & 4 != 0 {
@@ -366,7 +366,9 @@ impl Sky {
                 Ok("all") => b.mode != SkyMode::AtmosphereOff,
                 Ok("off") => false,
                 // Verified so far: day skies in Soft mode (terrain1 matches Bryce's sky to ~0.005).
-                _ => b.mode == SkyMode::Soft && self.sun_dir.y >= 0.0 && self.night == 0.0,
+                // Verified so far: day skies in Soft and Darker modes (terrain1, discogateway: every
+                // set-up value equals Bryce's in memory).
+                _ => matches!(b.mode, SkyMode::Soft | SkyMode::Darker) && self.sun_dir.y >= 0.0 && self.night == 0.0,
             };
             if exact_ok {
                 let ex = ExactDome::new(b, self.sun_dir, self.haze_color);
