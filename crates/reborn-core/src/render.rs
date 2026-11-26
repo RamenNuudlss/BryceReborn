@@ -154,13 +154,14 @@ impl Scene {
         };
         let h = (l - ray.d).normalize();
         let spec = if spec_k > 0.0 && ndotl > 0.0 {
-            m.specular_color * spec_k * std::env::var("REBORN_SPECK").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.6) * ns.dot(h).max(0.0).powf(m.shininess) * vis * self.sky.sun_color
+            m.specular_color * Vec3::ONE.lerp(base, if std::env::var_os("REBORN_NOMETALSPEC").is_some() { 0.0 } else { m.metallic }) * spec_k * std::env::var("REBORN_SPECK").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0) * ns.dot(h).max(0.0).powf(m.shininess) * vis * self.sky.sun_color
         } else {
             Vec3::ZERO
         };
         let envk = |k: &str, d: f32| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
         // Light objects: colour · intensity · k / d², shadowed (k fitted on reference renders).
         let mut lit = Vec3::ZERO;
+        let mut lit_spec = Vec3::ZERO;
         let lk = envk("REBORN_LIGHTK", 0.6);
         for l in &self.lights {
             let to = l.position - p;
@@ -177,7 +178,7 @@ impl Scene {
                 continue;
             }
             let shadow_ray = Ray { o: p + n * 1e-3, d: ld };
-            let blocked = self.intersect(&shadow_ray).is_some_and(|h| (far || h.t * h.t < d2) && self.objects[h.obj].material.transparency < 0.5);
+            let blocked = std::env::var_os("REBORN_NOLIGHTSHADOW").is_none() && self.intersect(&shadow_ray).is_some_and(|h| (far || h.t * h.t < d2) && self.objects[h.obj].material.transparency < 0.5);
             let beam = l.beam(-ld);
             if beam <= 0.0 {
                 continue;
@@ -185,9 +186,14 @@ impl Scene {
             if !blocked {
                 let fall = if far { 1.0 } else { l.falloff(d2) };
                 lit += l.color * l.gel_tint(-ld) * (l.intensity * lk * nl * beam / fall);
+                if spec_k > 0.0 && std::env::var_os("REBORN_NOLIGHTSPEC").is_none() {
+                    let h = (ld - ray.d).normalize();
+                    lit_spec += l.color * l.gel_tint(-ld) * (l.intensity * lk * beam / fall * ns.dot(h).max(0.0).powf(m.shininess));
+                }
             }
         }
-        let local = ambient * envk("REBORN_AMBK", 1.0) + diffuse * envk("REBORN_DIFFK", 1.0) + base * diff_k * lit;
+        let local = ambient * envk("REBORN_AMBK", 1.0) + diffuse * envk("REBORN_DIFFK", 1.0) + base * diff_k * lit
+            + m.specular_color * Vec3::ONE.lerp(base, m.metallic) * spec_k * envk("REBORN_LSPECK", 1.0) * lit_spec;
 
         let mut kr = Material::value_at(&m.refl_val, p, ns).unwrap_or(m.reflection);
         let mut kt = m.trans_at(p, ns).unwrap_or(m.transparency);

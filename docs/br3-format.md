@@ -537,3 +537,19 @@ followed by its position.
   by tracking. Evaluating the curve between nodes and the current time of old files is still to do.
 * Render time: Bryce evaluates animation when rendering (dockworld4's camera in memory after load
   is the record's, but its render differs), so memory read after load shows the saved state only.
+
+## Specular highlights (calibration spheres calib10..14, rendered by Bryce)
+
+* The colour slot at 468 (Mat_eSpecExp) sets the highlight spread. With e its mean, the
+  highlight is spec · exp(-0.13·(1-e)·θ²), θ the half-vector angle in degrees, which is a Blinn
+  exponent of 853·(1-e) at strength 1.0 (e = 0.2, 0.5, 0.8, 0.988 give rms 2.3-6.8/255).
+  The earlier fixed exponent 130 at 0.6 strength came from a sphere with specularity 0.068.
+* Metallicity tints the highlight by the diffuse colour (metallicity 1: the highlight is exactly
+  the diffuse colour times the white highlight).
+* Light objects (spotlights, radials) give highlights of the same shape.
+
+## Children of a camera (statue, Bryce's memory after rendering at t=10)
+
+A light or object linked to a camera is placed by its own record translation in the camera's
+evaluated frame: world = camera position + right·x + up·y + forward·z. The spotlights keep
+tracking their target after that move.

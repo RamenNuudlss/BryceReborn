@@ -113,7 +113,8 @@ impl Composite {
     /// the document resolution (width, height) and has 0x23bf at word 14.
     pub fn doc_block(&self) -> Option<(&[u8], bool)> {
         for &(off, size) in self.blocks.values() {
-            if size != 416 {
+            // 416 bytes in most files; older files (statue) carry a shorter block with 0x3bf at word 14.
+            if !(64..=416).contains(&size) {
                 continue;
             }
             let d = &self.data[off + 12..off + 12 + size];
@@ -122,7 +123,7 @@ impl Composite {
                     let b = [d[o], d[o + 1], d[o + 2], d[o + 3]];
                     if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
                 };
-                if w(56) == 0x23bf && (16..=8192).contains(&w(0)) && (16..=8192).contains(&w(4)) {
+                if (w(56) == 0x23bf || w(56) == 0x3bf) && (16..=8192).contains(&w(0)) && (16..=8192).contains(&w(4)) {
                     return Some((d, le));
                 }
             }
@@ -390,6 +391,8 @@ struct BrMaterial {
     diffuse_c: Vec3,
     ambient_c: Vec3,
     specular_c: Vec3,
+    /// Specular exponent channel (the colour slot at 468, Mat_eSpecExp): the highlight's spread.
+    spec_exp: Vec3,
     trans_c: Vec3,
     diffusion: f32,
     ambience: f32,
@@ -411,6 +414,11 @@ fn read_material(d: &[u8]) -> Option<BrMaterial> {
         return None;
     }
     let v = |k: usize| r.f32(MAT_VALUES + 40 * k).clamp(0.0, 4.0);
+    if std::env::var_os("REBORN_MATDEBUG").is_some() {
+        let raw: Vec<f32> = (0..8).map(|k| r.f32(MAT_VALUES + 40 * k)).collect();
+        let cols: Vec<Vec3> = (0..6).map(|k| r.col(300 + 56 * k)).collect();
+        eprintln!("material values {raw:.3?} colours {cols:.3?} flags {:08x}", r.u32(268));
+    }
     // Channel block: three (tag, texture pointer) slots at +0/+8/+16 and a slot selector at +24
     // (bit 0 or bit 28 = first slot, bit 1 = second, bit 2 = third).
     let tex_ptr = |blk: usize| {
@@ -461,6 +469,7 @@ fn read_material(d: &[u8]) -> Option<BrMaterial> {
         diffuse_c: r.col(MAT_DIFFUSE_C),
         ambient_c: r.col(MAT_AMBIENT_C),
         specular_c: r.col(MAT_SPECULAR_C),
+        spec_exp: r.col(MAT_SPECULAR_C + 56),
         trans_c: r.col(MAT_TRANS_C),
         diffusion: v(0),
         ambience: v(1),
@@ -509,7 +518,13 @@ impl BrMaterial {
         m.ambient_color = Some(if std::env::var_os("REBORN_OLDAMB").is_some() { self.ambient_c * self.diffuse_c.max(Vec3::splat(0.0)).lerp(Vec3::ONE, 0.5) } else { self.ambient_c });
         m.specular = self.specularity;
         m.specular_color = self.specular_c;
-        m.shininess = std::env::var("REBORN_SHINE").ok().and_then(|v| v.parse().ok()).unwrap_or(130.0);
+        // Highlight spread, measured on calibration spheres rendered by Bryce (calib10..14: spec
+        // exponent 0.2, 0.5, 0.8, 0.988): the highlight falls off as exp(-0.13·(1-e)·θ²), θ the
+        // half-vector angle in degrees, i.e. a Blinn exponent of 853·(1-e).
+        let e = (self.spec_exp.x + self.spec_exp.y + self.spec_exp.z) / 3.0;
+        m.shininess = std::env::var("REBORN_SHINE").ok().and_then(|v| v.parse().ok()).unwrap_or_else(|| {
+            if std::env::var_os("REBORN_OLDSHINE").is_some() { 130.0 } else { (853.0 * (1.0 - e.clamp(0.0, 1.0))).max(1.0) }
+        });
         m.reflection = self.reflection.min(1.0);
         m.transparency = self.transparency.min(1.0);
         m.metallic = self.metallicity.min(1.0);
@@ -569,6 +584,8 @@ impl BrMaterial {
 struct BrCamera {
     /// Runtime pointer of the camera record (tracking links name it).
     ptr: u32,
+    /// The record's placement (children linked to the camera are stored relative to it).
+    rec: (Mat3, Vec3),
     pos: Vec3,
     fwd: Vec3,
     up: Vec3,
@@ -1200,6 +1217,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                 let (m, t) = r.placement();
                 let cam = BrCamera {
                     ptr: o.ptr,
+                    rec: (m, t),
                     pos: t,
                     fwd: m.z_axis.normalize(),
                     up: m.y_axis.normalize(),
@@ -1609,7 +1627,92 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
             }
         }
         // A tracking spotlight turns its beam (local -Y) toward the target, keeping its size.
-        for &(k, ptr, centre, mw, apex) in spot_frames.iter().filter(|_| std::env::var_os("REBORN_NOSPOTTRACK").is_none()) {
+        // (Tracking spotlights are aimed below, once lights linked to cameras have moved.)
+        // Motion paths: a camera attached to a C3dPath sits on the path at the current time
+        // (statue: at time 0 Bryce's camera is exactly on the first node, at its 10 s current time
+        // exactly on the last).
+        let paths: HashMap<u32, Vec<Vec3>> = raw.iter().filter(|o| o.class == "C3dPath").filter_map(|o| {
+            let le = record_le(&o.class, &o.data);
+            let r = Rec { d: &o.data, le };
+            let n = (o.data.len() >= 0x28c).then(|| r.u32(0x288) as usize)?;
+            if !(2..=256).contains(&n) || 0x2bc + 0x64 * (n - 1) + 24 > o.data.len() {
+                return None;
+            }
+            let (pm, pt) = r.placement();
+            let (m, t) = groups.to_world(o.ptr, pm, pt);
+            Some((o.ptr, (0..n).map(|k| m * r.vec3(0x2bc + 0x64 * k) + t).collect()))
+        }).collect();
+        let now = f64::from_bits(EVAL_TIME.load(std::sync::atomic::Ordering::Relaxed)) as f32;
+        let duration = anim.map_or(0.0, |a| a[0]);
+        for c in &mut cams {
+            if let Some(nodes) = groups.parent.get(&c.ptr).and_then(|p| paths.get(p)) {
+                let u = if duration > 0.0 { (now / duration).clamp(0.0, 1.0) } else { 0.0 };
+                c.pos = path_point(nodes, u);
+                notes.push(format!("camera on a path at {:.2} (u {u:.2})", c.pos));
+            }
+        }
+        let class_of: HashMap<u32, &str> = raw.iter().filter(|o| o.class.starts_with("C3d") && !o.class.contains("ObjList")).map(|o| (o.ptr, o.class.as_str())).collect();
+        for c in &mut cams {
+            if let Some(t) = track_links.iter().find(|(a, _)| *a == c.ptr).and_then(|(_, b)| centres.get(b)) {
+                let f = (*t - c.pos).normalize_or_zero();
+                if f != Vec3::ZERO {
+                    c.fwd = f;
+                    c.up = Vec3::Y;
+                    notes.push(format!("camera tracks an object at {:.2}", t));
+                }
+            }
+        }
+    }
+    // Lights linked to a camera follow the camera as evaluated (path, tracking): carry each by the
+    // change from the camera's saved frame to its evaluated frame.
+    for c in &cams {
+        let (rm, rt) = c.rec;
+        let rx = rm.x_axis.normalize_or_zero();
+        let ry = rm.y_axis.normalize_or_zero();
+        let rz = rm.z_axis.normalize_or_zero();
+        let saved = Mat3::from_cols(rx, ry, rz);
+        // Bryce's camera basis in memory: right = up x forward, then up = forward x right (statue).
+        let ez = c.fwd.normalize_or_zero();
+        let ex = c.up.cross(ez).normalize_or_zero();
+        let ey = ez.cross(ex).normalize_or_zero();
+        let eval = Mat3::from_cols(ex, ey, ez);
+        if saved.determinant().abs() < 1e-6 || eval.determinant().abs() < 1e-6 || (c.pos - rt).length() < 1e-6 && (eval - saved).abs_diff_eq(Mat3::ZERO, 1e-6) {
+            continue;
+        }
+        let delta = eval * saved.inverse();
+        // A child's own placement is relative to the camera's evaluated frame (statue, read from
+        // Bryce's memory after rendering at t=10: world = position + basis * child translation).
+        let local = |ptr: u32| {
+            raw.iter().find(|o| o.ptr == ptr && o.data.len() >= 0x1dc).and_then(|o| record_endian(&o.data).map(|le| Rec { d: &o.data, le }.placement()))
+        };
+        for &(k, ptr, centre, _mw, _apex) in &spot_frames {
+            if groups.parent.get(&ptr) == Some(&c.ptr) {
+                if let Some(l) = lights.get_mut(k) {
+                    let nc = match local(ptr) {
+                        Some((_, t)) if std::env::var_os("REBORN_CAMCHILDDELTA").is_none() => c.pos + eval * t,
+                        _ => c.pos + delta * (centre - rt),
+                    };
+                    l.position += nc - centre;
+                    centres.insert(ptr, nc);
+                }
+            }
+        }
+        for (k, ptr) in object_ptrs.iter().enumerate() {
+            if groups.parent.get(ptr) == Some(&c.ptr) {
+                if let Some(x) = objects[k].xform {
+                    let (m, o) = match local(*ptr) {
+                        Some((lm, lt)) if std::env::var_os("REBORN_CAMCHILDDELTA").is_none() => (eval * lm, c.pos + eval * lt),
+                        _ => (delta * x.to_local.inverse(), c.pos + delta * (x.origin - rt)),
+                    };
+                    objects[k].xform = crate::scene::Xform::from_world(m, o);
+                }
+            }
+        }
+    }
+    // A tracking spotlight turns its beam (local -Y) toward the target, keeping its size.
+    if std::env::var_os("REBORN_NOTRACKLINK").is_none() && std::env::var_os("REBORN_NOSPOTTRACK").is_none() {
+        for &(k, ptr, centre0, mw, apex) in &spot_frames {
+            let centre = centres.get(&ptr).copied().unwrap_or(centre0);
             let Some(t) = track_links.iter().find(|(a, _)| *a == ptr).and_then(|(_, b)| centres.get(b)) else { continue };
             let d = (*t - centre).normalize_or_zero();
             if d == Vec3::ZERO {
@@ -1626,23 +1729,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                 if let Some((_, square)) = l.cone {
                     l.cone = Some((m.inverse(), square));
                 }
-                notes.push(format!("spotlight tracks an object at {:.2}", t));
-            }
-        }
-        let class_of: HashMap<u32, &str> = raw.iter().filter(|o| o.class.starts_with("C3d") && !o.class.contains("ObjList")).map(|o| (o.ptr, o.class.as_str())).collect();
-        for c in &mut cams {
-            // A camera riding a motion path keeps its saved aim (statue: Bryce's camera in memory
-            // matches the record, not the tracked sphere).
-            if groups.parent.get(&c.ptr).and_then(|p| class_of.get(p)).is_some_and(|k| *k == "C3dPath") {
-                continue;
-            }
-            if let Some(t) = track_links.iter().find(|(a, _)| *a == c.ptr).and_then(|(_, b)| centres.get(b)) {
-                let f = (*t - c.pos).normalize_or_zero();
-                if f != Vec3::ZERO {
-                    c.fwd = f;
-                    c.up = Vec3::Y;
-                    notes.push(format!("camera tracks an object at {:.2}", t));
-                }
+                notes.push(format!("spotlight at {:.2} (centre {:.2}, apex {:.2}) tracks an object at {:.2}", l.position, centre, apex, t));
             }
         }
     }
@@ -1753,6 +1840,15 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
             s.loaded = Some((x.to_local, x.origin));
         }
     }
+    if std::env::var_os("REBORN_LIGHTDEBUG").is_some() {
+        for (i, l) in lights.iter().enumerate() {
+            eprintln!("light {i}: pos {:.2} col {:.2} int {:.2} soft {:.2} falloff {} cone {:?} vis {:?}", l.position, l.color, l.intensity, l.softness, l.falloff, l.cone.map(|(m, _)| m.inverse()), l.visible);
+        }
+    }
+    let lights = match std::env::var("REBORN_ONLYLIGHT").ok().and_then(|s| s.parse::<usize>().ok()) {
+        Some(k) => lights.into_iter().enumerate().filter(|(i, _)| *i == k).map(|(_, l)| l).collect(),
+        None => lights,
+    };
     Ok(Import { scene: Scene { objects, sky, camera, lights }, notes, sources, sky_save, anim, doc_size: comp.doc_size() })
 }
 
@@ -1857,6 +1953,24 @@ impl Groups {
         }
         (m, t)
     }
+}
+
+/// Point at u (0..1, uniform over segments) on a Bryce path through `nodes`. Tangents follow
+/// Bryce's path routine (0x57e4ab: (next - previous) / 4 with default tension/bias); segments are
+/// cubic Bezier between nodes with those tangents as handles. Exact at the nodes.
+fn path_point(nodes: &[Vec3], u: f32) -> Vec3 {
+    let n = nodes.len();
+    if n == 1 {
+        return nodes[0];
+    }
+    let s = u.clamp(0.0, 1.0) * (n - 1) as f32;
+    let i = (s.floor() as usize).min(n - 2);
+    let f = s - i as f32;
+    let tan = |k: usize| (nodes[(k + 1).min(n - 1)] - nodes[k.saturating_sub(1)]) * 0.25;
+    let (p0, p3) = (nodes[i], nodes[i + 1]);
+    let (p1, p2) = (p0 + tan(i), p3 - tan(i + 1));
+    let g = 1.0 - f;
+    p0 * (g * g * g) + p1 * (3.0 * g * g * f) + p2 * (3.0 * g * f * f) + p3 * (f * f * f)
 }
 
 /// Tracking links: count at +8, then 24-byte entries (tracker tag 8, tracker pointer, target tag 8,

@@ -4,7 +4,7 @@ fn main() {
     let imp = reborn_core::br3::import(std::fs::read(&a[1]).unwrap()).unwrap();
     for o in imp.scene.objects.iter().filter(|o| o.name == a[2]) {
         let m = &o.material;
-        println!("{}: diffuse {:.2} ambient {:.2} spec {:.2} refl {:.3} trans {:.3} ior {:.2} fresnel {} trans_color {:.2?} spec_color {:.2?} amb_color {:?} metallic {:.2}",
-            o.name, m.diffuse, m.ambient, m.specular, m.reflection, m.transparency, m.ior, m.fresnel, m.trans_color, m.specular_color, m.ambient_color, m.metallic);
+        println!("{}: diffuse {:.2} ambient {:.2} spec {:.2} refl {:.3} trans {:.3} ior {:.2} fresnel {} trans_color {:.2?} spec_color {:.2?} amb_color {:?} metallic {:.2} shin {:.2} vals d{} a{} s{} r{} t{}",
+            o.name, m.diffuse, m.ambient, m.specular, m.reflection, m.transparency, m.ior, m.fresnel, m.trans_color, m.specular_color, m.ambient_color, m.metallic, m.shininess, m.diff_val.is_some(), m.amb_val.is_some(), m.spec_val.is_some(), m.refl_val.is_some(), false);
     }
 }
