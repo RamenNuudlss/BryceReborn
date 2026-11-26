@@ -50,6 +50,71 @@ impl Scene {
     }
 
     pub fn trace(&self, ray: &Ray, depth: u32, max_depth: u32) -> Vec3 {
+        let c = self.trace_surface(ray, depth, max_depth);
+        if depth > 0 || !self.lights.iter().any(|l| l.visible.is_some()) {
+            return c;
+        }
+        let tmax = self.intersect(ray).map_or(f32::INFINITY, |h| h.t);
+        c + self.light_glow(ray, tmax)
+    }
+
+    /// Visible lights: light scattered toward the eye by the air around each visible light,
+    /// shadowed by opaque objects (beams through holes). Inside the light object the glow is
+    /// flat; outside it falls off with the light's own falloff.
+    pub fn light_glow(&self, ray: &Ray, tmax: f32) -> Vec3 {
+        let envk = |k: &str, d: f32| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+        let gk = envk("HOODOO_GLOWK", 0.08);
+        let steps = envk("HOODOO_GLOWN", 48.0) as usize;
+        let reach = envk("HOODOO_GLOWR", 30.0);
+        let mut sum = Vec3::ZERO;
+        for l in self.lights.iter() {
+            let Some(r) = l.visible else { continue };
+            let r = r.max(1e-3);
+            // Segment of the ray within `reach` light radii of the light.
+            let big = r * reach;
+            let oc = ray.o - l.position;
+            let b = oc.dot(ray.d);
+            let c = oc.length_squared() - big * big;
+            let disc = b * b - c;
+            if disc <= 0.0 {
+                continue;
+            }
+            let sq = disc.sqrt();
+            let (t0, t1) = ((-b - sq).max(0.0), (-b + sq).min(tmax));
+            if t1 <= t0 {
+                continue;
+            }
+            let dt = (t1 - t0) / steps as f32;
+            let mut acc = 0.0f32;
+            let mut tint = Vec3::ZERO;
+            for i in 0..steps {
+                let t = t0 + dt * (i as f32 + 0.5);
+                let p = ray.o + ray.d * t;
+                let to = l.position - p;
+                let d2 = to.length_squared().max(r * r);
+                let d = d2.sqrt();
+                let ld = to / to.length().max(1e-6);
+                let beam = l.beam(-ld);
+                if beam <= 0.0 {
+                    continue;
+                }
+                let blocked = to.length() > r
+                    && self.intersect(&Ray { o: p, d: ld }).is_some_and(|h| h.t < d - r && self.objects[h.obj].material.transparency < 0.5);
+                if blocked {
+                    continue;
+                }
+                let w = beam * dt / l.falloff(d2);
+                acc += w;
+                tint += l.gel_tint(-ld) * w;
+            }
+            if acc > 0.0 {
+                sum += l.color * (tint / acc) * (l.intensity * gk * acc);
+            }
+        }
+        sum
+    }
+
+    fn trace_surface(&self, ray: &Ray, depth: u32, max_depth: u32) -> Vec3 {
         let Some(hit) = self.intersect(ray) else {
             return self.sky.background(ray.o, ray.d);
         };

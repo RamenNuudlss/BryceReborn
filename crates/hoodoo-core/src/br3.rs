@@ -199,6 +199,10 @@ impl<'a> Rec<'a> {
         b.copy_from_slice(&self.d[o..o + 8]);
         if self.le { f64::from_le_bytes(b) } else { f64::from_be_bytes(b) }
     }
+    pub fn u32(&self, o: usize) -> u32 {
+        let b = [self.d[o], self.d[o + 1], self.d[o + 2], self.d[o + 3]];
+        if self.le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
+    }
     pub fn u16(&self, o: usize) -> u16 {
         let b = [self.d[o], self.d[o + 1]];
         if self.le { u16::from_le_bytes(b) } else { u16::from_be_bytes(b) }
@@ -1460,7 +1464,11 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                     if pos.is_finite() && intensity.is_finite() && intensity > 0.0 && intensity < 1000.0 {
                         // Parallel lights shine down their local −Y axis everywhere, with no falloff.
                         let parallel = par.then(|| (mw * Vec3::NEG_Y).normalize_or_zero()).filter(|d| *d != Vec3::ZERO);
-                        lights.push(crate::scene::Light { position: pos, color, intensity, cone, parallel, softness: 0.0, falloff: 2, gel: None });
+                        let flags = r.u32(0x110);
+                        let vismask: u32 = std::env::var("HOODOO_VISMASK").ok().and_then(|v| u32::from_str_radix(&v, 16).ok()).unwrap_or(0x8000_0000);
+                        let visible = (flags & vismask != 0 && std::env::var_os("HOODOO_NOVISLIGHT").is_none())
+                            .then(|| (mw * Vec3::X).length().max((mw * Vec3::Y).length()).max((mw * Vec3::Z).length()));
+                        lights.push(crate::scene::Light { position: pos, color, intensity, cone, parallel, softness: 0.0, falloff: 2, gel: None, visible });
                     }
                 }
             }

@@ -509,6 +509,9 @@ pub struct Light {
     pub falloff: u8,
     /// Picture gel: the image a spotlight projects (tints the beam by it).
     pub gel: Option<std::sync::Arc<crate::picture::Image>>,
+    /// Visible light (record word 0x110 bit 0x80000000): the radius of the light object, inside which
+    /// the glow is flat; the air around the light scatters it (see Scene::light_glow).
+    pub visible: Option<f32>,
 }
 
 impl Light {
