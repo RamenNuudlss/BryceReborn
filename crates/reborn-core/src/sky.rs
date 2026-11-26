@@ -173,6 +173,149 @@ pub struct BryceDome {
     pub cloud_color: Vec3,
     /// Sky record flags (see bryce_dome for bit 0x10000).
     pub flags: u32,
+    /// Record double at 0x110 (in-memory +0x4c8): the haze path scale for sky rays.
+    pub scale: f32,
+}
+
+fn hls(h: f32, l: f32, s: f32) -> Vec3 {
+    // Standard HLS to RGB (Bryce 0x5cbd60).
+    if s <= 0.0 {
+        return Vec3::splat(l);
+    }
+    let m2 = if l <= 0.5 { l * (1.0 + s) } else { l + s - l * s };
+    if m2 <= 0.0 {
+        return Vec3::ZERO;
+    }
+    let m1 = 2.0 * l - m2;
+    let v = |h: f32| {
+        let h = h.rem_euclid(1.0) * 6.0;
+        if h < 1.0 {
+            m1 + (m2 - m1) * h
+        } else if h < 3.0 {
+            m2
+        } else if h < 4.0 {
+            m1 + (m2 - m1) * (4.0 - h)
+        } else {
+            m1
+        }
+    };
+    Vec3::new(v(h + 1.0 / 3.0), v(h), v(h - 1.0 / 3.0))
+}
+
+/// Bryce's sky set-up (0x58ef90 and 0x5900..) and dome colour (0x5913c0 with its haze 0x594620),
+/// transcribed from the program and checked in an emulator (tools/re/skymodel.py, 2e-5).
+#[derive(Clone, Debug)]
+pub struct ExactDome {
+    sun: Vec3,
+    c324: Vec3,
+    c330: Vec3,
+    b: Vec3,
+    a: Vec3,
+    c: Vec3,
+    c378: f32,
+    c380: f32,
+    c3f0: f32,
+    c4c0: f32,
+    c418: f32,
+    haze: f32,
+    scale: f32,
+    c558: f32,
+    c560: f32,
+    c568: Vec3,
+    c574: Vec3,
+    flags: u32,
+}
+
+impl ExactDome {
+    pub fn new(b: &BryceDome, sun: Vec3, haze_color: Vec3) -> Self {
+        let f = b.flags;
+        let y = sun.y.clamp(-1.0, 1.0);
+        let a = Vec3::ONE;
+        let k = if f & 0x80 != 0 && f & 0x400 == 0 { 0.2 * b.haze_amount } else { 0.0 };
+        let (c324, c330, c378) = if f & 8 != 0 {
+            (b.sky_color, b.horizon_color, 6.0)
+        } else {
+            let c324 = if y >= 0.0 {
+                hls((145.0 + 55.0 * (1.0 - y)) / 255.0, 64.0 * (y + 1.0) / 255.0, 0.941_176_5)
+            } else if 1.0 + 2.0 * y <= 0.0 {
+                Vec3::ZERO
+            } else {
+                hls((200.0 + 55.0 * y) / 255.0, 64.0 * (1.0 + 2.0 * y) / 255.0, 0.941_176_5)
+            };
+            let c330 = if y > 0.5 {
+                Vec3::new(1.0, 1.0, (128.0 + 127.0 * (2.0 * y - 1.0)) / 255.0)
+            } else if y > 0.0 {
+                Vec3::new(1.0, 512.0 * y / 255.0, 256.0 * y / 255.0)
+            } else {
+                Vec3::new(y + 1.0, 0.0, 0.0)
+            };
+            let c378 = if f & 4 != 0 { 4.0 - 6.0 * (1.0 - y) - 2.0 * k } else { 3.0 - k };
+            (c324, c330, c378)
+        };
+        let braw = if f & 4 != 0 {
+            if y >= 0.0 { hls((140.0 + 115.0 * (1.0 - y)) / 255.0, (200.0 - 60.0 * (1.0 - y)) / 255.0, 1.0) } else { hls(1.0, (140.0 + 128.0 * y) / 255.0, y + 1.0) }
+        } else if f & 2 != 0 {
+            if y >= 0.0 { hls((160.0 + 60.0 * (1.0 - y)) / 255.0, 0.784_313_7, 1.0) } else { hls(0.862_745_1, (200.0 + 128.0 * y) / 255.0, y + 1.0) }
+        } else {
+            Vec3::ONE
+        };
+        let bcol = (a + braw) * 0.5;
+        let c = Vec3::new(-0.5 * y, -0.5 * y, -0.625 * y);
+        let c3f0 = (-10.0 * c324.max_element()).exp();
+        let avg = (haze_color.x + haze_color.y + haze_color.z) * 0.333_333;
+        let r = 1.0 - (-2.4 * b.haze_amount).exp();
+        let aa = (2.0 - 4.0 * y).max(0.5);
+        let mm = (4.0 * y).max(0.5);
+        let c574 = Vec3::new(((aa - 1.0) * avg + 1.0) * r, r, ((mm - 1.0) * avg + 1.0) * r);
+        ExactDome {
+            sun,
+            c324,
+            c330,
+            b: bcol,
+            a,
+            c,
+            c378,
+            c380: 1.0,
+            c3f0,
+            c4c0: 0.5 * k,
+            c418: 1.0,
+            haze: b.haze_amount,
+            scale: b.scale,
+            c558: 4.882_812_5,
+            c560: 390.625 - 76.171_875 * b.haze_amount,
+            c568: haze_color,
+            c574,
+            flags: f,
+        }
+    }
+
+    pub fn color(&self, d: Vec3) -> Vec3 {
+        let pw = |x: f32, e: f32| if x > 0.0 { x.powf(e) } else { 0.0 };
+        let s = d.dot(self.sun);
+        let u = (s + 1.0) * 0.5;
+        let w = (1.0 - d.y.abs()).powi(2);
+        let mut col = self.c324.lerp(self.c330, (self.c4c0 * w).min(1.0));
+        col = col.lerp(self.b, self.c380 * pw(u, self.c378));
+        let thr = (1.22f32 * self.c418).to_radians().cos().min(0.999_402_95);
+        col = if s < thr { col.lerp(self.a, pw(u * u, 85.0) * self.c380) } else { col.lerp(self.a, self.c380) };
+        col *= 0.7 + 0.5 * u;
+        let v = (1.0 - s) * 0.5; // night direction is -sun
+        let q = pw(v, self.c378);
+        col = col.lerp(self.c, q * q * self.c3f0);
+        col += (self.c + Vec3::new(0.054_688_33, 0.066_407_26, 0.125_001_9)) * (pw(v, 120.0) * self.c3f0);
+        // Haze along the ray (0x594620).
+        let f = self.flags;
+        if f & 0x80 != 0 && f & 0x400 == 0 && f & 0x800 == 0 && d.y != 0.0 && self.haze > 0.0 {
+            let t = (self.scale / (2.0 * d.y)).abs();
+            let x = t - self.c558;
+            if x > 0.0 {
+                let x = x.min(1e9) / self.c560;
+                let fr = Vec3::new(1.0 - (-self.c574.x * x).exp(), 1.0 - (-self.c574.y * x).exp(), 1.0 - (-self.c574.z * x).exp());
+                col += (self.c568 - col) * fr;
+            }
+        }
+        col
+    }
 }
 
 impl Default for Sky {
@@ -219,6 +362,22 @@ impl Sky {
             c = self.horizon * 0.8;
         }
         if let Some(b) = &self.bryce {
+            let exact_ok = match std::env::var("REBORN_EXACTDOME").as_deref() {
+                Ok("all") => b.mode != SkyMode::AtmosphereOff,
+                Ok("off") => false,
+                // Verified so far: day skies in Soft mode (terrain1 matches Bryce's sky to ~0.005).
+                _ => b.mode == SkyMode::Soft && self.sun_dir.y >= 0.0 && self.night == 0.0,
+            };
+            if exact_ok {
+                let ex = ExactDome::new(b, self.sun_dir, self.haze_color);
+                let mut c = ex.color(dir);
+                if let Some(cl) = &self.bryce_clouds {
+                    if let Some(k) = cl.coverage(origin, dir) {
+                        c = c.lerp(cl.color * (1.0 - 0.75 * self.night), k);
+                    }
+                }
+                return c;
+            }
             let mut c = self.bryce_dome(b, dir);
             // Sun disc (about 2.2° radius in reference renders) with a soft halo.
             if b.mode != SkyMode::AtmosphereOff && self.night == 0.0 && std::env::var_os("REBORN_NOSUNDISC").is_none() {

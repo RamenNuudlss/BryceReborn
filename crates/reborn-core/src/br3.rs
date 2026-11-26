@@ -1367,6 +1367,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                         haze_amount: haze,
                         cloud_color: r.col(SKY_CIRRUS),
                         flags,
+                        scale: { let v = r.f64(0x110) as f32; if v.is_finite() && v > 0.0 && v < 1e6 { v } else { 9.765_625 } },
                     });
                     notes.push(format!(
                         "sky: colour {:.2} horizon {:.2} haze {:.2} {:.2} fog {:.3}@{:.2}",
