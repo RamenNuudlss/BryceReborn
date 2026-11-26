@@ -286,7 +286,10 @@ impl Texture {
 
     /// Does evaluation produce a colour (rather than leaving the stored one)?
     pub fn colour_known(&self) -> bool {
-        (self.comps[0].has_colour && self.comps[0].colour.mode != 0) || (self.outputs & 2 != 0 && self.colour.mode != 0)
+        let first = (self.comps[0].has_colour && self.comps[0].colour.mode != 0) || (self.outputs & 2 != 0 && self.colour.mode != 0);
+        // Any coloured component reaches the output through the colour ops / tail mix (eteggs'
+        // DesertBump3D: comp 0 is value-only, comps 1-2 carry the sand colours; matches Bryce).
+        first || (std::env::var_os("REBORN_COLOURFIRST").is_none() && self.comps.iter().any(|c| c.has_colour && c.colour.mode != 0))
     }
 
     fn comp_value(&self, c: &Component, pm: &Perm, p: [f64; 3], g: &Globals) -> f64 {

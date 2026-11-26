@@ -14,7 +14,7 @@ for g in (0x637358, 0x637388, 0x637500):
 segs = [(lo, hi) for lo, hi in e.segs if hi - lo <= 64 << 20 and 0x1000000 <= lo < 0x7f000000]
 mem = {lo: e.rd(lo, hi - lo) for lo, hi in segs}
 random.seed(5)
-pts = [(random.uniform(-30, 30), random.uniform(-30, 30), random.uniform(-30, 30)) for _ in range(10)]
+pts = [tuple(map(float, os.environ["PTS"].split(",")))] if os.environ.get("PTS") else [(random.uniform(-30, 30), random.uniform(-30, 30), random.uniform(-30, 30)) for _ in range(10)]
 seen = set()
 for cl, n, m, d in c.objects():
     if cl != 'C3dTexture' or len(d) < 0x620 or n in seen: continue
@@ -45,5 +45,6 @@ for cl, n, m, d in c.objects():
             i = b.find(n.encode('latin1') + b'\0', i + 1)
     if best is None: print(f'{n:30} not found'); continue
     flag = 'OK ' if best[0] < 1e-3 and best[2] <= 1 else 'BAD'
+    if os.environ.get('PTS'): print(n, 'ours', ours, ourc, 'bryce', best[1], best[3])
     print(f'{flag} {n:30} ncomp {ncomp} maxdiff {best[0]:.5f} colour {best[2]}', '' if best[0] < 1e-3 else f'ours {[round(x,3) for x in ours[:4]]} bryce {[round(x,3) for x in best[1][:4]]}',
           '' if best[2] <= 1 else f'ourc {ourc[:3]} brycec {best[3][:3]}')

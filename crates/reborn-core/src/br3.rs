@@ -380,6 +380,8 @@ struct BrMaterial {
     vol_c: Vec3,
     /// Runtime pointer of a procedural texture driving the diffuse colour ("brtx" block).
     diffuse_tex: Option<u32>,
+    /// Diffuse channel: its three texture slots and selector word.
+    diffuse_slots: ([Option<u32>; 3], u32),
     /// Texture driving the bump channel.
     bump_tex: Option<u32>,
     ambient_tex: Option<u32>,
@@ -435,9 +437,35 @@ fn read_material(d: &[u8]) -> Option<BrMaterial> {
         }
         let le = tag == b"xtrb";
         let sel = rd(blk + 24, le);
-        let slot = if sel & 4 != 0 { 2 } else if sel & 2 != 0 { 1 } else { 0 };
+        // Selector 2 picks slot B. Selector 4 (seen only with all three slots filled) renders as
+        // slot A: eteggs' sand is DesertBump3D's colour exactly at a probed point (Bryce's
+        // evaluator in a memory snapshot), and A beats C on the 27 scenes that use it
+        // (colour error 16.9 -> 15.4). REBORN_SLOTRULE=old keeps C.
+        let slot = match std::env::var("REBORN_SLOTRULE").as_deref() {
+            Ok("old") => if sel & 4 != 0 { 2 } else if sel & 2 != 0 { 1 } else { 0 },
+            _ => if sel & 2 != 0 { 1 } else { 0 },
+        };
+        if std::env::var_os("REBORN_SLOTDEBUG").is_some() {
+            eprintln!("channel {blk}: sel {sel:#x} slots {:?}", (0..3).map(|k| (String::from_utf8_lossy(&d[blk + 8 * k..blk + 8 * k + 4]).to_string(), rd(blk + 8 * k + 4, le))).collect::<Vec<_>>());
+        }
         let st = &d[blk + 8 * slot..blk + 8 * slot + 4];
         (st == b"brtx" || st == b"xtrb").then(|| rd(blk + 8 * slot + 4, le))
+    };
+    let slots = |blk: usize| -> ([Option<u32>; 3], u32) {
+        let rd = |o: usize, le: bool| {
+            let v = [d[o], d[o + 1], d[o + 2], d[o + 3]];
+            if le { u32::from_le_bytes(v) } else { u32::from_be_bytes(v) }
+        };
+        let tag = &d[blk..blk + 4];
+        if tag != b"brtx" && tag != b"xtrb" {
+            return ([None; 3], 0);
+        }
+        let le = tag == b"xtrb";
+        let sl = [0, 1, 2].map(|k| {
+            let st = &d[blk + 8 * k..blk + 8 * k + 4];
+            (st == b"brtx" || st == b"xtrb").then(|| rd(blk + 8 * k + 4, le))
+        });
+        (sl, rd(blk + 24, le))
     };
     // Same slot layout, but for "pctx" (picture texture) tags.
     let pict_ptr = |blk: usize| {
@@ -464,6 +492,7 @@ fn read_material(d: &[u8]) -> Option<BrMaterial> {
         diffuse_pict: pict_ptr(MAT_DIFFUSE_C - 28),
         ambient_pict: pict_ptr(MAT_AMBIENT_C - 28),
         diffuse_tex: tex_ptr(MAT_DIFFUSE_C - 28),
+        diffuse_slots: slots(MAT_DIFFUSE_C - 28),
         bump_tex: tex_ptr(MAT_VALUES + 40 * 5 - 28),
         ambient_tex: tex_ptr(MAT_AMBIENT_C - 28),
         trans_tex: tex_ptr(MAT_VALUES + 40 * 3 - 28),
@@ -514,6 +543,22 @@ impl BrMaterial {
                         m.texture = crate::material::Texture::Bryce { tex: std::sync::Arc::new(a), perm: perm.clone(), fallback: self.diffuse_c, space: Default::default() };
                     }
                 }
+            }
+        }
+        // Selector 4 with three textures / 2 with two: A's and B's colours mixed by the value of
+        // the last texture (eteggs' sand: C's value 0 leaves A's colour, as Bryce renders it).
+        if let (Some(perm), Ok(rule)) = (perm, std::env::var("REBORN_MIXRULE")) {
+            let (sl, sel) = self.diffuse_slots;
+            let get = |k: usize| sl[k].and_then(|p| textures.get(&p)).filter(|t| t.supported()).map(|t| (t.clone(), perm.clone(), crate::material::TexSpace::default()));
+            // Rule "xyz": colours of slots x and y mixed by the value of slot z ("c" = "abc").
+            let r: Vec<usize> = if rule == "c" { vec![0, 1, 2] } else { rule.bytes().filter_map(|c| c.checked_sub(b'a').map(|v| v as usize)).filter(|&v| v < 3).collect() };
+            let mix = match sel & 0xf {
+                4 if r.len() == 3 => get(r[0]).zip(get(r[1])).zip(get(r[2])).map(|((a, b), c)| (a, b, c)),
+                2 if std::env::var_os("REBORN_MIX2").is_some() && r.len() == 3 && r.iter().all(|&k| k < 2) => get(r[0]).zip(get(r[1])).zip(get(r[2])).map(|((a, b), c)| (a, b, c)),
+                _ => None,
+            };
+            if mix.is_some() && rule != "off" {
+                m.colour_mix = mix;
             }
         }
         m.diffuse = self.diffusion;
@@ -1316,6 +1361,9 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
         if o.class == "C3dTexture" && o.data.len() >= 4 {
             let le = o.data[0] == 1;
             if let Some(t) = crate::btexture::Texture::parse(&o.data, le) {
+                if std::env::var_os("REBORN_SLOTDEBUG").is_some() {
+                    eprintln!("texture {:#x} {}", o.ptr, o.name);
+                }
                 textures.insert(o.ptr, Arc::new(t));
             }
         }

@@ -807,3 +807,15 @@ slerps over the linear time fraction t, the short way plus `spin` half-turns, sp
 k+1: θ = acos|q0·q1|, φ = θ + spin·π, q = sin(θ − φt)/sinθ · q0 ± sin(φt)/sinθ · q1 (minus when
 q0·q1 < 0). Checked exactly against pendulum's cylinder in Bryce's memory (spin 3, t 0.915).
 REBORN_QUATKB keeps the older per-component spline.
+
+## Material channel texture slots
+
+Each channel block holds three (tag, texture pointer) slots A/B/C and a selector word at +24
+(memory: the three pointers then the selector, stride 0x2c). Selector 0x10000000/0 → A, 0x2 → B
+(24 channels, verified by score), 0x4 (always with all three slots) → rendered as A: eteggs' sand
+is DesertBump3D's colour exactly at a probed ground point (Bryce's evaluator on a snapshot), and
+A beats C on the 27 scenes using it. Whether 0x4 is a true A/B/C mix is open (REBORN_MIXRULE=xyz
+tries "colour of x and y mixed by the value of z"; abc scores the same as A).
+
+A texture whose first component carries no colour still outputs one when a later component does
+(texcheck matches Bryce's colours for those); earlier code fell back to the material colour.

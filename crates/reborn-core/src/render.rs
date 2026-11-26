@@ -1,6 +1,10 @@
 //! The raytracer: shading, shadows, reflection, refraction and antialiasing.
 
 use crate::scene::{Ray, Scene};
+
+/// Set while REBORN_PIXPROBE re-traces its pixel: trace prints its shading terms.
+static SHADE_PROBE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 use crate::material::Material;
 use glam::Vec3;
 use rayon::prelude::*;
@@ -241,6 +245,14 @@ impl Scene {
             (1.0 - kr).max(0.0)
         };
 
+        if depth == 0 && SHADE_PROBE.load(std::sync::atomic::Ordering::Relaxed) {
+            match &m.texture {
+                crate::material::Texture::Bryce { tex, space, fallback, .. } => eprintln!("  texture: bryce at {:?} fallback {fallback:.3} colour_known {} ncomp {}", space.apply(p), tex.colour_known(), tex.ncomp),
+                crate::material::Texture::Solid(c) => eprintln!("  texture: solid {c:.3}"),
+                _ => eprintln!("  texture: other"),
+            }
+            eprintln!("  shade: base {base:.3} diff_k {diff_k:.3} amb_k {amb_k:.3} ambient {ambient:.3} diffuse {diffuse:.3} lit {lit:.3} spec {spec:.3} local {local:.3} kl {kl} kr {kr} kt {kt} ndotl {ndotl:.3} shadow {shadow:.3} n {ns:.3}");
+        }
         let mut color = local * kl + spec;
         if depth < max_depth {
             if kr > 0.005 {
@@ -257,7 +269,11 @@ impl Scene {
                 }
             }
         }
-        self.sky.atmosphere(color, ray.o, p, hit.t)
+        let out = self.sky.atmosphere(color, ray.o, p, hit.t);
+        if depth == 0 && SHADE_PROBE.load(std::sync::atomic::Ordering::Relaxed) {
+            eprintln!("  shade: before atmosphere {color:.3} after {out:.3}");
+        }
+        out
     }
 
     /// March through a volume object from its entry (t0) to its exit, then continue behind it.
@@ -422,6 +438,9 @@ impl Scene {
                             if q.len() == 2 && q[0] == x && q[1] == y && sx == 0 && sy == 0 {
                                 let hit = self.intersect(&ray);
                                 eprintln!("pixprobe {x},{y}: colour {c:.3} hit {:?}", hit.map(|h| (ray.o + ray.d * h.t, h.obj)));
+                                SHADE_PROBE.store(true, std::sync::atomic::Ordering::Relaxed);
+                                self.trace(&ray, 0, s.max_depth);
+                                SHADE_PROBE.store(false, std::sync::atomic::Ordering::Relaxed);
                             }
                         }
                         acc += c;

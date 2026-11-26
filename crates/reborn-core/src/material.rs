@@ -188,6 +188,9 @@ pub struct Material {
     pub volume: Option<Volume>,
     /// Picture driving the ambient (glow) colour channel.
     pub ambient_pict: Option<(Arc<crate::picture::PictTexture>, TexSpace)>,
+    /// Diffuse colour from several of the material's textures (channel selector 2 or 4): the
+    /// colours of `a` and `b` mixed by the value of the third.
+    pub colour_mix: Option<(TexRef, TexRef, TexRef)>,
 }
 
 /// Bryce volume material. Density per unit length = base · (texture value when textured).
@@ -240,6 +243,11 @@ impl Material {
         }
         if let Some((pict, space)) = &mut self.ambient_pict {
             *space = TexSpace::for_object(&pict.mapping, m, t, lo, hi, shape);
+        }
+        if let Some((a, b, w)) = &mut self.colour_mix {
+            for (tex, _, space) in [a, b, w] {
+                *space = TexSpace::for_object(&tex.mapping, m, t, lo, hi, shape);
+            }
         }
         for (tex, _, space) in self
             .ambient_tex
@@ -307,6 +315,7 @@ impl Material {
             ambient_tex: None,
             trans_tex: None,
             ambient_pict: None,
+            colour_mix: None,
             volume: None,
             trans_color: Vec3::ONE,
             diff_val: None,
@@ -387,6 +396,17 @@ impl Material {
     }
 
     pub fn color_at(&self, p: Vec3, n: Vec3) -> Vec3 {
+        if let Some((a, b, w)) = &self.colour_mix {
+            let g = globals(n);
+            let col = |(tex, perm, space): &TexRef| {
+                let (v, c) = tex.eval(perm, space.apply(p), &g);
+                (v, Vec3::new(c[2] as f32, c[1] as f32, c[0] as f32) / 255.0)
+            };
+            let (_, ca) = col(a);
+            let (_, cb) = col(b);
+            let (wv, _) = col(w);
+            return ca.lerp(cb, (wv as f32).clamp(0.0, 1.0));
+        }
         match &self.texture {
             Texture::Solid(c) => *c,
             Texture::Bryce { tex, perm, fallback, space } => {
