@@ -304,6 +304,8 @@ pub fn class_for(shape: &crate::scene::Shape) -> Option<&'static str> {
         Shape::Plane { .. } => "C3dPlane",
         Shape::Disk => "C3dDisk",
         Shape::Square => "C3dSquare",
+        // A copied height-field record gets the object's own grid written in afterwards.
+        Shape::Terrain(_) => "C3dHeightField",
         _ => return None,
     })
 }

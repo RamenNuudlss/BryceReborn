@@ -105,7 +105,7 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
 * Shift-click adds or removes an object from the selection. Select All (`sela`), Deselect All (`desa`) and Invert Selection (`invs`) work.
 * Several selected objects move together, and rotate and resize about their common centre. Delete and Duplicate act on the whole selection.
 * Objects ▸ Group Objects (`grup`) / UnGroup Objects (`ugrp`): grouped objects select together.
-* Groups made in Bryce Reborn live only in the session for now. They aren't written into the .br3, and groups already in a file are imported flattened.
+* Groups made in Bryce Reborn live only in the session for now (they aren't written into the .br3). Groups already in a file are imported flattened for editing, and moving, resizing or rotating their members is saved back relative to the group.
 
 ## Time palette (timepalette.dat)
 

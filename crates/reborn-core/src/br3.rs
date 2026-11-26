@@ -265,6 +265,11 @@ pub struct SaveInfo {
     pub scale: Option<(Vec<usize>, bool)>,
     /// The object's material record, for writing Materials Lab edits back.
     pub material: Option<MatSave>,
+    /// Grouped objects: the enclosing groups' combined placement (records are group-relative).
+    pub group: Option<(Mat3, Vec3)>,
+    /// World placement the object had when imported (after keyframe posing): an object still
+    /// there is left byte-identical on save.
+    pub loaded: Option<(Mat3, Vec3)>,
 }
 
 /// File location of a C3dBaseMaterial record and of its static (all keys equal) Mat_e tracks:
@@ -1330,7 +1335,8 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                 // Grouped objects are stored relative to their enclosing groups.
                 let (mg, tg) = groups.to_world(o.ptr, m, t);
                 let grouped = (mg - m).abs_diff_eq(Mat3::ZERO, 1e-6) == false || (tg - t).length() > 1e-6;
-                let save = (!grouped).then(|| {
+                let group = grouped.then(|| groups.to_world(o.ptr, Mat3::IDENTITY, Vec3::ZERO)).filter(|(g, _)| g.determinant().abs() > 1e-12);
+                let save = (!grouped || group.is_some()).then(|| {
                     let tr = obj_tracks.get(&o.id).cloned().unwrap_or([None, None, None]);
                     let (m1, t1, k) = match c {
                         "C3dHeightField" => (Mat3::IDENTITY, Vec3::ZERO, 1.0),
@@ -1343,7 +1349,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                             let prev_obj = placed_ids.iter().copied().filter(|&pp| pp < o.id).max().unwrap_or(0);
                             materials.iter().rev().find(|(mid, _)| *mid < o.id && *mid > prev_obj).and_then(|(mid, _)| mat_saves.get(mid).cloned())
                         };
-                        SaveInfo { record: comp.block_range(o.id).map_or(0, |r| r.0), block: o.id, le, m1, t1, k, position: p, orient: q, scale: sc, material }
+                        SaveInfo { record: comp.block_range(o.id).map_or(0, |r| r.0), block: o.id, le, m1, t1, k, position: p, orient: q, scale: sc, material, group, loaded: None }
                     }
                 });
                 let (m, t) = (mg, tg);
@@ -1609,6 +1615,11 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
         // Surfaces get about half the ambient light (lavalake, brycetitleart); volumes keep it (clouds).
         sky.surface_ambient = std::env::var("REBORN_OFFAMB").ok().and_then(|v| v.parse().ok()).unwrap_or(0.5);
     }
+    for (s, o) in sources.iter_mut().zip(&objects) {
+        if let (Some(s), Some(x)) = (s.as_mut(), &o.xform) {
+            s.loaded = Some((x.to_local, x.origin));
+        }
+    }
     Ok(Import { scene: Scene { objects, sky, camera, lights }, notes, sources, sky_save, anim, doc_size: comp.doc_size() })
 }
 
@@ -1778,7 +1789,18 @@ pub fn save_edits(source: &[u8], sources: &[Option<SaveInfo>], objects: &[Object
     let mut out = source.to_vec();
     for (o, s) in objects.iter().zip(sources) {
         let (Some(s), Some(x)) = (s, &o.xform) else { continue };
+        if s.loaded.is_some_and(|(l, t)| l.abs_diff_eq(x.to_local, 1e-6 * l.abs().to_cols_array().iter().fold(1.0f32, |a, &b| a.max(b))) && (t - x.origin).length() <= 1e-6 * t.length().max(1.0)) {
+            continue;
+        }
         let (m, t) = (x.to_local.inverse(), x.origin);
+        // Grouped objects are stored relative to their groups.
+        let (m, t) = match s.group {
+            Some((g, gt)) => {
+                let gi = g.inverse();
+                (gi * m, gi * (t - gt))
+            }
+            None => (m, t),
+        };
         let base = s.m1 * s.k;
         if base.determinant().abs() < 1e-9 {
             continue;
@@ -1968,6 +1990,8 @@ pub fn heightfield_record(old: &[u8], le: bool, f: &HeightField) -> Vec<u8> {
             body.extend_from_slice(&v.to_be_bytes());
             i += c;
         }
+        // Bryce ends the run list with a (0, 0) marker (and reads until it): without it, it crashes.
+        body.extend_from_slice(&[0, 0, 0, 0]);
         let put = |o: &mut Vec<u8>, at: usize, v: u32| o[at..at + 4].copy_from_slice(&if tle { v.to_le_bytes() } else { v.to_be_bytes() });
         put(&mut out, 0x2e0, f.res as u32);
         put(&mut out, 0x2ec, body.len() as u32);

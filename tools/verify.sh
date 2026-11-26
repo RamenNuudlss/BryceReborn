@@ -44,6 +44,14 @@ c = np.corrcoef(a.ravel(), r.ravel())[0, 1]
 print('    correlation with original render', round(c, 3))
 sys.exit(0 if c > 0.6 else 1)
 PY
+# 4b. Multi-Replicate of a height field (Blanket) saves the copies with the same grid.
+cp $S/arrangingobjectscompleted.br3 /tmp/v_hf.br3; rm -f "/tmp/v_hf (Bryce Reborn).br3"
+REBORN_SNAPSHOT=/tmp/v.ppm REBORN_SCRIPT="select:3;cmd:mrep;form:quanity,2;formok;save" timeout 600 target/release/bryce-reborn /tmp/v_hf.br3 > /tmp/v_hf.log 2>&1
+cargo build --release -q -p reborn-core --example fieldsum 2>/dev/null
+nb=$(target/release/examples/fieldsum "/tmp/v_hf (Bryce Reborn).br3" 2>/dev/null | grep "^Blanket" | awk '{print $NF}' | sort -u | wc -l)
+nc=$(target/release/examples/fieldsum "/tmp/v_hf (Bryce Reborn).br3" 2>/dev/null | grep -c "^Blanket")
+[ "$nc" = 3 ] && [ "$nb" = 1 ] && ok "replicated height fields saved ($nc blankets, same grid)" || no "replicated height fields saved ($nc blankets, $nb distinct grids)"
+
 # 5. Feature smoke tests (headless scripts must run and change the picture).
 smoke() { REBORN_SNAPSHOT=/tmp/v_s.ppm REBORN_SCRIPT="$2" timeout 900 target/release/bryce-reborn $3 > /tmp/v_smoke.log 2>&1 && [ -s /tmp/v_s.ppm ] && ok "smoke: $1" || no "smoke: $1"; }
 smoke "materials lab" "pick:520,400;matlab;labvalue:6,60;labok" /tmp/v_ar.br3

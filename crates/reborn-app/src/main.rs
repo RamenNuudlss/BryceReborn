@@ -944,6 +944,16 @@ impl App {
                 None => eprintln!("bryce-reborn: can't save {} yet (no object of its kind in the file to copy)", o.name),
             }
         }
+        // New terrains (copies, replicas, new terrain objects): write their own grid into the copied record.
+        for &(i, ib) in &added {
+            if let (reborn_core::scene::Shape::Terrain(t), None) = (&scene.objects[i].shape, std::env::var_os("REBORN_NOHFREC")) {
+                let old = w.block(ib).to_vec();
+                if let Some(le) = br3::record_endian(&old) {
+                    let rec = br3::heightfield_record(&old, le, &t.field);
+                    w.put_block(ib, &rec);
+                }
+            }
+        }
         // Edited terrains: rebuild their height-field records.
         for (i, o) in scene.objects.iter().enumerate() {
             let (Some(k), reborn_core::scene::Shape::Terrain(t)) = (links[i], &o.shape) else { continue };
