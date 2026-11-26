@@ -1587,6 +1587,8 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
     // Atmosphere Off: the sun no longer lights surfaces; only light objects do (lavalake, statue).
     if std::env::var_os("HOODOO_OFFSUN").is_none() && sky.bryce.is_some_and(|b| b.mode == crate::sky::SkyMode::AtmosphereOff) {
         sky.sun_color = Vec3::ZERO;
+        // Surfaces get about half the ambient light (lavalake, brycetitleart); volumes keep it (clouds).
+        sky.surface_ambient = std::env::var("HOODOO_OFFAMB").ok().and_then(|v| v.parse().ok()).unwrap_or(0.5);
     }
     Ok(Import { scene: Scene { objects, sky, camera, lights }, notes, sources, sky_save, anim, doc_size: comp.doc_size() })
 }

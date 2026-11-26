@@ -142,7 +142,7 @@ impl Scene {
         let amb_k = Material::value_at(&m.amb_val, p, ns).unwrap_or(m.ambient);
         let diff_k = Material::value_at(&m.diff_val, p, ns).unwrap_or(m.diffuse);
         let spec_k = Material::value_at(&m.spec_val, p, ns).unwrap_or(m.specular);
-        let ambient = self.sky.ambient * amb_k * m.ambient_at(p, ns).or(m.ambient_color).unwrap_or(base);
+        let ambient = self.sky.ambient * (self.sky.surface_ambient * amb_k) * m.ambient_at(p, ns).or(m.ambient_color).unwrap_or(base);
         // Calibrated on a plain sphere rendered by Bryce: diffuse = c·d·(0.93·N·L·sun + 0.096),
         // i.e. (1 - w)·N·L + w with w = 0.1 from the sky record.
         let w = if std::env::var_os("HOODOO_NOFLOOR").is_some() { 0.0 } else { self.sky.diffuse_floor };
