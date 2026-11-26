@@ -30,6 +30,27 @@ fn schlick(cos: f32, ior: f32) -> f32 {
 
 impl Scene {
     /// Fraction of sunlight reaching point `p` (transparent blockers let some through).
+    /// Whether an opaque surface lies on the ray within `max_t`. Volumes (clouds, glows) and
+    /// mostly transparent surfaces let light through (dockworld4's lamp sits inside a glow sphere).
+    fn light_blocked(&self, o: Vec3, d: Vec3, max_t: f32) -> bool {
+        let mut ray = Ray { o, d };
+        let mut travelled = 0.0;
+        for _ in 0..8 {
+            let Some(h) = self.intersect(&ray) else { return false };
+            if travelled + h.t >= max_t {
+                return false;
+            }
+            let m = &self.objects[h.obj].material;
+            let passes = m.transparency >= 0.5 || (m.volume.is_some() && std::env::var_os("REBORN_VOLSHADOW").is_none());
+            if !passes {
+                return true;
+            }
+            travelled += h.t + 1e-3;
+            ray.o = ray.o + ray.d * (h.t + 1e-3);
+        }
+        false
+    }
+
     fn sun_visibility(&self, p: Vec3, n: Vec3) -> f32 {
         let mut ray = Ray { o: p + n * 1e-3, d: self.sky.sun_dir };
         let mut vis = 1.0;
@@ -98,8 +119,7 @@ impl Scene {
                 if beam <= 0.0 {
                     continue;
                 }
-                let blocked = to.length() > r
-                    && self.intersect(&Ray { o: p, d: ld }).is_some_and(|h| h.t < d - r && self.objects[h.obj].material.transparency < 0.5);
+                let blocked = to.length() > r && self.light_blocked(p, ld, d - r);
                 if blocked {
                     continue;
                 }
@@ -178,7 +198,7 @@ impl Scene {
                 continue;
             }
             let shadow_ray = Ray { o: p + n * 1e-3, d: ld };
-            let blocked = std::env::var_os("REBORN_NOLIGHTSHADOW").is_none() && self.intersect(&shadow_ray).is_some_and(|h| (far || h.t * h.t < d2) && self.objects[h.obj].material.transparency < 0.5);
+            let blocked = std::env::var_os("REBORN_NOLIGHTSHADOW").is_none() && self.light_blocked(shadow_ray.o, shadow_ray.d, if far { f32::INFINITY } else { d2.sqrt() });
             let beam = l.beam(-ld);
             if beam <= 0.0 {
                 continue;
