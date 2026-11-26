@@ -961,3 +961,18 @@ A + clamp(q², 0, 1)·(B − A). Both mixes now drive the diffuse and ambient co
   torusballet 0.600/21.0 → 0.693/17.6. The sun still uses the scalar test: switching it
   (REBORN_SUNTRANSMIT) is mixed, probably because of volumes on the shadow ray (flag 8 path,
   0x5e4ddc), which is not decoded yet.
+
+### Transparency channel; thelight findings
+
+- Transparency channel (index 8, 0x5624e0): v = the channel's mixed value (slot A's texture value,
+  or the channel constant at +0x10). S+0x60 = min(1, (1 − v) + material float 0x2a8). Not yet
+  compared against our `trans_at`; needs the constant and 0x2a8 for a few materials.
+- thelight: Bryce's in-memory matrices for all 15+15 cones, the glass spheres and the mesh equal our
+  record placements (×½), and the cone shape matches ours: memory-local apex at y = +1, radius
+  (1 − y)/2 (fitted on tracer hits). Camera and geometry are therefore right. The difference is
+  shading: the cones' material (flags 0x1000b, transparency driven by world-mapped jupiter4) and the
+  glass do not go through 0x5e4bc0's material call in 20,000 sampled hits. Another shading path
+  (0x5e82eb / 0x5e8ca9 / 0x5e9088) handles them; next to read.
+- Sun shadows through volumes: switching the sun to the transmit rule while keeping volumes'
+  scalar transparency still moves opaque-only scenes (booleanwaist, discorock). So the difference
+  is not volumes; left on the old test until it is understood.
