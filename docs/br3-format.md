@@ -626,3 +626,22 @@ decoded yet. Bryce Reborn applies the flag-8 case. The other case only runs with
 and adds only the half of that formula that comes from the colour.
 Found by zeroing ranges of the sky record (tools/calib/rawzero.py): bytes 356..416 removed the
 term; 392..404 is the colour.
+
+## Sun-driven sky colours (0x58ef90, partly decoded)
+
+The routine runs once per render on Bryce's global sky object (0x1901ba8 in this install; its
+flags word, +0x160, reads 0x3e000283 for every scene tried, so it is not the document's flags
+record at 268). It finds the 'sunl' object and reads its direction (sun +0xb80, 3 doubles) and
+two colours A (+0xb68) and B (+0xb74). With y = the sun direction's y clamped to [-1, 1], and
+HLS(h, l, s) = 0x5cbd60 (standard HLS to RGB, h in 0..1):
+* c324 (flag 8 clear): day (y >= 0) HLS((145 + 55(1-y))/255, 64(y+1)/255, 0.941); night: 0 when
+  1 + 2y <= 0, else HLS((200 + 55y)/255, 64(1+2y)/255, 0.941). With flag 8: sky +0x1d8 / +0x1e4.
+* B, flag 2: day HLS((160 + 60(1-y))/255, 0.784, 1); night HLS(0.863, (200 + 128y)/255, y+1).
+  Flag 4: day HLS((140 + 115(1-y))/255, (200 - 60(1-y))/255, 1); night HLS(1, (140 + 128y)/255, y+1).
+  Then B = (A + B)/2 (0x597800 subtract, 0x597860 scale, 0x597510 add).
+* +0x378 = 3 - k (flag 2) or 4 - 6(1-y) - 2k (flag 4), with k = 0.2·haze when flag 0x80 is set
+  and 0x400 clear.
+* c330 depends on y: (1, 1, (128 - 127(2y-1))/255) above some threshold, (1, 512y/255, 256y/255)
+  for y > 0, (255(y+1)/255, 0, 0) below.
+The night set (+0x3b8..) is the negated direction with colours 0.5 and 0.625 scales.
+Still to read: how the sky dome and haze use these (0x594d00..).
