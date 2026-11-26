@@ -569,8 +569,9 @@ pub fn remove_object(w: &mut Writer, ib: u32) {
             }
         }
     }
-    // Free the class-list slot.
-    if let Some(i) = inst.values().flatten().find(|i| i.ib == ib).copied() {
+    // Free the class-list slot (only on request: freeing it shifts how later entries are read,
+    // which moved grouped objects; Bryce's own deletes leave the slot and record in place).
+    if let Some(i) = inst.values().flatten().find(|i| i.ib == ib).copied().filter(|_| std::env::var_os("REBORN_FREESLOT").is_some()) {
         let mut lb = w.block(i.list).to_vec();
         lb[i.at..i.at + 60].fill(0);
         w.put_block(i.list, &lb);

@@ -1101,6 +1101,12 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
     let mut hi = Vec3::splat(f32::MIN);
     let mut skipped: HashMap<String, usize> = HashMap::new();
     let groups = group_parents(&raw);
+    // What the scene holds is what its object lists hold: a deleted object keeps its record and
+    // class-list slot but leaves the lists (Bryce's own deletes, and ours).
+    let listed: Option<std::collections::HashSet<u32>> = raw.iter().any(|o| o.class == "C3dRootObjList").then(|| {
+        raw.iter().filter(|o| o.class == "C3dRootObjList" || o.class == "C3dObjList").flat_map(|o| object_list(&o.data)).collect()
+    });
+    let unlisted = |o: &crate::br3::RawObject| listed.as_ref().is_some_and(|l| !l.contains(&o.ptr)) && std::env::var_os("REBORN_ALLOBJS").is_none();
     // Procedural textures by runtime pointer; Bryce's lattice table comes from the user's install.
     let perm = crate::bnoise::Perm::locate().map(Arc::new);
     let mut textures: HashMap<u32, Arc<crate::btexture::Texture>> = HashMap::new();
@@ -1311,6 +1317,9 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                     ));
                 }
             }
+            c if PLACED.contains(&c) && unlisted(o) => {
+                *skipped.entry(format!("{c} (deleted, not in the scene's lists)")).or_default() += 1;
+            }
             c if PLACED.contains(&c) => {
                 let Some(le) = record_endian(&o.data) else { continue };
                 if o.data.len() < 0x1dc {
@@ -1457,7 +1466,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                 objects.push(Object { csg, name: o.name.clone(), shape, material, xform: Some(x) });
                 sources.push(save);
             }
-            "C3dSphereLight" | "C3dConeLight" | "C3dCubeLight" | "C3dParallelLight" if o.data.len() >= 664 => {
+            "C3dSphereLight" | "C3dConeLight" | "C3dCubeLight" | "C3dParallelLight" if o.data.len() >= 664 && !unlisted(o) => {
                 if let Some(le) = record_endian(&o.data) {
                     let r = Rec { d: &o.data, le };
                     let (m2, t2) = (r.mat3(0x17c), r.vec3(0x1c4));
@@ -1992,10 +2001,22 @@ pub fn heightfield_record(old: &[u8], le: bool, f: &HeightField) -> Vec<u8> {
         }
         // Bryce ends the run list with a (0, 0) marker (and reads until it): without it, it crashes.
         body.extend_from_slice(&[0, 0, 0, 0]);
-        let put = |o: &mut Vec<u8>, at: usize, v: u32| o[at..at + 4].copy_from_slice(&if tle { v.to_le_bytes() } else { v.to_be_bytes() });
-        put(&mut out, 0x2e0, f.res as u32);
-        put(&mut out, 0x2ec, body.len() as u32);
-        out.extend_from_slice(&body);
+        // Bryce only keeps runs that are smaller than the plain grid; a larger run list stops it
+        // loading the rest of the scene (an edited terrain went empty), so fall back to plain.
+        if body.len() < 2 * f.h.len() || std::env::var_os("REBORN_HFALWAYSRLE").is_some() {
+            let put = |o: &mut Vec<u8>, at: usize, v: u32| o[at..at + 4].copy_from_slice(&if tle { v.to_le_bytes() } else { v.to_be_bytes() });
+            put(&mut out, 0x2e0, f.res as u32);
+            put(&mut out, 0x2ec, body.len() as u32);
+            out.extend_from_slice(&body);
+            return out;
+        }
+        // Plain record: side at 0x2e0 in the record's byte order, no tag, no run size.
+        out[0x2e0..0x2f0].fill(0);
+        let side = f.res as u32;
+        out[0x2e0..0x2e4].copy_from_slice(&if le { side.to_le_bytes() } else { side.to_be_bytes() });
+        for &v in &f.h {
+            out.extend_from_slice(&if le { q(v).to_le_bytes() } else { q(v).to_be_bytes() });
+        }
     } else {
         for &v in &f.h {
             out.extend_from_slice(&if le { q(v).to_le_bytes() } else { q(v).to_be_bytes() });
@@ -2021,6 +2042,8 @@ mod hf_tests {
                 let r2 = super::Rec { d: &rec, le };
                 let f2 = super::heightfield(&r2).unwrap();
                 assert_eq!(f.h, f2.h, "{}", e.path().display());
+                // Byte-identical: Bryce is strict about the run list (end marker, sizes).
+                assert!(rec == o.data, "{} '{}': re-encoded record differs (len {} vs {}, first diff {:?})", e.path().display(), o.name, rec.len(), o.data.len(), rec.iter().zip(&o.data).position(|(a, b)| a != b));
                 n += 1;
             }
         }

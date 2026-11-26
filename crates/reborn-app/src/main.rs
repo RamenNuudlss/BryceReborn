@@ -995,6 +995,9 @@ impl App {
                 let old = w.block(si.block).to_vec();
                 if let Some(le) = br3::record_endian(&old) {
                     let rec = br3::heightfield_record(&old, le, &t.field);
+                    if std::env::var_os("REBORN_HFDEBUG").is_some() {
+                        eprintln!("terrain {} record {} -> {} bytes, size word {:02x?}", o.name, old.len(), rec.len(), &rec[0x2ec..0x2f0]);
+                    }
                     w.put_block(si.block, &rec);
                 }
             }
