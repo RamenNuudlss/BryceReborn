@@ -212,7 +212,13 @@ impl Scene {
                 }
             }
         }
-        let local = ambient * envk("REBORN_AMBK", 1.0) + diffuse * envk("REBORN_DIFFK", 1.0) + base * diff_k * lit
+        // Sky fill light (Bryce 0x5e3232): from above, no shadow test.
+        let fill = if self.sky.fill != Vec3::ZERO && ns.y > 0.0 {
+            base * self.sky.fill * ((diff_k + amb_k) * 0.5 * ns.y)
+        } else {
+            Vec3::ZERO
+        };
+        let local = fill + ambient * envk("REBORN_AMBK", 1.0) + diffuse * envk("REBORN_DIFFK", 1.0) + base * diff_k * lit
             + m.specular_color * Vec3::ONE.lerp(base, m.metallic) * spec_k * envk("REBORN_LSPECK", 1.0) * lit_spec;
 
         let mut kr = Material::value_at(&m.refl_val, p, ns).unwrap_or(m.reflection);

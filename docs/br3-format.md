@@ -613,3 +613,16 @@ Probes: tools/calib/gdb/brkdump.sh (registers' memory at a breakpoint), memdump.
   sky flag 0x100 is set; in eteggs it is not taken (no breakpoint hits at 0x5e3245).
 * Next: dump the shading context for a ground hit (watch for the patched white material) to see
   which value gives the extra 0.47.
+
+## Sky fill light (found: eteggs)
+
+The colour at sky record 392 is a fill light. Zeroing it in Bryce removes eteggs' extra 0.48 on
+its white ground, and changes beautdesert2, b3dboxanim, skeletondream and watertest too. Every
+sample scene where 392 is non-zero has sky flag 0x100. Shading (0x5e3232): when the normal's
+y > 0, add (diffusion + ambience)·0.5·n.y · fill · surface colour, with no shadow test. Fill
+(0x590073): with flag 8 it is the 392 colour itself (eteggs, beautdesert2, b3dboxanim,
+booleanwaist); otherwise ((2·c324 + B + c520 + A)·0.2 + colour)·0.5 using runtime colours not
+decoded yet. Bryce Reborn applies the flag-8 case. The other case only runs with REBORN_FILLNON8,
+and adds only the half of that formula that comes from the colour.
+Found by zeroing ranges of the sky record (tools/calib/rawzero.py): bytes 356..416 removed the
+term; 392..404 is the colour.

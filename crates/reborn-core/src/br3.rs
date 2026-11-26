@@ -1312,6 +1312,23 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                         _ => SkyMode::AtmosphereOff,
                     };
                     link_sun = flags & 0x200 != 0;
+                    // Sky fill light (flag 0x100, set up at 0x590073): with flag 8 it is the colour at
+                    // 392 itself (eteggs: zeroing that colour in Bryce removes the term). Otherwise it is
+                    // ((2·c + B + D + A)·0.2 + colour)·0.5 with runtime colours not decoded yet, so it is
+                    // left out unless REBORN_FILLNON8 is set.
+                    if flags & 0x100 != 0 && std::env::var_os("REBORN_NOFILL").is_none() {
+                        let c = r.col(392);
+                        if c.is_finite() && c.max_element() <= 4.0 {
+                            sky.fill = if flags & 8 != 0 {
+                                c
+                            } else if std::env::var_os("REBORN_FILLNON8").is_some() {
+                                // Only the colour's half is known; the rest comes from runtime colours.
+                                (Vec3::splat(std::env::var("REBORN_FILLREST").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0)) + c) * 0.5
+                            } else {
+                                Vec3::ZERO
+                            };
+                        }
+                    }
                     if flags & 0x50 == 0 {
                         sky.cloud_cover = 0.0;
                     }

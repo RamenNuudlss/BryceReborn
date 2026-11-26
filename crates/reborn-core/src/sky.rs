@@ -14,6 +14,9 @@ pub struct Sky {
     pub ambient: Vec3,
     /// Scale on the ambient light surfaces receive (Atmosphere Off halves it; volumes keep the full value).
     pub surface_ambient: f32,
+    /// Sky fill light (sky flag 0x100): lights surfaces facing up, (diffusion + ambience)/2 · n.y ·
+    /// fill · surface colour (Bryce 0x5e3232).
+    pub fill: Vec3,
     /// 0..1, how much of the sky the cloud layer covers.
     pub cloud_cover: f32,
     pub cloud_height: f32,
@@ -181,6 +184,7 @@ impl Default for Sky {
             sun_color: Vec3::new(1.0, 0.95, 0.85) * 1.15,
             sun_size: 0.9995,
             surface_ambient: 1.0,
+            fill: Vec3::ZERO,
             ambient: Vec3::new(0.45, 0.52, 0.65),
             cloud_cover: 0.45,
             cloud_height: 400.0,
