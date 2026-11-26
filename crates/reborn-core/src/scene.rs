@@ -41,6 +41,22 @@ impl TerrainShape {
         TerrainShape { field: Arc::new(field), min, size, normals }
     }
 
+    /// Inside the terrain solid: within its footprint and below the (bilinear) surface.
+    pub fn contains(&self, p: Vec3) -> bool {
+        let n = self.field.res;
+        let s = (n - 1) as f32;
+        let q = (p - self.min) / self.size;
+        if !(0.0..=1.0).contains(&q.x) || !(0.0..=1.0).contains(&q.z) || q.y < 0.0 {
+            return false;
+        }
+        let (fx, fz) = (q.x * s, q.z * s);
+        let (x0, z0) = ((fx as usize).min(n - 2), (fz as usize).min(n - 2));
+        let (ax, az) = (fx - x0 as f32, fz - z0 as f32);
+        let h = |x: usize, z: usize| self.field.get(x, z);
+        let top = (h(x0, z0) * (1.0 - ax) + h(x0 + 1, z0) * ax) * (1.0 - az) + (h(x0, z0 + 1) * (1.0 - ax) + h(x0 + 1, z0 + 1) * ax) * az;
+        q.y < top
+    }
+
     fn vnormal(&self, x: usize, z: usize) -> Vec3 {
         self.normals[z * self.field.res + x]
     }
@@ -229,7 +245,8 @@ impl Object {
                 let q = (l.x * l.x + l.z * l.z).sqrt() - ring;
                 q * q + l.y * l.y < tube * tube
             }
-            Shape::Terrain(_) | Shape::Mesh(_) | Shape::Disk | Shape::Square => false,
+            Shape::Terrain(t) => t.contains(l),
+            Shape::Mesh(_) | Shape::Disk | Shape::Square => false,
         }
     }
 

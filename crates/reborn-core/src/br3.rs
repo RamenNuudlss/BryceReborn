@@ -1230,7 +1230,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                     sky.haze_color = r.col(SKY_HAZE_COLOR);
                     sky.fog_color = r.col(SKY_FOG_COLOR);
                     sky.fog_height = r.f64(SKY_FOG_HEIGHT) as f32;
-                    sky.fog_density = r.f64(SKY_FOG) as f32 * 4.0;
+                    sky.fog_density = r.f64(SKY_FOG) as f32 * std::env::var("REBORN_FOGK").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(4.0);
                     let amb_int = r.f64(SKY_AMBIENT_INT) as f32;
                     // Ambient colour times intensity, unscaled: the earlier 0.35 factor left every scene too dark
                     // (reference sweep: 1.0 cuts the mean colour error from 48.2 to 44.3).
@@ -1347,6 +1347,9 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                     }
                 });
                 let (m, t) = (mg, tg);
+                if std::env::var("REBORN_SKIPOBJ").is_ok_and(|v| v.split(',').any(|n| n == o.name)) {
+                    continue;
+                }
                 if std::env::var_os("REBORN_DUMP").is_some() {
                     eprintln!("{:<20} {:<16} t {:>7.2?} rows {:>6.2?}", o.name, c, t.to_array(), [m.x_axis.to_array(), m.y_axis.to_array(), m.z_axis.to_array()]);
                 }
@@ -1527,7 +1530,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
             Camera {
                 position: flip(c.pos),
                 target: flip(c.pos + c.fwd),
-                fov_deg: c.fov.to_degrees(),
+                fov_deg: c.fov.to_degrees() * std::env::var("REBORN_FOVK").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0),
                 fov_horizontal: std::env::var("REBORN_FOVV").is_err(),
                 up: c.up.is_finite().then_some(c.up),
                 zoom,
@@ -1547,12 +1550,26 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
         let up0 = camera.up.unwrap_or(Vec3::Y);
         let right = up0.cross(fwd).normalize();
         let up = fwd.cross(right);
-        let w = right * v.x + up * v.y + fwd * v.z;
+        let w = match std::env::var("REBORN_LINKSUN").as_deref() {
+            Ok("world") => v,
+            Ok("negz") => right * v.x + up * v.y - fwd * v.z,
+            Ok("negx") => -right * v.x + up * v.y + fwd * v.z,
+            Ok("negxz") => -right * v.x + up * v.y - fwd * v.z,
+            Ok("yz") => right * v.x - up * v.z + fwd * v.y,
+            Ok("yz2") => right * v.x + up * v.z - fwd * v.y,
+            Ok("flat") => {
+                // Camera frame without pitch: right / world up / level forward.
+                let f = Vec3::new(fwd.x, 0.0, fwd.z).normalize_or_zero();
+                let r = Vec3::Y.cross(f).normalize_or_zero();
+                r * v.x + Vec3::Y * v.y + f * v.z
+            }
+            _ => right * v.x + up * v.y + fwd * v.z,
+        };
         if w.is_finite() && w.length() > 0.1 {
             sky.sun_dir = w.normalize();
         }
     }
-    notes.push(format!("sun direction {:.2?} (elevation {:.1}°)", sky.sun_dir.to_array(), sky.sun_dir.y.clamp(-1.0, 1.0).asin().to_degrees()));
+    notes.push(format!("sun direction {:.2?} (elevation {:.1}°), colour {:.2?}, ambient {:.2?}", sky.sun_dir.to_array(), sky.sun_dir.y.clamp(-1.0, 1.0).asin().to_degrees(), sky.sun_color.to_array(), sky.ambient.to_array()));
     // Sun below the horizon: Bryce switches to night; the moon (opposite the sun) lights the scene.
     if sky.sun_dir.y < 0.0 && sky.bryce.is_some_and(|b| b.mode != crate::sky::SkyMode::AtmosphereOff) && std::env::var_os("REBORN_NONIGHT").is_none() {
         let envk = |k: &str, d: f32| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
@@ -1569,12 +1586,13 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
         notes.push(format!("not yet supported: {k} ×{n}"));
     }
     // A group is a boolean solid only when something in it subtracts or intersects; terrains and
-    // meshes have no inside test, so they stay ordinary objects.
+    // meshes have no inside test, so they stay ordinary objects (terrains are solid below their surface).
     {
         use crate::scene::{Role, Shape};
         // Booleans only act inside groups (ungrouped objects carry the bits but Bryce ignores them).
         for o in &mut objects {
-            if matches!(o.shape, Shape::Terrain(_) | Shape::Mesh(_)) || o.csg.is_some_and(|(g, _)| g == 0) {
+            let no_inside = matches!(o.shape, Shape::Mesh(_)) || (matches!(o.shape, Shape::Terrain(_)) && std::env::var_os("REBORN_NOTERRCSG").is_some());
+            if no_inside || o.csg.is_some_and(|(g, _)| g == 0) {
                 o.csg = None;
             }
         }
