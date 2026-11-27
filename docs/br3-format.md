@@ -1030,3 +1030,19 @@ A + clamp(q², 0, 1)·(B − A). Both mixes now drive the diffuse and ambient co
   discogateway 0.644/26.6 → 0.713/27.7. No scene got worse. Totals 46.69/14.6 → 46.89/14.4.
 - storm: Bryce's matrices for 60 sampled cones equal ours, and a 640-px render matches the
   reference closely. Its low score comes from aliasing at the 128-px scoring size.
+
+### Octave accumulator 11 (0x5b0280); planes seen from below
+
+- Accumulator dispatch 0x5b05c0: index (w>>8)/10. 0 is 0x5af190; k ≥ 1 is the table at 0x5b0670
+  (k − 1).
+- Accumulator 11: a = 2π·noise10(point/4, 3-D). The point becomes
+  ((x + 12·cos a)/2, (y + 12·sin a)/2, z/2), then the octaves run as accumulator 1 (scale 0.5,
+  gain 1.8, normalised by the weight sum).
+- TurbuCloud8 (sulfurplanet, discogateway) now matches Bryce's evaluator (texcheck: max difference
+  0.0006). discogateway 0.713/27.7 → 0.823/16.7, sulfurplanet 0.618/21.4 → 0.730/20.3. Totals
+  47.11/14.1.
+- Open: sulfurplanet's sky plane (y = 20, transparency 0 with a TurbuCloud8 transparency texture)
+  sits above the camera. Bryce renders it with a mean T of 0.81 (gdb at 0x562510). We cull it as
+  the inside face of a solid; REBORN_PLANEBOTH shows it, but it comes out too opaque (mean T about
+  0.5). That points at object-mode texture placement on planes, not yet decoded. Shadow rays now
+  read textured transparency (`trans_at`).

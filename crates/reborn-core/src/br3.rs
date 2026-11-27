@@ -649,7 +649,9 @@ impl BrMaterial {
             m.spec_val = bind(self.spec_val_tex);
             m.refl_val = bind(self.refl_val_tex);
         }
-        if self.transparency > 0.0 {
+        // A textured transparency channel is evaluated even when the material's own value is 0:
+        // T = min(1, 1 − v) (sulfurplanet's cloud plane: transparency 0, flags 0x10048).
+        if self.transparency > 0.0 || (self.flags & 8 != 0 && std::env::var_os("REBORN_NOTRANSLERP").is_none()) {
             m.trans_tex = bind(self.trans_tex).filter(|_| std::env::var_os("REBORN_NOTRANSTEX").is_none());
         }
         if self.flags & 0x100 != 0 && std::env::var_os("REBORN_NOVOLUME").is_none() {

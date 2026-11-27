@@ -105,7 +105,9 @@ impl Scene {
                 }
                 Some(h) => {
                     let m = &self.objects[h.obj].material;
-                    vis *= m.transparency;
+                    // Bryce's shadow ray reads the evaluated transparency (S+0x60), texture included.
+                    let hp = ray.o + ray.d * h.t;
+                    vis *= if std::env::var_os("REBORN_SHADOWNOTEX").is_some() { m.transparency } else { m.trans_at(hp, h.n).unwrap_or(m.transparency) };
                     if vis < 0.01 {
                         return 0.0;
                     }

@@ -641,7 +641,9 @@ impl Scene {
                 // A ray leaving an opaque solid from inside does not see its inner faces (sulfurplanet:
                 // the camera sits inside a large sphere and Bryce shows the planet and clouds beyond it;
                 // kairock: inside a cube). REBORN_SEEINNER restores the faces.
-                if std::env::var_os("REBORN_SEEINNER").is_none() && n.dot(ray.d) > 0.0 && obj.material.volume.is_none() && obj.material.transparency < 0.5 {
+                if std::env::var_os("REBORN_SEEINNER").is_none() && n.dot(ray.d) > 0.0 && obj.material.volume.is_none() && obj.material.transparency < 0.5
+                    && (!matches!(obj.shape, Shape::Plane { .. }) || std::env::var_os("REBORN_PLANEBOTH").is_none())
+                {
                     continue;
                 }
                 t_max = t;

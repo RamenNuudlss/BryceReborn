@@ -618,7 +618,7 @@ pub fn noise(pm: &Perm, t: u32, x: f64, y: f64, z: f64, mode: i32) -> f64 {
 /// `buf` is scaled/rotated in place exactly like the original, which matters for turbulence.
 pub fn accumulate(pm: &Perm, t: u32, buf: &mut [f64; 3], mode: i32, n: u32, acc: u32) -> Option<f64> {
     let nz = |b: &[f64; 3]| noise(pm, t, b[0], b[1], b[2], mode);
-    let mut r = if matches!(acc, 4 | 9 | 10) { 0.0 } else { nz(buf) };
+    let mut r = if matches!(acc, 4 | 9 | 10 | 11) { 0.0 } else { nz(buf) };
     match acc {
         0 | 1 | 2 => {
             if n == 0 {
@@ -701,6 +701,26 @@ pub fn accumulate(pm: &Perm, t: u32, buf: &mut [f64; 3], mode: i32, n: u32, acc:
                 prev = t;
                 r += t;
                 wsum += k;
+            }
+            Some(r / wsum)
+        }
+        11 => {
+            // 0x5b0280: the point is displaced by 12 along an angle 2π·(noise type 10 of point/4, 3-D),
+            // halved, then octaves as accumulator 1 (gain 1.8, scale 0.5).
+            let a = noise(pm, 10, buf[0] * 0.25, buf[1] * 0.25, buf[2] * 0.25, 2) * 6.2831853072;
+            buf[0] = (a.cos() * 12.0 + buf[0]) * 0.5;
+            buf[1] = (a.sin() * 12.0 + buf[1]) * 0.5;
+            buf[2] *= 0.5;
+            let mut r = nz(buf);
+            if n == 0 {
+                return Some(r);
+            }
+            let (mut amp, mut wsum) = (1.0, 1.0);
+            for _ in 0..n {
+                buf.iter_mut().for_each(|v| *v *= 0.5);
+                amp *= 1.8;
+                r += nz(buf) * amp;
+                wsum += amp;
             }
             Some(r / wsum)
         }

@@ -12,7 +12,7 @@ use crate::bnoise::{accumulate, noise, supported, Perm};
 const BASE: usize = 0x1f8;
 const COMPS: [usize; 3] = [0x50, 0x160, 0x270];
 /// Octave accumulators implemented (and verified) in bnoise::accumulate.
-const ACC_OK: [u32; 9] = [0, 1, 2, 3, 4, 5, 6, 9, 10];
+const ACC_OK: [u32; 10] = [0, 1, 2, 3, 4, 5, 6, 9, 10, 11];
 
 /// Per-shading-point globals Bryce feeds into filters and blends (slope-, altitude- and
 /// orientation-like quantities; zero where unknown).
