@@ -471,11 +471,16 @@ impl Scene {
             let lp = l0.lerp(l1, f);
             let tv = crate::material::Material::value_at(&v.density_tex, p, Vec3::Y).unwrap_or(1.0) as f64;
             if std::env::var_os("REBORN_VOLTDEBUG").is_some() { eprintln!("T {tv:.3}"); }
-            let d = (tv - ex.threshold as f64).max(0.0).min(1.0);
+            // Bryce does not clamp d to 1 (0x5e7ce0); REBORN_OLDVOLEXP keeps the old clamp and e^{6d}.
+            let old = std::env::var_os("REBORN_OLDVOLEXP").is_some();
+            let d = if old { (tv - ex.threshold as f64).max(0.0).min(1.0) } else { (tv - ex.threshold as f64).max(0.0) };
             let mut alpha = 0.0;
             if d > 0.0 {
                 let w = 1.0 - lp.length() as f64;
-                alpha = d * (1.0 - (-((6.0 * d).exp() + 5.0) * w).exp());
+                // The inner exponent is HTEdge (S+0x98 = file 888, read at 0x5e8329 `fsub [esp+0x278]`
+                // in the shared skeleton), a per-material constant, not the sample density.
+                let e = if old { 6.0 * d } else { 6.0 * (1.0 - ex.edge as f64) };
+                alpha = d * (1.0 - (-(e.exp() + 5.0) * w).exp());
                 if t > 100.0 {
                     alpha *= 1.0 - (t - 100.0) * 0.01;
                 }

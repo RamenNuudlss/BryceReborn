@@ -1062,3 +1062,42 @@ A + clamp(q², 0, 1)·(B − A). Both mixes now drive the diffuse and ambient co
   parameters. REBORN_FITHAZE restores the fitted model everywhere.
 - Results: thelight 0.594/45.4 → 0.803/27.6, channelmarker 0.807/6.4 → 0.930/2.0,
   wetdune2 0.711 → 0.822, torusballet 0.740 → 0.779. Totals 47.23/14.0 → 47.64/13.4.
+
+## Session (Windows PC): debugger route, terrain grid, volume march corrections
+
+* **Debugger route on Windows.** WSL2 Ubuntu 22.04 + wine 6.0.3 + gdb 12.1 + Xvfb, prefixes
+  /home/claude/wineprefix{,2} with the user's CD folder mapped as a cdrom D:. A fresh 640-px Bryce render
+  of earth there equals the reference exactly. tools/verify.sh runs under Git Bash and drives Bryce
+  through `wsl.exe` (REBORN_WSL).
+* **Sampling is not the problem.** Rendering every scene at its reference width (aa 1) instead of
+  128 px leaves the fidelity scores essentially unchanged (storm 0.354 -> 0.361).
+* **Heightfield grid spacing is 1/N.** gdb at the bump call 0x5617e2 (hit record esi: +0 world point,
+  +0x30 normal, +0x48 = ray distance, checked against |p − camera|) gave Bryce's terrain hits in
+  arrangingobjectscompleted. Mapped into the grid (examples/hfconv), they lie on the bilinear surface to
+  2e-4 of the box height when vertex i sits at local −128 + i (spacing 1/N of the box), against up to
+  1e-2 with spacing 1/(N−1); transposed or mirrored grids are far off. Our hit distances along the
+  same rays now match Bryce's to 4e-3 (were off by up to 0.19). REBORN_OLDGRID restores 1/(N−1).
+* **Bump vector checked.** At those hit points, with Bryce's normals, our bumped normal equals
+  Bryce's to 5 decimals (examples/bumpat). Material flag 0x10 fades the bump with distance
+  (0x561740..0x5617a4): amount = 20·bump·e^(−x), x = max(0, texture+0x168 · ray distance · k), k =
+  0.00016 for 'brtx' textures and 0.0004 for pictures (constants 0x6296a0 / 0x6296a8; e^ via
+  2^(−x·log2 e)). Not ported yet (no material in the tested scene has 0x10).
+* **Volume march 0x5e7ce0 corrected** (static reading, workdata notes): the opacity's inner term is
+  e^{6(1 − HTEdge)} with HTEdge = shading sample S+0x98 = file 888 (0x5e8329 `fsub [esp+0x278]`), not
+  e^{6d}; d is not clamped to 1; the colour is S+4, the diffuse colour (file 300 or the diffuse
+  texture), while file 872 only filters light leaving the volume. clouds 0.909/36.6 -> 1.000/0.5,
+  dockworld4 0.924/1.6 -> 0.968/0.9. Still open: step × ray depth when depth > 1 (0x5e868b), the
+  interior filter on shadow rays, and the two other marches:
+  * 0x5e8610 (flag 0x200, discogateway's torus): exponent 40·step, normal from the density gradient,
+    full light loop 0x5e2680 per sample.
+  * 0x5e9f20 (flag 0x400, light beams in lightcompleted, movingsmoker, pendulum, skeletondream, vlx):
+    no shadows cast, exponent 10·step, opacity from scattered light Lsum = min(1, Lsum + k·I·α) with
+    k = 0.02 for the sun and 0.09 for other lights, colour = diffuse × light colours.
+* **Sky flag 0x800000** (record 268; brycetitleart has 0x3c800200) is a volumetric light-scatter pass
+  (march 0x5eac30, 500 steps; 0x1000000 gives 1000): along the ray up to 64 units, for each light,
+  acc += colour·I·(1 − t/64)·2·D·1.2 (I with falloff, ×2.4 for non-sun lights, shadowed unless light
+  flag 0x800), C = min(acc/(2N), 1) added to the pixel. D = sky memory +0x2f8 (record 832 inferred).
+  It only brightens, so brycetitleart's near-black reference needs another explanation.
+* **Objects on paths** (bouncingbal): Bryce's render-time ball is at (1.8949, 1.0807, 1.8949) at
+  t = 5 = duration, near but not on the last node (1.9106, 1.0181, 1.9106). The Obj_ePathT track (big
+  endian) holds key 0 = 5.04 and a 13-pair (x, y) table ending at (1, 1); not decoded yet.

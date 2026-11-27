@@ -376,6 +376,7 @@ struct BrMaterial {
     density_tex: Option<u32>,
     base_density: f32,
     vol_fuzz: f32,
+    vol_edge: f32,
     vol_quality: f32,
     vol_c: Vec3,
     /// Runtime pointer of a procedural texture driving the diffuse colour ("brtx" block).
@@ -489,6 +490,7 @@ fn read_material(d: &[u8]) -> Option<BrMaterial> {
         density_tex: tex_ptr(832),
         base_density: r.f32(860),
         vol_fuzz: r.f32(892),
+        vol_edge: r.f32(888),
         vol_quality: r.f32(896),
         vol_c: r.col(872),
         diffuse_pict: pict_ptr(MAT_DIFFUSE_C - 28),
@@ -664,12 +666,16 @@ impl BrMaterial {
             }
             m.volume = Some(crate::material::Volume {
                 base,
-                color: if self.vol_c.length() > 0.01 { self.vol_c } else { self.diffuse_c },
+                // The march's colour is the shading sample's diffuse colour S+4 (file 300 or the
+                // diffuse texture; 0x5e7ce0 / 0x5e8610 read [S+4]). File 872 is only the interior
+                // filter on light leaving the volume. REBORN_VOLCOL872 restores the old choice.
+                color: if std::env::var_os("REBORN_VOLCOL872").is_some() && self.vol_c.length() > 0.01 { self.vol_c } else { self.diffuse_c },
                 density_tex: bind(self.density_tex),
                 color_tex: bind(self.diffuse_tex).filter(|t: &crate::material::TexRef| t.0.colour_known()),
                 exact: (self.base_density.is_finite() && self.vol_fuzz.is_finite() && self.vol_quality.is_finite() && std::env::var_os("REBORN_OLDVOL").is_none()).then(|| crate::material::VolExact {
                     threshold: self.base_density,
                     fuzz: self.vol_fuzz,
+                    edge: if self.vol_edge.is_finite() { self.vol_edge } else { 1.0 },
                     quality: self.vol_quality,
                     additive: self.flags & 0x2000 != 0,
                 }),

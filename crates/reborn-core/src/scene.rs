@@ -19,6 +19,20 @@ pub struct Hit {
     pub obj: usize,
 }
 
+/// Grid units per box width. Bryce's heightfield vertex i sits at local x = -128 + i of its
+/// (-128..128) box, i.e. 1/N of the box per cell, and the last vertex is one cell short of the far
+/// edge. Found by mapping Bryce's terrain hit points (gdb at the bump call 0x5617e2, hit+0 in
+/// arrangingobjectscompleted) into the grid: they lie on the bilinear surface to 2e-4 of the box
+/// height with spacing 1/N, against up to 1e-2 with 1/(N-1). REBORN_OLDGRID restores 1/(N-1).
+fn grid_scale(n: usize) -> f32 {
+    if old_grid() { (n - 1) as f32 } else { n as f32 }
+}
+
+fn old_grid() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var_os("REBORN_OLDGRID").is_some())
+}
+
 #[derive(Clone)]
 pub struct TerrainShape {
     pub field: Arc<HeightField>,
@@ -33,9 +47,13 @@ impl TerrainShape {
     pub fn new(field: HeightField, min: Vec3, size: Vec3) -> Self {
         let n = field.res;
         let mut normals = Vec::with_capacity(n * n);
+        // Bryce's grid spacing is 1/N of the box (vertex i at local -128 + i, see `grid_scale`), so
+        // the slopes are N/(N-1) times local_normal's (which assumes 1/(N-1)).
+        let k = if old_grid() { 1.0 } else { n as f32 / (n - 1) as f32 };
         for z in 0..n {
             for x in 0..n {
-                normals.push(field.local_normal(x, z));
+                let l = field.local_normal(x, z);
+                normals.push(Vec3::new(l.x * k, l.y, l.z * k));
             }
         }
         TerrainShape { field: Arc::new(field), min, size, normals }
@@ -45,11 +63,12 @@ impl TerrainShape {
     pub fn contains(&self, p: Vec3) -> bool {
         let n = self.field.res;
         let s = (n - 1) as f32;
+        let g = grid_scale(n);
         let q = (p - self.min) / self.size;
-        if !(0.0..=1.0).contains(&q.x) || !(0.0..=1.0).contains(&q.z) || q.y < 0.0 {
+        let (fx, fz) = (q.x * g, q.z * g);
+        if !(0.0..=s).contains(&fx) || !(0.0..=s).contains(&fz) || q.y < 0.0 {
             return false;
         }
-        let (fx, fz) = (q.x * s, q.z * s);
         let (x0, z0) = ((fx as usize).min(n - 2), (fz as usize).min(n - 2));
         let (ax, az) = (fx - x0 as f32, fz - z0 as f32);
         let h = |x: usize, z: usize| self.field.get(x, z);
@@ -66,7 +85,8 @@ impl TerrainShape {
     fn intersect(&self, ray: &Ray, t_max: f32) -> Option<(f32, Vec3)> {
         let n = self.field.res;
         let s = (n - 1) as f32;
-        let scale = Vec3::new(s / self.size.x, 1.0 / self.size.y, s / self.size.z);
+        let g = grid_scale(n);
+        let scale = Vec3::new(g / self.size.x, 1.0 / self.size.y, g / self.size.z);
         let o = (ray.o - self.min) * scale;
         let d = ray.d * scale;
 
