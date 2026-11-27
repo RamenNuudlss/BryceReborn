@@ -1206,3 +1206,19 @@ colour only with REBORN_NOCUSTOMNIGHT). thelight 0.803 -> 0.889, torusballet 0.7
   0x5e4da3). Why it returns T = 0 is the next thing to read (candidates: the ray starting "inside" the
   terrain, or the tracer's inside-object path with interior absorption). arrangingobjectscompleted's sand
   gets T = 1 under the same probe.
+
+## Cloud shadows (0x594130) — beautdesert2's dark foreground, solved
+
+A shadow ray that hits nothing calls the sky's 0x594130 (tracer 0x5e45e6: `cmp byte [esi+0xc1], 1` then
+`call 0x594130`), which multiplies T (ray +0x228) when sky flags have 1, 0x10 and 0x1000 and lack 0x800,
+for d.y > 0. Per cloud layer, where the ray crosses it (same coordinates as the sky's layers; memory
++0x4d0/+0x4c8 heights, +0x4f8/+0x500 and +0x4e8/+0x4f0 winds, +0x508 scale):
+* coverage k = cover + 0.5·(2v − 1)·amp (high) or cover + (2v − 1)·amp (low);
+* when +0x510 (record 344) ≠ 0: k ×= 1 − c510·(1 − clamp(0.8·Σ f·noise₅(a·X/f, b·c518/f, a·Z/f))),
+  f = 1, ½, … while > 0.001 (noise type 5 = 0x5ac850 via the dispatch table at 0x5af120; a, b = 40, 0.008
+  high, 20, 0.005 low; c518 = record 352);
+* T ×= (1 − clamp(k, 0, 1))·d.y.
+Found by following beautdesert2's foreground hits: gdb showed the shadow routine returning T = 0 for
+rays that reach the sky (no surface hit, 0x5e2b62 / 0x5e765f), sun intensity 1.1255, colour before haze
+≈0.113·diffuse. Ported as ExactClouds::shadow on the sun's visibility. beautdesert2 0.837/35.5 ->
+0.999/6.8, torusballet 0.847/10.7 -> 0.935/7.0; none worse. REBORN_NOCLOUDSHADOW turns it off.

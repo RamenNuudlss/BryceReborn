@@ -221,6 +221,12 @@ impl Scene {
         } else {
             self.transmit(p + n * 1e-3, self.sky.sun_dir, f32::INFINITY)
         };
+        // Cloud shadows: a sun shadow ray that reaches the sky is attenuated by the cloud layers
+        // (Bryce 0x594130; beautdesert2's foreground gets T = 0 there). REBORN_NOCLOUDSHADOW skips it.
+        let vis = match (&self.sky.exact_clouds, &self.sky.bryce) {
+            (Some(cl), Some(b)) if vis > 0.0 && std::env::var_os("REBORN_NOCLOUDSHADOW").is_none() => vis * cl.shadow(p, self.sky.sun_dir, b.flags),
+            _ => vis,
+        };
         let shadow = 1.0 - self.sky.shadow_intensity * (1.0 - vis);
         let amb_k = Material::value_at(&m.amb_val, p, ns).unwrap_or(m.ambient);
         let diff_k = Material::value_at(&m.diff_val, p, ns).unwrap_or(m.diffuse);

@@ -1678,6 +1678,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                                 amp: r.f64(SKY_AMPLITUDE),
                                 cloud_color: r.col(SKY_COLOR),
                                 ambient: r.col(SKY_AMBIENT),
+                                oct: (r.f64(344), r.f64(352)),
                             });
                         }
                     }

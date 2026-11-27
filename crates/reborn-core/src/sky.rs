@@ -213,6 +213,9 @@ pub struct ExactClouds {
     pub amp: f64,
     pub cloud_color: Vec3,
     pub ambient: Vec3,
+    /// Sky record 344 / 352 (memory +0x510 / +0x518): the cloud shadows' octave mix and its
+    /// noise y coordinate.
+    pub oct: (f64, f64),
 }
 
 impl std::fmt::Debug for ExactClouds {
@@ -222,6 +225,63 @@ impl std::fmt::Debug for ExactClouds {
 }
 
 impl ExactClouds {
+    /// Cloud shadows on a shadow ray that escapes to the sky (0x594130, called from the tracer at
+    /// 0x5e45f2): only with sky flags 1, 0x10 and 0x1000 and without 0x800, for d.y > 0. Each
+    /// layer's coverage k where the ray crosses it (as the sky's layers: high at level + 24.414
+    /// with half wind and (X + 0.5Z, Z, h); low at level with (X + 360.3, Z + 360.3, h)), when
+    /// memory +0x510 ≠ 0 scaled by 1 − c510·(1 − clamp(0.8·Σ f·noise₅(a·X/f, b·c518/f, a·Z/f)))
+    /// over f = 1, ½, … > 0.001 (a, b = 40, 0.008 high; 20, 0.005 low), clamped to [0, 1];
+    /// T ×= (1 − k)·d.y per layer. Returns the factor on T.
+    pub fn shadow(&self, o: Vec3, d: Vec3, flags: u32) -> f32 {
+        if flags & 1 == 0 || flags & 0x10 == 0 || flags & 0x800 != 0 || flags & 0x1000 == 0 || d.y <= 0.0 {
+            return 1.0;
+        }
+        let g = crate::btexture::Globals::default();
+        let (o, dd) = (o.as_dvec3(), d.as_dvec3());
+        let sc = self.freq * 0.00256;
+        let octave = |x: f64, z: f64, a: f64, b: f64| {
+            let (mut sum, mut f) = (0.0, 1.0);
+            loop {
+                sum += crate::bnoise::noise(&self.perm, 5, a * x / f, b * self.oct.1 / f, a * z / f, 2) * f;
+                f *= 0.5;
+                if f <= 0.001 {
+                    break;
+                }
+            }
+            1.0 - (1.0 - (sum * 0.8).clamp(0.0, 1.0)) * self.oct.0
+        };
+        let mut t_factor = 1.0f64;
+        if flags & 0x20 != 0 {
+            if let Some(tex) = &self.high {
+                let h = self.level + 24.414_062_5;
+                let t = (h - o.y) / dd.y;
+                let x = (t * dd.x + o.x + self.wind.0 * 0.5) * sc;
+                let z = (t * dd.z + o.z + self.wind.1 * 0.5) * sc;
+                let (v, _) = tex.eval(&self.perm, [x + 0.5 * z, z, h], &g);
+                let mut k = self.cover + 0.5 * (2.0 * v - 1.0) * self.amp;
+                if self.oct.0 != 0.0 {
+                    k *= octave(x, z, 40.0, 0.008);
+                }
+                t_factor *= (1.0 - k.clamp(0.0, 1.0)) * dd.y;
+            }
+        }
+        if flags & 0x40 != 0 {
+            if let Some(tex) = &self.low {
+                let h = self.level;
+                let t = (h - o.y) / dd.y;
+                let x = (t * dd.x + o.x + self.wind.0) * sc;
+                let z = (t * dd.z + o.z + self.wind.1) * sc;
+                let (v, _) = tex.eval(&self.perm, [x + 360.3, z + 360.3, h], &g);
+                let mut k = self.cover + (2.0 * v - 1.0) * self.amp;
+                if self.oct.0 != 0.0 {
+                    k *= octave(x, z, 20.0, 0.005);
+                }
+                t_factor *= (1.0 - k.clamp(0.0, 1.0)) * dd.y;
+            }
+        }
+        t_factor as f32
+    }
+
     /// Applies the cloud layers to `col` for a ray from `o` along `d` (d.y > 0). `y` is the sun's
     /// height, `a` the light colour, `horizon` the c330 colour.
     pub fn apply(&self, col: Vec3, o: Vec3, d: Vec3, y: f32, a: Vec3, horizon: Vec3, flags: u32, u: f32) -> Vec3 {
