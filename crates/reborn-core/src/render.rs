@@ -299,18 +299,23 @@ impl Scene {
 
         let mut kr = Material::value_at(&m.refl_val, p, ns).unwrap_or(m.reflection);
         let mut kt = m.trans_at(p, ns).unwrap_or(m.transparency);
-        let lerp_t = std::env::var_os("REBORN_NOTRANSLERP").is_none() && !m.fresnel;
-        if lerp_t && m.bflags & 8 == 0 && std::env::var_os("REBORN_TRANSFLAG8").is_some() {
-            kt = 0.0;
-        }
-        if m.fresnel && std::env::var_os("REBORN_SCHLICK").is_none() {
+        // The tracer lerps toward the transmitted colour only when the shading sample's flags (the
+        // material flag word, 0x5678a0 copies memory 0x324 to S+0) have 8: 0x5e674c `test byte ptr
+        // [esp+0x118], 8; je 0x5e69c9`. Every other transparent material goes through the weighted
+        // transmission 0x5e3630 (added on top, filtered by the transparent colour); gdb on
+        // arrangingobjectscompleted's beach ball: S flags 0x10040, T 0.3729. REBORN_TRANSLERPALL keeps
+        // the old lerp for every non-refracting material.
+        let flag8_rule = std::env::var_os("REBORN_TRANSLERPALL").is_none() && m.bflags != 0;
+        let lerp_t = std::env::var_os("REBORN_NOTRANSLERP").is_none() && !m.fresnel && (!flag8_rule || m.bflags & 8 != 0);
+        let weighted = m.fresnel || (flag8_rule && !lerp_t);
+        if weighted && std::env::var_os("REBORN_SCHLICK").is_none() && (m.fresnel || kt > 0.0) {
             // Bryce's reflection/transmission weights (0x5e3480 / 0x5e3630): with
             // c = 1 − e^(−10·(ior − 1)) and p = (0.98·|cos|)^0.8, transmission T·(1 + c·(p − 1)),
             // and reflection gains what transmission lost: R + T − that.
             let c = 1.0 - (-10.0 * (m.ior - 1.0).max(0.0)).exp();
             let cos = ray.d.dot(ns).abs();
             let tm = kt * (1.0 + c * ((0.98 * cos).powf(0.8) - 1.0));
-            kr = m.min_reflect + kt - tm;
+            kr = if m.fresnel { m.min_reflect } else { kr } + kt - tm;
             kt = tm;
         } else if m.fresnel {
             let f = schlick((-ray.d).dot(ns).clamp(0.0, 1.0), m.ior);
@@ -363,7 +368,7 @@ impl Scene {
                     } else {
                         // Bryce's transmission colour (0x5e3630): transparent colour × lerp(white,
                         // diffuse colour, u), u = 1 − e^(−4.328·(ior − 1)).
-                        let tint = if m.fresnel && std::env::var_os("REBORN_SCHLICK").is_none() {
+                        let tint = if weighted && std::env::var_os("REBORN_SCHLICK").is_none() {
                             let u = 1.0 - (-4.32808512266689 * (m.ior - 1.0).max(0.0)).exp();
                             m.trans_color * Vec3::ONE.lerp(base, u)
                         } else {

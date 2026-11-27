@@ -1152,3 +1152,13 @@ channels (gdb at 0x5e4bc0: no hits during a full render) and the reference terra
 the diffuse colour 0.499. The invented altitude ("mountain") colouring for untextured terrains is gone
 (REBORN_MOUNTAIN restores it). terrain1 0.873/18.3 -> 1.000/1.1, creatingobjectscompleted 0.929 -> 0.986,
 materials1 0.907 -> 0.979; lavalake's structure rises (0.912 -> 0.967) while its colour error grows (11.8 -> 14.9).
+
+## Transparency lerp needs material flag 8 (0x5e674c)
+
+The shading sample's flags are the material flag word (0x5678a0: S+0 = memory 0x324 = file 268). The
+tracer's transmission lerp starts with `test byte ptr [esp+0x118], 8; je 0x5e69c9`: without flag 8 there
+is no lerp. Those materials take the weighted transmission 0x5e3630 instead (added on top of the surface,
+filtered by the transparent colour; for ior ≤ 1 the weight is T itself). The beach ball (gdb: S flags
+0x10040, T 0.3729, transparent colour red) therefore stays yellow; the tutorial scenes' "moon" sphere uses
+that material (animatetutor 0.987 -> 0.996). REBORN_TRANSLERPALL restores the lerp for every non-refracting
+material. Over the 54 references: structure 48.10 -> 48.15, colour unchanged.
