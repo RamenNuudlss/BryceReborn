@@ -39,6 +39,17 @@ fn schlick(cos: f32, ior: f32) -> f32 {
     r0 + (1.0 - r0) * (1.0 - cos).powi(5)
 }
 
+/// A transparent hit's shadow filter colour. Flag-8 materials lerp the transparent colour f toward
+/// white by the hit's T (0x5e4ddc `test [S],8`; 0x5686f0 builds 1 − f, 0x597860 scales it by T,
+/// 0x597510 adds f): f + T·(1 − f). Others use f as is. REBORN_NOFLAG8FILTER keeps f.
+fn shadow_filter(m: &Material, f: Vec3, t: f32) -> Vec3 {
+    if m.bflags & 8 != 0 && std::env::var_os("REBORN_NOFLAG8FILTER").is_none() {
+        f + (Vec3::ONE - f) * t
+    } else {
+        f
+    }
+}
+
 impl Scene {
     /// Bryce's shadow ray (0x5e7070 → tracer → 0x5e32f0 per transparent hit): returns the light
     /// amount T and the filter colour. Each transparent surface multiplies the colour by its
@@ -60,15 +71,20 @@ impl Scene {
                 if m.transparency <= 0.0 {
                     return (0.0, Vec3::ZERO);
                 }
-                let c = 1.0 - (-10.0 * (m.ior - 1.0).max(0.0)).exp();
+                // Flag-8 materials zero S+0xc0 / S+0xd0 (c) before the filter call: 0x5e4d61..0x5e4d98.
+                let c = if m.bflags & 8 != 0 && std::env::var_os("REBORN_NOFLAG8FILTER").is_none() { 0.0 } else { 1.0 - (-10.0 * (m.ior - 1.0).max(0.0)).exp() };
                 let cos = h.n.dot(d).abs();
                 let mut k = m.transparency;
                 if c > 0.0 {
                     k *= 1.0 + c * ((0.98 * cos).powf(0.8) - 1.0);
                     k *= 1.0 + c * cos.powi(4);
                 }
+                if SHADE_PROBE.load(std::sync::atomic::Ordering::Relaxed) {
+                    let hp = ray.o + ray.d * h.t;
+                    eprintln!("  lightray hit obj {} at {hp:.3} k {k:.4} trans {:.4} trans_at {:?} tc {:.4} flags {:#x}", h.obj, m.transparency, m.trans_at(hp, h.n), m.trans_color_at(hp, h.n), m.bflags);
+                }
                 t *= k;
-                col *= m.trans_color_at(ray.o + ray.d * h.t, h.n);
+                col *= shadow_filter(m, m.trans_color_at(ray.o + ray.d * h.t, h.n), k);
                 if t <= 1e-4 {
                     return (0.0, Vec3::ZERO);
                 }
@@ -102,11 +118,21 @@ impl Scene {
     }
 
     fn sun_visibility(&self, p: Vec3, n: Vec3, own: Option<usize>) -> f32 {
+        self.sun_visibility_col(p, n, own).0
+    }
+
+    /// The sun's shadow amount and filter colour. Bryce multiplies each transparent hit's S+0x54
+    /// (the transparent colour, textured) into the shadow context's colour (+0x230) at 0x5e50f5,
+    /// next to T (+0x228); gdb on camerascenecompleted's beach ball shadow: T 0.3729 per surface and
+    /// filter = S+0x54 (0.8627, 0.3647, 0.2902) etc. REBORN_NOSUNFILTER keeps white.
+    fn sun_visibility_col(&self, p: Vec3, n: Vec3, own: Option<usize>) -> (f32, Vec3) {
         let mut ray = Ray { o: p + n * 1e-3, d: self.sky.sun_dir };
         let mut vis = 1.0;
+        let mut col = Vec3::ONE;
+        let filt = std::env::var_os("REBORN_NOSUNFILTER").is_none();
         for _ in 0..4 {
             match self.intersect(&ray) {
-                None => return vis,
+                None => return (vis, col),
                 Some(h) if Some(h.obj) == own => {
                     ray.o = ray.o + ray.d * (h.t + 1e-3);
                 }
@@ -114,15 +140,22 @@ impl Scene {
                     let m = &self.objects[h.obj].material;
                     // Bryce's shadow ray reads the evaluated transparency (S+0x60), texture included.
                     let hp = ray.o + ray.d * h.t;
+                    if SHADE_PROBE.load(std::sync::atomic::Ordering::Relaxed) {
+                        eprintln!("  sunray hit obj {} at {hp:.3} T {:.3} tc {:.3} flags {:#x}", h.obj, m.trans_at(hp, h.n).unwrap_or(m.transparency), m.trans_color_at(hp, h.n), m.bflags);
+                    }
                     vis *= if std::env::var_os("REBORN_SHADOWNOTEX").is_some() { m.transparency } else { m.trans_at(hp, h.n).unwrap_or(m.transparency) };
                     if vis < 0.01 {
-                        return 0.0;
+                        return (0.0, col);
+                    }
+                    if filt && m.volume.is_none() {
+                        let t_hit = if std::env::var_os("REBORN_SHADOWNOTEX").is_some() { m.transparency } else { m.trans_at(hp, h.n).unwrap_or(m.transparency) };
+                        col *= shadow_filter(m, m.trans_color_at(hp, h.n), t_hit);
                     }
                     ray.o = ray.o + ray.d * (h.t + 1e-3);
                 }
             }
         }
-        vis
+        (vis, col)
     }
 
     pub fn trace(&self, ray: &Ray, depth: u32, max_depth: u32) -> Vec3 {
@@ -224,7 +257,7 @@ impl Scene {
         } else if std::env::var_os("REBORN_SUNTRANSMIT").is_none() || own.is_some() {
             // The sun keeps the scalar test for now: with Bryce's transmit rule it gains on some
             // scenes and loses on others (volumes on the shadow ray are not decoded yet).
-            (self.sun_visibility(p, n, own), Vec3::ONE)
+            self.sun_visibility_col(p, n, own)
         } else {
             self.transmit(p + n * 1e-3, self.sky.sun_dir, f32::INFINITY)
         };

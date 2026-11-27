@@ -1389,3 +1389,22 @@ The tracer skips reflection and transmission once the ray's depth (ctx +0xf0) re
 to the haze call). gdb at 0x5e59fc reads 6 in syncrovelo and materials1; syncrovelo's rays reach depths
 0..6 (counts over 4,000 checks: 852 at depth 0, 384 at 4, 151 at 5, 57 at 6). Our renders used 5; now
 `render::bryce_max_depth()` = 6 (REBORN_MAXDEPTH overrides).
+
+## Shadow filter colour: textured, flag-8 lerp, and the sun
+
+- Per transparent hit, the tracer's shadow mode calls the shader's vtable +8 (0x5e32f0: filter =
+  S+0x54, T = S+0x60 weighted by c) at 0x5e4dd9 and multiplies both into the shadow context at
+  0x5e50f5 (T into +0x228, filter into +0x230).
+- Flag 8 (0x5e4ddc `test [S],8`): filter = f + T·(1 − f) (0x5686f0 builds 1 − f, 0x597860 scales it by
+  T, 0x597510 adds f). gdb on channelmarker's flag-0x10048 shell: S54 (0.7961, 0.8196, 0.8941),
+  S60 0.8305, filter (0.9654, 0.9694, 0.9821). Flag 8 also zeroes S+0xc0 / S+0xd0 (c) at
+  0x5e4d61..0x5e4d98; entry T 0.8305 = S60 exactly (exit hit 0.8277).
+- The sun uses the same filter: camerascenecompleted's beach-ball shadow, gdb at 0x5e50f5: T 0.3729
+  per surface (0.139 for both, which our scalar test already gives) and filter = the textured S+0x54
+  (0.8627, 0.3647, 0.2902) etc. Our sun now keeps its scalar test but multiplies the sun colour by
+  the accumulated filter (`sun_visibility_col`); an opaque hit keeps the filter gathered so far.
+  REBORN_NOSUNFILTER / REBORN_NOFLAG8FILTER restore white / the plain filter.
+- Scores: camerascenecompleted 0.9854/3.63 -> 0.9860/3.53; arrangingobjectscompleted 0.9584/9.85 ->
+  0.9571/9.91; channelmarker 0.9004/1.89 -> 0.8553/2.11. channelmarker's old score relied on c > 0 on a
+  flag-8 surface (T > 1 brightened its lights); Bryce's T there is 0.83, so the remaining difference
+  is elsewhere (open).
