@@ -1586,7 +1586,10 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                 }
                 let c = r.col(SUN_COLOR);
                 if unit(c) {
-                    sky.sun_color = c * 1.1;
+                    // Sun intensity (sun object +0xbc0) = 287/255 (0x62a9f0, set at 0x5901e0 in the sky
+                    // set-up; gdb: 1.12550 in beautdesert2, arrangingobjectscompleted, earth, wetdune2).
+                    // REBORN_SUN11 restores the old fitted 1.1.
+                    sky.sun_color = c * if std::env::var_os("REBORN_SUN11").is_some() { 1.1 } else { 287.0 / 255.0 };
                 }
                 let _halo = r.col(SUN_HALO);
                 let (ca, cb) = (r.col(836), r.col(848));

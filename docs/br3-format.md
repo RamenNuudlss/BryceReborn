@@ -1192,3 +1192,17 @@ colour only with REBORN_NOCUSTOMNIGHT). thelight 0.803 -> 0.889, torusballet 0.7
 * With both, our hits on beautdesert2's terrain equal Bryce's (t 150.73026, normal (0.2169, 0.7853,
   −0.5800) against (0.2166, 0.7854, −0.5799)). Scores dip slightly (beautdesert2 0.869 -> 0.849): the
   remaining shading differences were partly masked by the geometry error.
+
+## Sun intensity 287/255; beautdesert2's shadowed terrain (open)
+
+* The sun object's intensity (+0xbc0) is set in the sky set-up at 0x5901e0 as x·287/255 (0x62a9f0); gdb
+  gives 1.12550 in beautdesert2, arrangingobjectscompleted, earth and wetdune2 (night: the flipped moon
+  direction, same intensity). It replaces the fitted 1.1 (REBORN_SUN11). Scores neutral overall.
+* beautdesert2 (gdb in the light loop 0x5e28b3 / shadow call 0x5e2b62): at the probed foreground terrain
+  hits the sun's colour is (0.780, 0.996, 0.973)·1.1255 but the shadow routine 0x5e7070 returns T = 0, so
+  the colour before haze is only ≈0.113·diffuse (fill/ambient); haze then brings it to Bryce's 0.47. Our
+  geometry and colours equal Bryce's at those hits and our sun ray from them is clear; Bryce traces the shadow
+  ray (0x5e765f, ray = hit point along the sun) without reaching its surface or shadow-hit handlers (0x5e4865,
+  0x5e4da3). Why it returns T = 0 is the next thing to read (candidates: the ray starting "inside" the
+  terrain, or the tracer's inside-object path with interior absorption). arrangingobjectscompleted's sand
+  gets T = 1 under the same probe.
