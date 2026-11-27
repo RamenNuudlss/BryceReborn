@@ -343,7 +343,9 @@ impl Scene {
         // exit hit equals its child, the entry hit equals B (opacity 0 near the rim).
         // REBORN_NOFLAG2 shades it as an ordinary surface.
         let mut fuzzy: Option<(f32, Vec3)> = None;
-        if m.bflags & 2 != 0 && m.bflags & 0x100 == 0 && depth < max_depth && std::env::var_os("REBORN_NOFLAG2").is_none() {
+        // The ray depth limit (0x5e59f6) is tested after this section, so continuations are not bounded
+        // by it (gdb: discogateway's camera ray goes through flag-2 spheres to depth 8); 64 is a safety cap.
+        if m.bflags & 2 != 0 && m.bflags & 0x100 == 0 && depth < 64 && std::env::var_os("REBORN_NOFLAG2").is_none() {
             let child = Ray { o: p + ray.d * 1e-3, d: ray.d };
             let entered = if inside { None } else { Some(hit.obj) };
             let was = crate::scene::ENTERED.with(|e| e.replace(entered));

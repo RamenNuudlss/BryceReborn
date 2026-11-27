@@ -1526,3 +1526,7 @@ its child; entry (313, 145) Bryce 0.4448/0.6917/0.9788, ours 0.446/0.694/0.979; 
 ours 80/120/207 once the continuation's haze runs from the eye. REBORN_NOFLAG2 / REBORN_FLAG2LOCALHAZE restore
 the old rules. randomspheres 0.9913/3.03 -> 1.0000/0.03 (passes), thelight 0.888/24.3 -> 0.988/12.0,
 b3dboxanim 5.22 -> 4.47, sulfurplanet 0.872 -> 0.890; discogateway 0.917 -> 0.867 (open).
+- Flag-2 continuations are not bounded by the ray depth limit: the limit (0x5e59f6) is tested after the flag-2
+  section. gdb ray tree on discogateway at pixel (30, 40): the camera ray passes through cloud spheres down
+  to depth 8 and ends in the sky (0.3934, 0.3969, 0.3942); we stopped at 6 and shaded the surface instead.
+  Now capped at 64 for safety. discogateway 0.867/12.9 -> 0.957/11.9; no scene worse.
