@@ -60,7 +60,7 @@ fn main() {
     eprintln!("scene built in {:.2?}", t.elapsed());
 
     let t = Instant::now();
-    let pixels = scene.render(&RenderSettings { width, height, aa, max_depth: 5 });
+    let pixels = scene.render(&RenderSettings { width, height, aa, max_depth: reborn_core::render::bryce_max_depth() });
     eprintln!("rendered {width}x{height} aa={aa} in {:.2?}", t.elapsed());
 
     let file = File::create(&out).expect("create output");

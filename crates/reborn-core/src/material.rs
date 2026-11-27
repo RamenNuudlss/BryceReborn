@@ -223,6 +223,8 @@ pub struct Material {
     pub ambient_tex: Option<TexRef>,
     /// Texture driving the transparency value channel.
     pub trans_tex: Option<TexRef>,
+    /// Texture driving the transparent colour channel (record 524's block at 496).
+    pub trans_col_tex: Option<TexRef>,
     /// Textures driving value channels (texture value output, 0..1): diffusion, ambience,
     /// specularity, reflection.
     pub diff_val: Option<TexRef>,
@@ -238,6 +240,8 @@ pub struct Material {
     pub volume: Option<Volume>,
     /// Picture driving the ambient (glow) colour channel.
     pub ambient_pict: Option<(Arc<crate::picture::PictTexture>, TexSpace)>,
+    /// Picture driving the transparent colour channel.
+    pub trans_col_pict: Option<(Arc<crate::picture::PictTexture>, TexSpace)>,
     /// Diffuse colour from several of the material's textures (channel selector 2 or 4): the
     /// colours of `a` and `b` mixed by the value of the third.
     pub colour_mix: Option<(MixSrc, MixSrc, MixSrc)>,
@@ -443,6 +447,9 @@ impl Material {
         if let Some((pict, space)) = &mut self.ambient_pict {
             *space = TexSpace::for_object(&pict.mapping, m, t, lo, hi, shape);
         }
+        if let Some((pict, space)) = &mut self.trans_col_pict {
+            *space = TexSpace::for_object(&pict.mapping, m, t, lo, hi, shape);
+        }
         if let Some((a, b, w)) = &mut self.colour_mix {
             for src in [a, b, w] {
                 src.place(m, t, lo, hi, shape);
@@ -469,6 +476,7 @@ impl Material {
             .ambient_tex
             .iter_mut()
             .chain(self.trans_tex.iter_mut())
+            .chain(self.trans_col_tex.iter_mut())
             .chain(self.diff_val.iter_mut())
             .chain(self.amb_val.iter_mut())
             .chain(self.spec_val.iter_mut())
@@ -491,6 +499,18 @@ impl Material {
         let (tex, perm, space) = self.ambient_tex.as_ref()?;
         let (_, c) = { let tp = space.apply(p); tex.eval(perm, tp, &globals(n, tp)) };
         Some(Vec3::new(c[2] as f32, c[1] as f32, c[0] as f32) / 255.0)
+    }
+
+    /// Transparent colour at p: the channel's texture colour when it has one, else the constant.
+    pub fn trans_color_at(&self, p: Vec3, n: Vec3) -> Vec3 {
+        if let Some((pict, space)) = &self.trans_col_pict {
+            let [u, v, _] = space.apply(p);
+            let c = if std::env::var_os("REBORN_OLDPICTSAMPLE").is_some() { pict.image.sample(u, v) } else { pict.image.sample_bryce(u, v) };
+            return Vec3::new(c[0], c[1], c[2]);
+        }
+        let Some((tex, perm, space)) = self.trans_col_tex.as_ref() else { return self.trans_color };
+        let (_, c) = { let tp = space.apply(p); tex.eval(perm, tp, &globals(n, tp)) };
+        Vec3::new(c[2] as f32, c[1] as f32, c[0] as f32) / 255.0
     }
 
     /// Value of a texture-driven value channel at p.
@@ -539,7 +559,9 @@ impl Material {
             ambient_color: None,
             ambient_tex: None,
             trans_tex: None,
+            trans_col_tex: None,
             ambient_pict: None,
+            trans_col_pict: None,
             colour_mix: None,
             alt_mix: None,
             amb_mix: None,

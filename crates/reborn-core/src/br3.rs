@@ -389,6 +389,7 @@ struct BrMaterial {
     bump_tex: Option<u32>,
     ambient_tex: Option<u32>,
     trans_tex: Option<u32>,
+    trans_col_tex: Option<u32>,
     diff_val_tex: Option<u32>,
     amb_val_tex: Option<u32>,
     spec_val_tex: Option<u32>,
@@ -396,6 +397,7 @@ struct BrMaterial {
     /// Picture textures ("pctx" slot) driving the diffuse and ambient colours.
     diffuse_pict: Option<u32>,
     ambient_pict: Option<u32>,
+    trans_col_pict: Option<u32>,
     diffuse_c: Vec3,
     ambient_c: Vec3,
     specular_c: Vec3,
@@ -426,6 +428,9 @@ fn read_material(d: &[u8]) -> Option<BrMaterial> {
         let raw: Vec<f32> = (0..8).map(|k| r.f32(MAT_VALUES + 40 * k)).collect();
         let cols: Vec<Vec3> = (0..6).map(|k| r.col(300 + 56 * k)).collect();
         eprintln!("material values {raw:.3?} colours {cols:.3?} flags {:08x}", r.u32(268));
+        for blk in [272usize, 328, 384, 440, 496] {
+            eprintln!("   block {blk}: {:02x?}", &d[blk..blk + 28]);
+        }
     }
     // Channel block: three (tag, texture pointer) slots at +0/+8/+16 and a slot selector at +24
     // (bit 0 or bit 28 = first slot, bit 1 = second, bit 2 = third).
@@ -495,6 +500,7 @@ fn read_material(d: &[u8]) -> Option<BrMaterial> {
         vol_c: r.col(872),
         diffuse_pict: pict_ptr(MAT_DIFFUSE_C - 28),
         ambient_pict: pict_ptr(MAT_AMBIENT_C - 28),
+        trans_col_pict: pict_ptr(MAT_TRANS_C - 28),
         diffuse_tex: tex_ptr(MAT_DIFFUSE_C - 28),
         diffuse_slots: slots(MAT_DIFFUSE_C - 28),
         ambient_slots: slots(MAT_AMBIENT_C - 28),
@@ -502,6 +508,7 @@ fn read_material(d: &[u8]) -> Option<BrMaterial> {
         bump_tex: tex_ptr(MAT_VALUES + 40 * 5 - 28),
         ambient_tex: tex_ptr(MAT_AMBIENT_C - 28),
         trans_tex: tex_ptr(MAT_VALUES + 40 * 3 - 28),
+        trans_col_tex: tex_ptr(MAT_TRANS_C - 28),
         diff_val_tex: tex_ptr(MAT_VALUES - 28),
         amb_val_tex: tex_ptr(MAT_VALUES + 40 - 28),
         spec_val_tex: tex_ptr(MAT_VALUES + 40 * 2 - 28),
@@ -621,6 +628,9 @@ impl BrMaterial {
         m.metallic = self.metallicity.min(1.0);
         if std::env::var_os("REBORN_NOPICT").is_none() {
             m.ambient_pict = self.ambient_pict.and_then(|p| picts.get(&p)).map(|p| (p.clone(), Default::default()));
+            if std::env::var_os("REBORN_NOTRANSCOLTEX").is_none() {
+                m.trans_col_pict = self.trans_col_pict.and_then(|p| picts.get(&p)).map(|p| (p.clone(), Default::default()));
+            }
         }
         m.trans_color = self.trans_c;
         // Interior filter: record 872 (memory 0x328), white with flag 8 (0x5e41a6 / 0x5e41db). gdb on
@@ -645,6 +655,13 @@ impl BrMaterial {
             p.and_then(|p| textures.get(&p)).filter(|t| t.supported() && std::env::var_os("REBORN_NOTEX").is_none())
                 .zip(perm).map(|(t, p)| (t.clone(), p.clone(), Default::default()))
         };
+        // The transparent colour channel follows its texture like the diffuse colour: gdb at the tracer's
+        // material call (0x5e4bc0 -> S+0x54) on materials1's beach ball reads S+0x54 = S+4 = the
+        // picture colour (1, 1, 0.502 / 1, 0.498, 0.4 at two hits): its record block 496 holds the same
+        // "pctx" slot as the diffuse block 272. The channel routine fills S+0x54 through the mixer
+        // (0x562416: lea edx,[edi+0x54]; push 4; channel struct memory 0x218; call 0x561110).
+        // REBORN_NOTRANSCOLTEX keeps the constant.
+        m.trans_col_tex = bind(self.trans_col_tex).filter(|t: &crate::material::TexRef| t.0.colour_known() && std::env::var_os("REBORN_NOTRANSCOLTEX").is_none());
         m.ambient_tex = bind(self.ambient_tex).filter(|t: &crate::material::TexRef| t.0.colour_known() && std::env::var_os("REBORN_NOAMBTEX").is_none());
         // Ambient-colour textures: on, now that the ambient term uses the ambient colour untinted
         // (calibrated); together they give the lowest reference colour error.

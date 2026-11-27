@@ -513,7 +513,7 @@ impl App {
         let (w, h) = (640, 480);
         let px = if self.rendered {
             let Some(vis) = self.visible_scene() else { return };
-            let rgb = vis.render(&RenderSettings { width: w, height: h, aa: 1, max_depth: 5 });
+            let rgb = vis.render(&RenderSettings { width: w, height: h, aa: 1, max_depth: reborn_core::render::bryce_max_depth() });
             rgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect()
         } else {
             let paths = self.path_lines();
@@ -1048,7 +1048,7 @@ impl App {
                 // Preferences ▸ Save image with scene: a render alongside, named like the scene.
                 if self.prefs.image_with_scene {
                     let (w, h) = self.doc_res;
-                    let rgb = scene.render(&RenderSettings { width: w, height: h, aa: self.doc_aa.max(1) as usize, max_depth: 5 });
+                    let rgb = scene.render(&RenderSettings { width: w, height: h, aa: self.doc_aa.max(1) as usize, max_depth: reborn_core::render::bryce_max_depth() });
                     write_png(&dest.with_extension("png"), w, h, &rgb).ok();
                 }
                 self.prefs.last_scene = Some(dest.display().to_string());
@@ -1341,7 +1341,7 @@ impl App {
                 // Print: render at the page size to "<scene> print.png" for any printer or viewer.
                 if let Some(scene) = self.visible_scene() {
                     let (w, h) = self.print_size;
-                    let rgb = scene.render(&RenderSettings { width: w, height: h, aa: 2, max_depth: 5 });
+                    let rgb = scene.render(&RenderSettings { width: w, height: h, aa: 2, max_depth: reborn_core::render::bryce_max_depth() });
                     let out = std::path::PathBuf::from(format!("{} print.png", self.export_base().display()));
                     self.overlay = Some(match write_png(&out, w, h, &rgb) {
                         Ok(()) => format!("PRINT\nPrinted to {}", out.display()),
@@ -2704,7 +2704,7 @@ impl App {
     /// File ▸ Export Image / Render to Disk: a full-quality render of the camera view.
     fn export_image(&mut self, w: usize, h: usize) -> Option<std::path::PathBuf> {
         let scene = self.visible_scene()?;
-        let rgb = scene.render(&RenderSettings { width: w, height: h, aa: 2, max_depth: 5 });
+        let rgb = scene.render(&RenderSettings { width: w, height: h, aa: 2, max_depth: reborn_core::render::bryce_max_depth() });
         let out = std::path::PathBuf::from(format!("{}.png", self.export_base().display()));
         match write_png(&out, w, h, &rgb) {
             Ok(()) => {

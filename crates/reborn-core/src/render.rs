@@ -9,6 +9,13 @@ use crate::material::Material;
 use glam::Vec3;
 use rayon::prelude::*;
 
+/// Bryce's ray depth limit: the tracer skips reflection and transmission when the ray's depth
+/// (ctx +0xf0) reaches [[ctx+0x38]+0x8c] (0x5e59f6 `cmp eax,[ebp+0x8c]; jae 0x5e6689`). gdb reads 6
+/// there in syncrovelo and materials1, and rays reach depths 0..6. REBORN_MAXDEPTH overrides it.
+pub fn bryce_max_depth() -> u32 {
+    std::env::var("REBORN_MAXDEPTH").ok().and_then(|v| v.parse().ok()).unwrap_or(6)
+}
+
 pub struct RenderSettings {
     pub width: usize,
     pub height: usize,
@@ -61,7 +68,7 @@ impl Scene {
                     k *= 1.0 + c * cos.powi(4);
                 }
                 t *= k;
-                col *= m.trans_color;
+                col *= m.trans_color_at(ray.o + ray.d * h.t, h.n);
                 if t <= 1e-4 {
                     return (0.0, Vec3::ZERO);
                 }
@@ -351,13 +358,14 @@ impl Scene {
             (1.0 - kr).max(0.0)
         };
 
-        if depth == 0 && SHADE_PROBE.load(std::sync::atomic::Ordering::Relaxed) {
+        if (depth == 0 || std::env::var_os("REBORN_PROBEALL").is_some()) && SHADE_PROBE.load(std::sync::atomic::Ordering::Relaxed) {
             match &m.texture {
                 crate::material::Texture::Bryce { tex, space, fallback, .. } => eprintln!("  texture: bryce at {:?} fallback {fallback:.3} colour_known {} ncomp {}", space.apply(p), tex.colour_known(), tex.ncomp),
                 crate::material::Texture::Solid(c) => eprintln!("  texture: solid {c:.3}"),
                 _ => eprintln!("  texture: other"),
             }
-            eprintln!("  shade: base {base:.3} diff_k {diff_k:.3} amb_k {amb_k:.3} ambient {ambient:.3} diffuse {diffuse:.3} lit {lit:.3} spec {spec:.3} local {local:.3} kl {kl} kr {kr} kt {kt} ndotl {ndotl:.3} shadow {shadow:.3} n {ns:.3}");
+            eprintln!("  shade[d{depth} p {p:.3} o {:.3} dir {:.3}]: base {base:.3}", ray.o, ray.d);
+            eprintln!("  shade: base {base:.3} diff_k {diff_k:.3} amb_k {amb_k:.3} ambient {ambient:.3} diffuse {diffuse:.3} lit {lit:.3} spec {spec:.3} local {local:.3} kl {kl} kr {kr} kt {kt} ndotl {ndotl:.3} shadow {shadow:.3} n {ns:.3} trans_c {:.3} interior {:.3} ior {} bflags {:#x}", m.trans_color, m.interior, m.ior, m.bflags);
         }
         let mut color = local * kl + spec;
         let mut refl_add = Vec3::ZERO;
@@ -388,15 +396,15 @@ impl Scene {
                     }
                     if lerp_t {
                         // Bryce (0x5e694a): colour + T·(behind − colour).
-                        color = color + (t * m.trans_color - color) * kt;
+                        color = color + (t * m.trans_color_at(p, ns) - color) * kt;
                     } else {
                         // Bryce's transmission colour (0x5e3630): transparent colour × lerp(white,
                         // diffuse colour, u), u = 1 − e^(−4.328·(ior − 1)).
                         let tint = if weighted && std::env::var_os("REBORN_SCHLICK").is_none() {
                             let u = 1.0 - (-4.32808512266689 * (m.ior - 1.0).max(0.0)).exp();
-                            m.trans_color * Vec3::ONE.lerp(base, u)
+                            m.trans_color_at(p, ns) * Vec3::ONE.lerp(base, u)
                         } else {
-                            m.trans_color
+                            m.trans_color_at(p, ns)
                         };
                         color += t * kt * if std::env::var_os("REBORN_OLDTRANS").is_some() { base } else { tint };
                     }
@@ -405,7 +413,7 @@ impl Scene {
         }
         color += refl_add;
         let out = self.sky.atmosphere(color, ray.o, p, hit.t);
-        if depth == 0 && SHADE_PROBE.load(std::sync::atomic::Ordering::Relaxed) {
+        if (depth == 0 || std::env::var_os("REBORN_PROBEALL").is_some()) && SHADE_PROBE.load(std::sync::atomic::Ordering::Relaxed) {
             eprintln!("  shade: before atmosphere {color:.3} after {out:.3}");
         }
         out

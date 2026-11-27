@@ -1368,3 +1368,24 @@ samples where Bryce did; fidelity.py and its thresholds are unchanged (it still 
 2×2 supersampling on top changes almost nothing (channelmarker only), so Bryce's antialiasing pass is not ported.
 At reference size: 11/54 pass (movingsmoker joins), mean structure 0.9394, colour 6.22 (128 px: 10/54,
 0.9374 / 6.48). REBORN_SCORE128 restores the old size.
+
+## Transparent colour follows its channel's texture or picture (S+0x54)
+
+The channel routine fills the shading sample's transparent colour S+0x54 through the mixer like the
+diffuse colour: 0x562416 `lea edx,[edi+0x54]; push 4; push eax (memory 0x218); call 0x561110`, run when
+the channel struct at memory 0x218 holds a texture. gdb at the tracer's material call (0x5e4bc0, after
+return) on materials1's beach ball: S+0x54 = S+4 = (1, 1, 0.502) and (1, 0.498, 0.4) at two hits, while
+record 524 is white. The ball's record block 496 (the transparent colour's slots, 524 − 28) holds the
+same "pctx" picture slot as the diffuse block 272. Ported as Material::trans_col_tex / trans_col_pict
+(`trans_color_at`), used by the transmission tint, the lerp and the shadow filter; REBORN_NOTRANSCOLTEX
+keeps the constant. materials1 0.9986/1.01 -> 0.9994/0.71 (passes), materialscompleted 0.9975/1.71 ->
+0.9980/1.36, arrangingobjectscompleted 0.9577/10.25 -> 0.9584/9.85; camerascenecompleted's structure
+0.9869 -> 0.9854 (colour 3.67 -> 3.63), not yet explained.
+
+## Ray depth limit 6
+
+The tracer skips reflection and transmission once the ray's depth (ctx +0xf0) reaches
+[[ctx+0x38]+0x8c]: 0x5e59f6 `mov eax,[esi+0xf0]; cmp eax,[ebp+0x8c]; jae 0x5e6689` (0x5e6689 goes on
+to the haze call). gdb at 0x5e59fc reads 6 in syncrovelo and materials1; syncrovelo's rays reach depths
+0..6 (counts over 4,000 checks: 852 at depth 0, 384 at 4, 151 at 5, 57 at 6). Our renders used 5; now
+`render::bryce_max_depth()` = 6 (REBORN_MAXDEPTH overrides).
