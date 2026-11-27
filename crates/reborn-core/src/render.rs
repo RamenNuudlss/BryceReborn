@@ -375,7 +375,12 @@ impl Scene {
             if kt > 0.005 {
                 let eta = if inside { m.ior } else { 1.0 / m.ior };
                 if let Some(td) = refract(ray.d, ns, eta) {
+                    // A ray transmitted into an object sees that object's inner faces (it is on Bryce's
+                    // inside list); leaving it, it does not. REBORN_NOENTERED keeps the old culling.
+                    let entered = (!inside && std::env::var_os("REBORN_NOENTERED").is_none()).then_some(hit.obj);
+                    let was = crate::scene::ENTERED.with(|e| e.replace(entered));
                     let t = self.trace(&Ray { o: p - n * 1e-3, d: td.normalize() }, depth + 1, max_depth);
+                    crate::scene::ENTERED.with(|e| e.set(was));
                     if lerp_t {
                         // Bryce (0x5e694a): colour + T·(behind − colour).
                         color = color + (t * m.trans_color - color) * kt;

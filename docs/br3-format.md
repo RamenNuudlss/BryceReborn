@@ -1292,3 +1292,12 @@ lighttut 6.3 -> 2.3); structure dips in a few (animatemat 0.910 -> 0.893).
 Bryce's 8-bit output clips each channel at 1: bouncingbal's sky reaches blue 255 where our soft shoulder above
 0.8 gave 238. The shoulder is gone (REBORN_SOFT keeps it). bouncingbal 0.999/4.1 -> 1.000/0.8 (passes);
 colour mean 7.4 -> 7.1.
+
+## Transmitted rays see the entered object's inner faces
+
+The tracer pushes an object on the ray's inside list when it transmits into it (0x5e68c1 → 0x5e23e0, counter
+at object +0x890; popped on the way out). gdb on animatetutor (workdata/orighit.sh): rays that start on the
+beach-ball sphere and head inward hit Sphere 3 again on its far side, i.e. its inner face. Rays that merely
+start inside a solid (sulfurplanet's camera) still skip inner faces. Ported with a per-thread "entered object"
+(REBORN_NOENTERED restores the old culling). animatetutor, animatetutorcompleted and editingmapcompleted
+0.9963/1.9 -> 0.9997/1.0 (pass); discogateway 0.812 -> 0.778, sulfurplanet 0.849 -> 0.842.

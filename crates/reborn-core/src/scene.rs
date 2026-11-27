@@ -659,6 +659,14 @@ pub struct Scene {
     pub lights: Vec<Light>,
 }
 
+thread_local! {
+    /// The object a transmitted ray entered through its surface: Bryce pushes it on the ray's inside
+    /// list (0x5e68c1 → 0x5e23e0, counter at object +0x890) and the ray then meets that object's inner
+    /// faces (gdb, animatetutor: rays leaving the beach-ball sphere inward hit Sphere 3 again on its far
+    /// side). Rays that merely start inside a solid (a camera in a sphere) still skip its inner faces.
+    pub static ENTERED: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
 impl Scene {
     pub fn intersect(&self, ray: &Ray) -> Option<Hit> {
         let mut best: Option<Hit> = None;
@@ -677,6 +685,7 @@ impl Scene {
                 // the camera sits inside a large sphere and Bryce shows the planet and clouds beyond it;
                 // kairock: inside a cube). REBORN_SEEINNER restores the faces.
                 if std::env::var_os("REBORN_SEEINNER").is_none() && n.dot(ray.d) > 0.0 && obj.material.volume.is_none() && obj.material.transparency < 0.5
+                    && ENTERED.with(|e| e.get()) != Some(i)
                     && (!matches!(obj.shape, Shape::Plane { .. }) || std::env::var_os("REBORN_PLANECULL").is_some())
                 {
                     continue;
