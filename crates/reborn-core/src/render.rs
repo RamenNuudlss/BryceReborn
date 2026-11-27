@@ -81,6 +81,8 @@ impl Scene {
             let vol = m.volume.is_some() && std::env::var_os("REBORN_VOLSHADOW").is_none();
             if !vol {
                 if m.transparency <= 0.0 {
+                    // An opaque hit ends the shadow ray; the filter gathered so far stays (Bryce's
+                    // shadow context colour +0x230 keeps its product).
                     return (0.0, Vec3::ZERO);
                 }
                 // Flag-8 materials zero S+0xc0 / S+0xd0 (c) before the filter call: 0x5e4d61..0x5e4d98.
@@ -157,7 +159,7 @@ impl Scene {
                     }
                     vis *= if std::env::var_os("REBORN_SHADOWNOTEX").is_some() { m.transparency } else { m.trans_at(hp, h.n).unwrap_or(m.transparency) };
                     if vis < 0.01 {
-                        return (0.0, col);
+                        return (0.0, Vec3::ZERO);
                     }
                     if filt && m.volume.is_none() {
                         let t_hit = if std::env::var_os("REBORN_SHADOWNOTEX").is_some() { m.transparency } else { m.trans_at(hp, h.n).unwrap_or(m.transparency) };
@@ -279,7 +281,14 @@ impl Scene {
             (Some(cl), Some(b)) if vis > 0.0 && std::env::var_os("REBORN_NOCLOUDSHADOW").is_none() => vis * cl.shadow(p, self.sky.sun_dir, b.flags),
             _ => vis,
         };
-        let shadow = 1.0 - self.sky.shadow_intensity * (1.0 - vis);
+        // Bryce's shadow lerp I·(T + (1 − T)·X) (0x5e2b82..0x5e2ba4) with X = sky record 416 (stored as
+        // 1 − shadow intensity; gdb on booleanwaist: X = 0.54 = its record 416). REBORN_FIXEDSHADOW keeps
+        // the old constant 0.85 intensity.
+        let shadow_x = if std::env::var_os("REBORN_FIXEDSHADOW").is_some() { 1.0 - self.sky.shadow_intensity } else { self.sky.diffuse_floor };
+        let shadow = vis + (1.0 - vis) * shadow_x;
+        // The light colour is lerped toward itself the same way: lc·(f + (1 − f)·X) (0x5e2bd8..0x5e2cd7,
+        // X still on the FPU stack); an opaque hit leaves f = 0 (gdb: booleanwaist's shadowed floor).
+        let sun_tint = if std::env::var_os("REBORN_FIXEDSHADOW").is_some() { sun_tint } else { sun_tint + (Vec3::ONE - sun_tint) * shadow_x };
         let amb_k = Material::value_at(&m.amb_val, p, ns).unwrap_or(m.ambient);
         let diff_k = Material::value_at(&m.diff_val, p, ns).unwrap_or(m.diffuse);
         let spec_k = Material::value_at(&m.spec_val, p, ns).unwrap_or(m.specular);
@@ -345,11 +354,17 @@ impl Scene {
             } else {
                 self.transmit(shadow_ray.o, shadow_ray.d, if far { f32::INFINITY } else { d2.sqrt() })
             };
+            // Bryce's light loop lerps the light's intensity by the shadow amount (0x5e2b82..0x5e2ba4):
+            // I·(T + (1 − T)·X), X a render-wide value (gdb on booleanwaist: X = 0.54 for both its light
+            // object and the sun, i.e. 1 − shadow intensity). REBORN_NOSHADOWLERP keeps blocked lights dark.
+            let x = if std::env::var_os("REBORN_NOSHADOWLERP").is_some() { 0.0 } else { shadow_x };
+            let tr = tr + (1.0 - tr) * x;
             let blocked = tr <= 0.0;
             let beam = l.beam_at(p, -ld) * tr;
             if beam <= 0.0 {
                 continue;
             }
+            let tcol = if std::env::var_os("REBORN_NOSHADOWLERP").is_some() { tcol } else { tcol + (Vec3::ONE - tcol) * x };
             let tint = l.gel_tint(-ld) * tcol;
             if !blocked {
                 let fall = if far { 1.0 } else { l.falloff(d2) };

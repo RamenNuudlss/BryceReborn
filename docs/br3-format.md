@@ -1473,3 +1473,15 @@ materialscompleted's fire at (2.588, 0.699, 0.401): (1, 0.9725, 0.6941); ours wi
 0.698), with default globals (1, 0.839, 0.012). REBORN_VOLNOGLOBALS keeps the defaults. materialscompleted
 0.9980/1.33 -> 0.9993/1.05 (passes), rendertut 0.9953/2.01 -> 0.9986/1.49, animatemat 0.9858 -> 0.9883,
 animatematcompleted 0.9718 -> 0.9736; no scene worse.
+
+## Shadow lerp: intensity and colour toward X (record 416)
+
+Per light (the sun included), after the shadow ray (0x5e2b62 -> 0x5e7070) with transmittance T and filter f:
+I' = I·(T + (1 − T)·X) (0x5e2b82..0x5e2ba4) and lc' = lc·(f + (1 − f)·X) (0x5e2bd8..0x5e2cd7; X stays on the FPU
+stack), X = [[ctx+0x38]+4]+0x20, a render-wide value = sky record 416 (stored as 1 − shadow intensity). An
+opaque hit leaves f = 0, so a fully shadowed light keeps lc·I·X². gdb on booleanwaist's shadowed floor
+(workdata/lightprobe.sh): T = 0 for both its light object (I 5) and the sun (I 1.1255), X = 0.54 for both;
+pixel (195, 385) Bryce 103/93/90, ours 44/48/65 before (fixed 0.85 intensity, blocked lights dropped),
+104/94/90 now. REBORN_FIXEDSHADOW / REBORN_NOSHADOWLERP restore the old rules. booleanwaist 0.9955/2.93 ->
+0.9999/0.28 and rendertut 0.9986/1.49 -> 0.9991/0.99 (pass), beautdesert2 0.9985/6.11 -> 0.9998/2.18,
+discorock 6.20 -> 3.45; small losses in 14 scenes (channelmarker colour 2.11 -> 3.02, vlx 0.815 -> 0.809, ...).
