@@ -1022,3 +1022,11 @@ A + clamp(q², 0, 1)·(B − A). Both mixes now drive the diffuse and ambient co
 - Ported for refracting surfaces (REBORN_SCHLICK restores the fitted Schlick Fresnel):
   camerascene 0.929/13.1 → 0.982/8.3, thelight 0.431/53.1 → 0.610/43.0,
   torusballet 0.693/17.6 → 0.740/16.7. Totals 46.39/14.9 → 46.69/14.6.
+
+- Now the default for non-refracting materials (REBORN_NOTRANSLERP restores the old rule).
+  Transparency with ior ≤ 1 is a lerp, colour + T·(behind − colour), and textured transparency is
+  min(1, 1 − v + transparency). Refracting materials keep the weighted additive transmission
+  above. b3dboxanim 0.832/24.2 → 0.940/18.6, randomspheres 0.936/10.1 → 0.989/4.0,
+  discogateway 0.644/26.6 → 0.713/27.7. No scene got worse. Totals 46.69/14.6 → 46.89/14.4.
+- storm: Bryce's matrices for 60 sampled cones equal ours, and a 640-px render matches the
+  reference closely. Its low score comes from aliasing at the 128-px scoring size.

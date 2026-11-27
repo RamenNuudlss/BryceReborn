@@ -297,7 +297,7 @@ impl Scene {
 
         let mut kr = Material::value_at(&m.refl_val, p, ns).unwrap_or(m.reflection);
         let mut kt = m.trans_at(p, ns).unwrap_or(m.transparency);
-        let lerp_t = std::env::var_os("REBORN_TRANSLERP").is_some();
+        let lerp_t = std::env::var_os("REBORN_NOTRANSLERP").is_none() && !m.fresnel;
         if lerp_t && m.bflags & 8 == 0 && std::env::var_os("REBORN_TRANSFLAG8").is_some() {
             kt = 0.0;
         }
@@ -355,7 +355,7 @@ impl Scene {
                 let eta = if inside { m.ior } else { 1.0 / m.ior };
                 if let Some(td) = refract(ray.d, ns, eta) {
                     let t = self.trace(&Ray { o: p - n * 1e-3, d: td.normalize() }, depth + 1, max_depth);
-                    if std::env::var_os("REBORN_TRANSLERP").is_some() {
+                    if lerp_t {
                         // Bryce (0x5e694a): colour + T·(behind − colour).
                         color = color + (t * m.trans_color - color) * kt;
                     } else {

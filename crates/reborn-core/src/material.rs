@@ -492,7 +492,7 @@ impl Material {
             // Bryce (0x5624e0): min(1, 1 − v + transparency), the material value being both the
             // channel constant (+0x10) and memory 0x2a8 (gdb, discogateway, randomspheres). It goes
             // with Bryce's lerp composition (REBORN_TRANSLERP), which is still experimental.
-            _ if std::env::var_os("REBORN_TRANSLERP").is_some() => (1.0 - v + self.transparency).min(1.0),
+            _ if std::env::var_os("REBORN_NOTRANSLERP").is_none() => (1.0 - v + self.transparency).min(1.0),
             _ => v * self.transparency,
         })
     }
