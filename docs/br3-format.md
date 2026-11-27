@@ -1005,3 +1005,20 @@ A + clamp(q², 0, 1)·(B − A). Both mixes now drive the diffuse and ambient co
     watertest and duck as well.
   - Next: how reflection enters `edi` before the lerp (it is probably weighted already), and the
     Fresnel handling.
+
+### Reflection and transmission weights (shader object 0x6379ac, vtable 0x62c8f8)
+
+- vtable +8 = 0x5e32f0 (shadow transmittance), +0xc = 0x5e3480 (reflection weight),
+  +0x10 = 0x5e3630 (transmission weight).
+- The shading sample S mirrors the material's 28-byte channel structs: values at memory 0x254 + 28k
+  ↔ file 580 + 40k. S+0x78 is reflection (k = 4), S+0x88 is memory 0x334 = file 884 (refraction
+  index), S+0xb0 is metallic (0x2fc).
+- With T = S+0x60, c = 1 − e^(−10·(ior − 1)) and p = (0.98·|cos|)^0.8:
+  - transmission weight Tm = T·(1 + c·(p − 1));
+  - reflection weight = R + T − Tm, so reflection gains what transmission loses.
+- Transmission colour = transparent colour × lerp(white, diffuse colour, u), with
+  u = 1 − e^(−4.32808·max(ior − 1, 0)).
+- Reflection colour = 1 − (1 − diffuse)·metallic·|cos|^S+0xb8 (not ported yet).
+- Ported for refracting surfaces (REBORN_SCHLICK restores the fitted Schlick Fresnel):
+  camerascene 0.929/13.1 → 0.982/8.3, thelight 0.431/53.1 → 0.610/43.0,
+  torusballet 0.693/17.6 → 0.740/16.7. Totals 46.39/14.9 → 46.69/14.6.

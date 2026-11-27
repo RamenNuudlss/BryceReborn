@@ -301,7 +301,16 @@ impl Scene {
         if lerp_t && m.bflags & 8 == 0 && std::env::var_os("REBORN_TRANSFLAG8").is_some() {
             kt = 0.0;
         }
-        if m.fresnel {
+        if m.fresnel && std::env::var_os("REBORN_SCHLICK").is_none() {
+            // Bryce's reflection/transmission weights (0x5e3480 / 0x5e3630): with
+            // c = 1 − e^(−10·(ior − 1)) and p = (0.98·|cos|)^0.8, transmission T·(1 + c·(p − 1)),
+            // and reflection gains what transmission lost: R + T − that.
+            let c = 1.0 - (-10.0 * (m.ior - 1.0).max(0.0)).exp();
+            let cos = ray.d.dot(ns).abs();
+            let tm = kt * (1.0 + c * ((0.98 * cos).powf(0.8) - 1.0));
+            kr = m.min_reflect + kt - tm;
+            kt = tm;
+        } else if m.fresnel {
             let f = schlick((-ray.d).dot(ns).clamp(0.0, 1.0), m.ior);
             let f = m.min_reflect + (1.0 - m.min_reflect) * f;
             kr *= f;
@@ -350,7 +359,15 @@ impl Scene {
                         // Bryce (0x5e694a): colour + T·(behind − colour).
                         color = color + (t * m.trans_color - color) * kt;
                     } else {
-                        color += t * kt * if std::env::var_os("REBORN_OLDTRANS").is_some() { base } else { m.trans_color };
+                        // Bryce's transmission colour (0x5e3630): transparent colour × lerp(white,
+                        // diffuse colour, u), u = 1 − e^(−4.328·(ior − 1)).
+                        let tint = if m.fresnel && std::env::var_os("REBORN_SCHLICK").is_none() {
+                            let u = 1.0 - (-4.32808512266689 * (m.ior - 1.0).max(0.0)).exp();
+                            m.trans_color * Vec3::ONE.lerp(base, u)
+                        } else {
+                            m.trans_color
+                        };
+                        color += t * kt * if std::env::var_os("REBORN_OLDTRANS").is_some() { base } else { tint };
                     }
                 }
             }
