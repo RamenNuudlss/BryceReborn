@@ -17,6 +17,15 @@ pub struct Hit {
     pub t: f32,
     pub n: Vec3,
     pub obj: usize,
+    /// Terrains: whether the hit triangle's geometric normal faces the ray. Bryce decides front/back from
+    /// the geometric normal (ctx+0x150) and keeps the smoothed one for shading, so a rim hit whose smoothed
+    /// normal tilts away is still a front hit. None for other shapes (the returned normal decides).
+    pub front: Option<bool>,
+}
+
+thread_local! {
+    /// Set by TerrainShape::intersect for its returned hit: the triangle faces the ray.
+    static TERRAIN_FRONT: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 /// Grid units per box width. Bryce's heightfield vertex i sits at local x = -128 + i of its
@@ -190,6 +199,11 @@ impl TerrainShape {
                             let nw = Vec3::new(nl.x / self.size.x, nl.y / self.size.y, nl.z / self.size.z)
                                 .normalize();
                             best = Some((t, nw));
+                            let mut geo = (b - a).cross(c - a);
+                            if geo.y < 0.0 {
+                                geo = -geo;
+                            }
+                            TERRAIN_FRONT.with(|f| f.set(Some(geo.dot(d) < 0.0)));
                         }
                     }
                 }
@@ -738,7 +752,7 @@ impl Scene {
                             }
                             if (!any_int || in_int) && !in_neg {
                                 t_max = travelled + t;
-                                best = Some(Hit { t: t_max, n, obj: i });
+                                best = Some(Hit { t: t_max, n, obj: i, front: None });
                                 break;
                             }
                             travelled += t + 1e-4;
@@ -752,18 +766,21 @@ impl Scene {
                 }
                 continue;
             }
+            TERRAIN_FRONT.with(|f| f.set(None));
             if let Some((t, n)) = obj.intersect(ray, t_max) {
+                let front = if matches!(obj.shape, Shape::Terrain(_)) && std::env::var_os("REBORN_SMOOTHFACING").is_none() { TERRAIN_FRONT.with(|f| f.get()) } else { None };
+                let back = front.map_or(n.dot(ray.d) > 0.0, |f| !f);
                 // A ray leaving an opaque solid from inside does not see its inner faces (sulfurplanet:
                 // the camera sits inside a large sphere and Bryce shows the planet and clouds beyond it;
                 // kairock: inside a cube). REBORN_SEEINNER restores the faces.
-                if std::env::var_os("REBORN_SEEINNER").is_none() && n.dot(ray.d) > 0.0 && obj.material.volume.is_none() && obj.material.transparency < 0.5
+                if std::env::var_os("REBORN_SEEINNER").is_none() && back && obj.material.volume.is_none() && obj.material.transparency < 0.5
                     && ENTERED.with(|e| e.get()) != Some(i)
                     && (!matches!(obj.shape, Shape::Plane { .. }) || std::env::var_os("REBORN_PLANECULL").is_some())
                 {
                     continue;
                 }
                 t_max = t;
-                best = Some(Hit { t, n, obj: i });
+                best = Some(Hit { t, n, obj: i, front });
             }
         }
         if std::env::var_os("REBORN_NOCSG").is_none() {
@@ -777,7 +794,7 @@ impl Scene {
             for (i, obj) in self.objects.iter().enumerate().filter(|(_, o)| o.csg.is_some_and(|(g, r)| g != 0 && r != Role::Negative)) {
                 if let Some((t, n)) = obj.intersect(ray, t_max) {
                     t_max = t;
-                    best = Some(Hit { t, n, obj: i });
+                    best = Some(Hit { t, n, obj: i, front: None });
                 }
             }
         }
@@ -837,7 +854,7 @@ impl Scene {
             if p_in != p_out {
                 // Cut faces of negative objects face the other way.
                 let n = if self.objects[i].csg.is_some_and(|(_, r)| r == Role::Negative) { -n } else { n };
-                return Some(Hit { t: th, n, obj: i });
+                return Some(Hit { t: th, n, obj: i, front: None });
             }
             t0 = th + eps;
         }

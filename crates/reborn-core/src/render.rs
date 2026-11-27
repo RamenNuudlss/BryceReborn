@@ -336,7 +336,11 @@ impl Scene {
             return self.trace_volume(ray, hit.obj, hit.t, inside, v, depth, max_depth);
         }
         let mut n = hit.n;
-        let inside = n.dot(ray.d) > 0.0;
+        // Terrains: front/back from the triangle's geometric normal; the smoothed normal is kept as it is
+        // on a front hit even when it tilts away from the ray (gdb, arrangingobjectscompleted's blanket rim:
+        // Bryce shades the hit at (0.4425, 1.169, 0.632) with n (−0.61, 0.79, −0.10) facing away from the
+        // camera ray).
+        let inside = hit.front.map_or(n.dot(ray.d) > 0.0, |f| !f);
         if inside {
             n = -n;
         }

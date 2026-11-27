@@ -1629,3 +1629,16 @@ file word 0). Our "flags == 0 means a built-in preset, keep the lerp" guard ther
 transparency (T 0.237) instead of adding the weighted transmission. Imported materials now carry 0x10000.
 gdb ray tree at pixel (385, 255): Bryce 0.274/0.163/0.182 = local + 0.0847·sky + 0.2373·behind; ours 0.208 ->
 0.256/0.165/0.185. REBORN_RAWFLAGS keeps the file word. camerascenecompleted 2.18 -> 1.94; no scene worse.
+
+## Terrain hits: front/back from the geometric normal
+
+At a clipped terrain's rim the smoothed vertex normals tilt toward the zero-height neighbours and can face away
+from the viewing ray. We took such hits for inner faces (dropped, or shaded with a flipped normal). Bryce keeps
+them: gdb (0x5e4865 / 0x5e4bc0) on arrangingobjectscompleted's blanket rim: the camera ray d (−0.8119, −0.2214,
+0.5402) hits Blanket at (0.4574, 1.1698, 0.6388), and nearby hits are shaded with n (−0.61, 0.79, −0.10) and
+(−0.21, 0.97, −0.12), unflipped. The light loop flips the shading normal only when the geometric one (ctx+0x150)
+faces away (0x5e2725..). Terrain hits now carry the triangle's facing (Hit::front) for the inner-face cull and
+the inside test, and keep the smoothed normal on front hits. REBORN_SMOOTHFACING restores the old test.
+arrangingobjectscompleted 0.9968/1.93 -> 0.9992/0.93 (passes), brycetitleart 0.519/3.09 -> 0.694/0.28,
+oldcanyon 1.36 -> 1.22; lavalake colour 7.44 -> 7.84, calypsospacebase 10.14 -> 10.38, animatecameracompleted
+0.9936 -> 0.9927 (open).
