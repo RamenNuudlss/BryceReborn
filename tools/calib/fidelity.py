@@ -1,8 +1,8 @@
 """fidelity.py outdir [min_struct] [max_colour]: per-scene structure (blurred 64x48 luminance
 correlation) and colour error (mean |RGB| difference, 0..255) of outdir/<scene>.png against Bryce's
-references in /home/claude/refs2, for every scene in tools/calib/scenes.txt. Prints the worst scenes,
+references in REBORN_REFS (default /home/claude/refs2), for every scene in tools/calib/scenes.txt. Prints the worst scenes,
 the averages, and FIDELITY-PASS only when every scene meets both thresholds (exit 0); else exit 1."""
-import sys, numpy as np
+import os, sys, numpy as np
 from PIL import Image, ImageFilter
 out = sys.argv[1]
 ms = float(sys.argv[2]) if len(sys.argv) > 2 else 0.95
@@ -10,10 +10,12 @@ mc = float(sys.argv[3]) if len(sys.argv) > 3 else 10.0
 def load(p, mode): return np.asarray(Image.open(p).convert(mode).resize((64, 48)).filter(ImageFilter.GaussianBlur(1)), float)
 def corr(a, b):
     a = a - a.mean(); b = b - b.mean(); return (a * b).sum() / np.sqrt((a * a).sum() * (b * b).sum() + 1e-9)
+refs = os.environ.get('REBORN_REFS', '/home/claude/refs2')
+root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 rows, missing = [], []
-for n in open('/home/claude/bryce-reborn/tools/calib/scenes.txt').read().split():
+for n in open(os.path.join(root, 'tools', 'calib', 'scenes.txt')).read().split():
     try:
-        r, o = f'/home/claude/refs2/{n}.png', f'{out}/{n}.png'
+        r, o = os.path.join(refs, n + '.png'), os.path.join(out, n + '.png')
         rows.append((n, corr(load(r, 'L'), load(o, 'L')), np.abs(load(r, 'RGB') - load(o, 'RGB')).mean()))
     except Exception:
         missing.append(n)
