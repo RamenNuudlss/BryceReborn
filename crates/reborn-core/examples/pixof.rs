@@ -23,6 +23,9 @@ fn main() {
             }
         }
         println!("{} {} {:.5}", best.1, best.2, best.0.to_degrees());
+        let (bx, by) = (best.1, best.2);
+        let r = cam.ray((bx as f32 + 0.5) / w as f32 * 2.0 - 1.0, 1.0 - (by as f32 + 0.5) / h as f32 * 2.0, aspect);
+        println!("   our ray o {:.5} d {:.6}", r.o, r.d.normalize());
         // Shadow ray toward the sun from just above the point.
         let sun = imp.scene.sky.sun_dir.normalize();
         let sr = reborn_core::scene::Ray { o: target + sun * 1e-2, d: sun };

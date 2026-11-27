@@ -1829,7 +1829,14 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                         // tracer under gdb, meets cube 68 at local x = +0.5 of its memory matrix).
                         let d = if c == "C3dCube" { 0.25 } else { 0.5 };
                         let h = std::env::var("REBORN_CUBEH").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(d);
-                        Shape::Cube { min: Vec3::splat(-h), max: Vec3::splat(h) }
+                        if c == "C3dSlab" && std::env::var_os("REBORN_FINITESLAB").is_none() {
+                            // Bryce's slab is infinite across x/z (its "infinite slab"): renderanimate's
+                            // Water Slab 3 (memory matrix diag(0.4, 0.0879, 0.4) at the origin) is hit at
+                            // x = −1.95, z = −6.23 on its top face y = 0.0879 (gdb at 0x5e4865).
+                            Shape::Cube { min: Vec3::new(-1.0e4, -h, -1.0e4), max: Vec3::new(1.0e4, h, 1.0e4) }
+                        } else {
+                            Shape::Cube { min: Vec3::splat(-h), max: Vec3::splat(h) }
+                        }
                     }
                     "C3dCylinder" => Shape::Cylinder,
                     "C3dCone" => Shape::Cone,

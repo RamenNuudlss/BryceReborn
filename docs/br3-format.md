@@ -1253,3 +1253,11 @@ stays (still fitted). heirspinner 0.825/6.0 -> 0.998/1.4, calypsospacebase 0.766
   with a visibility flag), and the per-light intensity used in Lsum.
 * **Stars** (lunarspacetracking: ~1,900 star pixels, structure 0.998): not in the dome routine 0x5913c0's
   flag-0x8000 branch (that is the moon) nor the 0x4000 branch (rainbow); still to find.
+
+## C3dSlab is infinite in x/z
+
+renderanimate's "Water Slab 3" has memory matrix diag(0.4, 0.0879, 0.4) at the origin, yet Bryce's camera
+rays hit its top face (y = 0.0879, i.e. local +1) at x = −1.95, z = −6.23 (gdb at 0x5e4865, direction-filtered
+probe workdata/dirhit.sh). The slab is Bryce's infinite slab: ±1 in local y, unbounded across x/z. Ported as
+a ±1e4 box (REBORN_FINITESLAB restores the finite box). b3dboxanim 0.933/18.3 -> 0.990/8.3, animatecamera
+0.899 -> 0.952, lighttut 0.956 -> 0.990, lightcompleted 0.956 -> 0.984; totals 49.97/9.1 -> 50.19/8.6.
