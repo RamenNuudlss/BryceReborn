@@ -1233,3 +1233,11 @@ cloud texture arguments and values equal Bryce's (args 359.9097, 360.4958, 104.8
 and its sky colours match to 1e-4. Over the references: storm 0.333 -> 0.954, syncrovelo 0.704/26.3 ->
 0.995/2.4, bouncingbal 0.953 -> 0.999, wetdune2 0.842 -> 0.929, watertest 0.903 -> 0.948; pendulum 0.954 ->
 0.941. Totals 48.57/10.6 -> 49.65/9.5. REBORN_RECORDWIND / REBORN_OCT344 restore the old readings.
+
+## The sun lights by its own flag, not by the sky mode
+
+Bryce's light loop uses a light only when its flags (+0x87c = record 0x110) have 0x100, and that holds for the
+sun too. heirspinner (Atmosphere Off, sun flags 0x400501) gets the sun at I = 1.1255 alongside its light
+object (gdb at 0x5e28b9, shadow T = 1), and statue's sun (flags 0x400) is off. The old "no sun with the
+atmosphere off" fit is gone (REBORN_OFFSUNMODE restores it); the halved surface ambient for Atmosphere Off
+stays (still fitted). heirspinner 0.825/6.0 -> 0.998/1.4, calypsospacebase 0.766/22.7 -> 0.836/12.4.

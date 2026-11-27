@@ -1522,6 +1522,9 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
     let mut sky_save: Option<(usize, bool)> = None;
     let mut link_sun = false;
     let mut sun_vec: Option<Vec3> = None;
+    // The sun's object flags (record 0x110 = memory +0x87c): the light loop 0x5e2780.. uses a light
+    // only when they have 0x100.
+    let mut sun_on: Option<bool> = None;
 
     // Materials, by block id: an object's material is the next material record after it.
     let materials: Vec<(u32, &RawObject)> =
@@ -1584,6 +1587,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                     sun_vec = Some(v.normalize());
                     if std::env::var_os("REBORN_CAMDEBUG").is_some() { eprintln!("sun record vector {:.3?} colour {:.3?}", v, r.col(SUN_COLOR)); }
                 }
+                sun_on = Some(r.u32(0x110) & 0x100 != 0);
                 let c = r.col(SUN_COLOR);
                 if unit(c) {
                     // Sun intensity (sun object +0xbc0) = 287/255 (0x62a9f0, set at 0x5901e0 in the sky
@@ -2303,8 +2307,17 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
         }
     }
     // Atmosphere Off: the sun no longer lights surfaces; only light objects do (lavalake, statue).
-    if std::env::var_os("REBORN_OFFSUN").is_none() && sky.bryce.is_some_and(|b| b.mode == crate::sky::SkyMode::AtmosphereOff) {
+    // The sun lights surfaces when its flags have 0x100, whatever the sky mode: heirspinner (Atmosphere
+    // Off, sun flags 0x400501) gets the sun at I = 1.1255 in Bryce's light loop (gdb at 0x5e28b9), while
+    // statue's sun (0x400) is off. REBORN_OFFSUNMODE restores "no sun with the atmosphere off".
+    let flag_rule = std::env::var_os("REBORN_OFFSUNMODE").is_none();
+    if flag_rule && sun_on == Some(false) {
         sky.sun_color = Vec3::ZERO;
+    }
+    if std::env::var_os("REBORN_OFFSUN").is_none() && sky.bryce.is_some_and(|b| b.mode == crate::sky::SkyMode::AtmosphereOff) {
+        if !flag_rule {
+            sky.sun_color = Vec3::ZERO;
+        }
         // Surfaces get about half the ambient light (lavalake, brycetitleart); volumes keep it (clouds).
         sky.surface_ambient = std::env::var("REBORN_OFFAMB").ok().and_then(|v| v.parse().ok()).unwrap_or(0.5);
     }
