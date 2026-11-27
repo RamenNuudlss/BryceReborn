@@ -254,6 +254,9 @@ pub struct Material {
     pub ambient_pict: Option<(Arc<crate::picture::PictTexture>, TexSpace)>,
     /// Picture driving the transparent colour channel.
     pub trans_col_pict: Option<(Arc<crate::picture::PictTexture>, TexSpace)>,
+    /// Pictures driving the diffusion, ambience, specularity and reflection value channels (value = the
+    /// picture's value byte).
+    pub val_picts: [Option<(Arc<crate::picture::PictTexture>, TexSpace)>; 4],
     /// Diffuse colour from several of the material's textures (channel selector 2 or 4): the
     /// colours of `a` and `b` mixed by the value of the third.
     pub colour_mix: Option<(MixSrc, MixSrc, MixSrc)>,
@@ -464,6 +467,9 @@ impl Material {
         if let Some((pict, space)) = &mut self.trans_col_pict {
             *space = TexSpace::for_object(&pict.mapping, m, t, lo, hi, shape);
         }
+        for (pict, space) in self.val_picts.iter_mut().flatten() {
+            *space = TexSpace::for_object(&pict.mapping, m, t, lo, hi, shape);
+        }
         if let Some((pict, space)) = &mut self.spec_col_pict {
             *space = TexSpace::for_object(&pict.mapping, m, t, lo, hi, shape);
         }
@@ -543,6 +549,13 @@ impl Material {
         Vec3::new(c[2] as f32, c[1] as f32, c[0] as f32) / 255.0
     }
 
+    /// Value of a picture-driven value channel (0 diffusion, 1 ambience, 2 specularity, 3 reflection) at p.
+    pub fn pict_value(&self, k: usize, p: Vec3) -> Option<f32> {
+        let (pict, space) = self.val_picts[k].as_ref()?;
+        let [u, v, _] = space.apply(p);
+        Some(pict.image.sample_bryce(u, v)[3].clamp(0.0, 1.0))
+    }
+
     /// Value of a texture-driven value channel at p.
     pub fn value_at(t: &Option<TexRef>, p: Vec3, n: Vec3) -> Option<f32> {
         let (tex, perm, space) = t.as_ref()?;
@@ -597,6 +610,7 @@ impl Material {
             trans_col_is_diffuse: false,
             ambient_pict: None,
             trans_col_pict: None,
+            val_picts: [None, None, None, None],
             colour_mix: None,
             alt_mix: None,
             amb_mix: None,

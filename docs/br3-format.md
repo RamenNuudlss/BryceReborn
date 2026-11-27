@@ -1610,3 +1610,14 @@ sit at block·k + 1 pixel in each progressive pass (32, 16, 8 px blocks), which 
 i + 1 rather than the centre i + 0.5. Applying a +0.5 px shift made 44 of 54 reference scenes worse (terrain1
 1.0000/0.04 -> 0.9995/0.56, clouds 0.00 -> 0.37), so the 640-px references are consistent with centre sampling
 and the shift was not kept. The progressive passes' sample offset within a block is not the final pixel's.
+
+## Picture-driven value channels
+
+Value channels (diffusion 552, ambience 592, specularity 632, reflection 712 = 580 + 40k − 28) can hold a "pctx"
+slot like the colour channels; the value is the picture's value byte (0x5c7a69). renderanimate's blanket holds
+its picture in the diffusion and ambience blocks: gdb ray tree at a white stripe gives (1.328, 1.314, 1.236)
+= ambience 1 + the sun's diffuse, and at a blue stripe (0.013, 0.251, 0.378) = 0.38 × (ambient + diffuse); with
+the constants we had 0.53 on white. Ported as Material::val_picts / pict_value; ours now (1.330, 1.316, 1.238)
+and (0.014, 0.259, 0.387). REBORN_NOVALPICT keeps the constants. renderanimate 0.9962/0.84 -> 0.9991/0.55
+(passes), arrangingobjectscompleted 0.956/9.34 -> 0.997/1.93, technocity 0.934/5.06 -> 0.995/2.30,
+animatecamera 0.977 -> 0.996, camerascenecompleted 0.9886/3.25 -> 0.9921/2.18; no scene worse.

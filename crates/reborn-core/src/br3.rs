@@ -400,6 +400,7 @@ struct BrMaterial {
     diffuse_pict: Option<u32>,
     ambient_pict: Option<u32>,
     trans_col_pict: Option<u32>,
+    val_picts: [Option<u32>; 4],
     diffuse_c: Vec3,
     ambient_c: Vec3,
     specular_c: Vec3,
@@ -430,7 +431,7 @@ fn read_material(d: &[u8]) -> Option<BrMaterial> {
         let raw: Vec<f32> = (0..8).map(|k| r.f32(MAT_VALUES + 40 * k)).collect();
         let cols: Vec<Vec3> = (0..6).map(|k| r.col(300 + 56 * k)).collect();
         eprintln!("material values {raw:.3?} colours {cols:.3?} flags {:08x}", r.u32(268));
-        for blk in [272usize, 328, 384, 440, 496] {
+        for blk in [272usize, 328, 384, 440, 496, 552, 592, 632, 672, 712] {
             eprintln!("   block {blk}: {:02x?}", &d[blk..blk + 28]);
         }
     }
@@ -503,6 +504,7 @@ fn read_material(d: &[u8]) -> Option<BrMaterial> {
         diffuse_pict: pict_ptr(MAT_DIFFUSE_C - 28),
         ambient_pict: pict_ptr(MAT_AMBIENT_C - 28),
         trans_col_pict: pict_ptr(MAT_TRANS_C - 28),
+        val_picts: [pict_ptr(MAT_VALUES - 28), pict_ptr(MAT_VALUES + 40 - 28), pict_ptr(MAT_VALUES + 80 - 28), pict_ptr(MAT_VALUES + 160 - 28)],
         diffuse_tex: tex_ptr(MAT_DIFFUSE_C - 28),
         diffuse_slots: slots(MAT_DIFFUSE_C - 28),
         ambient_slots: slots(MAT_AMBIENT_C - 28),
@@ -684,6 +686,15 @@ impl BrMaterial {
         m.ambient_tex = bind(self.ambient_tex).filter(|t: &crate::material::TexRef| t.0.colour_known() && std::env::var_os("REBORN_NOAMBTEX").is_none());
         // Ambient-colour textures: on, now that the ambient term uses the ambient colour untinted
         // (calibrated); together they give the lowest reference colour error.
+        // Picture-driven value channels: renderanimate's blanket holds its picture in the diffusion (552)
+        // and ambience (592) value blocks; gdb ray tree at a white stripe: Bryce (1.328, 1.314, 1.236) =
+        // ambience 1 + the sun's diffuse, at a blue stripe (0.013, 0.251, 0.378) = 0.38 × (ambient +
+        // diffuse). REBORN_NOVALPICT keeps the constants.
+        if std::env::var_os("REBORN_NOVALPICT").is_none() && std::env::var_os("REBORN_NOPICT").is_none() {
+            for k in 0..4 {
+                m.val_picts[k] = self.val_picts[k].and_then(|p| picts.get(&p)).map(|p| (p.clone(), Default::default()));
+            }
+        }
         if std::env::var_os("REBORN_NOVALTEX").is_none() {
             m.diff_val = bind(self.diff_val_tex);
             m.amb_val = bind(self.amb_val_tex);

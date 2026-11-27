@@ -412,9 +412,9 @@ impl Scene {
         // The light colour is lerped toward itself the same way: lc·(f + (1 − f)·X) (0x5e2bd8..0x5e2cd7,
         // X still on the FPU stack); an opaque hit leaves f = 0 (gdb: booleanwaist's shadowed floor).
         let sun_tint = if std::env::var_os("REBORN_FIXEDSHADOW").is_some() { sun_tint } else { sun_tint + (Vec3::ONE - sun_tint) * shadow_x };
-        let amb_k = Material::value_at(&m.amb_val, p, ns).unwrap_or(m.ambient);
-        let diff_k = Material::value_at(&m.diff_val, p, ns).unwrap_or(m.diffuse);
-        let spec_k = Material::value_at(&m.spec_val, p, ns).unwrap_or(m.specular);
+        let amb_k = Material::value_at(&m.amb_val, p, ns).or(m.pict_value(1, p)).unwrap_or(m.ambient);
+        let diff_k = Material::value_at(&m.diff_val, p, ns).or(m.pict_value(0, p)).unwrap_or(m.diffuse);
+        let spec_k = Material::value_at(&m.spec_val, p, ns).or(m.pict_value(2, p)).unwrap_or(m.specular);
         let ambient = self.sky.ambient * (self.sky.surface_ambient * amb_k) * m.ambient_at(p, ns).or(m.ambient_color).unwrap_or(base);
         // Calibrated on a plain sphere rendered by Bryce: diffuse = c·d·(0.93·N·L·sun + 0.096),
         // i.e. (1 - w)·N·L + w with w = 0.1 from the sky record.
