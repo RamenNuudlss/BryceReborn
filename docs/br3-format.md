@@ -1359,3 +1359,12 @@ below the surface in world terms, i.e. locally above it for a y-flipped terrain.
   interval from its box entry to its last surface crossing (the crack ray's last crossing is the deep hole
   bottom; the flat ray's only crossing is just above the ground). Needs interval CSG to test; the world-below
   rule stays meanwhile (it scores better and fails only the flat case).
+
+## Sampling parity: score at Bryce's render size
+
+The references are Bryce renders at its render size (640 px wide at the document's proportions, 320×240 for
+lighttut). score.py now renders each scene at its reference's size (aa 1) instead of 128×96, so the renderer
+samples where Bryce did; fidelity.py and its thresholds are unchanged (it still compares on a blurred 64×48).
+2×2 supersampling on top changes almost nothing (channelmarker only), so Bryce's antialiasing pass is not ported.
+At reference size: 11/54 pass (movingsmoker joins), mean structure 0.9394, colour 6.22 (128 px: 10/54,
+0.9374 / 6.48). REBORN_SCORE128 restores the old size.
