@@ -643,7 +643,11 @@ impl BrMaterial {
         // Interior filter: record 872 (memory 0x328), white with flag 8 (0x5e41a6 / 0x5e41db). gdb on
         // renderanimate's water: memory 0x328 = (0, 0.5216, 0.6431) = record 872.
         m.interior = if self.flags & 8 != 0 || !self.vol_c.is_finite() { Vec3::ONE } else { self.vol_c.clamp(Vec3::ZERO, Vec3::ONE) };
-        m.bflags = self.flags;
+        // Bryce's in-memory flag word has 0x10000 set on every loaded material (gdb: S flags 0x10000 for
+        // camerascene's tube, whose file word is 0). Setting it here also marks the material as imported,
+        // so a file word of 0 still takes Bryce's transparency rule (no flag 8 -> weighted, additive)
+        // instead of the lerp kept for built-in presets. REBORN_RAWFLAGS keeps the file word.
+        m.bflags = if std::env::var_os("REBORN_RAWFLAGS").is_some() { self.flags } else { self.flags | 0x10000 };
         m.ior_raw = if self.flags & 4 != 0 { 1.0 } else if self.refraction.is_finite() && (0.0..10.0).contains(&self.refraction) { self.refraction } else { 1.0 };
         if self.transparency > 0.0 {
             m.ior = if self.refraction >= 1.0 && self.refraction < 3.0 { self.refraction } else { 1.0 };

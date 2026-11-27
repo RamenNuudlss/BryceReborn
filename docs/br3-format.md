@@ -1621,3 +1621,11 @@ the constants we had 0.53 on white. Ported as Material::val_picts / pict_value; 
 and (0.014, 0.259, 0.387). REBORN_NOVALPICT keeps the constants. renderanimate 0.9962/0.84 -> 0.9991/0.55
 (passes), arrangingobjectscompleted 0.956/9.34 -> 0.997/1.93, technocity 0.934/5.06 -> 0.995/2.30,
 animatecamera 0.977 -> 0.996, camerascenecompleted 0.9886/3.25 -> 0.9921/2.18; no scene worse.
+
+## Materials with file flag word 0 take Bryce's transparency rule
+
+Bryce's in-memory flag word has 0x10000 on loaded materials (gdb: S flags 0x10000 for camerascene's inner tube,
+file word 0). Our "flags == 0 means a built-in preset, keep the lerp" guard therefore lerped that tube's
+transparency (T 0.237) instead of adding the weighted transmission. Imported materials now carry 0x10000.
+gdb ray tree at pixel (385, 255): Bryce 0.274/0.163/0.182 = local + 0.0847·sky + 0.2373·behind; ours 0.208 ->
+0.256/0.165/0.185. REBORN_RAWFLAGS keeps the file word. camerascenecompleted 2.18 -> 1.94; no scene worse.
