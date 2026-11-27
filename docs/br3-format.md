@@ -1602,3 +1602,11 @@ up to the sky (0.87, 0.83, 0.87); ours went under the surface. REBORN_BUMPREFL k
 creatingobjectscompleted 0.9914/3.31 -> 0.9994/0.98 (passes), renderanimate colour 1.16 -> 0.84, lighttut 0.47
 -> 0.33; channelmarker 0.868/3.03 -> 0.832/4.01, discogateway colour 11.9 -> 12.4 (structure up), duck and
 wetdune2 slightly worse in colour (open: these depend on parts still missing there).
+
+## Pixel sample position (negative result)
+
+6,000 camera rays captured at the tracer in terrain1 (workdata/camrays.sh, probe window rendering 960 px wide)
+sit at block·k + 1 pixel in each progressive pass (32, 16, 8 px blocks), which suggested Bryce samples pixel i at
+i + 1 rather than the centre i + 0.5. Applying a +0.5 px shift made 44 of 54 reference scenes worse (terrain1
+1.0000/0.04 -> 0.9995/0.56, clouds 0.00 -> 0.37), so the 640-px references are consistent with centre sampling
+and the shift was not kept. The progressive passes' sample offset within a block is not the final pixel's.
