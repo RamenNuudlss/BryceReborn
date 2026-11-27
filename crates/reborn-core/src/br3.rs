@@ -2318,7 +2318,12 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                 o.csg = None;
             }
         }
-        let active: Vec<u32> = objects.iter().filter_map(|o: &Object| o.csg.filter(|(_, r)| *r != Role::Positive).map(|(g, _)| g)).collect();
+        // A group whose members are all positive is still a boolean union: syncrovelo's glass sphere and
+        // the ten cones inside it (all 0x10000048) — Bryce's rays entering the sphere report the group
+        // as the hit object and land on the sphere's far side, never on a cone (gdb at 0x5e4865,
+        // workdata/orighit.sh). REBORN_NOPOSUNION restores "boolean only with a negative/intersect member".
+        let union_ok = std::env::var_os("REBORN_NOPOSUNION").is_none();
+        let active: Vec<u32> = objects.iter().filter_map(|o: &Object| o.csg.filter(|(_, r)| union_ok || *r != Role::Positive).map(|(g, _)| g)).collect();
         for o in &mut objects {
             if o.csg.is_some_and(|(g, _)| !active.contains(&g)) {
                 o.csg = None;

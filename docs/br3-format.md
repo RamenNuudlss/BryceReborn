@@ -1310,3 +1310,11 @@ interior filter (white with flag 8, else memory 0x328; 0x5e41a6 / 0x5e41db / 0x5
 travelled inside the object, so the sand reads blue-green. Ported as Material::interior on transmitted rays
 (REBORN_NOINTERIOR skips it); the flag 0x4000/0x8000 variants are not ported. renderanimate 0.798 -> 0.993,
 lighttut 0.990/2.0 -> 0.999/0.9 (passes), materials1 0.993/1.5 -> 0.999/1.1; thelight 0.892 -> 0.874.
+
+## All-positive groups are unions
+
+syncrovelo's glass sphere and the ten cones inside it are grouped, all with role positive (0x10000048). Rays
+entering the sphere (gdb at 0x5e4865, workdata/orighit.sh) report the group itself as the hit object and land
+on the sphere's far inner surface, never on a cone: the group is a union even without negative or intersect
+members. Ported (REBORN_NOPOSUNION restores the old rule). syncrovelo 0.9952/1.9 -> 0.9968/1.6;
+channelmarker 0.929 -> 0.897 (its nested-group lattice is already broken in our render; open).
