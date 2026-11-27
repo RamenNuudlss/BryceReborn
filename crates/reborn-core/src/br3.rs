@@ -1304,11 +1304,27 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
                         }
                     }
                     eprintln!("objtrack {} orient {:?} scale {:?}", o.name, (0..4).map(|i| get_f64(&q, 8 * i, qle)).collect::<Vec<_>>(), (0..3).map(|i| get_f64(&sc, 8 * i, sle)).collect::<Vec<_>>());
+                    if let Some((sh, shl)) = get("Obj_eShear", 3) {
+                        eprintln!("objtrack {} shear {:?} record rows {:?}", o.name, (0..(sh.len() / 8).min(6)).map(|i| get_f64(&sh, 8 * i, shl)).collect::<Vec<_>>(), (0..9).map(|i| get_f64(d, 0x17c + 8 * i, le)).collect::<Vec<_>>());
+                    }
                 }
                 if q.len() >= 32 && sc.len() >= 24 {
                     let rot = quat_rows([0, 1, 2, 3].map(|i| get_f64(&q, 8 * i, qle) as f32));
                     let s = [0, 1, 2].map(|i| get_f64(&sc, 8 * i, sle));
-                    let cols = [rot.x_axis, rot.y_axis, rot.z_axis];
+                    let mut cols = [rot.x_axis, rot.y_axis, rot.z_axis];
+                    // Shear (Obj_eShear, 3 doubles): component 1 adds that much of the unit x row to the
+                    // unit z row before scaling. beautdesert2's Terrain 1 (shear (0, −0.02114, 0)):
+                    // Bryce's render-time matrix (object+0x388, gdb at 0x5e4865) and the record both have
+                    // z row = S_z·(ẑ + shear₁·x̂) to 1e-5; without it the terrain sits 1.75 grid cells off.
+                    // Components 0 and 2 are not seen non-zero in the samples, so not applied.
+                    if std::env::var_os("REBORN_NOSHEAR").is_none() {
+                        if let Some((sh, shl)) = get("Obj_eShear", 3).filter(|(v, _)| v.len() >= 24) {
+                            let k = get_f64(&sh, 8, shl) as f32;
+                            if k.is_finite() && k.abs() > 1e-9 {
+                                cols[2] += cols[0] * k;
+                            }
+                        }
+                    }
                     // record rows = diag(S) * R ; glam column i = record row i
                     for i in 0..3 {
                         let row = cols[i] * s[i] as f32;

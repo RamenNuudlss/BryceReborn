@@ -28,6 +28,11 @@ fn grid_scale(n: usize) -> f32 {
     if old_grid() { (n - 1) as f32 } else { n as f32 }
 }
 
+fn old_diag() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var_os("REBORN_OLDDIAG").is_some())
+}
+
 fn old_grid() -> bool {
     static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *V.get_or_init(|| std::env::var_os("REBORN_OLDGRID").is_some())
@@ -131,10 +136,20 @@ impl TerrainShape {
                 let p01 = Vec3::new(fx, h01, fz + 1.0);
                 let p11 = Vec3::new(fx + 1.0, h11, fz + 1.0);
                 let mut best: Option<(f32, Vec3)> = None;
-                let tris = [
-                    (p00, p10, p11, (ux, uz), (ux + 1, uz), (ux + 1, uz + 1)),
-                    (p00, p11, p01, (ux, uz), (ux + 1, uz + 1), (ux, uz + 1)),
-                ];
+                // Bryce splits each cell along the (x+1, z)–(x, z+1) diagonal: its terrain hits in
+                // arrangingobjectscompleted lie on that split exactly (examples/hfconv triB: 0.0000) and
+                // up to 2e-4 off the other one. REBORN_OLDDIAG keeps the (x, z)–(x+1, z+1) split.
+                let tris = if old_diag() {
+                    [
+                        (p00, p10, p11, (ux, uz), (ux + 1, uz), (ux + 1, uz + 1)),
+                        (p00, p11, p01, (ux, uz), (ux + 1, uz + 1), (ux, uz + 1)),
+                    ]
+                } else {
+                    [
+                        (p00, p10, p01, (ux, uz), (ux + 1, uz), (ux, uz + 1)),
+                        (p10, p11, p01, (ux + 1, uz), (ux + 1, uz + 1), (ux, uz + 1)),
+                    ]
+                };
                 for (a, b, c, ia, ib, ic) in tris {
                     if let Some((t, u, v)) = tri_hit(o, d, a, b, c) {
                         if t > 1e-4 && t <= tmax + 1e-3 && best.map_or(true, |(bt, _)| t < bt) {

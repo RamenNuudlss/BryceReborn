@@ -1180,3 +1180,15 @@ c378 = c3e8 = 6, c380 = c3f0 = 1, c4c0 0.09, haze scale 6.445, c558 4.883, c560 
 c574 (0.534, 0.885, 1.732): all equal to ExactDome's set-up. Custom nights now use it (the fitted night
 colour only with REBORN_NOCUSTOMNIGHT). thelight 0.803 -> 0.889, torusballet 0.780 -> 0.850, wetdune2
 0.822 -> 0.844.
+
+## Object shear and the terrain triangle split
+
+* **Shear** (Obj_eShear, 3 doubles): beautdesert2's Terrain 1 has (0, −0.02114, 0). Bryce's render-time
+  matrix (object+0x388) and the record both have z row = S_z·(ẑ + shear₁·x̂), where our track rebuild
+  (diag(S)·R) had dropped it; the terrain then sat 1.75 grid cells off. Components 0 and 2 are not seen
+  non-zero in the samples and are not applied. REBORN_NOSHEAR drops it.
+* **Triangle split**: Bryce splits each terrain cell along the (x+1, z)–(x, z+1) diagonal (hits in
+  arrangingobjectscompleted lie on it exactly). REBORN_OLDDIAG restores the other diagonal.
+* With both, our hits on beautdesert2's terrain equal Bryce's (t 150.73026, normal (0.2169, 0.7853,
+  −0.5800) against (0.2166, 0.7854, −0.5799)). Scores dip slightly (beautdesert2 0.869 -> 0.849): the
+  remaining shading differences were partly masked by the geometry error.

@@ -21,7 +21,10 @@ fn main() {
     };
     for p in v.chunks(3) {
         let w = glam::Vec3::new(p[0], p[1], p[2]);
-        let l = x.to_local * (w - x.origin) + glam::Vec3::splat(0.5); // 0..1 over the box
+        let mut l = x.to_local * (w - x.origin) + glam::Vec3::splat(0.5); // 0..1 over the box
+        let ev = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
+        l.x += ev("HFDX") / n as f32;
+        l.z += ev("HFDZ") / n as f32;
         let s = (n - 1) as f32;
         let m = n as f32;
         let cands = [
@@ -36,7 +39,34 @@ fn main() {
             ("n-div", bil(l.x * m, l.z * m, false)),
             ("n-div-T", bil(l.x * m, l.z * m, true)),
         ];
-        let s: Vec<String> = cands.iter().map(|(k, h)| format!("{k} {:+.4}", l.y - h)).collect();
+        // Decimated grids: every f-th sample, vertex j at local f·j/N (spacing f/N).
+        let dec = |f: usize| {
+            let m = n / f;
+            let gx = (l.x * m as f32).clamp(0.0, (m - 1) as f32 - 1e-3);
+            let gz = (l.z * m as f32).clamp(0.0, (m - 1) as f32 - 1e-3);
+            let (x0, z0) = (gx as usize, gz as usize);
+            let (ax, az) = (gx - x0 as f32, gz - z0 as f32);
+            let h = |i: usize, j: usize| f.min(1) as f32 * t.field.get((i * f).min(n - 1), (j * f).min(n - 1));
+            (h(x0, z0) * (1.0 - ax) + h(x0 + 1, z0) * ax) * (1.0 - az) + (h(x0, z0 + 1) * (1.0 - ax) + h(x0 + 1, z0 + 1) * ax) * az
+        };
+        // Triangle splits of the 1/N grid cell: diagonal 00-11 (ours) or 10-01.
+        let tri = |alt: bool| {
+            let gx = (l.x * n as f32).clamp(0.0, (n - 1) as f32 - 1e-3);
+            let gz = (l.z * n as f32).clamp(0.0, (n - 1) as f32 - 1e-3);
+            let (x0, z0) = (gx as usize, gz as usize);
+            let (ax, az) = (gx - x0 as f32, gz - z0 as f32);
+            let h = |i: usize, j: usize| t.field.get(i, j);
+            let (h00, h10, h01, h11) = (h(x0, z0), h(x0 + 1, z0), h(x0, z0 + 1), h(x0 + 1, z0 + 1));
+            if !alt {
+                if ax >= az { h00 + (h10 - h00) * ax + (h11 - h10) * az } else { h00 + (h11 - h01) * ax + (h01 - h00) * az }
+            } else if ax + az <= 1.0 {
+                h00 + (h10 - h00) * ax + (h01 - h00) * az
+            } else {
+                h11 + (h01 - h11) * (1.0 - ax) + (h10 - h11) * (1.0 - az)
+            }
+        };
+        let extra = [("dec2", dec(2)), ("dec4", dec(4)), ("triA", tri(false)), ("triB", tri(true))];
+        let s: Vec<String> = cands.iter().chain(extra.iter()).map(|(k, h)| format!("{k} {:+.4}", l.y - h)).collect();
         println!("local {l:.4}: {}", s.join("  "));
     }
 }
