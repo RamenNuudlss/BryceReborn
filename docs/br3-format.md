@@ -1261,3 +1261,11 @@ rays hit its top face (y = 0.0879, i.e. local +1) at x = −1.95, z = −6.23 (g
 probe workdata/dirhit.sh). The slab is Bryce's infinite slab: ±1 in local y, unbounded across x/z. Ported as
 a ±1e4 box (REBORN_FINITESLAB restores the finite box). b3dboxanim 0.933/18.3 -> 0.990/8.3, animatecamera
 0.899 -> 0.952, lighttut 0.956 -> 0.990, lightcompleted 0.956 -> 0.984; totals 49.97/9.1 -> 50.19/8.6.
+
+## Open: water slabs seen from above (renderanimate, animatecamera)
+
+Bryce's water sample (renderanimate, gdb at the material call): diffuse (0, 0.0196, 0.0353), T 0.7797, R 0.3729,
+S+0x88 (memory 0x334, "ior") 0.5932, flags 0x10040. With 0x334 ≤ 1 the interior absorption (0x5e43ea..) is 1
+and the transmission weight stays T; the interior filter would be record 872 = (0.508, 0, 0). Yet Bryce's pixel
+(35, 73, 101) has almost no red from the sand below, while ours shows the sand through the water. The inside
+path (filter / what the transmitted ray sees) needs reading next.
