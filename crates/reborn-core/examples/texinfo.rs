@@ -9,7 +9,7 @@ fn main() {
     let t = reborn_core::btexture::Texture::parse(rec, le).expect("parse");
     println!("ncomp {} outputs {:#x} blend {:?} ops {:?} vsel {:?} cops {:?} sel {} stored {:?} colour {:?}", t.ncomp, t.outputs, t.blend, t.ops, t.vsel, t.cops, t.sel, t.stored_colour, t.colour);
     for (i, k) in t.comps.iter().take(t.ncomp).enumerate() {
-        println!("comp {i}: has_colour {} colour {:?}", k.has_colour, k.colour);
+        println!("comp {i}: has_colour {} flags {:#x} ntype {} mode {} oct {} acc {} m {:?} filter {:?} colour {:?}", k.has_colour, k.flags, k.ntype, k.mode, k.octaves, k.acc, k.m, k.filter, k.colour);
     }
     let perm = reborn_core::bnoise::Perm::locate().expect("perm");
     let v: Vec<f64> = a[3..].iter().map(|s| s.parse().unwrap()).collect();

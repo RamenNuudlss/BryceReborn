@@ -1115,3 +1115,17 @@ A + clamp(q², 0, 1)·(B − A). Both mixes now drive the diffuse and ambient co
   t' = map((t − t0)/len)·len + t0, then linear between keys.
 * A child of a path sits at the path point (its own translation does not enter). bouncingbal's ball:
   (1.894902, 1.080665, 1.894902), Bryce (1.8949, 1.0807, 1.8949). REBORN_OLDPATH restores u = t/duration.
+
+## Texture per-hit globals (0x5b10c0, gdb at 0x5b1161)
+
+Bryce's texture call sets three globals that filters and blends read, from its two arguments: the
+mapped texture-space point (arg 1, point at +8) and the hit normal (arg 2 = hit+0x30, then +0x18 the
+ray distance, +0x20/+0x28 the surface (u, v)):
+* g358 (0x637358) = 1 − |n.y| (slope);
+* g388 (0x637388) = clamp(2·n.x, 0, 1) (was taken as |n.y|);
+* g500 (0x637500) = the texture-space point's y (was 0).
+Checked on 8 sand hits in arrangingobjectscompleted: every value matches. With them, the "Fire" texture
+(filter kind 10, gain −3, bias 1.318) is 0 there, as Bryce's evaluator returns (gdb at 0x5a8170: value 0,
+colour (216, 193, 140)). Mean colour error over the 54 references 12.7 -> 12.2 (kairock 8.2 -> 4.1,
+animatemat 16.2 -> 13.1); structure dips slightly in some sand scenes (rendertut 0.962 -> 0.947).
+REBORN_OLDGLOBALS restores the old values.

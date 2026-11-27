@@ -304,7 +304,7 @@ impl MixSrc {
     pub fn eval(&self, p: Vec3, n: Vec3) -> (f32, Vec3) {
         match self {
             MixSrc::Proc((tex, perm, space)) => {
-                let (v, c) = tex.eval(perm, space.apply(p), &globals(n));
+                let (v, c) = { let tp = space.apply(p); tex.eval(perm, tp, &globals(n, tp)) };
                 (v as f32, Vec3::new(c[2] as f32, c[1] as f32, c[0] as f32) / 255.0)
             }
             MixSrc::Pict(pict, space) => {
@@ -318,7 +318,7 @@ impl MixSrc {
     pub fn bump(&self, p: Vec3, n: Vec3) -> Vec3 {
         match self {
             MixSrc::Proc((tex, perm, space)) => {
-                let g = tex.bump(perm, space.apply(p), &globals(n));
+                let g = { let tp = space.apply(p); tex.bump(perm, tp, &globals(n, tp)) };
                 Vec3::new(g[0] as f32, g[1] as f32, g[2] as f32)
             }
             MixSrc::Pict(pict, space) => {
@@ -380,8 +380,16 @@ pub struct VolExact {
 /// A Bryce procedural texture bound to an object placement.
 pub type TexRef = (Arc<crate::btexture::Texture>, Arc<crate::bnoise::Perm>, TexSpace);
 
-fn globals(n: Vec3) -> crate::btexture::Globals {
-    crate::btexture::Globals { g358: (1.0 - n.y.abs() as f64).clamp(0.0, 1.0), g500: 0.0, g388: n.y.abs() as f64 }
+/// Per-hit globals that texture filters and blends read, as Bryce's texture call 0x5b10c0 sets them
+/// (gdb at 0x5b1161 in arrangingobjectscompleted): g358 (0x637358) = 1 − |n.y|, g388 (0x637388) =
+/// clamp(2·n.x, 0, 1) and g500 (0x637500) = the texture-space point's y, with n the hit normal
+/// (hit+0x30) and the point after the material's mapping (0x55f440). REBORN_OLDGLOBALS keeps the
+/// old g500 = 0, g388 = |n.y|.
+fn globals(n: Vec3, tp: [f64; 3]) -> crate::btexture::Globals {
+    if std::env::var_os("REBORN_OLDGLOBALS").is_some() {
+        return crate::btexture::Globals { g358: (1.0 - n.y.abs() as f64).clamp(0.0, 1.0), g500: 0.0, g388: n.y.abs() as f64 };
+    }
+    crate::btexture::Globals { g358: (1.0 - n.y.abs() as f64).clamp(0.0, 1.0), g500: tp[1], g388: (2.0 * n.x as f64).clamp(0.0, 1.0) }
 }
 
 impl Material {
@@ -468,21 +476,21 @@ impl Material {
             return Some(Vec3::new(c[0], c[1], c[2]));
         }
         let (tex, perm, space) = self.ambient_tex.as_ref()?;
-        let (_, c) = tex.eval(perm, space.apply(p), &globals(n));
+        let (_, c) = { let tp = space.apply(p); tex.eval(perm, tp, &globals(n, tp)) };
         Some(Vec3::new(c[2] as f32, c[1] as f32, c[0] as f32) / 255.0)
     }
 
     /// Value of a texture-driven value channel at p.
     pub fn value_at(t: &Option<TexRef>, p: Vec3, n: Vec3) -> Option<f32> {
         let (tex, perm, space) = t.as_ref()?;
-        let (v, _) = tex.eval(perm, space.apply(p), &globals(n));
+        let (v, _) = { let tp = space.apply(p); tex.eval(perm, tp, &globals(n, tp)) };
         Some((v as f32).clamp(0.0, 1.0))
     }
 
     /// Texture-driven transparency, when that channel has a texture (texture value, 0..1).
     pub fn trans_at(&self, p: Vec3, n: Vec3) -> Option<f32> {
         let (tex, perm, space) = self.trans_tex.as_ref()?;
-        let (v, _) = tex.eval(perm, space.apply(p), &globals(n));
+        let (v, _) = { let tp = space.apply(p); tex.eval(perm, tp, &globals(n, tp)) };
         let v = (v as f32).clamp(0.0, 1.0);
         // The texture scales the material's transparency value (b3dboxanim's cloud spheres,
         // thelight's glass, discogateway); the plain texture value left them nearly opaque.
@@ -619,8 +627,8 @@ impl Material {
         match &self.texture {
             Texture::Solid(c) => *c,
             Texture::Bryce { tex, perm, fallback, space } => {
-                let g = crate::btexture::Globals { g358: (1.0 - n.y.abs() as f64).clamp(0.0, 1.0), g500: 0.0, g388: n.y.abs() as f64 };
-                let (_, col) = tex.eval(perm, space.apply(p), &g);
+                let tp = space.apply(p);
+                let (_, col) = tex.eval(perm, tp, &globals(n, tp));
                 if tex.colour_known() {
                     Vec3::new(col[2] as f32, col[1] as f32, col[0] as f32) / 255.0
                 } else {
@@ -684,7 +692,7 @@ impl Material {
         if let (true, Some((tex, perm, space))) = (b.exact, &b.tex) {
             // The texture's bump vector (verified against Bryce's evaluator, tools/re/bumpcheck.py)
             // is used as it is for object and world mappings (0x5b12d8).
-            let g = tex.bump(perm, space.apply(p), &globals(n));
+            let g = { let tp = space.apply(p); tex.bump(perm, tp, &globals(n, tp)) };
             let g = Vec3::new(g[0] as f32, g[1] as f32, g[2] as f32);
             return (n - g * b.amount * sgn).normalize_or_zero();
         }
