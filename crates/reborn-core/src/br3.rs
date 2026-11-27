@@ -1311,7 +1311,10 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
                 if let Some((a, ale)) = get("Cam_eCraOrient", 3) {
                     if a.len() >= 24 {
                         let bank = get("Cam_eBank", 1).map(|(b, bl)| get_f64(&b, 0, bl)).unwrap_or(get_f64(&a, 16, ale));
-                        let rows = camera_rows(get_f64(&a, 0, ale), get_f64(&a, 8, ale), bank);
+                        let rows = camera_rows(get_f64(&a, 0, ale), get_f64(&a, 8, ale), bank * std::env::var("REBORN_BANKSIGN").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(-1.0));
+                        if std::env::var_os("REBORN_CAMDEBUG").is_some() {
+                            eprintln!("camrows {} pitch {} yaw {} bank {} rows {:?}", o.name, get_f64(&a, 0, ale), get_f64(&a, 8, ale), bank, rows);
+                        }
                         for (i, row) in rows.iter().enumerate() {
                             for (j, v) in row.iter().enumerate() {
                                 put_f64(d, 0x17c + 24 * i + 8 * j, *v, le);
@@ -1584,6 +1587,12 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
             "C3dBaseCamera" if o.data.len() >= 0x30c && std::env::var("REBORN_CAMNAME").map_or(o.name.starts_with('*') || o.name == "perspective" || o.name == "director", |n| n == "*" || o.name == n) => {
                 let r = Rec { d: &o.data, le: best_endian(&o.data, camera_score) };
                 let (m, t) = r.placement();
+                // The camera's orientation is M2 (0x17c) alone, with the Cam_eBank track entering as
+                // Rz(−bank): gdb, Bryce's first 20 camera rays in oldcanyon (bank track −0.02, M1 =
+                // Rz(+0.02)) fit a pinhole (residual 7e-7) that lands on an axis-aligned 640/15-pixel
+                // grid of ours only with M2 alone and the bank negated; M2·M1 left a 1.146° roll.
+                // REBORN_CAMM1 keeps M2·M1, REBORN_BANKSIGN=1 the old bank sign.
+                let m = if std::env::var_os("REBORN_CAMM1").is_some() { m } else { r.mat3(0x17c) };
                 let cam = BrCamera {
                     ptr: o.ptr,
                     rec: (m, t),
@@ -1599,7 +1608,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                 // icon Bryce shows on opening each sample scene).
                 if std::env::var_os("REBORN_CAMDEBUG").is_some() {
                     let b = [o.data[0x10c], o.data[0x10d], o.data[0x10e], o.data[0x10f]];
-                    eprintln!("camrec {} flags {:08x} at {:.2}", o.name, if r.le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }, cam.pos);
+                    eprintln!("camrec {} flags {:08x} at {:.2} up {:.4} fwd {:.4} m1 {:.4?} m2 {:.4?}", o.name, if r.le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }, cam.pos, cam.up, cam.fwd, r.mat3(0x11c), r.mat3(0x17c));
                 }
                 if (o.name == "perspective" || o.name == "*perspective") && persp_flags.is_none() {
                     let b = [o.data[0x10c], o.data[0x10d], o.data[0x10e], o.data[0x10f]];

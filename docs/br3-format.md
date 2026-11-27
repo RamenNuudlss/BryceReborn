@@ -1502,3 +1502,13 @@ Backlit transparent surfaces (0x5e2ac1..0x5e2ae0: |N·L| and −L when N·L < 0 
 where a ray leaves a transparent object" (gdb ray tree, renderanimate's T = 1 cone at (507, 184): exit hit =
 its transmitted child 0.2010) are implemented but opt-in (REBORN_BACKLIT, REBORN_INSIDENOLOCAL): together they
 cost materials1 and the animatetutor scenes their passes. Open.
+
+## Camera orientation: M2 alone, bank negated
+
+oldcanyon's live camera has a Cam_eBank track (−0.02 rad) and a record M1 (0x11c) = Rz(+0.02); our M2·M1 cancelled
+the roll. gdb (workdata/rayproof.sh): Bryce's first 20 camera rays (a 15-per-row progressive pass) fit a pinhole
+d ∝ G + k·A + j·B with residual 7e-7; A and B are 640/15 of our pixels long and land on an axis-aligned grid of
+ours ((0.83, 0.83), (43.5, 0.83), (0.83, 43.5)) only when the camera is M2 alone with Rz(−bank) in camera_rows;
+M2·M1 left a 1.146° roll, M2 with +bank doubled it. Our sky-through-terrain speckles there were that roll.
+REBORN_CAMM1 / REBORN_BANKSIGN=1 restore the old rules. oldcanyon 0.9972/3.07 -> 0.9998/1.36 (passes); no other
+scene changes (calypsospacebase moved only with an unrelated terrain experiment, reverted).
