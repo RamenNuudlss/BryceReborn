@@ -1463,3 +1463,13 @@ lunarspacetracking 0.9983/0.10 -> 0.9995/0.03 (passes), earth 0.25 -> 0.20 colou
 - Scores: discogateway 0.772/17.1 -> 0.916/12.7, kairock 0.969/4.35 -> 0.987/2.44, camerascene 0.990/2.62
   -> 0.994/1.38, watertest 0.943/13.6 -> 0.980/14.9, brycetitleart -0.05/12.0 -> 0.478/2.93; torusballet
   0.9456/6.43 -> 0.9392/7.16, sulfurplanet 0.8445 -> 0.8387, storm 0.9719 -> 0.9704 (open).
+
+## Volume colour textures use the texture globals
+
+The march's per-sample channel call (0x5e82eb -> 0x561a30) evaluates the colour texture like a surface
+hit, so the texture vfunc (0x5b10c0) sets the globals (altitude = texture-space y, slope, ...) that colour
+maps read. gdb (workdata/volcol.sh: point at [esp] at 0x5e82eb, S+4 at esp+0x1dc at 0x5e8416) on
+materialscompleted's fire at (2.588, 0.699, 0.401): (1, 0.9725, 0.6941); ours with the globals (1, 0.9725,
+0.698), with default globals (1, 0.839, 0.012). REBORN_VOLNOGLOBALS keeps the defaults. materialscompleted
+0.9980/1.33 -> 0.9993/1.05 (passes), rendertut 0.9953/2.01 -> 0.9986/1.49, animatemat 0.9858 -> 0.9883,
+animatematcompleted 0.9718 -> 0.9736; no scene worse.

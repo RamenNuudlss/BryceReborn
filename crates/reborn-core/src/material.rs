@@ -411,7 +411,7 @@ pub type TexRef = (Arc<crate::btexture::Texture>, Arc<crate::bnoise::Perm>, TexS
 /// clamp(2·n.x, 0, 1) and g500 (0x637500) = the texture-space point's y, with n the hit normal
 /// (hit+0x30) and the point after the material's mapping (0x55f440). REBORN_OLDGLOBALS keeps the
 /// old g500 = 0, g388 = |n.y|.
-fn globals(n: Vec3, tp: [f64; 3]) -> crate::btexture::Globals {
+pub fn globals(n: Vec3, tp: [f64; 3]) -> crate::btexture::Globals {
     if std::env::var_os("REBORN_OLDGLOBALS").is_some() {
         return crate::btexture::Globals { g358: (1.0 - n.y.abs() as f64).clamp(0.0, 1.0), g500: 0.0, g388: n.y.abs() as f64 };
     }

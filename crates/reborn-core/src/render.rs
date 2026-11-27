@@ -39,6 +39,18 @@ fn schlick(cos: f32, ior: f32) -> f32 {
     r0 + (1.0 - r0) * (1.0 - cos).powi(5)
 }
 
+/// Texture globals for a volume sample. Bryce's channel call in the march (0x5e82eb -> 0x561a30) sets the
+/// texture globals like a surface hit (0x5b10c0: altitude = the texture point's y, ...); gdb on
+/// materialscompleted's fire at (2.588, 0.699, 0.401): S+4 = (1, 0.9725, 0.6941), ours with the globals
+/// (1, 0.9725, 0.698), with default globals (1, 0.839, 0.012). REBORN_VOLNOGLOBALS keeps the defaults.
+fn vol_globals(tp: [f64; 3]) -> crate::btexture::Globals {
+    if std::env::var_os("REBORN_VOLNOGLOBALS").is_some() {
+        crate::btexture::Globals::default()
+    } else {
+        crate::material::globals(Vec3::Y, tp)
+    }
+}
+
 /// A transparent hit's shadow filter colour. Flag-8 materials lerp the transparent colour f toward
 /// white by the hit's T (0x5e4ddc `test [S],8`; 0x5686f0 builds 1 − f, 0x597860 scales it by T,
 /// 0x597510 adds f): f + T·(1 − f). Others use f as is. REBORN_NOFLAG8FILTER keeps f.
@@ -542,7 +554,7 @@ impl Scene {
             }
             let col = match v.color_tex.as_ref().filter(|_| std::env::var_os("REBORN_NOVOLCOL").is_none()) {
                 Some((tex, perm, space)) => {
-                    let (_, c) = tex.eval(perm, space.apply(p), &crate::btexture::Globals::default());
+                    let (_, c) = { let tp = space.apply(p); tex.eval(perm, tp, &vol_globals(tp)) };
                     Vec3::new(c[2] as f32, c[1] as f32, c[0] as f32) / 255.0
                 }
                 None => v.color,
@@ -617,7 +629,7 @@ impl Scene {
             if a2 > 0.0 {
                 let col = match v.color_tex.as_ref() {
                     Some((tex, perm, space)) => {
-                        let (_, c) = tex.eval(perm, space.apply(p), &crate::btexture::Globals::default());
+                        let (_, c) = { let tp = space.apply(p); tex.eval(perm, tp, &vol_globals(tp)) };
                         glam::DVec3::new(c[2] as f64, c[1] as f64, c[0] as f64) / 255.0
                     }
                     None => v.color.as_dvec3(),
