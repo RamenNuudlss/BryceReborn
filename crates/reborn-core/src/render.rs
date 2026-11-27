@@ -590,9 +590,12 @@ impl Scene {
                 let c = acc / (aa * aa) as f32;
                 // Soft shoulder instead of a hard clip so the sun and highlights don't band.
                 let c = Vec3::new(soft(c.x), soft(c.y), soft(c.z));
-                row[x * 3] = (c.x * 255.0 + 0.5) as u8;
-                row[x * 3 + 1] = (c.y * 255.0 + 0.5) as u8;
-                row[x * 3 + 2] = (c.z * 255.0 + 0.5) as u8;
+                // Bryce converts min(c, 1)·255 with msvcrt _ftol (0x61fba0 → IAT 0x63cb88), i.e. truncation
+                // (0x5ebe21.., 0x5ed827..). REBORN_ROUNDPX keeps rounding.
+                let half = if std::env::var_os("REBORN_ROUNDPX").is_some() { 0.5 } else { 0.0 };
+                row[x * 3] = (c.x * 255.0 + half) as u8;
+                row[x * 3 + 1] = (c.y * 255.0 + half) as u8;
+                row[x * 3 + 2] = (c.z * 255.0 + half) as u8;
             }
         });
         out
