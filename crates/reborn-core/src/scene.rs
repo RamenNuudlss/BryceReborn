@@ -66,19 +66,27 @@ impl TerrainShape {
 
     /// Inside the terrain solid: within its footprint and below the (bilinear) surface.
     pub fn contains(&self, p: Vec3) -> bool {
+        self.contains_dir(p, false)
+    }
+
+    /// `flipped`: the object's world up runs down its local y (a terrain with a negative y scale).
+    /// Bryce's terrain solid lies below the surface in world terms, so a flipped terrain contains the
+    /// points locally above its surface (eteggs' Terrain 2 carves its cracks into the ground that way:
+    /// gdb shows Bryce's ray passing the ground into the crack where our local-below test said outside).
+    pub fn contains_dir(&self, p: Vec3, flipped: bool) -> bool {
         let n = self.field.res;
         let s = (n - 1) as f32;
         let g = grid_scale(n);
         let q = (p - self.min) / self.size;
         let (fx, fz) = (q.x * g, q.z * g);
-        if !(0.0..=s).contains(&fx) || !(0.0..=s).contains(&fz) || q.y < 0.0 {
+        if !(0.0..=s).contains(&fx) || !(0.0..=s).contains(&fz) || q.y < 0.0 || (flipped && q.y > 1.0) {
             return false;
         }
         let (x0, z0) = ((fx as usize).min(n - 2), (fz as usize).min(n - 2));
         let (ax, az) = (fx - x0 as f32, fz - z0 as f32);
         let h = |x: usize, z: usize| self.field.get(x, z);
         let top = (h(x0, z0) * (1.0 - ax) + h(x0 + 1, z0) * ax) * (1.0 - az) + (h(x0, z0 + 1) * (1.0 - ax) + h(x0 + 1, z0 + 1) * ax) * az;
-        q.y < top
+        if flipped { q.y > top } else { q.y < top }
     }
 
     fn vnormal(&self, x: usize, z: usize) -> Vec3 {
@@ -280,7 +288,10 @@ impl Object {
                 let q = (l.x * l.x + l.z * l.z).sqrt() - ring;
                 q * q + l.y * l.y < tube * tube
             }
-            Shape::Terrain(t) => t.contains(l),
+            Shape::Terrain(t) => {
+                let flipped = std::env::var_os("REBORN_TERRLOCALIN").is_none() && self.xform.as_ref().is_some_and(|x| (x.to_local * Vec3::Y).y < 0.0);
+                t.contains_dir(l, flipped)
+            }
             Shape::Mesh(_) | Shape::Disk | Shape::Square => false,
         }
     }

@@ -1342,3 +1342,11 @@ eteggs' Group 2 is Terrain 1 (positive, transparency 0.6) with seven disjoint sp
 t 8.85, Terrain 1's surface inside sphere 7's span), so the solid is (∪ positives) ∩ (∪ intersects) −
 (∪ negatives), not "inside every intersect member". The green patches and eggs now appear (REBORN_CSGALLINTERSECT
 keeps the old rule); eteggs' score dips (0.713 -> 0.681) while their shading is still off.
+
+## A terrain's solid lies below its surface in world terms
+
+eteggs' Group 1 is the ground plane minus Terrain 2, which has a negative y scale (its cracks). Bryce's camera ray
+crosses y = 0 into the crack and hits the group on Terrain 2's surface (gdb at 0x5e4865; the hit lies on our grid
+exactly), where our local "below the surface" test called the ray's path outside the terrain. Bryce's solid is
+below the surface in world terms, i.e. locally above it for a y-flipped terrain. eteggs 0.681 -> 0.755
+(REBORN_TERRLOCALIN keeps the local test).
