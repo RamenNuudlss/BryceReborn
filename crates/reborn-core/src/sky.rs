@@ -354,6 +354,42 @@ pub struct ExactDome {
 }
 
 impl ExactDome {
+    /// Bryce's ground fog and haze over a path of length `t` (0x594620): surfaces pass their hit
+    /// distance, sky rays scale / (2·|d.y|).
+    pub fn along(&self, mut col: Vec3, oy: f32, dy: f32, t: f32) -> Vec3 {
+        let f = self.flags;
+        if f & 0x80 == 0 || f & 0x400 != 0 || f & 0x800 != 0 {
+            return col;
+        }
+        if self.fog_height > 0.0 && self.fog_density > 0.0 && std::env::var_os("REBORN_NOSKYFOG").is_none() {
+            let (c580, c588) = (0.390_625f32, 19.531_25f32);
+            let x = t - c580;
+            if x > 0.0 {
+                let h0 = 1.0 - (c580 * dy + oy) / self.fog_height;
+                let h1 = (1.0 - (t * dy + oy) / self.fog_height).max(0.0);
+                if h0 > 0.0 {
+                    let mut dd = x * (h0 + h1) * 0.5;
+                    let e = (1.0 - c588) * self.fog_density + c588;
+                    if self.fog_density < 0.1 {
+                        dd *= self.fog_density * 10.0;
+                    }
+                    if dd > 0.0 {
+                        col = col.lerp(self.fog_color, (dd / e).min(1.0));
+                    }
+                }
+            }
+        }
+        if self.haze > 0.0 {
+            let x = t - self.c558;
+            if x > 0.0 {
+                let x = x.min(1e9) / self.c560;
+                let fr = Vec3::new(1.0 - (-self.c574.x * x).exp(), 1.0 - (-self.c574.y * x).exp(), 1.0 - (-self.c574.z * x).exp());
+                col += (self.c568 - col) * fr;
+            }
+        }
+        col
+    }
+
     pub fn new(b: &BryceDome, sun: Vec3, haze_color: Vec3, sun_a: Vec3, sun_b: Vec3, fog: (f32, f32, Vec3)) -> Self {
         let f = b.flags;
         let y = sun.y.clamp(-1.0, 1.0);
@@ -768,6 +804,16 @@ impl Sky {
     pub fn atmosphere(&self, color: Vec3, origin: Vec3, hit: Vec3, dist: f32) -> Vec3 {
         if std::env::var_os("REBORN_NOATMOS").is_some() {
             return color;
+        }
+        // Bryce's surface haze and ground fog (0x594620 with the hit distance, tracer 0x5e6696).
+        // AtmosphereOff skies keep the fitted model (calypsospacebase reads worse with the exact one).
+        if std::env::var_os("REBORN_FITHAZE").is_none() {
+            if let Some(b) = self.bryce.as_ref().filter(|b| b.mode != SkyMode::AtmosphereOff || std::env::var_os("REBORN_EXACTHAZEOFF").is_some()) {
+                let d = (hit - origin).normalize_or_zero();
+                let sun = if self.night > 0.0 { -self.sun_dir } else { self.sun_dir };
+                let ex = ExactDome::new(b, sun, self.haze_color, self.sun_rec_a, self.sun_rec_b, (self.fog_height, self.fog_density_raw, self.fog_color));
+                return ex.along(color, origin.y, d.y, dist);
+            }
         }
         let mut c = color;
         if let Some(b) = &self.bryce {

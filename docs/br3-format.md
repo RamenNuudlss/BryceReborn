@@ -1050,3 +1050,15 @@ A + clamp(q², 0, 1)·(B − A). Both mixes now drive the diffuse and ambient co
   row), i.e. a box of ±10 memory units (±5 of ours). Planes are now seen from both sides
   (REBORN_PLANECULL restores the culling; REBORN_PLANEBOX1 the old box). sulfurplanet 0.730/20.3 →
   0.839/11.8; totals 47.23/14.0.
+
+### Surface haze and ground fog (0x594620 from the tracer, 0x5e6696)
+
+- The tracer passes the ray's travelled distance (ray +0x68, accumulated at 0x5e47d7) and the ray
+  itself to the same routine that hazes sky rays. Surfaces therefore get exactly the ground fog
+  and haze steps above, with t = hit distance in place of scale/(2·|d.y|). They are gated by sky
+  flags 0x80 on and 0x400/0x800 off.
+- Ported as `ExactDome::along`, used for every Bryce sky except AtmosphereOff, which keeps the
+  fitted model; the exact one made calypsospacebase worse, so AtmosphereOff probably uses other
+  parameters. REBORN_FITHAZE restores the fitted model everywhere.
+- Results: thelight 0.594/45.4 → 0.803/27.6, channelmarker 0.807/6.4 → 0.930/2.0,
+  wetdune2 0.711 → 0.822, torusballet 0.740 → 0.779. Totals 47.23/14.0 → 47.64/13.4.
