@@ -1171,3 +1171,12 @@ it (1 − |p|, 0x59c2e0). Cylinders and cones now use the exact march with w = 1
 frame (twice ours). pendulum 0.922 -> 0.953 (colour 8.2 -> 8.5). Open: Bryce's disc looks like a
 reflective surface (material reflection 0.8, flags 0x10148), not the flat blue the march gives.
 REBORN_SPHEREVOLONLY restores the old fitted march for them.
+
+## Custom skies at night: the exact dome
+
+wetdune2 (Custom, flags 0x340000d9, sun 33.5° below the horizon): gdb at the dome routine 0x5913c0 read
+c324 0, c330 (0, 0.0235, 0.2431), A (1, 0.686, 0.416), B (0.2, 0.278, 0.239), C (0.276, 0.276, 0.345),
+c378 = c3e8 = 6, c380 = c3f0 = 1, c4c0 0.09, haze scale 6.445, c558 4.883, c560 322.07, c568 0.792,
+c574 (0.534, 0.885, 1.732): all equal to ExactDome's set-up. Custom nights now use it (the fitted night
+colour only with REBORN_NOCUSTOMNIGHT). thelight 0.803 -> 0.889, torusballet 0.780 -> 0.850, wetdune2
+0.822 -> 0.844.

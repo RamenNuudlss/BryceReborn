@@ -602,10 +602,11 @@ impl Sky {
                 // set-up value equals Bryce's in memory).
                 // Night: the same routine (lighttut's night sky checked in memory and against its
                 // reference pixels to ~0.03).
-                // Custom skies by day (flag 8 colours, halos; oldcanyon checked in memory). Custom
-                // nights and fogged skies (oldcanyon's ground fog) are not verified yet.
+                // Custom skies by day (flag 8 colours, halos; oldcanyon checked in memory) and by night
+                // (wetdune2: every set-up value read at 0x5913c0 equals ExactDome's; REBORN_NOCUSTOMNIGHT
+                // keeps the fitted night). Fogged skies (oldcanyon's ground fog) are not verified yet.
                 Ok("softdark") => matches!(b.mode, SkyMode::Soft | SkyMode::Darker),
-                _ => matches!(b.mode, SkyMode::Soft | SkyMode::Darker) || (b.mode == SkyMode::Custom && self.night == 0.0),
+                _ => matches!(b.mode, SkyMode::Soft | SkyMode::Darker) || (b.mode == SkyMode::Custom && (self.night == 0.0 || std::env::var_os("REBORN_NOCUSTOMNIGHT").is_none())),
             };
             if exact_ok {
                 // At night the importer turns sun_dir into the moon's direction; Bryce's sky works
