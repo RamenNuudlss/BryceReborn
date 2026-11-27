@@ -12,7 +12,13 @@ fn main() {
         let p = glam::Vec3::new(q[0], q[1], q[2]);
         let n = glam::Vec3::new(q[3], q[4], q[5]);
         let nb = o.material.bumped_normal(p, n);
-        println!("p {p:.4} n' {nb:.5} dot {:.5}", nb.dot(n));
+        println!("p {p:.4} n' {nb:.5} dot {:.5} colour {:.4} ambient {:?}", nb.dot(n), o.material.color_at(p, n), o.material.ambient_at(p, n));
+        if let Some((a, b, c)) = &o.material.colour_mix {
+            let (va, ca) = a.eval(p, n);
+            let (vb, cb) = b.eval(p, n);
+            let (vc, _) = c.eval(p, n);
+            println!("   mix A {ca:.4} (v {va:.5}) B {cb:.4} (v {vb:.5}) vC {vc:.5}");
+        }
         // Our own hit along the camera ray through p.
         let c = imp.scene.camera.position;
         let ray = reborn_core::scene::Ray { o: c, d: (p - c).normalize() };

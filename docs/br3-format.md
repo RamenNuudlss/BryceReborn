@@ -1101,3 +1101,17 @@ A + clamp(q², 0, 1)·(B − A). Both mixes now drive the diffuse and ambient co
 * **Objects on paths** (bouncingbal): Bryce's render-time ball is at (1.8949, 1.0807, 1.8949) at
   t = 5 = duration, near but not on the last node (1.9106, 1.0181, 1.9106). The Obj_ePathT track (big
   endian) holds key 0 = 5.04 and a 13-pair (x, y) table ending at (1, 1); not decoded yet.
+
+## Paths, decoded (0x57ddd0 segment builder, 0x5182f0 track evaluation)
+
+* Path nodes in memory (path+0xb34, 0x68 bytes): xyz, then tension/continuity/bias f32 at +0x18/+0x1c/+0x20
+  (file node +24/+28/+32; bouncingbal's bounce nodes have T = 0.96). The path parameter s (memory
+  +0xbf0) is in node units: segment floor(s), uniform fraction, no arc length.
+* Segments are cubic Béziers (0x57cb20) with Kochanek–Bartels handles at 0.25 (0x629ffc):
+  out = 0.25(1−T)[(1+C)(1+B)(p−prev) + (1−C)(1−B)(next−p)], in likewise with (1−C)/(1+C) swapped;
+  end node p (neighbour q, its handle h on this segment): p + a(q−p) + a(1+C)(h−q), a = T + 0.25.
+* Obj_ePathT: keys every 48 bytes (value f32 at 192 + 48k, time f64 at 148 + 48k), then a time map
+  (count +8, 28-byte (x, y, word) points from +44; 2-D Bézier segments with 0.4 handles, 0x51c660).
+  t' = map((t − t0)/len)·len + t0, then linear between keys.
+* A child of a path sits at the path point (its own translation does not enter). bouncingbal's ball:
+  (1.894902, 1.080665, 1.894902), Bryce (1.8949, 1.0807, 1.8949). REBORN_OLDPATH restores u = t/duration.

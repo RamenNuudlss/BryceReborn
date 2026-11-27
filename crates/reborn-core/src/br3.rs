@@ -1416,6 +1416,10 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
     let mut hi = Vec3::splat(f32::MIN);
     let mut skipped: HashMap<String, usize> = HashMap::new();
     let groups = group_parents(&raw);
+    // Motion paths (C3dPath): world nodes with their tension/continuity/bias, and each object's
+    // path parameter s (node units) from the Obj_ePathT track just before its record.
+    let path_nodes = path_nodes(&raw, &groups);
+    let path_s: HashMap<u32, f64> = if std::env::var_os("REBORN_OLDPATH").is_some() { HashMap::new() } else { path_params(&comp.objects(), f64::from_bits(EVAL_TIME.load(std::sync::atomic::Ordering::Relaxed))) };
     // What the scene holds is what its object lists hold: a deleted object keeps its record and
     // class-list slot but leaves the lists (Bryce's own deletes, and ours).
     let listed: Option<std::collections::HashSet<u32>> = raw.iter().any(|o| o.class == "C3dRootObjList").then(|| {
@@ -1754,7 +1758,14 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                     (m2 * m1 * k, m2 * t1 + t2)
                 };
                 // Grouped objects are stored relative to their enclosing groups.
-                let (mg, tg) = groups.to_world(o.ptr, m, t);
+                let (mg, mut tg) = groups.to_world(o.ptr, m, t);
+                // An object linked to a path sits on the path at its PathT parameter: Bryce's
+                // render-time sphere in bouncingbal is the path point to 4e-5 (its own t2 does not
+                // enter; whether the path also turns it is untested).
+                if let (Some(nodes), Some(&s)) = (groups.parent.get(&o.ptr).and_then(|p| path_nodes.get(p)), path_s.get(&o.ptr)) {
+                    tg = path_eval(nodes, s);
+                    notes.push(format!("{} on a path at {:.3} (s {s:.4})", o.name, tg));
+                }
                 let grouped = (mg - m).abs_diff_eq(Mat3::ZERO, 1e-6) == false || (tg - t).length() > 1e-6;
                 let group = grouped.then(|| groups.to_world(o.ptr, Mat3::IDENTITY, Vec3::ZERO)).filter(|(g, _)| g.determinant().abs() > 1e-12);
                 let save = (!grouped || group.is_some()).then(|| {
@@ -2055,7 +2066,10 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
             }
         }
         for c in &mut cams {
-            if let Some(nodes) = groups.parent.get(&c.ptr).and_then(|p| paths.get(p)) {
+            if let (Some(nodes), Some(&s)) = (groups.parent.get(&c.ptr).and_then(|p| path_nodes.get(p)), path_s.get(&c.ptr)) {
+                c.pos = path_eval(nodes, s);
+                notes.push(format!("camera on a path at {:.2} (s {s:.4})", c.pos));
+            } else if let Some(nodes) = groups.parent.get(&c.ptr).and_then(|p| paths.get(p)) {
                 let u = if duration > 0.0 { (now / duration).clamp(0.0, 1.0) } else { 0.0 };
                 c.pos = path_point(nodes, u);
                 notes.push(format!("camera on a path at {:.2} (u {u:.2})", c.pos));
@@ -2386,6 +2400,205 @@ impl Groups {
         }
         (m, t)
     }
+}
+
+/// A C3dPath node: world position and its tension, continuity and bias (file node +24/+28/+32;
+/// Bryce's memory node +0x18/+0x1c/+0x20).
+#[derive(Clone, Copy, Debug)]
+struct PathNode {
+    p: Vec3,
+    tcb: [f32; 3],
+}
+
+/// Every C3dPath's nodes (count at 0x288, 100-byte nodes from 0x2bc) placed in the world.
+fn path_nodes(raw: &[RawObject], groups: &Groups) -> HashMap<u32, Vec<PathNode>> {
+    raw.iter()
+        .filter(|o| o.class == "C3dPath")
+        .filter_map(|o| {
+            let le = record_le(&o.class, &o.data);
+            let r = Rec { d: &o.data, le };
+            let n = (o.data.len() >= 0x28c).then(|| r.u32(0x288) as usize)?;
+            if !(2..=256).contains(&n) || 0x2bc + 0x64 * (n - 1) + 36 > o.data.len() {
+                return None;
+            }
+            let (pm, pt) = r.placement();
+            let (m, t) = groups.to_world(o.ptr, pm, pt);
+            Some((
+                o.ptr,
+                (0..n)
+                    .map(|k| {
+                        let b = 0x2bc + 0x64 * k;
+                        PathNode { p: m * r.vec3(b) + t, tcb: [r.f32(b + 24), r.f32(b + 28), r.f32(b + 32)] }
+                    })
+                    .collect(),
+            ))
+        })
+        .collect()
+}
+
+/// Point on a Bryce path at parameter s (node units: segment i = floor(s), fraction s - i, uniform
+/// per segment; the path parameter is C3dPath memory +0xbf0, read at 0x579ae3). Each segment is a
+/// cubic Bezier (de Casteljau, 0x57cb20) whose handles come from Bryce's segment builder 0x57ddd0,
+/// a Kochanek-Bartels rule with 0.25 (0x629ffc), decoded at 0x57e43d..0x57e4a5:
+///   out(p) = 0.25(1-T)[(1+C)(1+B)(p-prev) + (1-C)(1-B)(next-p)], handle p + out(p);
+///   in(p)  = 0.25(1-T)[(1-C)(1+B)(p-prev) + (1+C)(1-B)(next-p)], handle p - in(p);
+/// an end node p with neighbour q, whose handle on this segment is h: p + a(q-p) + a(1+C)(h-q),
+/// a = T + 0.25 (0x62a000, 0x57e6ce / 0x57e7c2). Checked: bouncingbal's ball at t = 5 comes out
+/// at (1.894902, 1.080665, 1.894902); Bryce's render-time matrix has (1.8949, 1.0807, 1.8949).
+fn path_eval(nodes: &[PathNode], s: f64) -> Vec3 {
+    let n = nodes.len();
+    if n == 1 {
+        return nodes[0].p;
+    }
+    let s = s.clamp(0.0, (n - 1) as f64);
+    let i = (s.floor() as usize).min(n - 2);
+    let f = (s - i as f64) as f32;
+    let inner = |k: usize, out: bool| {
+        let (p, prev, next) = (nodes[k].p, nodes[k - 1].p, nodes[k + 1].p);
+        let [t, c, b] = nodes[k].tcb;
+        let (wa, wb) = if out { ((1.0 + c) * (1.0 + b), (1.0 - c) * (1.0 - b)) } else { ((1.0 - c) * (1.0 + b), (1.0 + c) * (1.0 - b)) };
+        ((p - prev) * wa + (next - p) * wb) * 0.25 * (1.0 - t)
+    };
+    let (p0, p3) = (nodes[i].p, nodes[i + 1].p);
+    let h0_inner = (i > 0).then(|| p0 + inner(i, true));
+    let h1_inner = (i + 2 < n).then(|| p3 - inner(i + 1, false));
+    let end = |k: usize, q: Vec3, h: Vec3| {
+        let [t, c, _] = nodes[k].tcb;
+        let a = t + 0.25;
+        nodes[k].p + (q - nodes[k].p) * a + (h - q) * a * (1.0 + c)
+    };
+    let (h0, h1) = match (h0_inner, h1_inner) {
+        (Some(a), Some(b)) => (a, b),
+        (Some(a), None) => (a, end(i + 1, p0, a)),
+        (None, Some(b)) => (end(i, p3, b), b),
+        // Two-node path: no neighbour handle to build from; a straight segment (not checked).
+        (None, None) => (p0.lerp(p3, 1.0 / 3.0), p0.lerp(p3, 2.0 / 3.0)),
+    };
+    let g = 1.0 - f;
+    p0 * (g * g * g) + h0 * (3.0 * g * g * f) + h1 * (3.0 * g * f * f) + p3 * (f * f * f)
+}
+
+/// Path parameters at time `now` from each object's Obj_ePathT track (the track right before its
+/// record). Track layout (loader 0x5c5100 / 0x5ccee0): key count at +8, keys every 48 bytes, key k's
+/// value (f32, node units) at 192 + 48k and its time (f64) at 148 + 48k (key 0 at time 0). After the
+/// last value comes a time map (read by 0x5cefc0): count at +8, points from +44, every 28 bytes
+/// (x f32, y f32, word; 2 = curved). Evaluation 0x5182f0: t clamped to the key range, x = (t - t0) /
+/// length, t' = y(x)·length + t0 (map 0x51bf70), then the value linearly between the keys around t'
+/// (linear checked numerically on bouncingbal only).
+fn path_params(all: &[RawObject], now: f64) -> HashMap<u32, f64> {
+    let mut out = HashMap::new();
+    let mut pending: Option<f64> = None;
+    for o in all {
+        if o.class == "Obj_ePathT" {
+            pending = path_track_value(&o.data, now);
+            continue;
+        }
+        let side = o.class.starts_with("Obj_e") || o.class.starts_with("Cam_e") || o.class.starts_with("Mat_e") || o.class.starts_with("Light_");
+        if side || o.class == "C3dBaseMaterial" || o.class == "C3dTexture" || o.class == "CPictTexture" {
+            continue;
+        }
+        if let Some(s) = pending.take() {
+            out.insert(o.ptr, s);
+        }
+    }
+    out
+}
+
+fn path_track_value(d: &[u8], now: f64) -> Option<f64> {
+    if d.len() < 196 {
+        return None;
+    }
+    let u32_at = |o: usize, le: bool| {
+        let b = [d[o], d[o + 1], d[o + 2], d[o + 3]];
+        if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
+    };
+    let le = u32_at(8, true) < 4096;
+    let f32_at = |o: usize| f32::from_bits(u32_at(o, le)) as f64;
+    let f64_at = |o: usize| {
+        let b: [u8; 8] = d[o..o + 8].try_into().unwrap();
+        if le { f64::from_le_bytes(b) } else { f64::from_be_bytes(b) }
+    };
+    let n = u32_at(8, le) as usize;
+    if n == 0 || 192 + 48 * (n - 1) + 4 > d.len() {
+        return None;
+    }
+    let keys: Vec<(f64, f64)> = (0..n).map(|k| (if k == 0 { 0.0 } else { f64_at(148 + 48 * k) }, f32_at(192 + 48 * k))).collect();
+    if n == 1 {
+        return Some(keys[0].1);
+    }
+    let (t0, t1) = (keys[0].0, keys[n - 1].0);
+    let len = t1 - t0;
+    let mut t = now.clamp(t0, t1 - 1e-5);
+    let m = 192 + 48 * (n - 1) + 4;
+    if len > 0.0 && m + 44 <= d.len() {
+        let cnt = u32_at(m + 8, le) as usize;
+        if (2..=1024).contains(&cnt) && m + 44 + 28 * cnt <= d.len() {
+            let pts: Vec<(f64, f64, u32)> = (0..cnt)
+                .map(|j| {
+                    let b = m + 44 + 28 * j;
+                    (f32_at(b), f32_at(b + 4), u32_at(b + 8, le))
+                })
+                .collect();
+            let x = ((t - t0) / len).clamp(0.0, 1.0);
+            t = time_map(&pts, x) * len + t0;
+        }
+    }
+    let k = (0..n - 1).find(|&k| t < keys[k + 1].0).unwrap_or(n - 2);
+    let (ta, va) = keys[k];
+    let (tb, vb) = keys[k + 1];
+    let f = if tb > ta { ((t - ta) / (tb - ta)).clamp(0.0, 1.0) } else { 1.0 };
+    Some(va + (vb - va) * f)
+}
+
+/// Bryce's time map (0x51bf70, handles 0x51c660): a piecewise curve through (x, y) points; a segment
+/// whose point word has bit 2 is a 2-D cubic Bezier P0 H0 H1 P1 solved for x (Bryce: cubic solver
+/// 0x5e1900), otherwise linear. Handles with 0.4 (0x6275d8), dx = x1 - x0:
+/// H0 = P0 + 0.4·dx·unit((P0 - Pprev)·dx + (P1 - P0)·(x0 - xprev)) (towards P1 at the first point);
+/// at the last segment H1 = P1 + 0.4·dx·unit(H0 - P1); inner H1 by symmetry (inferred).
+fn time_map(pts: &[(f64, f64, u32)], x: f64) -> f64 {
+    let n = pts.len();
+    if x <= 1e-10 {
+        return pts[0].1;
+    }
+    if x >= 1.0 - 1e-10 {
+        return pts[n - 1].1;
+    }
+    let j = (1..n).find(|&j| pts[j].0 >= x).unwrap_or(n - 1) - 1;
+    let p = |k: usize| glam::DVec2::new(pts[k].0, pts[k].1);
+    let (p0, p1) = (p(j), p(j + 1));
+    let dx = p1.x - p0.x;
+    if dx <= 0.0 {
+        return p1.y;
+    }
+    if pts[j].2 & 2 == 0 && pts[j + 1].2 & 2 == 0 {
+        return p0.y + (p1.y - p0.y) * (x - p0.x) / dx;
+    }
+    let dir = |k: usize, d: f64| {
+        let v = if k > 0 && k + 1 < n {
+            (p(k) - p(k - 1)) * (p(k + 1).x - p(k).x) + (p(k + 1) - p(k)) * (p(k).x - p(k - 1).x)
+        } else if k + 1 < n {
+            p(k + 1) - p(k)
+        } else {
+            p(k) - p(k - 1)
+        };
+        v.normalize_or_zero() * 0.4 * d
+    };
+    let h0 = p0 + dir(j, dx);
+    let h1 = if j + 2 >= n { p1 + (h0 - p1).normalize_or_zero() * 0.4 * dx } else { p1 - dir(j + 1, dx) };
+    let bez = |u: f64| {
+        let g = 1.0 - u;
+        p0 * (g * g * g) + h0 * (3.0 * g * g * u) + h1 * (3.0 * g * u * u) + p1 * (u * u * u)
+    };
+    let (mut lo, mut hi) = (0.0, 1.0);
+    for _ in 0..60 {
+        let mid = 0.5 * (lo + hi);
+        if bez(mid).x < x {
+            lo = mid
+        } else {
+            hi = mid
+        }
+    }
+    bez(lo).y.clamp(0.0, 1.0)
 }
 
 /// Point at u (0..1, uniform over segments) on a Bryce path through `nodes`. Tangents follow
