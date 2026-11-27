@@ -1241,3 +1241,15 @@ sun too. heirspinner (Atmosphere Off, sun flags 0x400501) gets the sun at I = 1.
 object (gdb at 0x5e28b9, shadow T = 1), and statue's sun (flags 0x400) is off. The old "no sun with the
 atmosphere off" fit is gone (REBORN_OFFSUNMODE restores it); the halved surface ambient for Atmosphere Off
 stays (still fitted). heirspinner 0.825/6.0 -> 0.998/1.4, calypsospacebase 0.766/22.7 -> 0.836/12.4.
+
+## Tried and reverted (for the next run)
+
+* **Inner faces of entered objects**: letting a ray transmitted into an object see that object's inner faces
+  (Bryce's inside list, 0x5e23e0) fixes the tutorial "moon" (0.9964 -> 0.9997) but costs discogateway 0.034
+  and others; the rule for ordinary transparent surfaces is not observed in Bryce yet.
+* **Light-scattering volumes (0x5e9f20) on light objects**: building the light object as a beam volume helps
+  pendulum and skeletondream but shows movingsmoker's cone light as a green cone that Bryce does not draw,
+  and makes vlx's beams far too strong. Open: whether the tracer sees light objects at all (probably only
+  with a visibility flag), and the per-light intensity used in Lsum.
+* **Stars** (lunarspacetracking: ~1,900 star pixels, structure 0.998): not in the dome routine 0x5913c0's
+  flag-0x8000 branch (that is the moon) nor the 0x4000 branch (rainbow); still to find.
