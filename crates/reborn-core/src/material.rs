@@ -199,6 +199,8 @@ pub struct Material {
     pub ior: f32,
     /// Use Fresnel to vary reflection with angle (water, glass).
     pub fresnel: bool,
+    /// Bryce material flag word (memory 0x324 = file 268); 0 for built-in materials.
+    pub bflags: u32,
     /// Floor for Fresnel reflectance (Bryce water reads as mirror-like even head-on).
     pub min_reflect: f32,
     pub bump: Option<Bump>,
@@ -486,6 +488,11 @@ impl Material {
             Ok("inv") => 1.0 - v,
             Ok("plain") => v,
             Ok("invmul") => 1.0 - (1.0 - v) * (1.0 - self.transparency),
+            Ok("bryce") => (1.0 - v + self.transparency).min(1.0),
+            // Bryce (0x5624e0): min(1, 1 − v + transparency), the material value being both the
+            // channel constant (+0x10) and memory 0x2a8 (gdb, discogateway, randomspheres). It goes
+            // with Bryce's lerp composition (REBORN_TRANSLERP), which is still experimental.
+            _ if std::env::var_os("REBORN_TRANSLERP").is_some() => (1.0 - v + self.transparency).min(1.0),
             _ => v * self.transparency,
         })
     }
@@ -502,6 +509,7 @@ impl Material {
             transparency: 0.0,
             ior: 1.0,
             fresnel: false,
+            bflags: 0,
             min_reflect: 0.0,
             bump: None,
             noise: Arc::new(Noise::new(7)),

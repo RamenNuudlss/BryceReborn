@@ -985,3 +985,23 @@ A + clamp(q², 0, 1)·(B − A). Both mixes now drive the diffuse and ambient co
   beam cones' material (flags 0x1000b), which holds a jupiter4 transparency slot that Bryce never
   evaluates. Materials without 0x40 (and not volumes, 0x100) now drop their texture slots
   (REBORN_TEXFLAGOFF keeps them). thelight 0.397/54.0 → 0.431/53.1; no other scene changes.
+
+### Transparency composition (tracer 0x5e674c..0x5e69c6), work in progress
+
+- The shading sample S (0x5678a0) copies material fields: S+0 = flags (0x324), +0x04 diffuse colour
+  (0x178), +0x18 (0x1a4), +0x30 (0x1d0), +0x48 (0x1fc), +0x54 transparent colour (0x228), +0x60
+  transparency (0x2a8), and so on.
+- Textured transparency: S+0x60 = min(1, 1 − v + transparency) (gdb at 0x562510 in randomspheres:
+  1 − v = 0.6209 → 0.9071 with transparency 0.2863).
+- When S flag 8 is set and S+0x60 > 0, a transmitted ray is traced and the colour becomes
+  colour + T·(behind − colour), a lerp rather than an addition. The material's flag 8 alone does
+  not gate it: torusballet's glass has flags 0. S+0 is probably updated during evaluation.
+- Volume layers are composited afterwards (0x5e69c9: lerp, or additive with flag 0x2000).
+- Experimental: REBORN_TRANSLERP uses the lerp and the formula above. REBORN_REFLAFTER adds
+  reflection after the lerp; Bryce's reflection block (0x5e5196..) runs before the transmission, so
+  that variant contradicts the code even though it scores better.
+  - Results: b3dboxanim 0.832 → 0.940, randomspheres 0.936/10.1 → 0.989/4.0, thelight → 0.490.
+  - Losses: citydesertdusklanding, skeletondream and camerascene; with reflection inside the lerp,
+    watertest and duck as well.
+  - Next: how reflection enters `edi` before the lerp (it is probably weighted already), and the
+    Fresnel handling.

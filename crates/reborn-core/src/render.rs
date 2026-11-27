@@ -297,11 +297,17 @@ impl Scene {
 
         let mut kr = Material::value_at(&m.refl_val, p, ns).unwrap_or(m.reflection);
         let mut kt = m.trans_at(p, ns).unwrap_or(m.transparency);
+        let lerp_t = std::env::var_os("REBORN_TRANSLERP").is_some();
+        if lerp_t && m.bflags & 8 == 0 && std::env::var_os("REBORN_TRANSFLAG8").is_some() {
+            kt = 0.0;
+        }
         if m.fresnel {
             let f = schlick((-ray.d).dot(ns).clamp(0.0, 1.0), m.ior);
             let f = m.min_reflect + (1.0 - m.min_reflect) * f;
             kr *= f;
-            kt *= 1.0 - f;
+            if !(lerp_t && std::env::var_os("REBORN_TRANSFRES").is_none()) {
+                kt *= 1.0 - f;
+            }
         }
         // Calibrated: transparency 0.5 leaves Bryce's surface shading at 0.97x (it adds the transmitted
         // light rather than replacing the local term).
@@ -324,21 +330,32 @@ impl Scene {
             eprintln!("  shade: base {base:.3} diff_k {diff_k:.3} amb_k {amb_k:.3} ambient {ambient:.3} diffuse {diffuse:.3} lit {lit:.3} spec {spec:.3} local {local:.3} kl {kl} kr {kr} kt {kt} ndotl {ndotl:.3} shadow {shadow:.3} n {ns:.3}");
         }
         let mut color = local * kl + spec;
+        let mut refl_add = Vec3::ZERO;
         if depth < max_depth {
             if kr > 0.005 {
                 let rd = reflect(ray.d, ns).normalize();
                 let r = self.trace(&Ray { o: p + n * 1e-3, d: rd }, depth + 1, max_depth);
                 let tint = if m.fresnel { Vec3::ONE } else { Vec3::ONE.lerp(base, m.metallic) };
-                color += r * kr * tint;
+                if lerp_t && std::env::var_os("REBORN_REFLAFTER").is_some() {
+                    refl_add = r * kr * tint;
+                } else {
+                    color += r * kr * tint;
+                }
             }
             if kt > 0.005 {
                 let eta = if inside { m.ior } else { 1.0 / m.ior };
                 if let Some(td) = refract(ray.d, ns, eta) {
                     let t = self.trace(&Ray { o: p - n * 1e-3, d: td.normalize() }, depth + 1, max_depth);
-                    color += t * kt * if std::env::var_os("REBORN_OLDTRANS").is_some() { base } else { m.trans_color };
+                    if std::env::var_os("REBORN_TRANSLERP").is_some() {
+                        // Bryce (0x5e694a): colour + T·(behind − colour).
+                        color = color + (t * m.trans_color - color) * kt;
+                    } else {
+                        color += t * kt * if std::env::var_os("REBORN_OLDTRANS").is_some() { base } else { m.trans_color };
+                    }
                 }
             }
         }
+        color += refl_add;
         let out = self.sky.atmosphere(color, ray.o, p, hit.t);
         if depth == 0 && SHADE_PROBE.load(std::sync::atomic::Ordering::Relaxed) {
             eprintln!("  shade: before atmosphere {color:.3} after {out:.3}");

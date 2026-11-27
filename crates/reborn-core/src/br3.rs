@@ -621,6 +621,7 @@ impl BrMaterial {
             m.ambient_pict = self.ambient_pict.and_then(|p| picts.get(&p)).map(|p| (p.clone(), Default::default()));
         }
         m.trans_color = self.trans_c;
+        m.bflags = self.flags;
         if self.transparency > 0.0 {
             m.ior = if self.refraction >= 1.0 && self.refraction < 3.0 { self.refraction } else { 1.0 };
             // Refracting transparent surfaces reflect by Fresnel (water reads as a mirror at grazing
