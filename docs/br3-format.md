@@ -1557,3 +1557,12 @@ b3dboxanim 5.22 -> 4.47, sulfurplanet 0.872 -> 0.890; discogateway 0.917 -> 0.86
   compared). REBORN_NOLIGHTTEX keeps the constant colour.
 - Scores: pendulum 0.938/9.33 -> 0.961/8.39, skeletondream 0.976/17.6 -> 0.981/16.6, lightcompleted 0.9896/6.06
   -> 0.9946/5.48, citydesertdusklanding 0.941/4.72 -> 0.953/4.06; no scene worse.
+
+## Grouped meshes are clipped by the group's boolean members
+
+thelight's lightning ("Mesh 1", role positive) shares a group with "Sphere 2" (role intersect, same placement as
+the glass sphere). Bryce's reference shows the lightning ending at the sphere; ours ran on outside it because
+meshes dropped their role. A grouped mesh's hit now counts only inside some intersect member (when the group has
+any) and outside every negative one; the mesh itself adds no solid to the group. gdb (workdata/dirhit.sh, 0x5e4865): the camera ray d (0.5777, −0.1393, −0.8043), which met the
+mesh at (−30.93, 39.32, 58.71) outside the sphere in our old render, passes it in Bryce and hits Plane 0001.
+REBORN_NOMESHCSG restores the old behaviour. thelight 0.9879/12.0 -> 0.9894/11.0; no other scene changes.

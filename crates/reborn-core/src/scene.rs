@@ -696,7 +696,35 @@ impl Scene {
         let mut groups: Vec<u32> = Vec::new();
         for (i, obj) in self.objects.iter().enumerate() {
             // Group 0 = not grouped: the role is kept but does nothing (as in Bryce).
-            if let Some((g, _)) = obj.csg.filter(|(g, _)| *g != 0) {
+            if let Some((g, role)) = obj.csg.filter(|(g, _)| *g != 0) {
+                if matches!(obj.shape, Shape::Mesh(_)) {
+                    // A mesh is a surface: it shows where the group's other members leave it (inside
+                    // some intersect member when there are any, outside every negative one).
+                    if role != Role::Negative {
+                        let mut o = ray.o;
+                        let mut travelled = 0.0f32;
+                        for _ in 0..16 {
+                            let Some((t, n)) = obj.intersect(&Ray { o, d: ray.d }, t_max - travelled) else { break };
+                            let p = o + ray.d * t;
+                            let (mut any_int, mut in_int, mut in_neg) = (false, false, false);
+                            for m in &self.objects {
+                                match m.csg {
+                                    Some((gg, Role::Intersect)) if gg == g && !matches!(m.shape, Shape::Mesh(_)) => { any_int = true; in_int |= m.contains(p); }
+                                    Some((gg, Role::Negative)) if gg == g => in_neg |= m.contains(p),
+                                    _ => {}
+                                }
+                            }
+                            if (!any_int || in_int) && !in_neg {
+                                t_max = travelled + t;
+                                best = Some(Hit { t: t_max, n, obj: i });
+                                break;
+                            }
+                            travelled += t + 1e-4;
+                            o = p + ray.d * 1e-4;
+                        }
+                    }
+                    continue;
+                }
                 if !groups.contains(&g) {
                     groups.push(g);
                 }

@@ -2411,7 +2411,10 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
         use crate::scene::{Role, Shape};
         // Booleans only act inside groups (ungrouped objects carry the bits but Bryce ignores them).
         for o in &mut objects {
-            let no_inside = matches!(o.shape, Shape::Mesh(_)) || (matches!(o.shape, Shape::Terrain(_)) && std::env::var_os("REBORN_NOTERRCSG").is_some());
+            // Meshes keep their role: they have no inside, but the group's other members clip them
+            // (thelight's lightning mesh is grouped with an intersect sphere and ends at it in Bryce's
+            // render). REBORN_NOMESHCSG drops the role as before.
+            let no_inside = (matches!(o.shape, Shape::Mesh(_)) && std::env::var_os("REBORN_NOMESHCSG").is_some()) || (matches!(o.shape, Shape::Terrain(_)) && std::env::var_os("REBORN_NOTERRCSG").is_some());
             if no_inside || o.csg.is_some_and(|(g, _)| g == 0) {
                 o.csg = None;
             }
