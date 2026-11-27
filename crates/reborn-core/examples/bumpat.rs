@@ -13,6 +13,9 @@ fn main() {
         let n = glam::Vec3::new(q[3], q[4], q[5]);
         let nb = o.material.bumped_normal(p, n);
         println!("p {p:.4} n' {nb:.5} dot {:.5} colour {:.4} ambient {:?}", nb.dot(n), o.material.color_at(p, n), o.material.ambient_at(p, n));
+        if let reborn_core::material::Texture::Picture { space, .. } = &o.material.texture {
+            println!("   picture uvw {:?}", space.apply(p));
+        }
         if let Some((a, b, c)) = &o.material.colour_mix {
             let (va, ca) = a.eval(p, n);
             let (vb, cb) = b.eval(p, n);

@@ -1129,3 +1129,10 @@ Checked on 8 sand hits in arrangingobjectscompleted: every value matches. With t
 colour (216, 193, 140)). Mean colour error over the 54 references 12.7 -> 12.2 (kairock 8.2 -> 4.1,
 animatemat 16.2 -> 13.1); structure dips slightly in some sand scenes (rendertut 0.962 -> 0.947).
 REBORN_OLDGLOBALS restores the old values.
+
+## Cone parametric (u, v) (gdb at the picture evaluator 0x5c77f0)
+
+At 0x5c77f0 (ecx = the CPictTexture, arg 1 the mapped point at +8, arg 2 = hit+0x30) the umbrella cone of
+arrangingobjectscompleted gave (u, v)·2.36 for three hits. v = (y + 1)/2 was already right; u is
+atan2(z, x)/2π wrapped to [0, 1), the sphere's convention (it was atan2(x, z)/2π + 0.5). All three hits
+now match exactly. Cylinders are not probed yet and keep the old rule. REBORN_OLDCONEUV restores it.

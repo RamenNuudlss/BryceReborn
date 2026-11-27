@@ -1855,7 +1855,8 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                         let ps = match c {
                             "C3dSphere" => P::Sphere,
                             "C3dCube" => P::Cube,
-                            "C3dCylinder" | "C3dCone" => P::Cylinder,
+                            "C3dCylinder" => P::Cylinder,
+                            "C3dCone" => P::Cone,
                             "C3dPlane" | "C3dDisc" => P::Plane,
                             _ => P::Other,
                         };

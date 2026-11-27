@@ -39,6 +39,9 @@ pub enum ParamShape {
     Sphere,
     Cube,
     Cylinder,
+    /// Cones: u as the sphere's (gdb at the picture evaluator 0x5c77f0, arrangingobjectscompleted's
+    /// umbrella: Bryce's u is atan2(z, x)/2π wrapped, v the height (y + 1)/2, three hits exact).
+    Cone,
     Plane,
     Other,
 }
@@ -70,6 +73,8 @@ impl ParamShape {
             }
             ParamShape::Sphere => (azim(), (p.y / p.length().max(1e-12)).clamp(-1.0, 1.0).acos() / PI),
             ParamShape::Cylinder => (azim(), (p.y + 1.0) * 0.5),
+            ParamShape::Cone if std::env::var_os("REBORN_OLDCONEUV").is_none() => ((p.z.atan2(p.x) / (2.0 * PI)).rem_euclid(1.0), (p.y + 1.0) * 0.5),
+            ParamShape::Cone => (azim(), (p.y + 1.0) * 0.5),
             ParamShape::Cube => {
                 let a = p.abs();
                 let (u, v) = if a.x >= a.y && a.x >= a.z { (p.z, p.y) } else if a.y >= a.z { (p.x, p.z) } else { (p.x, p.y) };
