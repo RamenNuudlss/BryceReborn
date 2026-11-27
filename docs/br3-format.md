@@ -1334,3 +1334,11 @@ at t = 3.26 Bryce's memory has wind x +0x188 = 327, +0x190 = 0 and +0x1b8 = 327 
 That is roughly speed × time × 200 (326.3) but not exact; syncrovelo (no wind tracks, record 304 = 1294, t = 13)
 and beautdesert2 (t = 0) have 0. The writer of +0x188 at render time is not found yet (only UI code writes it
 statically). Our clouds use wind 0, so watertest's cloud pattern differs.
+
+## Intersect members combine as a union
+
+eteggs' Group 2 is Terrain 1 (positive, transparency 0.6) with seven disjoint spheres in the intersect role
+(0x60). Bryce's camera rays hit the group on the terrain inside each sphere (gdb at 0x5e4865: group hit at
+t 8.85, Terrain 1's surface inside sphere 7's span), so the solid is (∪ positives) ∩ (∪ intersects) −
+(∪ negatives), not "inside every intersect member". The green patches and eggs now appear (REBORN_CSGALLINTERSECT
+keeps the old rule); eteggs' score dips (0.713 -> 0.681) while their shading is still off.

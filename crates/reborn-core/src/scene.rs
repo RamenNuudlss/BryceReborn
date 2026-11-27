@@ -715,16 +715,28 @@ impl Scene {
     /// Inside the boolean solid of group `g`: in some positive, in no negative, and in every
     /// intersect object.
     fn csg_inside(&self, g: u32, p: Vec3) -> bool {
-        let mut pos = false;
+        // Intersect members combine as a union: (∪ positives) ∩ (∪ intersects) − (∪ negatives).
+        // eteggs' Group 2 (Terrain 1 positive, seven disjoint spheres intersect): Bryce's camera rays hit
+        // the group on the terrain inside each sphere (gdb at 0x5e4865), which an "inside every
+        // intersect member" rule would leave empty. REBORN_CSGALLINTERSECT keeps the old rule.
+        let all = std::env::var_os("REBORN_CSGALLINTERSECT").is_some();
+        let (mut pos, mut any_int, mut in_int) = (false, false, false);
         for o in &self.objects {
             match o.csg {
                 Some((gg, Role::Positive)) if gg == g => pos |= o.contains(p),
                 Some((gg, Role::Negative)) if gg == g && o.contains(p) => return false,
-                Some((gg, Role::Intersect)) if gg == g && !o.contains(p) => return false,
+                Some((gg, Role::Intersect)) if gg == g => {
+                    let c = o.contains(p);
+                    if all && !c {
+                        return false;
+                    }
+                    any_int = true;
+                    in_int |= c;
+                }
                 _ => {}
             }
         }
-        pos
+        pos && (all || !any_int || in_int)
     }
 
     /// Walk the ray across the group's member surfaces until it crosses the boolean solid's
