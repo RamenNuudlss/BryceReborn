@@ -522,6 +522,16 @@ fn read_material(d: &[u8]) -> Option<BrMaterial> {
 
 impl BrMaterial {
     fn to_material(&self, textures: &HashMap<u32, Arc<crate::btexture::Texture>>, perm: Option<&Arc<crate::bnoise::Perm>>, picts: &HashMap<u32, Arc<crate::picture::PictTexture>>) -> Material {
+        // Bryce evaluates a material's texture channels (0x561a30) only when its flag word has 0x40
+        // (tracer 0x5e4958); otherwise every channel keeps its constant, whatever slots it holds
+        // (thelight's beam cones carry a jupiter4 transparency slot with flags 0x1000b).
+        // Volumes (0x100) keep their density textures.
+        let (no_tex, no_pict) = (HashMap::new(), HashMap::new());
+        let (textures, picts) = if self.flags & 0x140 == 0 && std::env::var_os("REBORN_TEXFLAGOFF").is_none() {
+            (&no_tex, &no_pict)
+        } else {
+            (textures, picts)
+        };
         let mut m = Material::matte(self.diffuse_c);
         if let Some(pict) = self.diffuse_pict.and_then(|p| picts.get(&p)) {
             if std::env::var_os("REBORN_NOPICT").is_none() {

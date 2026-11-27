@@ -976,3 +976,12 @@ A + clamp(q², 0, 1)·(B − A). Both mixes now drive the diffuse and ambient co
 - Sun shadows through volumes: switching the sun to the transmit rule while keeping volumes'
   scalar transparency still moves opaque-only scenes (booleanwaist, discorock). So the difference
   is not volumes; left on the old test until it is understood.
+
+### Material flag 0x40: textures on
+
+- The tracer evaluates a material's texture channels (0x561a30) only when the global setting
+  ([ecx] & 0x200) is set and the material's flag word (memory 0x324 = file 268) has 0x40
+  (0x5e4958); otherwise it goes straight to 0x5e4c13. In thelight, 159 of 200 sampled hits are the
+  beam cones' material (flags 0x1000b), which holds a jupiter4 transparency slot that Bryce never
+  evaluates. Materials without 0x40 (and not volumes, 0x100) now drop their texture slots
+  (REBORN_TEXFLAGOFF keeps them). thelight 0.397/54.0 → 0.431/53.1; no other scene changes.
