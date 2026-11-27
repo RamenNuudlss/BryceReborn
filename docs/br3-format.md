@@ -1350,3 +1350,6 @@ crosses y = 0 into the crack and hits the group on Terrain 2's surface (gdb at 0
 exactly), where our local "below the surface" test called the ray's path outside the terrain. Bryce's solid is
 below the surface in world terms, i.e. locally above it for a y-flipped terrain. eteggs 0.681 -> 0.755
 (REBORN_TERRLOCALIN keeps the local test).
+* Open: with this rule our cut is much wider than Bryce's thin black cracks. Terrain 2's flat areas (heights
+  0.02–0.06, only 1.6 % exact zeros) put its surface just above the ground, so "world below the surface" removes a
+  wide area. Bryce's exact inside rule for flipped negative terrains (or a clip range) is still to read.
