@@ -2,3 +2,6 @@ target/
 out/
 .goal/
 __pycache__/
+workdata/
+handoff/
+bryce-reborn.bundle
