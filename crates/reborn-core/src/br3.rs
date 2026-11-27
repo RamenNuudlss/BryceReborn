@@ -2276,8 +2276,17 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
         let envk = |k: &str, d: f32| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
         sky.night = (-sky.sun_dir.y * envk("REBORN_NIGHTK", 4.0)).clamp(0.0, 1.0);
         sky.sun_dir = -sky.sun_dir;
-        sky.sun_color *= envk("REBORN_MOONK", 0.5);
-        notes.push(format!("night: moon light from {:.2?}", sky.sun_dir.to_array()));
+        // Bryce lights the night with the dome's night colour C (sun +0xbb0 = sky +0x3dc, copied at
+        // 0x590222) at intensity 287/255: wetdune2's light loop (gdb at 0x5e28b9) has colour
+        // (0.2762, 0.2762, 0.3452) = C. The fitted half sun colour stays for REBORN_MOONK / non-exact skies.
+        let exact_night = sky.bryce.filter(|_| std::env::var_os("REBORN_MOONK").is_none()).map(|b| {
+            crate::sky::ExactDome::new(&b, -sky.sun_dir, sky.haze_color, sky.sun_rec_a, sky.sun_rec_b, (sky.fog_height, sky.fog_density_raw, sky.fog_color)).night_light()
+        });
+        match exact_night {
+            Some(c) if sky.sun_color != Vec3::ZERO => sky.sun_color = c * (287.0 / 255.0),
+            _ => sky.sun_color *= envk("REBORN_MOONK", 0.5),
+        }
+        notes.push(format!("night: moon light from {:.2?}, colour {:.4?}", sky.sun_dir.to_array(), sky.sun_color.to_array()));
     }
     // Flag 0x100 without 8: Bryce builds the fill from the dome colours (sky.rs fill_non8).
     if let Some(b) = sky.bryce.as_ref() {

@@ -1278,3 +1278,11 @@ constant is ≤ 0. gdb on wetdune2's ground (flags 0x48): S+0x78 is 0.106 / 0.33
 is 0.300 / 0.955 / 0.414, i.e. × 0.353 = its reflection constant; its colours match ours exactly.
 wetdune2 colour 17.2 -> 9.6 (structure 0.929 -> 0.916), technocity 0.899/8.9 -> 0.909/7.5. REBORN_RAWREFL
 keeps the raw value.
+
+## Night light colour = the dome's night colour C
+
+At night the sky set-up copies the night colour C (+0x3dc) into the sun object's light colour (sun +0xbb0,
+0x590222..), used at intensity 287/255. wetdune2's light loop (gdb at 0x5e28b9) has colour (0.2762, 0.2762,
+0.3452) = ExactDome's C. The fitted "half the sun colour" is gone (REBORN_MOONK keeps it). Colour error
+over the references 8.4 -> 7.4 (materials1 10.1 -> 1.7, rendertut 15.6 -> 4.3, materialscompleted 15.2 -> 5.1,
+lighttut 6.3 -> 2.3); structure dips in a few (animatemat 0.910 -> 0.893).

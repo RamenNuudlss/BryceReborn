@@ -524,6 +524,12 @@ impl ExactDome {
         }
     }
 
+    /// The night colour C (memory +0x3dc). At night the sky set-up copies it into the sun object's
+    /// light colour (0x590222..: sun +0xbb0), which then lights surfaces with intensity 287/255.
+    pub fn night_light(&self) -> Vec3 {
+        self.c
+    }
+
     pub fn color(&self, d: Vec3) -> Vec3 {
         self.color_from(d, 0.0)
     }
