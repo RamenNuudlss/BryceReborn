@@ -1673,12 +1673,18 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                                 perm: perm.clone(),
                                 level: r.f64(SKY_LEVEL),
                                 freq: r.f64(SKY_FREQUENCY),
-                                wind: (r.f64(304), r.f64(312)),
+                                // Bryce's in-memory wind (+0x188/+0x190, which the cloud layers add) is 0 in every
+                                // scene probed (syncrovelo, beautdesert2, oldcanyon: gdb at 0x5913c0) although
+                                // record 304 holds 1294 / 0.5 in the first two; where Bryce takes it from is not
+                                // found yet. REBORN_RECORDWIND keeps reading 304/312.
+                                wind: if std::env::var_os("REBORN_RECORDWIND").is_some() { (r.f64(304), r.f64(312)) } else { (0.0, 0.0) },
                                 cover: r.f64(SKY_COVER),
                                 amp: r.f64(SKY_AMPLITUDE),
                                 cloud_color: r.col(SKY_COLOR),
                                 ambient: r.col(SKY_AMBIENT),
-                                oct: (r.f64(344), r.f64(352)),
+                                // Memory +0x510 (the cloud octave mix) equals record 856 in the probed scenes (0.8 in
+                                // syncrovelo and beautdesert2, 0 in oldcanyon); +0x518 is 0 where that matters.
+                                oct: (if std::env::var_os("REBORN_OCT344").is_some() { r.f64(344) } else { r.f64(856) }, r.f64(352)),
                             });
                         }
                     }

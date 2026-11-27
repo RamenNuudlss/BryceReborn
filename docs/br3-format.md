@@ -1222,3 +1222,14 @@ Found by following beautdesert2's foreground hits: gdb showed the shadow routine
 rays that reach the sky (no surface hit, 0x5e2b62 / 0x5e765f), sun intensity 1.1255, colour before haze
 ≈0.113·diffuse. Ported as ExactClouds::shadow on the sun's visibility. beautdesert2 0.837/35.5 ->
 0.999/6.8, torusballet 0.847/10.7 -> 0.935/7.0; none worse. REBORN_NOCLOUDSHADOW turns it off.
+
+## Cloud wind and octave sources (gdb at 0x5913c0, sky memory +0x150..+0x1c0)
+
+The cloud layers add memory +0x188/+0x190 (wind) and scale by +0x510/+0x518, copied at 0x58ffaa..0x590067
+from +0x188/+0x190 and +0x1b0/+0x1b8. In syncrovelo, beautdesert2 and oldcanyon the memory wind is 0 although
+record 304 holds 1294 / 0.5 / 0, and +0x1b0 equals record **856** (0.8, 0.8, 0), not 344 (0 everywhere).
+Where Bryce's loader takes these from is not found yet; using wind 0 and record 856 makes syncrovelo's low
+cloud texture arguments and values equal Bryce's (args 359.9097, 360.4958, 104.8828, v 0.44079 vs 0.44080)
+and its sky colours match to 1e-4. Over the references: storm 0.333 -> 0.954, syncrovelo 0.704/26.3 ->
+0.995/2.4, bouncingbal 0.953 -> 0.999, wetdune2 0.842 -> 0.929, watertest 0.903 -> 0.948; pendulum 0.954 ->
+0.941. Totals 48.57/10.6 -> 49.65/9.5. REBORN_RECORDWIND / REBORN_OCT344 restore the old readings.
