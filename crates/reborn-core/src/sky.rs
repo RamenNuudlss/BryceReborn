@@ -232,6 +232,24 @@ impl ExactClouds {
     /// memory +0x510 ≠ 0 scaled by 1 − c510·(1 − clamp(0.8·Σ f·noise₅(a·X/f, b·c518/f, a·Z/f)))
     /// over f = 1, ½, … > 0.001 (a, b = 40, 0.008 high; 20, 0.005 low), clamped to [0, 1];
     /// T ×= (1 − k)·d.y per layer. Returns the factor on T.
+    /// Coverage multiplier from type-5 noise octaves when memory +0x510 (record 344) ≠ 0, shared by
+    /// the sky's layers (0x592d4c.., 0x59310c..) and the cloud shadows: 1 − c510·(1 − clamp(0.8·Σ
+    /// f·noise₅(a·X/f, b·c518/f, a·Z/f))), f = 1, ½, … > 0.001.
+    fn octave(&self, x: f64, z: f64, a: f64, b: f64) -> f64 {
+        if self.oct.0 == 0.0 || std::env::var_os("REBORN_NOCLOUDOCT").is_some() {
+            return 1.0;
+        }
+        let (mut sum, mut f) = (0.0, 1.0);
+        loop {
+            sum += crate::bnoise::noise(&self.perm, 5, a * x / f, b * self.oct.1 / f, a * z / f, 2) * f;
+            f *= 0.5;
+            if f <= 0.001 {
+                break;
+            }
+        }
+        1.0 - (1.0 - (sum * 0.8).clamp(0.0, 1.0)) * self.oct.0
+    }
+
     pub fn shadow(&self, o: Vec3, d: Vec3, flags: u32) -> f32 {
         if flags & 1 == 0 || flags & 0x10 == 0 || flags & 0x800 != 0 || flags & 0x1000 == 0 || d.y <= 0.0 {
             return 1.0;
@@ -239,17 +257,6 @@ impl ExactClouds {
         let g = crate::btexture::Globals::default();
         let (o, dd) = (o.as_dvec3(), d.as_dvec3());
         let sc = self.freq * 0.00256;
-        let octave = |x: f64, z: f64, a: f64, b: f64| {
-            let (mut sum, mut f) = (0.0, 1.0);
-            loop {
-                sum += crate::bnoise::noise(&self.perm, 5, a * x / f, b * self.oct.1 / f, a * z / f, 2) * f;
-                f *= 0.5;
-                if f <= 0.001 {
-                    break;
-                }
-            }
-            1.0 - (1.0 - (sum * 0.8).clamp(0.0, 1.0)) * self.oct.0
-        };
         let mut t_factor = 1.0f64;
         if flags & 0x20 != 0 {
             if let Some(tex) = &self.high {
@@ -258,10 +265,7 @@ impl ExactClouds {
                 let x = (t * dd.x + o.x + self.wind.0 * 0.5) * sc;
                 let z = (t * dd.z + o.z + self.wind.1 * 0.5) * sc;
                 let (v, _) = tex.eval(&self.perm, [x + 0.5 * z, z, h], &g);
-                let mut k = self.cover + 0.5 * (2.0 * v - 1.0) * self.amp;
-                if self.oct.0 != 0.0 {
-                    k *= octave(x, z, 40.0, 0.008);
-                }
+                let k = (self.cover + 0.5 * (2.0 * v - 1.0) * self.amp) * self.octave(x, z, 40.0, 0.008);
                 t_factor *= (1.0 - k.clamp(0.0, 1.0)) * dd.y;
             }
         }
@@ -272,10 +276,7 @@ impl ExactClouds {
                 let x = (t * dd.x + o.x + self.wind.0) * sc;
                 let z = (t * dd.z + o.z + self.wind.1) * sc;
                 let (v, _) = tex.eval(&self.perm, [x + 360.3, z + 360.3, h], &g);
-                let mut k = self.cover + (2.0 * v - 1.0) * self.amp;
-                if self.oct.0 != 0.0 {
-                    k *= octave(x, z, 20.0, 0.005);
-                }
+                let k = (self.cover + (2.0 * v - 1.0) * self.amp) * self.octave(x, z, 20.0, 0.005);
                 t_factor *= (1.0 - k.clamp(0.0, 1.0)) * dd.y;
             }
         }
@@ -307,7 +308,7 @@ impl ExactClouds {
                 let x = (t * dd.x + o.x + self.wind.0 * 0.5) * sc;
                 let z = (t * dd.z + o.z + self.wind.1 * 0.5) * sc;
                 let (v, _) = tex.eval(&self.perm, [x + 0.5 * z, z, h], &g);
-                let k = (self.cover + 0.5 * (2.0 * v - 1.0) * self.amp).clamp(0.0, 1.0) as f32;
+                let k = ((self.cover + 0.5 * (2.0 * v - 1.0) * self.amp) * self.octave(x, z, 40.0, 0.008)).clamp(0.0, 1.0) as f32;
                 let cc = a.lerp(horizon, w * w);
                 col = col.lerp(cc, k);
             }
@@ -319,7 +320,7 @@ impl ExactClouds {
                 let x = (t * dd.x + o.x + self.wind.0) * sc;
                 let z = (t * dd.z + o.z + self.wind.1) * sc;
                 let (v1, _) = tex.eval(&self.perm, [x + 360.3, z + 360.3, h], &g);
-                let k = (self.cover + (2.0 * v1 - 1.0) * self.amp) as f32;
+                let k = ((self.cover + (2.0 * v1 - 1.0) * self.amp) * self.octave(x, z, 20.0, 0.005)) as f32;
                 if k > 0.0 {
                     let u2 = u * u;
                     let (v2, _) = tex.eval(&self.perm, [x * 0.5, z * 0.5, h], &g);
