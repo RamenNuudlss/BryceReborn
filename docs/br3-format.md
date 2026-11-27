@@ -1046,3 +1046,7 @@ A + clamp(q², 0, 1)·(B − A). Both mixes now drive the diffuse and ambient co
   the inside face of a solid; REBORN_PLANEBOTH shows it, but it comes out too opaque (mean T about
   0.5). That points at object-mode texture placement on planes, not yet decoded. Shadow rays now
   read textured transparency (`trans_at`).
+- Resolved. Object mapping on a plane: texture point = memory-local point·s/20 (local = world / memory
+  row), i.e. a box of ±10 memory units (±5 of ours). Planes are now seen from both sides
+  (REBORN_PLANECULL restores the culling; REBORN_PLANEBOX1 the old box). sulfurplanet 0.730/20.3 →
+  0.839/11.8; totals 47.23/14.0.

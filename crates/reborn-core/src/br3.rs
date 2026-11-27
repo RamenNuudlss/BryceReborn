@@ -1814,6 +1814,9 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                     Shape::Mesh(ms) => ms.bounds(),
                     Shape::Torus { ring, tube } => (Vec3::new(-ring - tube, -tube, -ring - tube), Vec3::new(ring + tube, *tube, ring + tube)),
                     Shape::Cube { min, max } if std::env::var_os("REBORN_CUBEBOX5").is_none() => (*min, *max),
+                    // Bryce's plane maps object-space textures as if its box spanned ±10 of its memory
+                    // matrix, ±5 of ours (gdb at 0x561aae, sulfurplanet: texture point = local·s/20).
+                    Shape::Plane { .. } if std::env::var_os("REBORN_PLANEBOX1").is_none() => (Vec3::splat(-5.0), Vec3::splat(5.0)),
                     _ => (Vec3::splat(-0.5), Vec3::splat(0.5)),
                 };
                 if c != "C3dPlane" {
