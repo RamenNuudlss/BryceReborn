@@ -623,6 +623,7 @@ impl BrMaterial {
         m.shininess = std::env::var("REBORN_SHINE").ok().and_then(|v| v.parse().ok()).unwrap_or_else(|| {
             if std::env::var_os("REBORN_OLDSHINE").is_some() { 130.0 } else { (853.0 * (1.0 - e.clamp(0.0, 1.0))).max(1.0) }
         });
+        m.spec_exp = self.spec_exp.is_finite().then_some(self.spec_exp);
         m.reflection = self.reflection.min(1.0);
         m.transparency = self.transparency.min(1.0);
         m.metallic = self.metallicity.min(1.0);
@@ -1752,6 +1753,9 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                             let g = |o: usize, d: f32| { let v = r.f64(o) as f32; if v.is_finite() && v.abs() < 1e4 { v } else { d } };
                             [g(0x2c8, 1.0), g(0x2d0, 4.0), g(0x2e8, 1.0), g(0x2f0, 5.0), g(0x2f8, 2.5)]
                         },
+                        // Star field: seed, star count, comet count (memory sky +0x318/+0x31c/+0x320,
+                        // read by the set-up 0x590598..0x5905b3 into the generator 0x58e250).
+                        stars: if o.data.len() >= 0x36c { (r.u32(0x360), r.u32(0x364), r.u32(0x368)) } else { (0, 0, 0) },
                     });
                     notes.push(format!(
                         "sky: colour {:.2} horizon {:.2} haze {:.2} {:.2} fog {:.3}@{:.2}",

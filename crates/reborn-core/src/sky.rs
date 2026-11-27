@@ -286,8 +286,15 @@ impl ExactClouds {
     /// Applies the cloud layers to `col` for a ray from `o` along `d` (d.y > 0). `y` is the sun's
     /// height, `a` the light colour, `horizon` the c330 colour.
     pub fn apply(&self, col: Vec3, o: Vec3, d: Vec3, y: f32, a: Vec3, horizon: Vec3, flags: u32, u: f32) -> Vec3 {
+        self.apply_k(col, o, d, y, a, horizon, flags, u).0
+    }
+
+    /// `apply`, also returning the high and low layers' coverage weights (the star dimming uses them).
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_k(&self, col: Vec3, o: Vec3, d: Vec3, y: f32, a: Vec3, horizon: Vec3, flags: u32, u: f32) -> (Vec3, Option<f32>, Option<f32>) {
+        let (mut kh_out, mut kl_out) = (None, None);
         if d.y <= 0.0 || flags & 0x10 == 0 {
-            return col;
+            return (col, None, None);
         }
         let g = crate::btexture::Globals::default();
         let (o, dd) = (o.as_dvec3(), d.as_dvec3());
@@ -311,6 +318,7 @@ impl ExactClouds {
                 let k = ((self.cover + 0.5 * (2.0 * v - 1.0) * self.amp) * self.octave(x, z, 40.0, 0.008)).clamp(0.0, 1.0) as f32;
                 let cc = a.lerp(horizon, w * w);
                 col = col.lerp(cc, k);
+                kh_out = Some(k);
             }
         }
         if flags & 0x40 != 0 {
@@ -321,6 +329,7 @@ impl ExactClouds {
                 let z = (t * dd.z + o.z + self.wind.1) * sc;
                 let (v1, _) = tex.eval(&self.perm, [x + 360.3, z + 360.3, h], &g);
                 let k = ((self.cover + (2.0 * v1 - 1.0) * self.amp) * self.octave(x, z, 20.0, 0.005)) as f32;
+                kl_out = Some(k);
                 if k > 0.0 {
                     let u2 = u * u;
                     let (v2, _) = tex.eval(&self.perm, [x * 0.5, z * 0.5, h], &g);
@@ -337,7 +346,7 @@ impl ExactClouds {
                 }
             }
         }
-        col
+        (col, kh_out, kl_out)
     }
 }
 
@@ -356,6 +365,8 @@ pub struct BryceDome {
     /// Record doubles at 0x2c8, 0x2d0, 0x2e8, 0x2f0, 0x2f8 (in memory +0x418 ..): sun size, its
     /// low-sun size (flag 0x100000), halo strength, 22° and 46° halo widths.
     pub sizes: [f32; 5],
+    /// Star field seed, star count and comet count (record 0x360 / 0x364 / 0x368).
+    pub stars: (u32, u32, u32),
 }
 
 fn hls(h: f32, l: f32, s: f32) -> Vec3 {
@@ -412,6 +423,23 @@ pub struct ExactDome {
     fog_height: f32,
     fog_density: f32,
     fog_color: Vec3,
+    stars: Option<std::sync::Arc<crate::stars::StarField>>,
+}
+
+thread_local! {
+    static STAR_FIELDS: std::cell::RefCell<Vec<((u32, u32, u32), std::sync::Arc<crate::stars::StarField>)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The star field for (seed, count, comets), generated once per thread.
+fn star_field(k: (u32, u32, u32)) -> std::sync::Arc<crate::stars::StarField> {
+    STAR_FIELDS.with(|c| {
+        if let Some((_, f)) = c.borrow().iter().find(|(kk, _)| *kk == k) {
+            return f.clone();
+        }
+        let f = std::sync::Arc::new(crate::stars::StarField::generate(k.0, k.1, k.2));
+        c.borrow_mut().push((k, f.clone()));
+        f
+    })
 }
 
 impl ExactDome {
@@ -521,6 +549,8 @@ impl ExactDome {
             fog_height: fog.0,
             fog_density: fog.1,
             fog_color: fog.2,
+            // Stars: flags 0x8000 with a star or comet count (0x591427..0x591465, set-up 0x59046b..).
+            stars: (f & 0x8000 != 0 && (b.stars.1 != 0 || b.stars.2 != 0) && std::env::var_os("REBORN_NOSTARS").is_none()).then(|| star_field(b.stars)),
         }
     }
 
@@ -575,8 +605,29 @@ impl ExactDome {
         let q = pw(v, self.c378);
         col = col.lerp(self.c, q * q * self.c3f0);
         col += (self.c + Vec3::new(0.054_688_33, 0.066_407_26, 0.125_001_9)) * (pw(v, 120.0) * self.c3f0);
+        // Star visibility f (0x591476..0x5937fe): fades toward the horizon with haze, 0 in the sun disc,
+        // dimmed by the dome's brightness and by cloud cover.
+        let mut fv = 1.0f32;
+        if self.stars.is_some() {
+            let a = ((d.y.abs().min(1.0).acos() - std::f32::consts::FRAC_PI_4) * 4.0 / std::f32::consts::PI).max(0.0);
+            fv = 1.0 - (1.2 * a * (1.0 - (-20.0 * self.haze).exp())).clamp(0.0, 1.0);
+            if s >= thr {
+                fv = 0.0;
+            }
+            fv *= 1.0 - (3.8 * col.max_element()).clamp(0.0, 1.0);
+        }
         if let Some(cl) = clouds {
-            col = cl.apply(col, origin, d, self.sun.y.clamp(-1.0, 1.0), self.a, self.c330, f, u);
+            let (c2, kh, kl) = cl.apply_k(col, origin, d, self.sun.y.clamp(-1.0, 1.0), self.a, self.c330, f, u);
+            col = c2;
+            if let Some(kh) = kh {
+                fv *= 1.0 - (1.0 - (-10.0 * kh).exp()).clamp(0.0, 1.0);
+            }
+            if let Some(kl) = kl {
+                fv *= 1.0 - (1.0 - (-10.0 * kl.min(1.0)).exp()).clamp(0.0, 1.0);
+            }
+        }
+        if let Some(sf) = &self.stars {
+            col = sf.apply(col, d, fv.clamp(0.0, 1.0), self.sun, self.haze, self.c574, self.c568);
         }
         // Ground fog and haze along the ray (0x594620).
         if f & 0x80 != 0 && f & 0x400 == 0 && f & 0x800 == 0 && d.y != 0.0 && std::env::var_os("REBORN_NOSKYFOG").is_none() && self.fog_height > 0.0 && self.fog_density > 0.0 {

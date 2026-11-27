@@ -329,8 +329,19 @@ impl Scene {
                 let fall = if far { 1.0 } else { l.falloff(d2) };
                 lit += l.color * tint * (l.intensity * lk * nl * beam / fall);
                 if spec_k > 0.0 && std::env::var_os("REBORN_NOLIGHTSPEC").is_none() {
-                    let h = (ld - ray.d).normalize();
-                    lit_spec += l.color * tint * (l.intensity * lk * beam / fall * ns.dot(h).max(0.0).powf(m.shininess));
+                    if let (Some(e), None) = (m.spec_exp, std::env::var_os("REBORN_BLINNLIGHT")) {
+                        // Bryce's light loop (0x5e2ed3..0x5e2fa8): R = 2(N·L)N − L, x = R·V, and per
+                        // channel x^(255·(1 − e)) with e the specular exponent colour (S+0x48).
+                        let r = ns * (2.0 * nl) - ld;
+                        let x = r.dot(-ray.d);
+                        if x > 0.0 {
+                            let pw = |e: f32| x.powf(255.0 * (1.0 - e));
+                            lit_spec += l.color * tint * Vec3::new(pw(e.x), pw(e.y), pw(e.z)) * (l.intensity * lk * beam / fall);
+                        }
+                    } else {
+                        let h = (ld - ray.d).normalize();
+                        lit_spec += l.color * tint * (l.intensity * lk * beam / fall * ns.dot(h).max(0.0).powf(m.shininess));
+                    }
                 }
             }
         }

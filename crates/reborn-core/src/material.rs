@@ -203,6 +203,8 @@ pub struct Material {
     pub diffuse: f32,
     pub specular: f32,
     pub shininess: f32,
+    /// Specular exponent colour (record 468, S+0x48): Bryce's light loop raises R·V to 255·(1 − e) per channel.
+    pub spec_exp: Option<Vec3>,
     pub specular_color: Vec3,
     pub reflection: f32,
     pub transparency: f32,
@@ -547,6 +549,7 @@ impl Material {
             diffuse: 0.85,
             specular: 0.0,
             shininess: 20.0,
+            spec_exp: None,
             specular_color: Vec3::ONE,
             reflection: 0.0,
             transparency: 0.0,
@@ -586,6 +589,7 @@ impl Material {
             ambient: 0.05,
             specular: 1.0,
             shininess: 120.0,
+            spec_exp: None,
             reflection: 0.92,
             ..Self::base(Texture::Solid(Vec3::splat(0.8)))
         }

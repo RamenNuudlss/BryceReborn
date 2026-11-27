@@ -1419,3 +1419,27 @@ still calls itself for the transmitted ray, with the same direction, and that ch
 drop the transmitted ray on TIR and ended with (0.047, 0.095, 0.163); now (0.239, 0.523, 0.657).
 REBORN_TIRSKIP restores the old rule. syncrovelo 0.9980/0.66 -> 0.9999/0.25 (passes), torusballet 0.9429/6.03
 -> 0.9472/5.89; no scene worse.
+
+## Light-object specular (0x5e2ed3..0x5e3198)
+
+Per light, with V = −ray direction (esp+0xe0, 0x5e269b..), L the light direction and N·L > 0: R = 2(N·L)N − L,
+x = R·V; if x > 0, per channel spec_k = x^(255·(1 − e_k)) with e the specular-exponent colour S+0x48 (record 468)
+(0x5e2f52..0x5e2fa8; constant 255 at 0x62c940, `_CIpow` 0x61fc00). The highlight weight is S+0x30 (specular
+colour) × m × spec_k × light colour, with m = (1 − (1 − dif)·metal·|V·N|^S+0xb8)·S+0x40 when metal (S+0xb0) ≠ 0,
+else S+0x40 (specularity); specular runs only when S+0x40 > 0 (0x5e27f5). Backlit transparent surfaces
+(N·L < 0, S+0x60 > 0) use |N·L| and −L instead of R (0x5e2ac1..0x5e2ae0; not ported). gdb on statue's gold
+(flags 0x10000): S+0x48 = 0.9882, S+0x40 = 1, metal 1, S+0xb8 = 0, so m = the diffuse colour. Light objects now
+use this Phong form (REBORN_BLINNLIGHT keeps the sun-fitted Blinn 853·(1 − e)); the sun still uses the fit.
+Statue's camera ray at pixel (307, 233): Bryce (gdb ray tree) 0.771/0.527/0.241, ours 0.24/0.16/0.08 before,
+0.70/0.48/0.22 after. statue 0.9976/0.41 -> 0.9998/0.19 (passes), discorock 0.909/10.4 -> 0.968/6.4, vlx
+0.7945 -> 0.8150; technocity's colour error 5.39 -> 6.55 (structure 0.9319 -> 0.9347), torusballet 0.9472/5.89 ->
+0.9456/6.43, channelmarker 0.8553 -> 0.8452, thelight 0.8809 -> 0.8799.
+
+## Stars (docs/re-notes/stars.md)
+
+Ported from the decode in docs/re-notes/stars.md: StarField::generate (0x58e250 with MSVCRT rand, grid 0x58e510 /
+CellRect 0x58e7c0) from record 0x360 / 0x364 / 0x368 (seed, stars, comets), drawn in ExactDome::color_full after
+the clouds with the visibility factor of 0x591476..0x5937fe (haze fade, sun disc, 1 − 3.8·max(col), cloud
+coverage) and the star loop 0x593802..0x594024 (core disc, halo with haze, comet head and tail). The moon-disc
+cut-out (f = 0) is not ported (its radius source is untraced). REBORN_NOSTARS turns them off.
+lunarspacetracking 0.9983/0.10 -> 0.9995/0.03 (passes), earth 0.25 -> 0.20 colour.
