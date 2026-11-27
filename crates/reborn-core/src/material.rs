@@ -401,6 +401,8 @@ pub struct VolExact {
     pub quality: f32,
     /// Material flag 0x2000: the volume adds to what lies behind instead of covering it.
     pub additive: bool,
+    /// Material flag 0x400: light-scattering volume (march 0x5e9f20, visible light beams).
+    pub beam: bool,
 }
 
 /// A Bryce procedural texture bound to an object placement.

@@ -1530,3 +1530,20 @@ b3dboxanim 5.22 -> 4.47, sulfurplanet 0.872 -> 0.890; discogateway 0.917 -> 0.86
   section. gdb ray tree on discogateway at pixel (30, 40): the camera ray passes through cloud spheres down
   to depth 8 and ends in the sky (0.3934, 0.3969, 0.3942); we stopped at 6 and shaded the surface instead.
   Now capped at 64 for safety. discogateway 0.867/12.9 -> 0.957/11.9; no scene worse.
+
+## Light-scattering volumes (flag 0x400, march 0x5e9f20) and rays starting inside volumes
+
+- Ported the 0x400 march (docs/re-notes/volume-marches.md §5): per sample Lsum = min(1, Σ k·I·α) over the lights
+  (k = 0.09, 0.02 for the sun; I with beam shape, falloff and a shadow ray), colour = diffuse × Π light colour ×
+  shadow filter, a = 1 − (1 − Lsum)^(10·step). gdb at 0x5eaa81 on vlx (workdata/beamstats.sh): Bryce's first
+  sample at (−6.737, 3.0, 7.426) has α 1, Lsum 0.0945892, colour (0.585, 0.721, 0.988); ours there 0.0946 and
+  (0.585, 0.72, 0.988).
+- A ray starting inside a volume object marches it from its origin to its hit (tracer 0x5e40de, ctx+0x128) and
+  composites onto the shaded colour (0x5e69c9); a volume's own continuation ray is not marched again.
+- Record 0x110 bit 0x80000000 is the squared-falloff flag, not "visible light": the fitted light glow keyed to it
+  is now opt-in (REBORN_GLOW). vlx's beams are its 0x400 sphere ("Sphere 3"), not a glow: vlx 0.809/20.5 ->
+  0.995/0.5; no scene worse.
+- Light objects whose own material has 0x400 (movingsmoker, pendulum, skeletondream, lightcompleted): Bryce does
+  march them (>2000 calls) but movingsmoker's samples come out with colour (0, 0, 0) for a reason not found yet
+  (not the sun: vlx with its sun off keeps coloured samples). Opt-in (REBORN_LIGHTBEAMS); pendulum gains with them
+  (0.938 -> 0.961) but movingsmoker would show a beam Bryce does not draw. Open.

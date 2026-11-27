@@ -6,6 +6,8 @@ thread_local! {
     /// Path length and eye point carried into a flag-2 continuation ray: the child context copies
     /// ctx+0x68..0x84 (distance, eye) from its parent (0x5e3e8d..), so its haze runs from the eye.
     static HAZE_FROM: std::cell::Cell<(f32, Option<Vec3>)> = const { std::cell::Cell::new((0.0, None)) };
+    /// The volume whose march produced the current continuation ray (not marched again from inside).
+    static MARCHED: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
 /// Set while REBORN_PIXPROBE re-traces its pixel: trace prints its shading terms.
@@ -220,6 +222,10 @@ impl Scene {
             match self.intersect(&ray) {
                 None => return (vis, col),
                 Some(h) if Some(h.obj) == own => {
+                    ray.o = ray.o + ray.d * (h.t + 1e-3);
+                }
+                Some(h) if self.objects[h.obj].material.volume.is_some() && self.objects[h.obj].material.bflags & 0x2080 != 0 => {
+                    // Shadow rays skip the interior of volumes with flags 0x2000 / 0x80 (0x5e4172).
                     ray.o = ray.o + ray.d * (h.t + 1e-3);
                 }
                 Some(h) => {
@@ -634,6 +640,7 @@ impl Scene {
             Some((a, b)) if a != 1.0 => b + (out - b) * a,
             _ => out,
         };
+        let out = self.start_inside_volumes(ray, hit.t, hit.obj, out);
         if (depth == 0 || std::env::var_os("REBORN_PROBEALL").is_some()) && SHADE_PROBE.load(std::sync::atomic::Ordering::Relaxed) {
             eprintln!("  shade: before atmosphere {color:.3} after {out:.3}");
         }
@@ -725,7 +732,41 @@ impl Scene {
     /// accumulate front to back; the result covers what lies behind as behind·(1 − A) + C·A, with C
     /// the accumulated (premultiplied) colour, or adds C·A to it (flag 0x2000).
     #[allow(clippy::too_many_arguments)]
-    fn trace_volume_exact(&self, ray: &Ray, o: &crate::scene::Object, entry: Vec3, exit_t: f32, v: &crate::material::Volume, ex: &crate::material::VolExact, sphere: Option<(Vec3, f32)>, depth: u32, max_depth: u32) -> Vec3 {
+    /// A ray that starts inside volume objects marches them from its origin to its hit (tracer
+    /// 0x5e40de: the material path runs when the ray starts inside an object, ctx+0x128) and composites
+    /// the result onto the shaded colour (0x5e69c9: lerp, or add with flag 0x2000). vlx: the camera sits
+    /// inside the 0x400 beam sphere, whose fog covers the ball and floor in Bryce's render.
+    /// REBORN_NOSTARTINSIDE skips it.
+    fn start_inside_volumes(&self, ray: &Ray, hit_t: f32, hit_obj: usize, mut out: Vec3) -> Vec3 {
+        if std::env::var_os("REBORN_NOSTARTINSIDE").is_some() {
+            return out;
+        }
+        let marched = MARCHED.with(|m| m.replace(None));
+        for (i, o) in self.objects.iter().enumerate() {
+            let (Some(v), true) = (&o.material.volume, i != hit_obj && Some(i) != marched) else { continue };
+            let Some(ex) = v.exact else { continue };
+            let sphere = match &o.shape {
+                crate::scene::Shape::Sphere { center, radius } => Some((*center, *radius)),
+                crate::scene::Shape::Cylinder | crate::scene::Shape::Cone => None,
+                _ => continue,
+            };
+            if !o.contains(ray.o) {
+                continue;
+            }
+            let exit = o.intersect(ray, f32::INFINITY).map_or(hit_t, |(t, _)| t);
+            let seg = exit.min(hit_t);
+            if seg <= 0.0 {
+                continue;
+            }
+            let (acc, a) = self.march_exact(ray, o, ray.o, seg, v, &ex, sphere);
+            out = if ex.additive { out + acc * a } else { out * (1.0 - a) + acc * a };
+        }
+        out
+    }
+
+    /// The shared march of 0x5e7ce0 / 0x5e9f20 over entry .. entry + d·exit_t: (premultiplied colour, A).
+    #[allow(clippy::too_many_arguments)]
+    fn march_exact(&self, ray: &Ray, o: &crate::scene::Object, entry: Vec3, exit_t: f32, v: &crate::material::Volume, ex: &crate::material::VolExact, sphere: Option<(Vec3, f32)>) -> (Vec3, f32) {
         let exit = entry + ray.d * exit_t;
         let to_unit = |p: Vec3| {
             let l = match &o.xform {
@@ -768,15 +809,63 @@ impl Scene {
                     alpha = alpha.max(0.0).powf(ex.fuzz as f64).min(1.0);
                 }
             }
-            let a2 = 1.0 - (1.0 - alpha).powf(exp20);
-            if a2 > 0.0 {
-                let col = match v.color_tex.as_ref() {
-                    Some((tex, perm, space)) => {
-                        let (_, c) = { let tp = space.apply(p); tex.eval(perm, tp, &vol_globals(tp)) };
-                        glam::DVec3::new(c[2] as f64, c[1] as f64, c[0] as f64) / 255.0
+            let base_col = || match v.color_tex.as_ref() {
+                Some((tex, perm, space)) => {
+                    let (_, c) = { let tp = space.apply(p); tex.eval(perm, tp, &vol_globals(tp)) };
+                    glam::DVec3::new(c[2] as f64, c[1] as f64, c[0] as f64) / 255.0
+                }
+                None => v.color.as_dvec3(),
+            };
+            // Light-scattering volume (0x5e9f20, decode: docs/re-notes/volume-marches.md §5): the sample's
+            // opacity is the light it receives, Lsum = min(1, Σ k·I·α) with k = 0.02 for the sun and 0.09
+            // for other lights (I with the light's beam shape, falloff and shadow ray), its colour the
+            // diffuse colour times the product of the lights' colours (× shadow filter), and
+            // a = 1 − (1 − Lsum)^(10·step).
+            let (a2, beam_col) = if ex.beam {
+                let mut colp = glam::DVec3::ONE;
+                let mut ls = 0.0f64;
+                if alpha > 0.0 {
+                    for l in &self.lights {
+                        let (ld, d2, far) = match l.parallel {
+                            Some(dir) => (-dir, 1.0, true),
+                            None => {
+                                let to = l.position - p;
+                                let d2 = to.length_squared().max(1e-6);
+                                (to / d2.sqrt(), d2, false)
+                            }
+                        };
+                        let mut i = (l.intensity * l.beam_at(p, -ld)) as f64;
+                        if i.abs() < 1e-4 {
+                            continue;
+                        }
+                        if !far {
+                            i /= l.falloff(d2) as f64;
+                        }
+                        let (tr, tcol) = self.transmit(p, ld, if far { f32::INFINITY } else { d2.sqrt() });
+                        colp *= (l.color * tcol).as_dvec3();
+                        ls = (ls + 0.09 * i * tr as f64 * alpha).min(1.0);
+                        if let Ok(q) = std::env::var("REBORN_BEAMAT") {
+                            let q: Vec<f32> = q.split(',').filter_map(|x| x.parse().ok()).collect();
+                            if q.len() == 4 && (p - Vec3::new(q[0], q[1], q[2])).length() < q[3] {
+                                eprintln!("BEAM p {p:.4} light pos {:.3} int {} beam {:.4} fall {:.4} i {i:.5} tr {tr:.4} tcol {tcol:.3} lc {:.3} alpha {alpha:.4} ls {ls:.5}", l.position, l.intensity, l.beam_at(p, -ld), l.falloff(d2), l.color);
+                            }
+                        }
                     }
-                    None => v.color.as_dvec3(),
-                };
+                    // The sun takes part when it shines (vlx, sun off: Bryce's samples keep the light's
+                    // colour, so a dark sun does not zero the product there).
+                    if self.sky.sun_color != Vec3::ZERO {
+                        let k_sun = 287.0f32 / 255.0;
+                        let (vis, scol) = self.sun_visibility_col(p, Vec3::ZERO, None);
+                        colp *= (self.sky.sun_color / k_sun * scol).as_dvec3();
+                        ls = (ls + 0.02 * k_sun as f64 * vis as f64 * alpha).min(1.0);
+                    }
+                }
+                (1.0 - (1.0 - ls).powf(cur * 10.0), Some(colp))
+            } else {
+                (1.0 - (1.0 - alpha).powf(exp20), None)
+            };
+            if a2 > 0.0 {
+                let col = base_col() * beam_col.unwrap_or(glam::DVec3::ONE);
                 let k = a2 * (1.0 - a_sum);
                 acc += col * k;
                 a_sum += k;
@@ -797,10 +886,22 @@ impl Scene {
         if std::env::var_os("REBORN_VOLDEBUG").is_some() {
             eprintln!("volx l0 {l0:?} l1 {l1:?} dist {dist:.3} step {step:.5} A {a_sum:.3} acc {acc:?} thr {:?}", ex);
         }
-        let acc = acc.min(glam::DVec3::ONE).as_vec3();
-        let a = a_sum.min(1.0) as f32;
+        (acc.min(glam::DVec3::ONE).as_vec3(), a_sum.min(1.0) as f32)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn trace_volume_exact(&self, ray: &Ray, o: &crate::scene::Object, entry: Vec3, exit_t: f32, v: &crate::material::Volume, ex: &crate::material::VolExact, sphere: Option<(Vec3, f32)>, depth: u32, max_depth: u32) -> Vec3 {
+        let exit = entry + ray.d * exit_t;
+        let (acc, a) = self.march_exact(ray, o, entry, exit_t, v, ex, sphere);
         let behind = if a < 0.999 && depth < max_depth + 8 {
-            self.trace(&Ray { o: exit + ray.d * 1e-3, d: ray.d }, depth + 1, max_depth)
+            {
+                // The continuation has already been marched through this volume up to `exit`.
+                let oi = self.objects.iter().position(|x| std::ptr::eq(x, o));
+                let was = MARCHED.with(|m| m.replace(oi));
+                let c = self.trace(&Ray { o: exit + ray.d * 1e-3, d: ray.d }, depth + 1, max_depth);
+                MARCHED.with(|m| m.set(was));
+                c
+            }
         } else {
             Vec3::ZERO
         };

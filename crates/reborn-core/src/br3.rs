@@ -694,7 +694,7 @@ impl BrMaterial {
         if self.transparency > 0.0 || (self.flags & 8 != 0 && std::env::var_os("REBORN_NOTRANSLERP").is_none()) {
             m.trans_tex = bind(self.trans_tex).filter(|_| std::env::var_os("REBORN_NOTRANSTEX").is_none());
         }
-        if self.flags & 0x100 != 0 && std::env::var_os("REBORN_NOVOLUME").is_none() {
+        if (self.flags & 0x100 != 0 || (self.flags & 0x400 != 0 && std::env::var_os("REBORN_NOBEAMVOL").is_none())) && std::env::var_os("REBORN_NOVOLUME").is_none() {
             let base = if self.base_density.is_finite() && self.base_density > 0.0 { self.base_density } else { 0.5 };
             if std::env::var_os("REBORN_TEXDEBUG").is_some() {
                 if let Some(t) = self.density_tex.and_then(|p| textures.get(&p)) {
@@ -716,6 +716,7 @@ impl BrMaterial {
                     edge: if self.vol_edge.is_finite() { self.vol_edge } else { 1.0 },
                     quality: self.vol_quality,
                     additive: self.flags & 0x2000 != 0,
+                    beam: self.flags & 0x100 == 0 && self.flags & 0x400 != 0,
                 }),
             });
         }
@@ -2028,7 +2029,10 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                         let flags = r.u32(0x110);
                         if std::env::var_os("REBORN_LIGHTDEBUG").is_some() { eprintln!("light record flags {flags:#x} class {} len {} f64@656.. {:?}", o.class, o.data.len(), (0..8).filter(|k| 656 + 8 * k + 8 <= o.data.len()).map(|k| r.f64(656 + 8 * k)).collect::<Vec<_>>()); }
                         let vismask: u32 = std::env::var("REBORN_VISMASK").ok().and_then(|v| u32::from_str_radix(&v, 16).ok()).unwrap_or(0x8000_0000);
-                        let visible = (flags & vismask != 0 && std::env::var_os("REBORN_NOVISLIGHT").is_none())
+                        // Bit 0x80000000 is the squared-falloff flag (light loop 0x5e2680), not a visibility
+                        // flag; the fitted glow keyed to it is now opt-in (REBORN_GLOW). Bryce draws light
+                        // beams as the 0x400 volume march (vlx 0.809/20.5 -> 0.995/0.5 without the glow).
+                        let visible = (flags & vismask != 0 && std::env::var_os("REBORN_GLOW").is_some())
                             .then(|| (mw * Vec3::X).length().max((mw * Vec3::Y).length()).max((mw * Vec3::Z).length()));
                         // Bryce lights fall off linearly with distance (fitted on 16 scenes with light objects:
                         // discorock's lights 6.8 units up still pool on the floor).
@@ -2047,6 +2051,35 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                         // Bryce lights a cone from the object's centre and shapes the beam from the apex.
                         let centre_pos = spot && o.class == "C3dConeLight" && std::env::var_os("REBORN_SPOTAPEXPOS").is_none() && std::env::var_os("REBORN_OLDBEAM").is_none();
                         let (position, apex_w) = if centre_pos { (centre, Some(pos)) } else { (pos, None) };
+                        // Light objects whose material has flag 0x400: Bryce marches their volume (0x5e9f20,
+                        // >2000 calls in movingsmoker and pendulum), but movingsmoker's samples come out black
+                        // (gdb at 0x5eaa81: colour (0, 0, 0)) for a reason not yet found, and nothing shows.
+                        // Opt-in until that is understood (REBORN_LIGHTBEAMS); ordinary objects with the 0x400
+                        // material (vlx's beam sphere) are always marched.
+                        let beam_obj = (o.class == "C3dSphereLight" || o.class == "C3dConeLight")
+                            .then(|| material_for(o.id)).flatten()
+                            .filter(|bm| bm.flags & 0x400 != 0 && bm.flags & 0x100 == 0 && std::env::var_os("REBORN_LIGHTBEAMS").is_some())
+                            .and_then(|bm| {
+                                let mwk = mw * 2.0;
+                                if std::env::var_os("REBORN_LIGHTDEBUG").is_some() {
+                                    eprintln!("beam volume {} centre {centre:.3} axes {:.3} {:.3} {:.3}", o.name, (mwk * Vec3::X).length(), (mwk * Vec3::Y).length(), (mwk * Vec3::Z).length());
+                                }
+                                let x = crate::scene::Xform::from_world(mwk, centre)?;
+                                let mut mat = bm.to_material(&textures, perm.as_ref(), &picts);
+                                let (shape, ps) = if o.class == "C3dSphereLight" {
+                                    (Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, crate::material::ParamShape::Sphere)
+                                } else {
+                                    (Shape::Cone, crate::material::ParamShape::Cone)
+                                };
+                                mat.place_textures(mwk, centre, Vec3::splat(-0.5), Vec3::splat(0.5), ps);
+                                Some(Object { csg: None, name: o.name.clone(), shape, material: mat, xform: Some(x) })
+                            });
+                        let visible = if beam_obj.is_some() { None } else { visible };
+                        if let Some(ob) = beam_obj {
+                            object_ptrs.push(o.ptr);
+                            objects.push(ob);
+                            sources.push(None);
+                        }
                         lights.push(crate::scene::Light { position, color, intensity, cone, parallel, softness, falloff, gel: None, visible, apex: apex_w });
                     }
                 }
