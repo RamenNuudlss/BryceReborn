@@ -595,13 +595,28 @@ impl Scene {
                 }
             }
             if kt > 0.005 {
-                let eta = if inside { m.ior } else { 1.0 / m.ior };
+                // Bryce's transmitted direction (0x5e5ffc..0x5e625d -> 0x5e6f40): ratio = n(current medium) /
+                // n(entered medium), each the material's raw memory 0x334 (1 with material flag 4, 1 outside
+                // any object); no bend with S flag 8 or ratio 1; k = 1 − ratio²(1 − cos²) < 0 keeps the
+                // incoming direction. Raw values below 1 count: gdb ray tree, camerascene's inner tube
+                // (0x334 = 0): the entering ray goes straight (ratio ∞), the leaving one comes out along the
+                // surface normal (ratio 0): (−0.6905, −0.0561, 0.7211) -> (0.4094, −0.0763, 0.9091).
+                // REBORN_OLDIOR keeps the clamped index.
+                let eta = if std::env::var_os("REBORN_OLDIOR").is_some() {
+                    if inside { m.ior } else { 1.0 / m.ior }
+                } else if m.bflags & 8 != 0 {
+                    1.0
+                } else if inside {
+                    m.ior_raw
+                } else {
+                    1.0 / m.ior_raw
+                };
                 // Total internal reflection: Bryce still traces the transmitted ray, straight on in the
                 // incoming direction (gdb ray tree, syncrovelo's glass at pixel (330, 10): the ray
                 // inside the sphere, dir (-0.7411, 0.3360, 0.5812), meets the far face at cos 0.645 with
                 // ior 1.33 and its transmitted child leaves with the same direction, seeing the sky
                 // (0.754, 0.762, 0.835)). REBORN_TIRSKIP drops it as before.
-                let td = refract(ray.d, ns, eta).or_else(|| std::env::var_os("REBORN_TIRSKIP").is_none().then_some(ray.d));
+                let td = (if eta == 1.0 || !eta.is_finite() { None } else { refract(ray.d, ns, eta).filter(|v| v.is_finite()) }).or_else(|| (eta == 1.0 || std::env::var_os("REBORN_TIRSKIP").is_none()).then_some(ray.d));
                 if let Some(td) = td {
                     // A ray transmitted into an object sees that object's inner faces (it is on Bryce's
                     // inside list); leaving it, it does not. REBORN_NOENTERED keeps the old culling.

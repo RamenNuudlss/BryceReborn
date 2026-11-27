@@ -28,6 +28,16 @@ fn grid_scale(n: usize) -> f32 {
     if old_grid() { (n - 1) as f32 } else { n as f32 }
 }
 
+/// Terrain zero-height clipping: 0 off, 1 triangles with all vertices at zero, 2 with any vertex at zero.
+fn holes_mode() -> u8 {
+    static V: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *V.get_or_init(|| match std::env::var("REBORN_HOLES").as_deref() {
+        Ok("off") => 0,
+        Ok("all") => 1,
+        _ => 2,
+    })
+}
+
 fn old_diag() -> bool {
     static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *V.get_or_init(|| std::env::var_os("REBORN_OLDDIAG").is_some())
@@ -159,6 +169,18 @@ impl TerrainShape {
                     ]
                 };
                 for (a, b, c, ia, ib, ic) in tris {
+                    // Zero-height cells are clipped away (Bryce's terrain clipping at altitude 0):
+                    // camerascene's "Blanket" terrain is 99.4% zero and Bryce's ray refracted through
+                    // the water at pixel (40, 470) passes it and lands on the sand (gdb at 0x5e4bc0:
+                    // p (3.261, 0.9258, −2.224), sand colour), where our blanket floor at y 0.93 was hit.
+                    // Triangles with any zero vertex are dropped (the edge rule is chosen by the reference set, 7 scenes
+                    // better than "all three zero", none worse; not yet read in the debugger).
+                    // REBORN_HOLES=off keeps them; =all drops only triangles with all three at zero.
+                    match holes_mode() {
+                        1 if a.y == 0.0 && b.y == 0.0 && c.y == 0.0 => continue,
+                        2 if a.y == 0.0 || b.y == 0.0 || c.y == 0.0 => continue,
+                        _ => {}
+                    }
                     if let Some((t, u, v)) = tri_hit(o, d, a, b, c) {
                         if t > 1e-4 && t <= tmax + 1e-3 && best.map_or(true, |(bt, _)| t < bt) {
                             let nl = self.vnormal(ia.0, ia.1) * (1.0 - u - v)

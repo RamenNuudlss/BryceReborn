@@ -642,6 +642,7 @@ impl BrMaterial {
         // renderanimate's water: memory 0x328 = (0, 0.5216, 0.6431) = record 872.
         m.interior = if self.flags & 8 != 0 || !self.vol_c.is_finite() { Vec3::ONE } else { self.vol_c.clamp(Vec3::ZERO, Vec3::ONE) };
         m.bflags = self.flags;
+        m.ior_raw = if self.flags & 4 != 0 { 1.0 } else if self.refraction.is_finite() && (0.0..10.0).contains(&self.refraction) { self.refraction } else { 1.0 };
         if self.transparency > 0.0 {
             m.ior = if self.refraction >= 1.0 && self.refraction < 3.0 { self.refraction } else { 1.0 };
             // Refracting transparent surfaces reflect by Fresnel (water reads as a mirror at grazing

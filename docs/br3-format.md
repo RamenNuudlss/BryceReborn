@@ -1566,3 +1566,26 @@ meshes dropped their role. A grouped mesh's hit now counts only inside some inte
 any) and outside every negative one; the mesh itself adds no solid to the group. gdb (workdata/dirhit.sh, 0x5e4865): the camera ray d (0.5777, −0.1393, −0.8043), which met the
 mesh at (−30.93, 39.32, 58.71) outside the sphere in our old render, passes it in Bryce and hits Plane 0001.
 REBORN_NOMESHCSG restores the old behaviour. thelight 0.9879/12.0 -> 0.9894/11.0; no other scene changes.
+
+## Terrain zero-height clipping
+
+Terrain cells at altitude 0 are not rendered. camerascene's "Blanket" terrain (same placement as the sand,
+0.01 higher) is 99.4% zero; at pixel (40, 470) Bryce's ray refracted through the water passes the blanket's
+floor (y 0.93) and lands on the sand (gdb at 0x5e4bc0: p (3.261, 0.9258, −2.224), dif (0.847, 0.757, 0.549)),
+where we hit the blanket's blue stripes. Triangles with any zero vertex are dropped; that edge rule was chosen on
+the reference set (7 scenes better than "all three zero", none worse) and is not yet read in the debugger.
+REBORN_HOLES=off / =all. camerascene 0.9938 -> 0.9955, animatecamera 0.9685/3.92 -> 0.9770/3.40,
+animatecameracompleted 0.9796 -> 0.9890, calypsospacebase 0.873 -> 0.883, lavalake, camerascenecompleted,
+arrangingobjectscompleted slightly better; none worse.
+
+## Refraction uses the raw index, below 1 included (0x5e5ffc..0x5e6f40)
+
+The transmitted direction: ratio = n1 / n2, n1 the material index (memory 0x334 = record 884; 1 with material
+flag 4) of the object the ray is in (ctx+0x128, 1.0 when none, constant 0x6295c8) and n2 that of the medium it
+enters (0x5e7890). With the global refraction flag ([[ctx+0x38]+4] & 4), ratio != 1 and no S flag 8, 0x5e6f40
+computes k = 1 − ratio²(1 − cos²); k < 0 keeps the incoming direction, else the usual refracted direction.
+gdb ray tree, camerascene's inner tube (index 0) at pixel (385, 255): the entering child keeps (−0.6905, −0.0561,
+0.7211) (ratio ∞), the leaving one comes out along the outward normal (0.4094, −0.0763, 0.9091) (ratio 0) and
+sees the sand. We used to treat every index below 1 as 1. REBORN_OLDIOR restores that. The Fresnel-style
+weights keep max(index − 1, 0). animatetutor / animatetutorcompleted / editingmapcompleted 0.9995/0.39 ->
+0.9999/0.18, materials1 0.62 -> 0.56, materialscompleted 1.14 -> 1.01, sulfurplanet 0.890 -> 0.899; none worse.

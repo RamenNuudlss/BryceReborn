@@ -242,6 +242,9 @@ pub struct Material {
     pub refl_val: Option<TexRef>,
     /// Bryce's transparent colour: filters light passing through the surface.
     pub trans_color: Vec3,
+    /// Raw refraction value (record 884, memory 0x334) used for the transmitted ray's direction; it can be
+    /// below 1.
+    pub ior_raw: f32,
     /// Interior filter (memory 0x328 = record 872; white with material flag 8): colours light that
     /// travelled inside the object (Bryce's tracer copies it to [esp+0x8c] at 0x5e44e1).
     pub interior: Vec3,
@@ -599,6 +602,7 @@ impl Material {
             amb_mix: None,
             volume: None,
             trans_color: Vec3::ONE,
+            ior_raw: 1.0,
             interior: Vec3::ONE,
             diff_val: None,
             amb_val: None,
