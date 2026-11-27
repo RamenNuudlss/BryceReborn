@@ -1162,3 +1162,12 @@ filtered by the transparent colour; for ior ≤ 1 the weight is T itself). The b
 0x10040, T 0.3729, transparent colour red) therefore stays yellow; the tutorial scenes' "moon" sphere uses
 that material (animatetutor 0.987 -> 0.996). REBORN_TRANSLERPALL restores the lerp for every non-refracting
 material. Over the 54 references: structure 48.10 -> 48.15, colour unchanged.
+
+## Non-sphere volumes: depth w = 1
+
+The volume march's depth call (0x5e831c, `call [edx+0x164]`) on pendulum's cylinder volume goes to
+0x5496d0 = `fld 1.0; ret 4` (constant at 0x628900) and returns 1.0 at every sample: only spheres override
+it (1 − |p|, 0x59c2e0). Cylinders and cones now use the exact march with w = 1 in their memory-local
+frame (twice ours). pendulum 0.922 -> 0.953 (colour 8.2 -> 8.5). Open: Bryce's disc looks like a
+reflective surface (material reflection 0.8, flags 0x10148), not the flat blue the march gives.
+REBORN_SPHEREVOLONLY restores the old fitted march for them.

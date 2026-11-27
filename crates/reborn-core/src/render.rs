@@ -398,7 +398,15 @@ impl Scene {
             (e, o.intersect(&Ray { o: e + ray.d * 1e-3, d: ray.d }, f32::INFINITY).map(|(t, _)| t + 1e-3).unwrap_or(0.0))
         };
         if let (Some(ex), crate::scene::Shape::Sphere { center, radius }) = (v.exact, &o.shape) {
-            return self.trace_volume_exact(ray, o, entry, exit_t, v, &ex, *center, *radius, depth, max_depth);
+            return self.trace_volume_exact(ray, o, entry, exit_t, v, &ex, Some((*center, *radius)), depth, max_depth);
+        }
+        // Other primitives march the same way with the base class's depth w = 1 (object vfunc
+        // 0x164 = 0x5496d0, `fld 1.0`; gdb in pendulum: the cylinder volume's call returns 1.0 at every
+        // sample). Their memory-local frame is twice our local one (Bryce's [-1, 1] primitives).
+        if let (Some(ex), crate::scene::Shape::Cylinder | crate::scene::Shape::Cone) = (v.exact, &o.shape) {
+            if std::env::var_os("REBORN_SPHEREVOLONLY").is_none() {
+                return self.trace_volume_exact(ray, o, entry, exit_t, v, &ex, None, depth, max_depth);
+            }
         }
         let len = exit_t * ray.d.length();
         let steps = 48;
@@ -453,14 +461,17 @@ impl Scene {
     /// accumulate front to back; the result covers what lies behind as behind·(1 − A) + C·A, with C
     /// the accumulated (premultiplied) colour, or adds C·A to it (flag 0x2000).
     #[allow(clippy::too_many_arguments)]
-    fn trace_volume_exact(&self, ray: &Ray, o: &crate::scene::Object, entry: Vec3, exit_t: f32, v: &crate::material::Volume, ex: &crate::material::VolExact, center: Vec3, radius: f32, depth: u32, max_depth: u32) -> Vec3 {
+    fn trace_volume_exact(&self, ray: &Ray, o: &crate::scene::Object, entry: Vec3, exit_t: f32, v: &crate::material::Volume, ex: &crate::material::VolExact, sphere: Option<(Vec3, f32)>, depth: u32, max_depth: u32) -> Vec3 {
         let exit = entry + ray.d * exit_t;
         let to_unit = |p: Vec3| {
             let l = match &o.xform {
                 Some(x) => x.to_local * (p - x.origin),
                 None => p,
             };
-            (l - center) / radius
+            match sphere {
+                Some((center, radius)) => (l - center) / radius,
+                None => l * 2.0,
+            }
         };
         let (l0, l1) = (to_unit(entry), to_unit(exit));
         let dist = (l1 - l0).length() as f64;
@@ -481,7 +492,7 @@ impl Scene {
             let d = if old { (tv - ex.threshold as f64).max(0.0).min(1.0) } else { (tv - ex.threshold as f64).max(0.0) };
             let mut alpha = 0.0;
             if d > 0.0 {
-                let w = 1.0 - lp.length() as f64;
+                let w = if sphere.is_some() { 1.0 - lp.length() as f64 } else { 1.0 };
                 // The inner exponent is HTEdge (S+0x98 = file 888, read at 0x5e8329 `fsub [esp+0x278]`
                 // in the shared skeleton), a per-material constant, not the sample density.
                 let e = if old { 6.0 * d } else { 6.0 * (1.0 - ex.edge as f64) };
