@@ -1353,3 +1353,9 @@ below the surface in world terms, i.e. locally above it for a y-flipped terrain.
 * Open: with this rule our cut is much wider than Bryce's thin black cracks. Terrain 2's flat areas (heights
   0.02–0.06, only 1.6 % exact zeros) put its surface just above the ground, so "world below the surface" removes a
   wide area. Bryce's exact inside rule for flipped negative terrains (or a clip range) is still to read.
+* Second probe (eteggs, pixel 346,529): Bryce's ray hits the ground at (−1.29, 0.001, −3.71), uncarved, where
+  Terrain 2's height is the same 0.023 as at the crack ray's ground crossing, which Bryce does carve. No
+  point-inside rule separates the two. Hypothesis that fits both: Bryce treats a heightfield along a ray as one
+  interval from its box entry to its last surface crossing (the crack ray's last crossing is the deep hole
+  bottom; the flat ray's only crossing is just above the ground). Needs interval CSG to test; the world-below
+  rule stays meanwhile (it scores better and fails only the flat case).
