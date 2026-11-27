@@ -379,8 +379,13 @@ impl Scene {
                     // inside list); leaving it, it does not. REBORN_NOENTERED keeps the old culling.
                     let entered = (!inside && std::env::var_os("REBORN_NOENTERED").is_none()).then_some(hit.obj);
                     let was = crate::scene::ENTERED.with(|e| e.replace(entered));
-                    let t = self.trace(&Ray { o: p - n * 1e-3, d: td.normalize() }, depth + 1, max_depth);
+                    let mut t = self.trace(&Ray { o: p - n * 1e-3, d: td.normalize() }, depth + 1, max_depth);
                     crate::scene::ENTERED.with(|e| e.set(was));
+                    // Light seen through the inside of the object is filtered by its interior colour
+                    // (0x5e44e1 / 0x5e46a9..; renderanimate's water). REBORN_NOINTERIOR skips it.
+                    if !inside && std::env::var_os("REBORN_NOINTERIOR").is_none() {
+                        t *= m.interior;
+                    }
                     if lerp_t {
                         // Bryce (0x5e694a): colour + T·(behind − colour).
                         color = color + (t * m.trans_color - color) * kt;

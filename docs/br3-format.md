@@ -1301,3 +1301,12 @@ beach-ball sphere and head inward hit Sphere 3 again on its far side, i.e. its i
 start inside a solid (sulfurplanet's camera) still skip inner faces. Ported with a per-thread "entered object"
 (REBORN_NOENTERED restores the old culling). animatetutor, animatetutorcompleted and editingmapcompleted
 0.9963/1.9 -> 0.9997/1.0 (pass); discogateway 0.812 -> 0.778, sulfurplanet 0.849 -> 0.842.
+
+## Interior filter on light seen through an object (record 872)
+
+gdb on renderanimate's water slab: the material's memory 0x328 = (0, 0.5216, 0.6431) = record 872 (found in the
+file by examples/findbytes), and Bryce's transmitted rays pass straight through to the sand. The tracer's
+interior filter (white with flag 8, else memory 0x328; 0x5e41a6 / 0x5e41db / 0x5e44e1) colours light that
+travelled inside the object, so the sand reads blue-green. Ported as Material::interior on transmitted rays
+(REBORN_NOINTERIOR skips it); the flag 0x4000/0x8000 variants are not ported. renderanimate 0.798 -> 0.993,
+lighttut 0.990/2.0 -> 0.999/0.9 (passes), materials1 0.993/1.5 -> 0.999/1.1; thelight 0.892 -> 0.874.

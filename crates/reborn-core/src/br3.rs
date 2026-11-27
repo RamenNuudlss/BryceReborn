@@ -623,6 +623,9 @@ impl BrMaterial {
             m.ambient_pict = self.ambient_pict.and_then(|p| picts.get(&p)).map(|p| (p.clone(), Default::default()));
         }
         m.trans_color = self.trans_c;
+        // Interior filter: record 872 (memory 0x328), white with flag 8 (0x5e41a6 / 0x5e41db). gdb on
+        // renderanimate's water: memory 0x328 = (0, 0.5216, 0.6431) = record 872.
+        m.interior = if self.flags & 8 != 0 || !self.vol_c.is_finite() { Vec3::ONE } else { self.vol_c.clamp(Vec3::ZERO, Vec3::ONE) };
         m.bflags = self.flags;
         if self.transparency > 0.0 {
             m.ior = if self.refraction >= 1.0 && self.refraction < 3.0 { self.refraction } else { 1.0 };
