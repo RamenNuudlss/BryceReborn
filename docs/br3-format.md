@@ -1408,3 +1408,14 @@ to the haze call). gdb at 0x5e59fc reads 6 in syncrovelo and materials1; syncrov
   0.9571/9.91; channelmarker 0.9004/1.89 -> 0.8553/2.11. channelmarker's old score relied on c > 0 on a
   flag-8 surface (T > 1 brightened its lights); Bryce's T there is 0.83, so the remaining difference
   is elsewhere (open).
+
+## Total internal reflection: the transmitted ray goes straight on
+
+gdb ray tree (workdata/raytree.sh: break at the tracer 0x5e3f40, ecx = ray context, depth +0xf0, and at each
+return site; colour +0x21c) for syncrovelo's glass sphere at pixel (330, 10): the ray inside the sphere,
+dir (-0.7411, 0.3360, 0.5812), meets the far face at cos 0.645 with ior 1.3303 (sin·ior > 1), yet the tracer
+still calls itself for the transmitted ray, with the same direction, and that child returns the sky
+(0.754, 0.762, 0.835). Reflection is traced too. The camera ray's colour is (0.2355, 0.5146, 0.6455). We used to
+drop the transmitted ray on TIR and ended with (0.047, 0.095, 0.163); now (0.239, 0.523, 0.657).
+REBORN_TIRSKIP restores the old rule. syncrovelo 0.9980/0.66 -> 0.9999/0.25 (passes), torusballet 0.9429/6.03
+-> 0.9472/5.89; no scene worse.

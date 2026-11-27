@@ -415,7 +415,13 @@ impl Scene {
             }
             if kt > 0.005 {
                 let eta = if inside { m.ior } else { 1.0 / m.ior };
-                if let Some(td) = refract(ray.d, ns, eta) {
+                // Total internal reflection: Bryce still traces the transmitted ray, straight on in the
+                // incoming direction (gdb ray tree, syncrovelo's glass at pixel (330, 10): the ray
+                // inside the sphere, dir (-0.7411, 0.3360, 0.5812), meets the far face at cos 0.645 with
+                // ior 1.33 and its transmitted child leaves with the same direction, seeing the sky
+                // (0.754, 0.762, 0.835)). REBORN_TIRSKIP drops it as before.
+                let td = refract(ray.d, ns, eta).or_else(|| std::env::var_os("REBORN_TIRSKIP").is_none().then_some(ray.d));
+                if let Some(td) = td {
                     // A ray transmitted into an object sees that object's inner faces (it is on Bryce's
                     // inside list); leaving it, it does not. REBORN_NOENTERED keeps the old culling.
                     let entered = (!inside && std::env::var_os("REBORN_NOENTERED").is_none()).then_some(hit.obj);
