@@ -1589,3 +1589,16 @@ gdb ray tree, camerascene's inner tube (index 0) at pixel (385, 255): the enteri
 sees the sand. We used to treat every index below 1 as 1. REBORN_OLDIOR restores that. The Fresnel-style
 weights keep max(index − 1, 0). animatetutor / animatetutorcompleted / editingmapcompleted 0.9995/0.39 ->
 0.9999/0.18, materials1 0.62 -> 0.56, materialscompleted 1.14 -> 1.01, sulfurplanet 0.890 -> 0.899; none worse.
+
+## Reflection / transmission fall back to the geometric normal
+
+Reflected ray: R = d − 2(d·N)N with the shading normal ctx+0x168 (0x5e5c9a..0x5e5d12). If R·G < 0 (G the
+geometric normal, [esp+0xdc]) the tracer either skips the reflection (render flag 0x10 clear) or sets
+ctx+0x168 = G and recomputes R (0x5e5d47..0x5e5e39). The transmitted ray likewise takes G when (−d)·N < 0
+(0x5e6016..0x5e60ef, render flag 0x20). A reflection or transmission whose weight (weight × tint × the ray's
+accumulated weight, mean of the three channels) is ≤ 0.001 is not traced (0x5e5ed2; not ported: we cut at
+0.005 per ray). gdb ray tree, creatingobjectscompleted's water at a grazing angle: Bryce's reflected ray goes
+up to the sky (0.87, 0.83, 0.87); ours went under the surface. REBORN_BUMPREFL keeps the bumped normal.
+creatingobjectscompleted 0.9914/3.31 -> 0.9994/0.98 (passes), renderanimate colour 1.16 -> 0.84, lighttut 0.47
+-> 0.33; channelmarker 0.868/3.03 -> 0.832/4.01, discogateway colour 11.9 -> 12.4 (structure up), duck and
+wetdune2 slightly worse in colour (open: these depend on parts still missing there).

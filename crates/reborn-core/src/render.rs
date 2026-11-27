@@ -585,7 +585,13 @@ impl Scene {
         let mut refl_add = Vec3::ZERO;
         if depth < max_depth {
             if kr > 0.005 {
-                let rd = reflect(ray.d, ns).normalize();
+                // The reflection uses the shading normal, but if that sends the ray below the geometric
+                // surface the geometric normal replaces it (0x5e5d47 `R·G < 0` -> ctx+0x168 = G, R
+                // recomputed; needs render flag 0x10). gdb ray tree, creatingobjectscompleted's water at a
+                // grazing angle: Bryce's reflected ray goes up to the sky where ours went under the
+                // surface. REBORN_BUMPREFL keeps the bumped normal.
+                let below = reflect(ray.d, ns).dot(n) < 0.0 && std::env::var_os("REBORN_BUMPREFL").is_none();
+                let rd = reflect(ray.d, if below { n } else { ns }).normalize();
                 let r = self.trace(&Ray { o: p + n * 1e-3, d: rd }, depth + 1, max_depth);
                 let tint = if m.fresnel { Vec3::ONE } else { Vec3::ONE.lerp(base, m.metallic) };
                 if lerp_t && std::env::var_os("REBORN_REFLAFTER").is_some() {
@@ -616,7 +622,10 @@ impl Scene {
                 // inside the sphere, dir (-0.7411, 0.3360, 0.5812), meets the far face at cos 0.645 with
                 // ior 1.33 and its transmitted child leaves with the same direction, seeing the sky
                 // (0.754, 0.762, 0.835)). REBORN_TIRSKIP drops it as before.
-                let td = (if eta == 1.0 || !eta.is_finite() { None } else { refract(ray.d, ns, eta).filter(|v| v.is_finite()) }).or_else(|| (eta == 1.0 || std::env::var_os("REBORN_TIRSKIP").is_none()).then_some(ray.d));
+                // Likewise the transmitted ray uses the geometric normal when the bumped one faces away
+                // from the viewer (0x5e6016..0x5e60ef, render flag 0x20).
+                let nt = if (-ray.d).dot(ns) < 0.0 && std::env::var_os("REBORN_BUMPREFL").is_none() { n } else { ns };
+                let td = (if eta == 1.0 || !eta.is_finite() { None } else { refract(ray.d, nt, eta).filter(|v| v.is_finite()) }).or_else(|| (eta == 1.0 || std::env::var_os("REBORN_TIRSKIP").is_none()).then_some(ray.d));
                 if let Some(td) = td {
                     // A ray transmitted into an object sees that object's inner faces (it is on Bryce's
                     // inside list); leaving it, it does not. REBORN_NOENTERED keeps the old culling.
