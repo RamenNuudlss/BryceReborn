@@ -1269,3 +1269,12 @@ S+0x88 (memory 0x334, "ior") 0.5932, flags 0x10040. With 0x334 ≤ 1 the interio
 and the transmission weight stays T; the interior filter would be record 872 = (0.508, 0, 0). Yet Bryce's pixel
 (35, 73, 101) has almost no red from the sand below, while ours shows the sand through the water. The inside
 path (filter / what the transmitted ray sees) needs reading next.
+
+## Textured reflection is value × the channel constant (0x562544)
+
+The material channel routine stores diffusion, ambience and specularity (channels 5–7) straight from the mixer,
+but reflection (channel 9) as the mixed value times the reflection constant (memory 0x2c4), or 0 when that
+constant is ≤ 0. gdb on wetdune2's ground (flags 0x48): S+0x78 is 0.106 / 0.337 / 0.146 where our texture value
+is 0.300 / 0.955 / 0.414, i.e. × 0.353 = its reflection constant; its colours match ours exactly.
+wetdune2 colour 17.2 -> 9.6 (structure 0.929 -> 0.916), technocity 0.899/8.9 -> 0.909/7.5. REBORN_RAWREFL
+keeps the raw value.

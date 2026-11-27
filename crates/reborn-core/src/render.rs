@@ -303,7 +303,15 @@ impl Scene {
         let local = fill + ambient * envk("REBORN_AMBK", 1.0) + diffuse * envk("REBORN_DIFFK", 1.0) + base * diff_k * lit
             + m.specular_color * Vec3::ONE.lerp(base, m.metallic) * spec_k * envk("REBORN_LSPECK", 1.0) * lit_spec;
 
-        let mut kr = Material::value_at(&m.refl_val, p, ns).unwrap_or(m.reflection);
+        // A textured reflection channel is the texture's value times the channel constant (memory 0x2c4):
+        // 0x562544 `fld [esi+0x2c4]; fmul st(1); fstp [edi+0x78]` (only when the constant is > 0).
+        // gdb on wetdune2's ground: S+0x78 = 0.353 x our texture value at three hits. REBORN_RAWREFL
+        // keeps the raw texture value.
+        let mut kr = match Material::value_at(&m.refl_val, p, ns) {
+            Some(v) if std::env::var_os("REBORN_RAWREFL").is_none() => if m.reflection > 0.0 { v * m.reflection } else { 0.0 },
+            Some(v) => v,
+            None => m.reflection,
+        };
         let mut kt = m.trans_at(p, ns).unwrap_or(m.transparency);
         // The tracer lerps toward the transmitted colour only when the shading sample's flags (the
         // material flag word, 0x5678a0 copies memory 0x324 to S+0) have 8: 0x5e674c `test byte ptr
