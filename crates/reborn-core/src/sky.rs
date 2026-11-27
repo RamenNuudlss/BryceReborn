@@ -367,6 +367,8 @@ pub struct BryceDome {
     pub sizes: [f32; 5],
     /// Star field seed, star count and comet count (record 0x360 / 0x364 / 0x368).
     pub stars: (u32, u32, u32),
+    /// Haze/fog sun-tint mix and gain (record 0x2d8 / 0x2e0 = memory +0x428 / +0x430).
+    pub tint_k: (f32, f32),
 }
 
 fn hls(h: f32, l: f32, s: f32) -> Vec3 {
@@ -424,6 +426,7 @@ pub struct ExactDome {
     fog_density: f32,
     fog_color: Vec3,
     stars: Option<std::sync::Arc<crate::stars::StarField>>,
+    tint_k: (f32, f32),
 }
 
 thread_local! {
@@ -445,35 +448,56 @@ fn star_field(k: (u32, u32, u32)) -> std::sync::Arc<crate::stars::StarField> {
 impl ExactDome {
     /// Bryce's ground fog and haze over a path of length `t` (0x594620): surfaces pass their hit
     /// distance, sky rays scale / (2·|d.y|).
-    pub fn along(&self, mut col: Vec3, oy: f32, dy: f32, t: f32) -> Vec3 {
+    /// The sun tint of 0x594620 (0x59482a..0x594a46, again 0x594b8d..0x594e1a): `base` pulled toward
+    /// the sun colour A (+0x360) by k1, weighted by max(0, S·d)·k2, then toward the night colour C
+    /// (+0x3d0) + (0.374, 0.374, 0.438) by k1, weighted by max(0, −S·d)·k2·0.85. Decode and an exact
+    /// f32 match of a recorded call: docs/re-notes/haze.md.
+    fn sun_tint(&self, base: Vec3, d: Vec3) -> Vec3 {
+        let (k1, k2) = self.tint_k;
+        let sd = self.sun.dot(d).max(0.0);
+        let a = base + (self.a - base) * k1;
+        let base = base + (a - base) * (sd * k2);
+        let s2 = (-self.sun).dot(d).max(0.0);
+        let cs = self.c + Vec3::new(0.374, 0.374, 0.438);
+        let dv = base + (cs - base) * k1;
+        base + (dv - base) * (s2 * k2 * 0.85)
+    }
+
+    /// Bryce's ground fog and haze over a path of length `t` along `d` (0x594620): surfaces pass their
+    /// hit distance, sky rays scale / (2·|d.y|). `oy` is the eye height (ctx+0x78).
+    pub fn along(&self, mut col: Vec3, oy: f32, d: Vec3, t: f32) -> Vec3 {
         let f = self.flags;
+        let dy = d.y;
         if f & 0x80 == 0 || f & 0x400 != 0 || f & 0x800 != 0 {
             return col;
         }
+        let tint = std::env::var_os("REBORN_NOHAZETINT").is_none();
         if self.fog_height > 0.0 && self.fog_density > 0.0 && std::env::var_os("REBORN_NOSKYFOG").is_none() {
             let (c580, c588) = (0.390_625f32, 19.531_25f32);
             let x = t - c580;
             if x > 0.0 {
-                let h0 = 1.0 - (c580 * dy + oy) / self.fog_height;
+                let h0 = (1.0 - (c580 * dy + oy) / self.fog_height).max(0.0);
                 let h1 = (1.0 - (t * dy + oy) / self.fog_height).max(0.0);
-                if h0 > 0.0 {
-                    let mut dd = x * (h0 + h1) * 0.5;
-                    let e = (1.0 - c588) * self.fog_density + c588;
-                    if self.fog_density < 0.1 {
-                        dd *= self.fog_density * 10.0;
-                    }
-                    if dd > 0.0 {
-                        col = col.lerp(self.fog_color, (dd / e).min(1.0));
-                    }
+                let mut dd = x * (h0 + h1) * 0.5;
+                let e = (1.0 - c588) * self.fog_density + c588;
+                if self.fog_density < 0.1 {
+                    dd *= self.fog_density * 10.0;
+                }
+                if dd > 0.0 {
+                    let fc = if f & 0x200000 != 0 && tint { self.sun_tint(self.fog_color, d) } else { self.fog_color };
+                    col = col.lerp(fc, (dd / e).min(1.0));
                 }
             }
         }
         if self.haze > 0.0 {
+            // Haze path clamped to the sky distance for rays going up (0x594aa..).
+            let t = if dy > 0.0 && std::env::var_os("REBORN_NOHAZECLAMP").is_none() { t.min((self.scale / (2.0 * dy)).abs()) } else { t };
             let x = t - self.c558;
             if x > 0.0 {
                 let x = x.min(1e9) / self.c560;
                 let fr = Vec3::new(1.0 - (-self.c574.x * x).exp(), 1.0 - (-self.c574.y * x).exp(), 1.0 - (-self.c574.z * x).exp());
-                col += (self.c568 - col) * fr;
+                let hz = if f & 0x2000 != 0 && tint { self.sun_tint(self.c568, d) } else { self.c568 };
+                col += (hz - col) * fr;
             }
         }
         col
@@ -550,6 +574,7 @@ impl ExactDome {
             fog_density: fog.1,
             fog_color: fog.2,
             // Stars: flags 0x8000 with a star or comet count (0x591427..0x591465, set-up 0x59046b..).
+            tint_k: b.tint_k,
             stars: (f & 0x8000 != 0 && (b.stars.1 != 0 || b.stars.2 != 0) && std::env::var_os("REBORN_NOSTARS").is_none()).then(|| star_field(b.stars)),
         }
     }
@@ -607,6 +632,11 @@ impl ExactDome {
         col += (self.c + Vec3::new(0.054_688_33, 0.066_407_26, 0.125_001_9)) * (pw(v, 120.0) * self.c3f0);
         // Star visibility f (0x591476..0x5937fe): fades toward the horizon with haze, 0 in the sun disc,
         // dimmed by the dome's brightness and by cloud cover.
+        let dbg = std::env::var("REBORN_DOMESTAGES").ok().and_then(|v| {
+            let q: Vec<f32> = v.split(',').filter_map(|x| x.parse().ok()).collect();
+            (q.len() == 4 && (d - Vec3::new(q[0], q[1], q[2])).abs().max_element() < q[3]).then_some(())
+        }).is_some();
+        if dbg { eprintln!("DOME after sun/moon {col:.4}"); }
         let mut fv = 1.0f32;
         if self.stars.is_some() {
             let a = ((d.y.abs().min(1.0).acos() - std::f32::consts::FRAC_PI_4) * 4.0 / std::f32::consts::PI).max(0.0);
@@ -626,37 +656,14 @@ impl ExactDome {
                 fv *= 1.0 - (1.0 - (-10.0 * kl.min(1.0)).exp()).clamp(0.0, 1.0);
             }
         }
+        if dbg { eprintln!("DOME after clouds {col:.4}"); }
         if let Some(sf) = &self.stars {
             col = sf.apply(col, d, fv.clamp(0.0, 1.0), self.sun, self.haze, self.c574, self.c568);
         }
-        // Ground fog and haze along the ray (0x594620).
-        if f & 0x80 != 0 && f & 0x400 == 0 && f & 0x800 == 0 && d.y != 0.0 && std::env::var_os("REBORN_NOSKYFOG").is_none() && self.fog_height > 0.0 && self.fog_density > 0.0 {
-            let t = (self.scale / (2.0 * d.y)).abs();
-            let (c580, c588) = (0.390_625f32, 19.531_25f32);
-            let x = t - c580;
-            if x > 0.0 {
-                let h0 = 1.0 - (c580 * d.y + oy) / self.fog_height;
-                let h1 = (1.0 - (t * d.y + oy) / self.fog_height).max(0.0);
-                if h0 > 0.0 {
-                    let mut dd = x * (h0 + h1) * 0.5;
-                    let e = (1.0 - c588) * self.fog_density + c588;
-                    if self.fog_density < 0.1 {
-                        dd *= self.fog_density * 10.0;
-                    }
-                    if dd > 0.0 {
-                        col = col.lerp(self.fog_color, (dd / e).min(1.0));
-                    }
-                }
-            }
-        }
-        if f & 0x80 != 0 && f & 0x400 == 0 && f & 0x800 == 0 && d.y != 0.0 && self.haze > 0.0 {
-            let t = (self.scale / (2.0 * d.y)).abs();
-            let x = t - self.c558;
-            if x > 0.0 {
-                let x = x.min(1e9) / self.c560;
-                let fr = Vec3::new(1.0 - (-self.c574.x * x).exp(), 1.0 - (-self.c574.y * x).exp(), 1.0 - (-self.c574.z * x).exp());
-                col += (self.c568 - col) * fr;
-            }
+        // Ground fog and haze along the ray (0x594620, called by the dome's tail 0x5940ff with
+        // t = scale / (2·d.y)).
+        if d.y != 0.0 {
+            col = self.along(col, oy, d, (self.scale / (2.0 * d.y)).abs());
         }
         col
     }
@@ -931,7 +938,7 @@ impl Sky {
                 let d = (hit - origin).normalize_or_zero();
                 let sun = if self.night > 0.0 { -self.sun_dir } else { self.sun_dir };
                 let ex = ExactDome::new(b, sun, self.haze_color, self.sun_rec_a, self.sun_rec_b, (self.fog_height, self.fog_density_raw, self.fog_color));
-                return ex.along(color, origin.y, d.y, dist);
+                return ex.along(color, origin.y, d, dist);
             }
         }
         let mut c = color;

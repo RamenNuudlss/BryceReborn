@@ -1485,3 +1485,20 @@ pixel (195, 385) Bryce 103/93/90, ours 44/48/65 before (fixed 0.85 intensity, bl
 104/94/90 now. REBORN_FIXEDSHADOW / REBORN_NOSHADOWLERP restore the old rules. booleanwaist 0.9955/2.93 ->
 0.9999/0.28 and rendertut 0.9986/1.49 -> 0.9991/0.99 (pass), beautdesert2 0.9985/6.11 -> 0.9998/2.18,
 discorock 6.20 -> 3.45; small losses in 14 scenes (channelmarker colour 2.11 -> 3.02, vlx 0.815 -> 0.809, ...).
+
+## Haze routine 0x594620 (decode: docs/re-notes/haze.md)
+
+The decode reproduces a recorded call bit-for-bit (beautdesert2's sky ray at pixel (320, 2): (0.3701, 0.3986,
+0.3940) -> (0.6783, 0.6723, 0.4911); workdata/hazedump.sh, model.py). Ported in ExactDome::along: the fog colour
+(+0x590) is sun-tinted with flag 0x200000 and the haze colour (+0x568) with flag 0x2000 (toward A +0x360 by
+k1 = record 0x2d8 weighted by max(0, S·d)·k2 (record 0x2e0), then toward C + (0.374, 0.374, 0.438) weighted by
+max(0, −S·d)·k2·0.85); h0 is clamped at 0 instead of gating the fog; upward haze paths are clamped to the sky
+distance scale/(2·d.y). The sky dome now calls the same routine. The rainbow tail (flag 0x4000) is decoded
+but not ported. REBORN_NOHAZETINT / REBORN_NOHAZECLAMP restore the old parts. beautdesert2 0.9998/2.18 ->
+1.0000/0.10 (passes), oldcanyon 8.55 -> 3.07, citydesertdusklanding 0.907/10.95 -> 0.941/4.72, b3dboxanim 7.48
+-> 5.22, sulfurplanet 0.839 -> 0.872, thelight 0.881 -> 0.888; no scene worse.
+
+Backlit transparent surfaces (0x5e2ac1..0x5e2ae0: |N·L| and −L when N·L < 0 and S+0x60 > 0) and "no surface term
+where a ray leaves a transparent object" (gdb ray tree, renderanimate's T = 1 cone at (507, 184): exit hit =
+its transmitted child 0.2010) are implemented but opt-in (REBORN_BACKLIT, REBORN_INSIDENOLOCAL): together they
+cost materials1 and the animatetutor scenes their passes. Open.

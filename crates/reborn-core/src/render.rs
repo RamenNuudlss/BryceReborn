@@ -259,7 +259,14 @@ impl Scene {
 
         // Local illumination.
         let l = self.sky.sun_dir;
-        let ndotl = ns.dot(l).max(0.0);
+        // Backlit transparent surfaces (0x5e2ac1..0x5e2ae0): with N·L < 0 and S+0x60 > 0 the light loop
+        // uses |N·L|, and the highlight uses −L in place of R. gdb ray tree, renderanimate's clear cone
+        // (T 1) at pixel (507, 184): its entry hit gains base·0.73 over the transmitted 0.201 although the
+        // sun is behind it. Opt-in (REBORN_BACKLIT): together with the inside rule it
+        // lost materials1 / animatetutor passes; the interplay is not understood yet.
+        let transp = m.trans_at(p, ns).unwrap_or(m.transparency) > 0.0 && std::env::var_os("REBORN_BACKLIT").is_some();
+        let ndotl = if transp { ns.dot(l).abs() } else { ns.dot(l).max(0.0) };
+        let back_sun = transp && ns.dot(l) < 0.0;
         // Experiment (REBORN_SELFSKIP=inside|all): leave the shaded object out of its own sun test.
         let own = match std::env::var("REBORN_SELFSKIP").as_deref() {
             Ok("all") => Some(hit.obj),
@@ -312,7 +319,7 @@ impl Scene {
             // x = R·V raised to 255·(1 − e) per channel, weighted like its diffuse term by the light
             // colour and the shadow-lerped intensity (esp+0x20, 0x5e313d..).
             let e = m.spec_exp.unwrap_or(Vec3::ONE);
-            let r = ns * (2.0 * ndotl) - l;
+            let r = if back_sun { -l } else { ns * (2.0 * ndotl) - l };
             let x = r.dot(-ray.d);
             if x > 0.0 {
                 let pw = |e: f32| x.powf(255.0 * (1.0 - e));
@@ -340,7 +347,8 @@ impl Scene {
                     (d2, to / d2.sqrt(), false)
                 }
             };
-            let nl = ns.dot(ld);
+            let nl_raw = ns.dot(ld);
+            let nl = if transp { nl_raw.abs() } else { nl_raw };
             if nl <= 0.0 {
                 continue;
             }
@@ -373,7 +381,7 @@ impl Scene {
                     if let (Some(e), None) = (m.spec_exp, std::env::var_os("REBORN_BLINNLIGHT")) {
                         // Bryce's light loop (0x5e2ed3..0x5e2fa8): R = 2(N·L)N − L, x = R·V, and per
                         // channel x^(255·(1 − e)) with e the specular exponent colour (S+0x48).
-                        let r = ns * (2.0 * nl) - ld;
+                        let r = if transp && nl_raw < 0.0 { -ld } else { ns * (2.0 * nl) - ld };
                         let x = r.dot(-ray.d);
                         if x > 0.0 {
                             let pw = |e: f32| x.powf(255.0 * (1.0 - e));
@@ -452,6 +460,11 @@ impl Scene {
             eprintln!("  shade[d{depth} p {p:.3} o {:.3} dir {:.3}]: base {base:.3}", ray.o, ray.d);
             eprintln!("  shade: base {base:.3} diff_k {diff_k:.3} amb_k {amb_k:.3} ambient {ambient:.3} diffuse {diffuse:.3} lit {lit:.3} spec {spec:.3} local {local:.3} kl {kl} kr {kr} kt {kt} ndotl {ndotl:.3} shadow {shadow:.3} n {ns:.3} trans_c {:.3} interior {:.3} ior {} bflags {:#x}", m.trans_color, m.interior, m.ior, m.bflags);
         }
+        // A ray inside a transparent object adds no surface shading where it leaves it: only what it
+        // transmits and reflects (gdb ray tree, renderanimate's cone: the exit hit's colour equals its
+        // transmitted child, 0.2010). Opt-in (REBORN_INSIDENOLOCAL, with
+        // REBORN_BACKLIT): camerascenecompleted's reference shows a ball's back faces shaded from inside.
+        let (local, spec) = if inside && transp && std::env::var_os("REBORN_INSIDENOLOCAL").is_some() { (Vec3::ZERO, Vec3::ZERO) } else { (local, spec) };
         let mut color = local * kl + spec;
         let mut refl_add = Vec3::ZERO;
         if depth < max_depth {

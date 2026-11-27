@@ -1772,6 +1772,8 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                         },
                         // Star field: seed, star count, comet count (memory sky +0x318/+0x31c/+0x320,
                         // read by the set-up 0x590598..0x5905b3 into the generator 0x58e250).
+                        // Haze/fog sun-tint weights (memory +0x428 / +0x430; beautdesert2 0.61 / 0.42).
+                        tint_k: { let g = |o: usize| { let v = r.f64(o) as f32; if v.is_finite() && v.abs() < 10.0 { v } else { 0.0 } }; (g(0x2d8), g(0x2e0)) },
                         stars: if o.data.len() >= 0x36c { (r.u32(0x360), r.u32(0x364), r.u32(0x368)) } else { (0, 0, 0) },
                     });
                     notes.push(format!(
