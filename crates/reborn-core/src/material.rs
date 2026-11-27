@@ -227,6 +227,13 @@ pub struct Material {
     pub trans_tex: Option<TexRef>,
     /// Texture driving the transparent colour channel (record 524's block at 496).
     pub trans_col_tex: Option<TexRef>,
+    /// Texture / picture driving the specular colour channel (record 412's block at 384).
+    pub spec_col_tex: Option<TexRef>,
+    pub spec_col_pict: Option<(Arc<crate::picture::PictTexture>, TexSpace)>,
+    /// The specular colour channel holds the diffuse channel's texture: S+0x30 = S+4.
+    pub spec_col_is_diffuse: bool,
+    /// The transparent colour channel holds the diffuse channel's texture: S+0x54 = S+4.
+    pub trans_col_is_diffuse: bool,
     /// Textures driving value channels (texture value output, 0..1): diffusion, ambience,
     /// specularity, reflection.
     pub diff_val: Option<TexRef>,
@@ -452,6 +459,9 @@ impl Material {
         if let Some((pict, space)) = &mut self.trans_col_pict {
             *space = TexSpace::for_object(&pict.mapping, m, t, lo, hi, shape);
         }
+        if let Some((pict, space)) = &mut self.spec_col_pict {
+            *space = TexSpace::for_object(&pict.mapping, m, t, lo, hi, shape);
+        }
         if let Some((a, b, w)) = &mut self.colour_mix {
             for src in [a, b, w] {
                 src.place(m, t, lo, hi, shape);
@@ -479,6 +489,7 @@ impl Material {
             .iter_mut()
             .chain(self.trans_tex.iter_mut())
             .chain(self.trans_col_tex.iter_mut())
+            .chain(self.spec_col_tex.iter_mut())
             .chain(self.diff_val.iter_mut())
             .chain(self.amb_val.iter_mut())
             .chain(self.spec_val.iter_mut())
@@ -501,6 +512,18 @@ impl Material {
         let (tex, perm, space) = self.ambient_tex.as_ref()?;
         let (_, c) = { let tp = space.apply(p); tex.eval(perm, tp, &globals(n, tp)) };
         Some(Vec3::new(c[2] as f32, c[1] as f32, c[0] as f32) / 255.0)
+    }
+
+    /// Specular colour at p (S+0x30): the channel's texture or picture colour, else the constant.
+    pub fn spec_color_at(&self, p: Vec3, n: Vec3) -> Vec3 {
+        if let Some((pict, space)) = &self.spec_col_pict {
+            let [u, v, _] = space.apply(p);
+            let c = pict.image.sample_bryce(u, v);
+            return Vec3::new(c[0], c[1], c[2]);
+        }
+        let Some((tex, perm, space)) = self.spec_col_tex.as_ref() else { return self.specular_color };
+        let (_, c) = { let tp = space.apply(p); tex.eval(perm, tp, &globals(n, tp)) };
+        Vec3::new(c[2] as f32, c[1] as f32, c[0] as f32) / 255.0
     }
 
     /// Transparent colour at p: the channel's texture colour when it has one, else the constant.
@@ -563,6 +586,10 @@ impl Material {
             ambient_tex: None,
             trans_tex: None,
             trans_col_tex: None,
+            spec_col_tex: None,
+            spec_col_pict: None,
+            spec_col_is_diffuse: false,
+            trans_col_is_diffuse: false,
             ambient_pict: None,
             trans_col_pict: None,
             colour_mix: None,

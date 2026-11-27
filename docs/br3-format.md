@@ -1443,3 +1443,23 @@ the clouds with the visibility factor of 0x591476..0x5937fe (haze fade, sun disc
 coverage) and the star loop 0x593802..0x594024 (core disc, halo with haze, comet head and tail). The moon-disc
 cut-out (f = 0) is not ported (its radius source is untraced). REBORN_NOSTARS turns them off.
 lunarspacetracking 0.9983/0.10 -> 0.9995/0.03 (passes), earth 0.25 -> 0.20 colour.
+
+## Sun specular, textured specular colour, shared-texture colours, 2D squares
+
+- The sun goes through the same light loop as light objects (0x5e2e4f..0x5e2e56 compares the light's
+  tag with 'sunl' only to record its intensity), so its highlight is the same Phong x^(255·(1 − e)) per
+  channel, weighted by the shadow-lerped intensity like its diffuse term. REBORN_BLINNSUN keeps the fit.
+- The specular colour S+0x30 follows its channel's texture like the diffuse colour: gdb on discogateway's
+  textured floor (flags 0x10048) at 0x5e4bc0: S+0x30 = S+4 = (0.2275, 0.2902, 0.0549) / (0.0706, 0.1255,
+  0.0471), S+0x40 = 1, S+0x48 = record 468. Block 384 (412 − 28) holds the same texture as the diffuse block.
+  When a colour channel's slot holds the diffuse channel's own texture or picture, we use the evaluated
+  diffuse colour (also when that texture is only approximated); otherwise the channel's own texture.
+  Same for the transparent colour. REBORN_NOSPECCOLTEX / REBORN_NOTRANSCOLTEX keep the constants.
+- C3dSquare / C3dDisk are imported as two-sided faces in the local y = 0 plane (Shape::Square ±0.5,
+  Shape::Disk r 0.5, with the primitives' factor 2). brycetitleart's four squares frame the view at
+  z = −55.8; gdb: Bryce's ray from the eye toward the sun meets square object 0x1ec4630 at
+  (−2.042, 23.766, −55.800), on our top square. The exact edge size is not yet checked. REBORN_NOSQUARE
+  skips them.
+- Scores: discogateway 0.772/17.1 -> 0.916/12.7, kairock 0.969/4.35 -> 0.987/2.44, camerascene 0.990/2.62
+  -> 0.994/1.38, watertest 0.943/13.6 -> 0.980/14.9, brycetitleart -0.05/12.0 -> 0.478/2.93; torusballet
+  0.9456/6.43 -> 0.9392/7.16, sulfurplanet 0.8445 -> 0.8387, storm 0.9719 -> 0.9704 (open).

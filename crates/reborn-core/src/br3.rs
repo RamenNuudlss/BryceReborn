@@ -390,6 +390,8 @@ struct BrMaterial {
     ambient_tex: Option<u32>,
     trans_tex: Option<u32>,
     trans_col_tex: Option<u32>,
+    spec_col_tex: Option<u32>,
+    spec_col_pict: Option<u32>,
     diff_val_tex: Option<u32>,
     amb_val_tex: Option<u32>,
     spec_val_tex: Option<u32>,
@@ -509,6 +511,8 @@ fn read_material(d: &[u8]) -> Option<BrMaterial> {
         ambient_tex: tex_ptr(MAT_AMBIENT_C - 28),
         trans_tex: tex_ptr(MAT_VALUES + 40 * 3 - 28),
         trans_col_tex: tex_ptr(MAT_TRANS_C - 28),
+        spec_col_tex: tex_ptr(MAT_SPECULAR_C - 28),
+        spec_col_pict: pict_ptr(MAT_SPECULAR_C - 28),
         diff_val_tex: tex_ptr(MAT_VALUES - 28),
         amb_val_tex: tex_ptr(MAT_VALUES + 40 - 28),
         spec_val_tex: tex_ptr(MAT_VALUES + 40 * 2 - 28),
@@ -662,7 +666,20 @@ impl BrMaterial {
         // "pctx" slot as the diffuse block 272. The channel routine fills S+0x54 through the mixer
         // (0x562416: lea edx,[edi+0x54]; push 4; channel struct memory 0x218; call 0x561110).
         // REBORN_NOTRANSCOLTEX keeps the constant.
+        m.trans_col_is_diffuse = std::env::var_os("REBORN_NOTRANSCOLTEX").is_none()
+            && ((self.trans_col_tex.is_some() && self.trans_col_tex == self.diffuse_tex) || (self.trans_col_pict.is_some() && self.trans_col_pict == self.diffuse_pict));
         m.trans_col_tex = bind(self.trans_col_tex).filter(|t: &crate::material::TexRef| t.0.colour_known() && std::env::var_os("REBORN_NOTRANSCOLTEX").is_none());
+        // The specular colour channel (S+0x30) follows its texture too: gdb on discogateway's textured
+        // floor (flags 0x10048) at the material call reads S+0x30 = S+4 = (0.2275, 0.2902, 0.0549) and
+        // (0.0706, 0.1255, 0.0471) at two hits. REBORN_NOSPECCOLTEX keeps the constant.
+        if std::env::var_os("REBORN_NOSPECCOLTEX").is_none() {
+            m.spec_col_is_diffuse = (self.spec_col_tex.is_some() && self.spec_col_tex == self.diffuse_tex)
+                || (self.spec_col_pict.is_some() && self.spec_col_pict == self.diffuse_pict);
+            m.spec_col_tex = bind(self.spec_col_tex).filter(|t: &crate::material::TexRef| t.0.colour_known());
+            if std::env::var_os("REBORN_NOPICT").is_none() {
+                m.spec_col_pict = self.spec_col_pict.and_then(|p| picts.get(&p)).map(|p| (p.clone(), Default::default()));
+            }
+        }
         m.ambient_tex = bind(self.ambient_tex).filter(|t: &crate::material::TexRef| t.0.colour_known() && std::env::var_os("REBORN_NOAMBTEX").is_none());
         // Ambient-colour textures: on, now that the ambient term uses the ambient colour untinted
         // (calibrated); together they give the lowest reference colour error.
@@ -1370,7 +1387,7 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
     (out, applied)
 }
 
-const PLACED: &[&str] = &["C3dTorusType", "C3dSphere", "C3dCube", "C3dSlab", "C3dCylinder", "C3dCone", "C3dPlane", "C3dHeightField", "C3dTriMeshType2"];
+const PLACED: &[&str] = &["C3dTorusType", "C3dSphere", "C3dCube", "C3dSlab", "C3dCylinder", "C3dCone", "C3dPlane", "C3dHeightField", "C3dTriMeshType2", "C3dSquare", "C3dDisk"];
 
 /// Build a renderable scene from a .br3 file.
 pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
@@ -1872,6 +1889,10 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                         Shape::Torus { ring: b * k, tube: a * k }
                     }
                     "C3dPlane" => Shape::Plane { y: 0.0 },
+                    // 2D faces: a square / disc in the local y = 0 plane (size not yet checked in Bryce).
+                    "C3dSquare" if std::env::var_os("REBORN_NOSQUARE").is_none() => Shape::Square,
+                    "C3dDisk" if std::env::var_os("REBORN_NOSQUARE").is_none() => Shape::Disk,
+                    "C3dSquare" | "C3dDisk" => continue,
                     "C3dTriMeshType2" => {
                         let Some(mesh) = trimesh(&r) else {
                             *skipped.entry("C3dTriMeshType2 (bad layout)".into()).or_default() += 1;

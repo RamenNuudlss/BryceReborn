@@ -285,8 +285,22 @@ impl Scene {
             base * diff_k * (ndotl * self.sky.sun_color * shadow * (1.0 - w) + Vec3::splat(w))
         };
         let h = (l - ray.d).normalize();
-        let spec = if spec_k > 0.0 && ndotl > 0.0 {
-            m.specular_color * Vec3::ONE.lerp(base, if std::env::var_os("REBORN_NOMETALSPEC").is_some() { 0.0 } else { m.metallic }) * spec_k * std::env::var("REBORN_SPECK").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0) * ns.dot(h).max(0.0).powf(m.shininess) * vis * self.sky.sun_color * sun_tint
+        let spec_c = if m.spec_col_is_diffuse { base } else { m.spec_color_at(p, ns) };
+        let spec = if spec_k > 0.0 && ndotl > 0.0 && m.spec_exp.is_some() && std::env::var_os("REBORN_BLINNSUN").is_none() {
+            // The sun goes through the same light loop as light objects (0x5e2ed3..0x5e3198): Phong
+            // x = R·V raised to 255·(1 − e) per channel, weighted like its diffuse term by the light
+            // colour and the shadow-lerped intensity (esp+0x20, 0x5e313d..).
+            let e = m.spec_exp.unwrap_or(Vec3::ONE);
+            let r = ns * (2.0 * ndotl) - l;
+            let x = r.dot(-ray.d);
+            if x > 0.0 {
+                let pw = |e: f32| x.powf(255.0 * (1.0 - e));
+                spec_c * Vec3::ONE.lerp(base, m.metallic) * spec_k * Vec3::new(pw(e.x), pw(e.y), pw(e.z)) * shadow * self.sky.sun_color * sun_tint
+            } else {
+                Vec3::ZERO
+            }
+        } else if spec_k > 0.0 && ndotl > 0.0 {
+            spec_c * Vec3::ONE.lerp(base, if std::env::var_os("REBORN_NOMETALSPEC").is_some() { 0.0 } else { m.metallic }) * spec_k * std::env::var("REBORN_SPECK").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0) * ns.dot(h).max(0.0).powf(m.shininess) * vis * self.sky.sun_color * sun_tint
         } else {
             Vec3::ZERO
         };
@@ -352,7 +366,7 @@ impl Scene {
             Vec3::ZERO
         };
         let local = fill + ambient * envk("REBORN_AMBK", 1.0) + diffuse * envk("REBORN_DIFFK", 1.0) + base * diff_k * lit
-            + m.specular_color * Vec3::ONE.lerp(base, m.metallic) * spec_k * envk("REBORN_LSPECK", 1.0) * lit_spec;
+            + spec_c * Vec3::ONE.lerp(base, m.metallic) * spec_k * envk("REBORN_LSPECK", 1.0) * lit_spec;
 
         // A textured reflection channel is the texture's value times the channel constant (memory 0x2c4):
         // 0x562544 `fld [esi+0x2c4]; fmul st(1); fstp [edi+0x78]` (only when the constant is > 0).
@@ -446,13 +460,15 @@ impl Scene {
                     }
                     if lerp_t {
                         // Bryce (0x5e694a): colour + T·(behind − colour).
-                        color = color + (t * m.trans_color_at(p, ns) - color) * kt;
+                        color = color + (t * (if m.trans_col_is_diffuse { base } else { m.trans_color_at(p, ns) }) - color) * kt;
                     } else {
                         // Bryce's transmission colour (0x5e3630): transparent colour × lerp(white,
                         // diffuse colour, u), u = 1 − e^(−4.328·(ior − 1)).
                         let tint = if weighted && std::env::var_os("REBORN_SCHLICK").is_none() {
                             let u = 1.0 - (-4.32808512266689 * (m.ior - 1.0).max(0.0)).exp();
-                            m.trans_color_at(p, ns) * Vec3::ONE.lerp(base, u)
+                            (if m.trans_col_is_diffuse { base } else { m.trans_color_at(p, ns) }) * Vec3::ONE.lerp(base, u)
+                        } else if m.trans_col_is_diffuse {
+                            base
                         } else {
                             m.trans_color_at(p, ns)
                         };
