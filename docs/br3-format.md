@@ -1326,3 +1326,11 @@ an object inside a volume (asteroidcloud's rocks, the logs inside the fire volum
 behind it. Our march ran to the volume's exit and hid them. Fixed (REBORN_VOLTHROUGH keeps the old march).
 animatemat 0.894 -> 0.986, animatematcompleted 0.884 -> 0.972, asteroidcloud 0.806 -> 0.903, materialscompleted
 0.957 -> 0.997, rendertut 0.943 -> 0.995; none worse.
+
+## Open: animated cloud wind (watertest)
+
+watertest has Sky_eWindDir (0), Sky_eWindSpeed (0.5) and Sky_eWindTurb (0.8 = the octave mix +0x510) tracks;
+at t = 3.26 Bryce's memory has wind x +0x188 = 327, +0x190 = 0 and +0x1b8 = 327 (the octave noise's y input).
+That is roughly speed × time × 200 (326.3) but not exact; syncrovelo (no wind tracks, record 304 = 1294, t = 13)
+and beautdesert2 (t = 0) have 0. The writer of +0x188 at render time is not found yet (only UI code writes it
+statically). Our clouds use wind 0, so watertest's cloud pattern differs.

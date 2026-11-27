@@ -24,7 +24,7 @@ fn main() {
             }
             println!("    placement t2 {:.5} {:.5} {:.5}", f(0x1c4, l), f(0x1cc, l), f(0x1d4, l));
         }
-        if (o.class == "Obj_ePathT" || o.class == "Obj_ePosition") && d.len() > 200 {
+        if (o.class == "Obj_ePathT" || o.class == "Obj_ePosition" || o.class.starts_with("Sky_eWind")) && d.len() > 200 {
             let l = le(8) < 1000;
             let n = if l { le(8) } else { be(8) };
             let vals: Vec<String> = (192..d.len().saturating_sub(7)).step_by(8).take(40).map(|k| format!("{:.4}", f(k, l))).collect();
