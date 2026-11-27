@@ -1318,3 +1318,11 @@ entering the sphere (gdb at 0x5e4865, workdata/orighit.sh) report the group itse
 on the sphere's far inner surface, never on a cone: the group is a union even without negative or intersect
 members. Ported (REBORN_NOPOSUNION restores the old rule). syncrovelo 0.9952/1.9 -> 0.9968/1.6;
 channelmarker 0.929 -> 0.897 (its nested-group lattice is already broken in our render; open).
+
+## The volume march ends at objects inside the volume
+
+Bryce's march takes its end point P1 from the ray's hit (ctx+0x88 object, ctx+0x138 point) when there is one, so
+an object inside a volume (asteroidcloud's rocks, the logs inside the fire volumes) ends the march and is shaded
+behind it. Our march ran to the volume's exit and hid them. Fixed (REBORN_VOLTHROUGH keeps the old march).
+animatemat 0.894 -> 0.986, animatematcompleted 0.884 -> 0.972, asteroidcloud 0.806 -> 0.903, materialscompleted
+0.957 -> 0.997, rendertut 0.943 -> 0.995; none worse.

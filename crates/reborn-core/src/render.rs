@@ -421,6 +421,17 @@ impl Scene {
             let e = ray.o + ray.d * t0;
             (e, o.intersect(&Ray { o: e + ray.d * 1e-3, d: ray.d }, f32::INFINITY).map(|(t, _)| t + 1e-3).unwrap_or(0.0))
         };
+        // The march ends at the first object inside the volume (Bryce's march takes P1 = the hit point
+        // when the ray has a hit object, ctx+0x88/+0x138): stop just short of it so the continuation
+        // ray behind the volume shades that object. REBORN_VOLTHROUGH keeps marching to the exit.
+        let exit_t = if std::env::var_os("REBORN_VOLTHROUGH").is_none() {
+            match self.intersect(&Ray { o: entry + ray.d * 1e-3, d: ray.d }) {
+                Some(h) if h.obj != obj && h.t + 1e-3 < exit_t => (h.t + 1e-3 - 2e-3).max(0.0),
+                _ => exit_t,
+            }
+        } else {
+            exit_t
+        };
         if let (Some(ex), crate::scene::Shape::Sphere { center, radius }) = (v.exact, &o.shape) {
             return self.trace_volume_exact(ray, o, entry, exit_t, v, &ex, Some((*center, *radius)), depth, max_depth);
         }
