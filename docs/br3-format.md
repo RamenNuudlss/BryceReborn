@@ -1286,3 +1286,9 @@ At night the sky set-up copies the night colour C (+0x3dc) into the sun object's
 0.3452) = ExactDome's C. The fitted "half the sun colour" is gone (REBORN_MOONK keeps it). Colour error
 over the references 8.4 -> 7.4 (materials1 10.1 -> 1.7, rendertut 15.6 -> 4.3, materialscompleted 15.2 -> 5.1,
 lighttut 6.3 -> 2.3); structure dips in a few (animatemat 0.910 -> 0.893).
+
+## Output clips at 1
+
+Bryce's 8-bit output clips each channel at 1: bouncingbal's sky reaches blue 255 where our soft shoulder above
+0.8 gave 238. The shoulder is gone (REBORN_SOFT keeps it). bouncingbal 0.999/4.1 -> 1.000/0.8 (passes);
+colour mean 7.4 -> 7.1.

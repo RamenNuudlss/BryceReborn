@@ -601,5 +601,10 @@ impl Scene {
 
 fn soft(v: f32) -> f32 {
     let v = v.max(0.0);
+    // Bryce clips each channel at 1 (bouncingbal's sky blue is 255 where the shoulder gave 238);
+    // REBORN_SOFT keeps the old soft shoulder above 0.8.
+    if std::env::var_os("REBORN_SOFT").is_none() {
+        return v.min(1.0);
+    }
     if v < 0.8 { v } else { (0.8 + 0.2 * (1.0 - (-(v - 0.8) / 0.2).exp())).min(1.0) }
 }
