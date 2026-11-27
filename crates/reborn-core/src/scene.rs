@@ -584,6 +584,9 @@ pub struct Light {
     /// Cone lights: the beam's apex in world space (local y = 1). Bryce lights from the object's
     /// centre (0x56e600) but shapes the beam from the apex (0x539bc0).
     pub apex: Option<Vec3>,
+    /// The light object's own textured material (flag 0x40): Bryce's light routine multiplies the light
+    /// colour by its colour at the lit point.
+    pub mat: Option<std::sync::Arc<Material>>,
 }
 
 impl Light {
@@ -633,6 +636,14 @@ impl Light {
     }
 
     /// Picture gel tint in direction `d` (white without a gel or outside a spotlight).
+    /// The light material's colour at the lit world point (white without a textured material).
+    pub fn mat_tint(&self, p: Vec3) -> Vec3 {
+        match &self.mat {
+            Some(m) => m.color_at(p, Vec3::Y),
+            None => Vec3::ONE,
+        }
+    }
+
     pub fn gel_tint(&self, d: Vec3) -> Vec3 {
         let (Some(img), Some((to_local, _))) = (&self.gel, self.cone) else { return Vec3::ONE };
         let l = to_local * d;

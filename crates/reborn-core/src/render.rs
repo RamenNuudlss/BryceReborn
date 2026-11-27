@@ -489,7 +489,7 @@ impl Scene {
                 continue;
             }
             let tcol = if std::env::var_os("REBORN_NOSHADOWLERP").is_some() { tcol } else { tcol + (Vec3::ONE - tcol) * x };
-            let tint = l.gel_tint(-ld) * tcol;
+            let tint = l.gel_tint(-ld) * tcol * l.mat_tint(p);
             if !blocked {
                 let fall = if far { 1.0 } else { l.falloff(d2) };
                 lit += l.color * tint * (l.intensity * lk * nl * beam / fall);
@@ -842,18 +842,19 @@ impl Scene {
                             i /= l.falloff(d2) as f64;
                         }
                         let (tr, tcol) = self.transmit(p, ld, if far { f32::INFINITY } else { d2.sqrt() });
-                        colp *= (l.color * tcol).as_dvec3();
+                        colp *= (l.color * tcol * l.mat_tint(p)).as_dvec3();
                         ls = (ls + 0.09 * i * tr as f64 * alpha).min(1.0);
                         if let Ok(q) = std::env::var("REBORN_BEAMAT") {
                             let q: Vec<f32> = q.split(',').filter_map(|x| x.parse().ok()).collect();
                             if q.len() == 4 && (p - Vec3::new(q[0], q[1], q[2])).length() < q[3] {
-                                eprintln!("BEAM p {p:.4} light pos {:.3} int {} beam {:.4} fall {:.4} i {i:.5} tr {tr:.4} tcol {tcol:.3} lc {:.3} alpha {alpha:.4} ls {ls:.5}", l.position, l.intensity, l.beam_at(p, -ld), l.falloff(d2), l.color);
+                                eprintln!("BEAM p {p:.4} light pos {:.3} int {} beam {:.4} fall {:.4} i {i:.5} tr {tr:.4} tcol {tcol:.3} lc {:.4} alpha {alpha:.4} ls {ls:.5}", l.position, l.intensity, l.beam_at(p, -ld), l.falloff(d2), l.color * l.mat_tint(p));
                             }
                         }
                     }
-                    // The sun takes part when it shines (vlx, sun off: Bryce's samples keep the light's
-                    // colour, so a dark sun does not zero the product there).
-                    if self.sky.sun_color != Vec3::ZERO {
+                    // The sun takes part when its flag 0x100 is set, whatever its colour: gdb on
+                    // movingsmoker (sun flags 0x400501): the loop's second light is the sun with
+                    // lc (0, 0, 0), I 1.1255, which zeroes the product; vlx's sun (0x400401) is skipped.
+                    if self.sky.sun_in_loop {
                         let k_sun = 287.0f32 / 255.0;
                         let (vis, scol) = self.sun_visibility_col(p, Vec3::ZERO, None);
                         colp *= (self.sky.sun_color / k_sun * scol).as_dvec3();

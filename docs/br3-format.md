@@ -1547,3 +1547,13 @@ b3dboxanim 5.22 -> 4.47, sulfurplanet 0.872 -> 0.890; discogateway 0.917 -> 0.86
   march them (>2000 calls) but movingsmoker's samples come out with colour (0, 0, 0) for a reason not found yet
   (not the sun: vlx with its sun off keeps coloured samples). Opt-in (REBORN_LIGHTBEAMS); pendulum gains with them
   (0.938 -> 0.961) but movingsmoker would show a beam Bryce does not draw. Open.
+- Resolved: the sun takes part in the beam march's light loop when its flag 0x100 is set, whatever its colour.
+  gdb (workdata/beamlight.sh, 0x5ea77d / 0x5ea958) on movingsmoker (sun flags 0x400501): the loop's second light
+  is the sun with lc (0, 0, 0), I 1.1255, which zeroes the colour product, so no beam shows; vlx's sun
+  (0x400401) is skipped. Light-object beam volumes are now on (REBORN_NOLIGHTBEAMS skips them).
+- A light's textured material (flag 0x40) colours the light per lit point: lightcompleted's spotlight reads
+  lc (0.357, 0.439, 0.714), (0.671, 0.808, 0.937), (0.776, 0.867, 0.957) at three beam samples. Ported as
+  Light::mat / mat_tint (object-space placement like a primitive; the exact values at those points are not yet
+  compared). REBORN_NOLIGHTTEX keeps the constant colour.
+- Scores: pendulum 0.938/9.33 -> 0.961/8.39, skeletondream 0.976/17.6 -> 0.981/16.6, lightcompleted 0.9896/6.06
+  -> 0.9946/5.48, citydesertdusklanding 0.941/4.72 -> 0.953/4.06; no scene worse.

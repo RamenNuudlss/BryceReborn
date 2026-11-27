@@ -2017,9 +2017,22 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                     let mut color = r.col(644);
                     // The light's own material tints it when that material has flag 0x40 (Bryce's
                     // light routine 0x59cf60 multiplies by the material's colour at the point).
+                    // With a texture on that material the colour varies over the lit points: gdb in the beam
+                    // march's light call (0x5ea777, workdata/beamlight.sh) on lightcompleted's spotlight:
+                    // lc (0.357, 0.439, 0.714), (0.671, 0.808, 0.937), (0.776, 0.867, 0.957) at three
+                    // samples. REBORN_NOLIGHTTEX keeps the constant.
+                    let mut light_mat = None;
                     if std::env::var_os("REBORN_NOLIGHTMAT").is_none() {
                         if let Some(m) = material_for(o.id).filter(|m| m.flags & 0x40 != 0) {
-                            color *= m.diffuse_c;
+                            let mut mat = m.to_material(&textures, perm.as_ref(), &picts);
+                            let textured = !matches!(mat.texture, crate::material::Texture::Solid(_)) || mat.colour_mix.is_some();
+                            if textured && std::env::var_os("REBORN_NOLIGHTTEX").is_none() {
+                                let mwk = mw * 2.0;
+                                mat.place_textures(mwk, centre, Vec3::splat(-0.5), Vec3::splat(0.5), crate::material::ParamShape::Other);
+                                light_mat = Some(std::sync::Arc::new(mat));
+                            } else {
+                                color *= m.diffuse_c;
+                            }
                         }
                     }
                     let intensity = r.f64(656) as f32;
@@ -2051,14 +2064,13 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                         // Bryce lights a cone from the object's centre and shapes the beam from the apex.
                         let centre_pos = spot && o.class == "C3dConeLight" && std::env::var_os("REBORN_SPOTAPEXPOS").is_none() && std::env::var_os("REBORN_OLDBEAM").is_none();
                         let (position, apex_w) = if centre_pos { (centre, Some(pos)) } else { (pos, None) };
-                        // Light objects whose material has flag 0x400: Bryce marches their volume (0x5e9f20,
-                        // >2000 calls in movingsmoker and pendulum), but movingsmoker's samples come out black
-                        // (gdb at 0x5eaa81: colour (0, 0, 0)) for a reason not yet found, and nothing shows.
-                        // Opt-in until that is understood (REBORN_LIGHTBEAMS); ordinary objects with the 0x400
-                        // material (vlx's beam sphere) are always marched.
+                        // Light objects whose material has flag 0x400 are light-scattering volumes the tracer
+                        // marches (0x5e9f20, >2000 calls in movingsmoker and pendulum). movingsmoker shows no
+                        // beam because its sun (flag 0x100, colour black) zeroes the colour product (gdb,
+                        // workdata/beamlight.sh). REBORN_NOLIGHTBEAMS skips them.
                         let beam_obj = (o.class == "C3dSphereLight" || o.class == "C3dConeLight")
                             .then(|| material_for(o.id)).flatten()
-                            .filter(|bm| bm.flags & 0x400 != 0 && bm.flags & 0x100 == 0 && std::env::var_os("REBORN_LIGHTBEAMS").is_some())
+                            .filter(|bm| bm.flags & 0x400 != 0 && bm.flags & 0x100 == 0 && std::env::var_os("REBORN_NOLIGHTBEAMS").is_none())
                             .and_then(|bm| {
                                 let mwk = mw * 2.0;
                                 if std::env::var_os("REBORN_LIGHTDEBUG").is_some() {
@@ -2080,7 +2092,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                             objects.push(ob);
                             sources.push(None);
                         }
-                        lights.push(crate::scene::Light { position, color, intensity, cone, parallel, softness, falloff, gel: None, visible, apex: apex_w });
+                        lights.push(crate::scene::Light { position, color, intensity, cone, parallel, softness, falloff, gel: None, visible, apex: apex_w, mat: light_mat });
                     }
                 }
             }
@@ -2424,6 +2436,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
     if flag_rule && sun_on == Some(false) {
         sky.sun_color = Vec3::ZERO;
     }
+    sky.sun_in_loop = sun_on != Some(false);
     if std::env::var_os("REBORN_OFFSUN").is_none() && sky.bryce.is_some_and(|b| b.mode == crate::sky::SkyMode::AtmosphereOff) {
         if !flag_rule {
             sky.sun_color = Vec3::ZERO;

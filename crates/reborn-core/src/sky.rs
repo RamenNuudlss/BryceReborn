@@ -10,6 +10,8 @@ pub struct Sky {
     /// Direction *towards* the sun.
     pub sun_dir: Vec3,
     pub sun_color: Vec3,
+    /// The sun object's flag 0x100: it takes part in Bryce's light loops (even with a black colour).
+    pub sun_in_loop: bool,
     pub sun_size: f32,
     pub ambient: Vec3,
     /// Scale on the ambient light surfaces receive (Atmosphere Off halves it; volumes keep the full value).
@@ -676,6 +678,7 @@ impl Default for Sky {
             horizon: Vec3::new(0.70, 0.80, 0.92),
             sun_dir: Vec3::new(-0.6, 0.45, -0.55).normalize(),
             sun_color: Vec3::new(1.0, 0.95, 0.85) * 1.15,
+            sun_in_loop: true,
             sun_size: 0.9995,
             surface_ambient: 1.0,
             fill: Vec3::ZERO,
