@@ -2318,8 +2318,10 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
         if !flag_rule {
             sky.sun_color = Vec3::ZERO;
         }
-        // Surfaces get about half the ambient light (lavalake, brycetitleart); volumes keep it (clouds).
-        sky.surface_ambient = std::env::var("REBORN_OFFAMB").ok().and_then(|v| v.parse().ok()).unwrap_or(0.5);
+        // Surfaces get the full ambient light: heirspinner's red spheres show exactly the material's
+        // ambience (0.0706 = 18/255 in the unlit channels of Bryce's render). The earlier fitted 0.5
+        // is available as REBORN_OFFAMB=0.5.
+        sky.surface_ambient = std::env::var("REBORN_OFFAMB").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0);
     }
     for (s, o) in sources.iter_mut().zip(&objects) {
         if let (Some(s), Some(x)) = (s.as_mut(), &o.xform) {
