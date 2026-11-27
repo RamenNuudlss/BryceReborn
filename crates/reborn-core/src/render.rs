@@ -2,6 +2,12 @@
 
 use crate::scene::{Ray, Scene};
 
+thread_local! {
+    /// Path length and eye point carried into a flag-2 continuation ray: the child context copies
+    /// ctx+0x68..0x84 (distance, eye) from its parent (0x5e3e8d..), so its haze runs from the eye.
+    static HAZE_FROM: std::cell::Cell<(f32, Option<Vec3>)> = const { std::cell::Cell::new((0.0, None)) };
+}
+
 /// Set while REBORN_PIXPROBE re-traces its pixel: trace prints its shading terms.
 static SHADE_PROBE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -51,6 +57,22 @@ fn vol_globals(tp: [f64; 3]) -> crate::btexture::Globals {
     }
 }
 
+/// Scale that maps an object's local box onto Bryce's [−1, 1] box (0x5e79fc..: s = 2/size), for the
+/// closed primitives whose vfunc +0x17c returns 1; None for open shapes (planes, faces, terrains, meshes).
+fn fuzzy_closed_scale(shape: &crate::scene::Shape) -> Option<f32> {
+    use crate::scene::Shape;
+    match shape {
+        Shape::Sphere { radius, .. } => Some(1.0 / radius),
+        Shape::Cube { min, max } => {
+            let e = (*max - *min).max_element();
+            (e < 1e3).then(|| 2.0 / e)
+        }
+        Shape::Cylinder | Shape::Cone => Some(2.0),
+        Shape::Torus { ring, tube } => Some(1.0 / (ring + tube)),
+        _ => None,
+    }
+}
+
 /// A transparent hit's shadow filter colour. Flag-8 materials lerp the transparent colour f toward
 /// white by the hit's T (0x5e4ddc `test [S],8`; 0x5686f0 builds 1 − f, 0x597860 scales it by T,
 /// 0x597510 adds f): f + T·(1 − f). Others use f as is. REBORN_NOFLAG8FILTER keeps f.
@@ -72,10 +94,21 @@ impl Scene {
         let mut ray = Ray { o, d };
         let mut travelled = 0.0;
         let (mut t, mut col) = (1.0f32, Vec3::ONE);
+        let start = o;
+        let mut fz_entry = None;
         for _ in 0..8 {
             let Some(h) = self.intersect(&ray) else { break };
             if travelled + h.t >= max_t {
                 break;
+            }
+            if let Some(f) = self.fuzzy_shadow(&h, &ray, start, &mut fz_entry) {
+                t *= f;
+                if t <= 1e-4 {
+                    return (0.0, Vec3::ZERO);
+                }
+                travelled += h.t + 1e-3;
+                ray.o = ray.o + ray.d * (h.t + 1e-3);
+                continue;
             }
             let m = &self.objects[h.obj].material;
             let vol = m.volume.is_some() && std::env::var_os("REBORN_VOLSHADOW").is_none();
@@ -139,18 +172,65 @@ impl Scene {
     /// (the transparent colour, textured) into the shadow context's colour (+0x230) at 0x5e50f5,
     /// next to T (+0x228); gdb on camerascenecompleted's beach ball shadow: T 0.3729 per surface and
     /// filter = S+0x54 (0.8627, 0.3647, 0.2902) etc. REBORN_NOSUNFILTER keeps white.
+    /// Opacity of a flag-2 object along the chord p..q (0x5e79e0), or 1 − T for open shapes.
+    fn fuzzy_opacity(&self, obj: usize, p: Vec3, q: Option<Vec3>, t_tex: f32) -> f32 {
+        let o = &self.objects[obj];
+        let m = &o.material;
+        match (fuzzy_closed_scale(&o.shape), q, &o.xform) {
+            (Some(sc), Some(q), Some(x)) => {
+                let d = ((x.to_local * (q - p)) * sc).length();
+                let t = m.transparency;
+                let k = (2.0 - (0.5 - t) * 1.8).clamp(1.0, 3.0);
+                let xx = ((d / k) * (d / k)).min(1.0);
+                let r = if t_tex == 0.0 { 1.0 - xx } else { 1.0 - xx + (t_tex - t) * (t + 1.0) };
+                1.0 - r.clamp(0.0, 1.0)
+            }
+            _ => 1.0 - t_tex,
+        }
+    }
+
+    /// A shadow ray meeting a flag-2 object (0x5e4eb2..0x5e4fe6): entering it costs nothing; leaving it
+    /// multiplies by 1 − a·(1 − t_mat), a the chord opacity from where the ray entered (or started).
+    /// Returns None for other materials. `entry` tracks the open flag-2 object.
+    fn fuzzy_shadow(&self, h: &crate::scene::Hit, ray: &Ray, start: Vec3, entry: &mut Option<(usize, Vec3)>) -> Option<f32> {
+        let m = &self.objects[h.obj].material;
+        if m.bflags & 2 == 0 || m.bflags & 0x100 != 0 || std::env::var_os("REBORN_NOFLAG2").is_some() {
+            return None;
+        }
+        let hp = ray.o + ray.d * h.t;
+        if h.n.dot(ray.d) < 0.0 {
+            *entry = Some((h.obj, hp));
+            return Some(1.0);
+        }
+        let from = match *entry { Some((o, e)) if o == h.obj => e, _ => start };
+        *entry = None;
+        let t_tex = m.trans_at(hp, h.n).unwrap_or(m.transparency);
+        let a = self.fuzzy_opacity(h.obj, from, Some(hp), t_tex);
+        Some((1.0 - a * (1.0 - m.transparency)).clamp(0.0, 1.0))
+    }
+
     fn sun_visibility_col(&self, p: Vec3, n: Vec3, own: Option<usize>) -> (f32, Vec3) {
         let mut ray = Ray { o: p + n * 1e-3, d: self.sky.sun_dir };
         let mut vis = 1.0;
         let mut col = Vec3::ONE;
         let filt = std::env::var_os("REBORN_NOSUNFILTER").is_none();
-        for _ in 0..4 {
+        let start = ray.o;
+        let mut fz_entry = None;
+        for _ in 0..8 {
             match self.intersect(&ray) {
                 None => return (vis, col),
                 Some(h) if Some(h.obj) == own => {
                     ray.o = ray.o + ray.d * (h.t + 1e-3);
                 }
                 Some(h) => {
+                    if let Some(f) = self.fuzzy_shadow(&h, &ray, start, &mut fz_entry) {
+                        vis *= f;
+                        if vis < 0.01 {
+                            return (0.0, Vec3::ZERO);
+                        }
+                        ray.o = ray.o + ray.d * (h.t + 1e-3);
+                        continue;
+                    }
                     let m = &self.objects[h.obj].material;
                     // Bryce's shadow ray reads the evaluated transparency (S+0x60), texture included.
                     let hp = ray.o + ray.d * h.t;
@@ -253,6 +333,34 @@ impl Scene {
         let inside = n.dot(ray.d) > 0.0;
         if inside {
             n = -n;
+        }
+        // Material flag 2 (decode: docs/re-notes/flag2.md). The tracer first traces a straight
+        // continuation from the hit (0x5e55fb..0x5e5793). Leaving the object (its counter is odd,
+        // 0x5e57f8) the hit returns that colour unshaded. Entering it, the surface is shaded with
+        // S.T = 0 and then blended toward the continuation B by an opacity a (0x5e669b..0x5e6743:
+        // C = B + a·(C − B)); for closed primitives a comes from the chord through the object
+        // (0x5e79e0), else a = 1 − T. gdb ray tree on b3dboxanim's cloud sphere (flags 0x1004a): the
+        // exit hit equals its child, the entry hit equals B (opacity 0 near the rim).
+        // REBORN_NOFLAG2 shades it as an ordinary surface.
+        let mut fuzzy: Option<(f32, Vec3)> = None;
+        if m.bflags & 2 != 0 && m.bflags & 0x100 == 0 && depth < max_depth && std::env::var_os("REBORN_NOFLAG2").is_none() {
+            let child = Ray { o: p + ray.d * 1e-3, d: ray.d };
+            let entered = if inside { None } else { Some(hit.obj) };
+            let was = crate::scene::ENTERED.with(|e| e.replace(entered));
+            let hz = HAZE_FROM.with(|h| h.get());
+            if std::env::var_os("REBORN_FLAG2LOCALHAZE").is_none() {
+                HAZE_FROM.with(|h| h.set((hz.0 + hit.t + 1e-3, Some(hz.1.unwrap_or(ray.o)))));
+            }
+            let b = self.trace(&child, depth + 1, max_depth);
+            HAZE_FROM.with(|h| h.set(hz));
+            let q = self.intersect(&child).map(|h| child.o + child.d * h.t);
+            crate::scene::ENTERED.with(|e| e.set(was));
+            if inside {
+                return b;
+            }
+            let t_tex = m.trans_at(p, n).unwrap_or(m.transparency);
+            let a = self.fuzzy_opacity(hit.obj, p, q, t_tex);
+            fuzzy = Some((a, b));
         }
         let ns = m.bumped_normal(p, n);
         let base = m.color_at(p, ns);
@@ -412,7 +520,7 @@ impl Scene {
             Some(v) => v,
             None => m.reflection,
         };
-        let mut kt = m.trans_at(p, ns).unwrap_or(m.transparency);
+        let mut kt = if fuzzy.is_some() { 0.0 } else { m.trans_at(p, ns).unwrap_or(m.transparency) };
         // The tracer lerps toward the transmitted colour only when the shading sample's flags (the
         // material flag word, 0x5678a0 copies memory 0x324 to S+0) have 8: 0x5e674c `test byte ptr
         // [esp+0x118], 8; je 0x5e69c9`. Every other transparent material goes through the weighted
@@ -518,7 +626,12 @@ impl Scene {
             }
         }
         color += refl_add;
-        let out = self.sky.atmosphere(color, ray.o, p, hit.t);
+        let (hz_off, hz_eye) = HAZE_FROM.with(|h| h.get());
+        let out = self.sky.atmosphere(color, hz_eye.unwrap_or(ray.o), p, hit.t + hz_off);
+        let out = match fuzzy {
+            Some((a, b)) if a != 1.0 => b + (out - b) * a,
+            _ => out,
+        };
         if (depth == 0 || std::env::var_os("REBORN_PROBEALL").is_some()) && SHADE_PROBE.load(std::sync::atomic::Ordering::Relaxed) {
             eprintln!("  shade: before atmosphere {color:.3} after {out:.3}");
         }

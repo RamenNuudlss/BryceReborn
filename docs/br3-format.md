@@ -1512,3 +1512,17 @@ ours ((0.83, 0.83), (43.5, 0.83), (0.83, 43.5)) only when the camera is M2 alone
 M2·M1 left a 1.146° roll, M2 with +bank doubled it. Our sky-through-terrain speckles there were that roll.
 REBORN_CAMM1 / REBORN_BANKSIGN=1 restore the old rules. oldcanyon 0.9972/3.07 -> 0.9998/1.36 (passes); no other
 scene changes (calypsospacebase moved only with an unrelated terrain experiment, reverted).
+
+## Material flag 2 (pseudo-volume surfaces; decode: docs/re-notes/flag2.md)
+
+At a flag-2 hit the tracer first traces a straight continuation from the hit (0x5e55fb..0x5e5793; the child
+copies the parent's path length and eye, ctx+0x68..0x84). Leaving the object (its counter is odd, 0x5e57f8) the
+hit returns the continuation's colour unshaded. Entering it, the surface is shaded with S.T = 0, hazed, and then
+blended toward the continuation B: C = B + a·(C − B) (0x5e669b..0x5e6743), with a from the chord through the
+object (0x5e79e0: d = |chord| in the object's [−1, 1] box, k = clamp(2 − (0.5 − t)·1.8, 1, 3), x = min((d/k)², 1),
+r = 1 − x (+ (T − t)(t + 1) with a texture), a = 1 − clamp(r)), or a = 1 − T for open shapes. Shadow rays: no
+cost entering, × (1 − a·(1 − t)) leaving. gdb ray trees on b3dboxanim's cloud sphere (flags 0x1004a): exit hit =
+its child; entry (313, 145) Bryce 0.4448/0.6917/0.9788, ours 0.446/0.694/0.979; (288, 213) Bryce 78/117/204,
+ours 80/120/207 once the continuation's haze runs from the eye. REBORN_NOFLAG2 / REBORN_FLAG2LOCALHAZE restore
+the old rules. randomspheres 0.9913/3.03 -> 1.0000/0.03 (passes), thelight 0.888/24.3 -> 0.988/12.0,
+b3dboxanim 5.22 -> 4.47, sulfurplanet 0.872 -> 0.890; discogateway 0.917 -> 0.867 (open).
