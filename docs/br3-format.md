@@ -1136,3 +1136,11 @@ At 0x5c77f0 (ecx = the CPictTexture, arg 1 the mapped point at +8, arg 2 = hit+0
 arrangingobjectscompleted gave (u, v)·2.36 for three hits. v = (y + 1)/2 was already right; u is
 atan2(z, x)/2π wrapped to [0, 1), the sphere's convention (it was atan2(x, z)/2π + 0.5). All three hits
 now match exactly. Cylinders are not probed yet and keep the old rule. REBORN_OLDCONEUV restores it.
+
+## World-mapped pictures (gdb at 0x5c77f0)
+
+The blanket's picture (mode 1, scale (0.08, 0.08, 0.01), so f = (2.36, 2.36, 1.17)) reaches the picture
+evaluator as (0.5·f·x, −0.5·f·y, 0.5·f·z): hit (0.47901, 1.28328, 1.45639) -> (0.56523, −1.51427, 0.85199).
+So pictures take the same half as procedural world textures, with y mirrored; the old k = 2 fit is gone
+(REBORN_PICTK=2 restores it). The flip's order against a texture rotation is unchecked.
+arrangingobjectscompleted 0.920/14.4 -> 0.956/12.6, camerascenecompleted 0.973 -> 0.982.

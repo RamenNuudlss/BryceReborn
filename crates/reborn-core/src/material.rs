@@ -145,10 +145,15 @@ impl TexSpace {
             mode => {
                 // World space: scene units are 20.48 of the renderer's world units (empirical; unconfirmed).
                 let k: f64 = std::env::var("REBORN_TEXK").ok().and_then(|v| v.parse().ok()).unwrap_or(if std::env::var_os("REBORN_OLDFREQ").is_some() { 1.0 / 20.48 } else { 1.0 });
-                // Picture textures: world point times the frequency, without the 0.5 and 1/20.48 factors
-                // (fitted on the beach towel stripes: k = 2 cancels the 0.5).
-                let k = if map.picture { std::env::var("REBORN_PICTK").ok().and_then(|v| v.parse().ok()).unwrap_or(2.0) } else { k };
-                let s = glam::DMat3::from_diagonal(f * 0.5 * k);
+                // Picture textures: the point Bryce's picture evaluator 0x5c77f0 receives is
+                // (0.5·f·x, −0.5·f·y, 0.5·f·z) (gdb, arrangingobjectscompleted's blanket: (0.479, 1.283,
+                // 1.456) -> (0.56523, −1.51427, 0.85199) with f = (2.36, 2.36, 1.17)), so the half and a
+                // y flip, like procedural world textures but mirrored in y. Where the flip sits relative to
+                // a texture rotation is unchecked (identity here). REBORN_PICTK=2 restores the old fit.
+                let old = std::env::var("REBORN_PICTK").ok().and_then(|v| v.parse::<f64>().ok());
+                let k = if map.picture { old.unwrap_or(1.0) } else { k };
+                let flip = if map.picture && old.is_none() { glam::DVec3::new(1.0, -1.0, 1.0) } else { glam::DVec3::ONE };
+                let s = glam::DMat3::from_diagonal(f * 0.5 * k * flip);
                 TexSpace { a: s * rot, b: off, flat: mode == 4, param: None, top: None }
             }
         }
