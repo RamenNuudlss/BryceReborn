@@ -1870,7 +1870,11 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                         }
                         // Terrains without a decoded texture fall back to altitude colouring.
                         let textured = matches!(mat.texture, crate::material::Texture::Bryce { .. } | crate::material::Texture::Picture { .. });
-                        if c == "C3dHeightField" && !textured {
+                        // An untextured terrain renders with its own plain material in Bryce: in terrain1
+                        // (material flags 0) the tracer never reaches the material call 0x5e4bc0 (gdb, no
+                        // hits) and the reference terrain is the flat grey of its colour. The invented
+                        // altitude colouring is kept only behind REBORN_MOUNTAIN.
+                        if c == "C3dHeightField" && !textured && std::env::var_os("REBORN_MOUNTAIN").is_some() {
                             let y0 = t.y - m.y_axis.length() * 0.5;
                             let y1 = t.y + m.y_axis.length() * 0.5;
                             let mut mm = Material::mountain(y0, y1);

@@ -1144,3 +1144,11 @@ evaluator as (0.5·f·x, −0.5·f·y, 0.5·f·z): hit (0.47901, 1.28328, 1.4563
 So pictures take the same half as procedural world textures, with y mirrored; the old k = 2 fit is gone
 (REBORN_PICTK=2 restores it). The flip's order against a texture rotation is unchecked.
 arrangingobjectscompleted 0.920/14.4 -> 0.956/12.6, camerascenecompleted 0.973 -> 0.982.
+
+## Untextured terrains use their plain material
+
+terrain1's terrain material has flags 0 and no texture slots: Bryce's tracer never calls the material
+channels (gdb at 0x5e4bc0: no hits during a full render) and the reference terrain is the flat grey of
+the diffuse colour 0.499. The invented altitude ("mountain") colouring for untextured terrains is gone
+(REBORN_MOUNTAIN restores it). terrain1 0.873/18.3 -> 1.000/1.1, creatingobjectscompleted 0.929 -> 0.986,
+materials1 0.907 -> 0.979; lavalake's structure rises (0.912 -> 0.967) while its colour error grows (11.8 -> 14.9).
