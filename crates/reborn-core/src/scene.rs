@@ -370,10 +370,35 @@ impl Object {
     fn intersect_local(&self, ray: &Ray, t_max: f32) -> Option<(f32, Vec3)> {
         match &self.shape {
             Shape::Sphere { center, radius } => {
-                let oc = ray.o - *center;
-                let a = ray.d.length_squared();
-                let b = oc.dot(ray.d);
-                let c = oc.length_squared() - radius * radius;
+                // Solved in doubles like Bryce's tracer (its ray context holds f64 origins and directions):
+                // in f32 the quadratic of a ray that starts tens of units from a small object lands ~1e-3
+                // off the surface (channelmarker's struts, radius 0.03 seen from 46 away: t 45.98634 where
+                // the containment test puts the surface at 45.985). REBORN_F32SHAPES keeps single precision.
+                if f32_shapes() {
+                    let oc = ray.o - *center;
+                    let a = ray.d.length_squared();
+                    let b = oc.dot(ray.d);
+                    let c = oc.length_squared() - radius * radius;
+                    let disc = b * b - a * c;
+                    if disc < 0.0 {
+                        return None;
+                    }
+                    let sq = disc.sqrt();
+                    let mut t = (-b - sq) / a;
+                    if t < 1e-4 {
+                        t = (-b + sq) / a;
+                    }
+                    if t < 1e-4 || t > t_max {
+                        return None;
+                    }
+                    return Some((t, (ray.o + ray.d * t - *center) / *radius));
+                }
+                let (o, d) = (ray.o.as_dvec3(), ray.d.as_dvec3());
+                let oc = o - center.as_dvec3();
+                let r = *radius as f64;
+                let a = d.length_squared();
+                let b = oc.dot(d);
+                let c = oc.length_squared() - r * r;
                 let disc = b * b - a * c;
                 if disc < 0.0 {
                     return None;
@@ -383,10 +408,10 @@ impl Object {
                 if t < 1e-4 {
                     t = (-b + sq) / a;
                 }
-                if t < 1e-4 || t > t_max {
+                if t < 1e-4 || t > t_max as f64 {
                     return None;
                 }
-                Some((t, (ray.o + ray.d * t - *center) / *radius))
+                Some((t as f32, ((oc + d * t) / r).as_vec3()))
             }
             Shape::Plane { y } => {
                 if ray.d.y.abs() < 1e-8 {
@@ -488,8 +513,72 @@ fn torus(ray: &Ray, t_max: f32, rr: f64, r: f64) -> Option<(f32, Vec3)> {
     None
 }
 
-/// Capped cylinder or cone in the unit cube.
+/// REBORN_F32SHAPES: solve spheres, cylinders and cones in single precision as before.
+fn f32_shapes() -> bool {
+    static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *F.get_or_init(|| std::env::var_os("REBORN_F32SHAPES").is_some())
+}
+
+/// Capped cylinder or cone in the unit cube, solved in doubles (see the sphere).
 fn cyl_cone(ray: &Ray, t_max: f32, cone: bool) -> Option<(f32, Vec3)> {
+    if f32_shapes() {
+        return cyl_cone_f32(ray, t_max, cone);
+    }
+    use glam::DVec3;
+    let (o, d) = (ray.o.as_dvec3(), ray.d.as_dvec3());
+    let t_max = t_max as f64;
+    let mut best: Option<(f64, DVec3)> = None;
+    let mut consider = |t: f64, n: DVec3| {
+        if t > 1e-4 && t < t_max && best.map_or(true, |(b, _)| t < b) {
+            best = Some((t, n));
+        }
+    };
+    // Side: x^2 + z^2 = r(y)^2, with r = 0.5 (cylinder) or r = 0.5 * (0.5 - y) (cone).
+    let (a, b, c) = if cone {
+        let k = 0.25f64;
+        let oy = 0.5 - o.y;
+        (d.x * d.x + d.z * d.z - k * d.y * d.y, o.x * d.x + o.z * d.z + k * oy * d.y, o.x * o.x + o.z * o.z - k * oy * oy)
+    } else {
+        (d.x * d.x + d.z * d.z, o.x * d.x + o.z * d.z, o.x * o.x + o.z * o.z - 0.25)
+    };
+    if a.abs() > 1e-12 {
+        let disc = b * b - a * c;
+        if disc >= 0.0 {
+            let sq = disc.sqrt();
+            for t in [(-b - sq) / a, (-b + sq) / a] {
+                let p = o + d * t;
+                if p.y >= -0.5 && p.y <= 0.5 {
+                    let n = if cone {
+                        let r = (p.x * p.x + p.z * p.z).sqrt().max(1e-6);
+                        DVec3::new(p.x / r, 0.5, p.z / r)
+                    } else {
+                        DVec3::new(p.x, 0.0, p.z)
+                    };
+                    consider(t, n.normalize());
+                }
+            }
+        }
+    }
+    // Caps.
+    if d.y.abs() > 1e-12 {
+        let t = (-0.5 - o.y) / d.y;
+        let p = o + d * t;
+        if p.x * p.x + p.z * p.z <= 0.25 {
+            consider(t, -DVec3::Y);
+        }
+        if !cone {
+            let t = (0.5 - o.y) / d.y;
+            let p = o + d * t;
+            if p.x * p.x + p.z * p.z <= 0.25 {
+                consider(t, DVec3::Y);
+            }
+        }
+    }
+    best.map(|(t, n)| (t as f32, n.as_vec3()))
+}
+
+/// Single-precision version of `cyl_cone` (REBORN_F32SHAPES).
+fn cyl_cone_f32(ray: &Ray, t_max: f32, cone: bool) -> Option<(f32, Vec3)> {
     let (o, d) = (ray.o, ray.d);
     let mut best: Option<(f32, Vec3)> = None;
     let mut consider = |t: f32, n: Vec3| {
@@ -902,6 +991,9 @@ impl Scene {
             }
             let p_in = self.csg_inside(g, ray.o + ray.d * (th - eps));
             let p_out = self.csg_inside(g, ray.o + ray.d * (th + eps));
+            if std::env::var_os("REBORN_CSGDEBUG").is_some() {
+                eprintln!("  csg {g:#x}: member {i} {} t {th:.5} n {n:.3} before {p_in} after {p_out}", self.objects[i].name);
+            }
             if p_in != p_out {
                 // Cut faces of negative objects face the other way.
                 let n = if self.objects[i].csg.is_some_and(|(_, r)| r == Role::Negative) { -n } else { n };

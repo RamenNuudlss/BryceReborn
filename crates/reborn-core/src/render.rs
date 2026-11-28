@@ -80,6 +80,27 @@ fn fuzzy_closed_scale(shape: &crate::scene::Shape) -> Option<f32> {
     }
 }
 
+/// Restores the entered-object marker when a shadow walk ends.
+struct EnteredGuard(Option<usize>);
+impl Drop for EnteredGuard {
+    fn drop(&mut self) {
+        crate::scene::ENTERED.with(|e| e.set(self.0));
+    }
+}
+
+/// A shadow ray that crossed a transparent object's front face meets that object's far face too: Bryce
+/// traces the continuation as a nested shadow ray from the hit (gdb ray tree, camerascenecompleted, sand
+/// point (2.108, 1.188, 0.676): the sun's ray enters the tube at (2.050, 1.265, 0.710), T 0.2373, leaves it
+/// at (1.978, 1.362, 0.753), T 0.2373 again, and returns 0.0563 = 0.2373²). Our intersect hides the inner
+/// faces of mostly opaque solids unless the object is marked as entered, so the walk marks it.
+/// REBORN_NOSHADOWEXIT keeps the single crossing.
+fn shadow_mark(h: &crate::scene::Hit, d: Vec3, was: Option<usize>) {
+    if std::env::var_os("REBORN_NOSHADOWEXIT").is_some() {
+        return;
+    }
+    crate::scene::ENTERED.with(|e| e.set(if h.n.dot(d) < 0.0 { Some(h.obj) } else { was }));
+}
+
 /// A transparent hit's shadow filter colour. Flag-8 materials lerp the transparent colour f toward
 /// white by the hit's T (0x5e4ddc `test [S],8`; 0x5686f0 builds 1 − f, 0x597860 scales it by T,
 /// 0x597510 adds f): f + T·(1 − f). Others use f as is. REBORN_NOFLAG8FILTER keeps f.
@@ -103,6 +124,7 @@ impl Scene {
         let (mut t, mut col) = (1.0f32, Vec3::ONE);
         let start = o;
         let mut fz_entry = None;
+        let guard = EnteredGuard(crate::scene::ENTERED.with(|e| e.get()));
         for _ in 0..8 {
             let Some(h) = self.intersect(&ray) else { break };
             if travelled + h.t >= max_t {
@@ -142,6 +164,7 @@ impl Scene {
                 if t <= 1e-4 {
                     return (0.0, Vec3::ZERO);
                 }
+                shadow_mark(&h, d, guard.0);
             }
             travelled += h.t + 1e-3;
             ray.o = ray.o + ray.d * (h.t + 1e-3);
@@ -223,6 +246,7 @@ impl Scene {
         let filt = std::env::var_os("REBORN_NOSUNFILTER").is_none();
         let start = ray.o;
         let mut fz_entry = None;
+        let guard = EnteredGuard(crate::scene::ENTERED.with(|e| e.get()));
         for _ in 0..8 {
             let hit = self.intersect(&ray);
             // A volume on the way dims the sun by what its march lets through, not by the material's
@@ -282,6 +306,9 @@ impl Scene {
                     if filt && m.volume.is_none() {
                         let t_hit = if std::env::var_os("REBORN_SHADOWNOTEX").is_some() { m.transparency } else { m.trans_at(hp, h.n).unwrap_or(m.transparency) };
                         col *= shadow_filter(m, m.trans_color_at(hp, h.n), t_hit);
+                    }
+                    if m.volume.is_none() {
+                        shadow_mark(&h, ray.d, guard.0);
                     }
                     ray.o = ray.o + ray.d * (h.t + 1e-3);
                 }
@@ -461,15 +488,30 @@ impl Scene {
             Ok("inside") if inside => Some(hit.obj),
             _ => None,
         };
+        // A backlit surface's shadow ray starts on the light's side of it: Bryce's starts at the hit point
+        // and does not meet the surface it leaves. gdb ray tree, camerascenecompleted's beach ball (T 0.3729)
+        // at pixel (440, 320): the transmitted ray's hit on the far inner face, (1.706, 1.265, 0.713), sends
+        // a sun ray that meets nothing (T 1.0000) and its local colour is (0.4199, 0.4199, 0.2141), i.e.
+        // diffuse × 0.373 (the backlit scale alone); the front hit, (1.793, 1.292, 0.484), sends one that
+        // crosses the ball once, leaving at (1.745, 1.355, 0.512) with T 0.3729. Started on the viewer's
+        // side, ours crossed the far face's own skin (local (0.307, 0.307, 0.138)).
+        // REBORN_SHADOWSTARTN keeps the viewer-side start.
+        let through = std::env::var_os("REBORN_SHADOWSTARTN").is_none();
+        let sun_n = if back_sun && through { -n } else { n };
+        let sun_entered = EnteredGuard(crate::scene::ENTERED.with(|e| e.get()));
+        if back_sun && through {
+            crate::scene::ENTERED.with(|e| e.set(if inside { None } else { Some(hit.obj) }));
+        }
         let (vis, sun_tint) = if ndotl <= 0.0 {
             (0.0, Vec3::ONE)
         } else if std::env::var_os("REBORN_SUNTRANSMIT").is_none() || own.is_some() {
             // The sun keeps the scalar test for now: with Bryce's transmit rule it gains on some
             // scenes and loses on others (volumes on the shadow ray are not decoded yet).
-            self.sun_visibility_col(p, n, own)
+            self.sun_visibility_col(p, sun_n, own)
         } else {
-            self.transmit(p + n * 1e-3, self.sky.sun_dir, f32::INFINITY)
+            self.transmit(p + sun_n * 1e-3, self.sky.sun_dir, f32::INFINITY)
         };
+        drop(sun_entered);
         // Cloud shadows: a sun shadow ray that reaches the sky is attenuated by the cloud layers
         // (Bryce 0x594130; beautdesert2's foreground gets T = 0 there). REBORN_NOCLOUDSHADOW skips it.
         let vis = match (&self.sky.exact_clouds, &self.sky.bryce) {
@@ -557,7 +599,13 @@ impl Scene {
             if nl <= 0.0 {
                 continue;
             }
-            let shadow_ray = Ray { o: p + n * 1e-3, d: ld };
+            // Backlit: start on the light's side (see the sun's ray above).
+            let back_l = transp && nl_raw < 0.0 && through;
+            let shadow_ray = Ray { o: p + if back_l { -n } else { n } * 1e-3, d: ld };
+            let _l_entered = EnteredGuard(crate::scene::ENTERED.with(|e| e.get()));
+            if back_l {
+                crate::scene::ENTERED.with(|e| e.set(if inside { None } else { Some(hit.obj) }));
+            }
             let old_shadow = std::env::var_os("REBORN_OLDSHADOW").is_some();
             let (tr, tcol) = if std::env::var_os("REBORN_NOLIGHTSHADOW").is_some() {
                 (1.0, Vec3::ONE)
@@ -655,9 +703,14 @@ impl Scene {
         // light rather than replacing the local term).
         let kl = if std::env::var_os("REBORN_OLDTRANS").is_some() {
             (1.0 - kr - kt).max(0.0)
-        } else if std::env::var_os("REBORN_OLDREFL").is_none() && !m.fresnel {
+        } else if std::env::var_os("REBORN_OLDREFL").is_none() && (!m.fresnel || std::env::var_os("REBORN_FRESNELKL").is_none()) {
             // Bryce adds reflected light on top of the surface shading (reflection 60 on the striped
-            // blanket keeps the stripes; also scores better over the reference set).
+            // blanket keeps the stripes; also scores better over the reference set). Refracting
+            // materials too: gdb ray tree, skeletondream's ground (ior 1.4237, R weight 0.2778) at
+            // (0.078, 0.001, −4.239): the colour before the reflected child returns is the full local
+            // (0.1847, 0.7369, 0.2547) and after it (0.3560, 0.8188, 0.3654) = local + 0.2778·(0.6167,
+            // 0.2949, 0.3987); ours scaled the local term by 1 − R (0.555 green). REBORN_FRESNELKL
+            // keeps that scale.
             1.0
         } else {
             (1.0 - kr).max(0.0)
@@ -693,7 +746,18 @@ impl Scene {
                 // corner pixel: the refracted ray under the water lands at texture z -1.097538; ours, started
                 // 1e-3 below the surface, at -1.097856. REBORN_NORMALOFFSET keeps the old start.
                 let ro = if std::env::var_os("REBORN_NORMALOFFSET").is_some() { p + n * 1e-3 } else { p + rd * 1e-3 };
-                let r = self.trace(&Ray { o: ro, d: rd }, depth + 1, max_depth);
+                let mut r = self.trace(&Ray { o: ro, d: rd }, depth + 1, max_depth);
+                // A ray reflected off the inner face stays inside the object, so what it brings back passes
+                // the interior filter like a transmitted ray's (the filter belongs to the ray's inside
+                // object, 0x5e4154..0x5e44e1, whatever spawned the ray). gdb ray tree, thelight's glass
+                // sphere (R 0.3255, weight 0.3362 at ior 1.01, interior (0.859, 0.867, 0.843)): the inner
+                // hit at (−30.350, 40.465, 56.969) adds its reflected child (2.1684, 1.9322, 1.8102) with
+                // weights (0.2886, 0.2912, 0.2833) = 0.3362 × interior; the next inner hit, (−31.702,
+                // 39.440, 57.027), again (0.2887, 0.2912, 0.2833); the outer hit's reflection has 0.3364.
+                // REBORN_NOINSIDEREFL keeps the plain weight.
+                if inside && m.volume.is_none() && !matches!(obj.shape, crate::scene::Shape::Plane { .. }) && m.bflags & 0xc000 == 0 && std::env::var_os("REBORN_NOINSIDEREFL").is_none() && std::env::var_os("REBORN_NOINTERIOR").is_none() {
+                    r *= m.interior;
+                }
                 let tint = if m.fresnel { Vec3::ONE } else { Vec3::ONE.lerp(base, metallic) };
                 if lerp_t && std::env::var_os("REBORN_REFLAFTER").is_some() {
                     refl_add = r * kr * tint;
@@ -738,7 +802,13 @@ impl Scene {
                     crate::scene::ENTERED.with(|e| e.set(was));
                     // Light seen through the inside of the object is filtered by its interior colour
                     // (0x5e44e1 / 0x5e46a9..; renderanimate's water). REBORN_NOINTERIOR skips it.
-                    if !inside && std::env::var_os("REBORN_NOINTERIOR").is_none() {
+                    // An infinite plane has no inside: gdb at 0x5e44e1 over animatemat's whole first pass
+                    // (workdata/filt44e1.sh) shows only the fire ball's material as the "inside" one, never the
+                    // water plane's (record 872 = (0, 0.573, 0.973)), and the ray tree of a water pixel adds
+                    // the ground under it unfiltered: (0.0448, 0.1053, 0.1547) + 0.4407·(0.5105, 0.4688,
+                    // 0.3795) = Bryce's (0.2711, 0.3133, 0.3245). REBORN_PLANEINTERIOR keeps the filter.
+                    let plane = matches!(self.objects[hit.obj].shape, crate::scene::Shape::Plane { .. }) && std::env::var_os("REBORN_PLANEINTERIOR").is_none();
+                    if !inside && !plane && std::env::var_os("REBORN_NOINTERIOR").is_none() {
                         // Material flag 0x4000 fades the filter in with the distance d the ray travelled inside
                         // (0x5e41fd..0x5e42b9): f = V + (1 − V)·(1 − k), k = min(1, 0.03·d²) (0x62c9b0). Flag
                         // 0x8000 then whitens it by the height of the ray's end in the object's box

@@ -1856,15 +1856,15 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                     ));
                 }
             }
-            // Hidden objects: word 0x110 = 0x00000001 (no boolean role) on an object whose word 0x10c has
-            // 0x08000000. technocity's sphere in front of the camera is absent from Bryce's render; the
-            // other nine such spheres in the references are out of view. (animatecameracompleted's
-            // blanket has 0x110 = 1 but no 0x08000000 and is drawn.)
+            // Hidden objects: word 0x110 = 0x00000001 (no boolean role); every such object also has 0x20 in
+            // word 0x10c. technocity's sphere in front of the camera is absent from Bryce's render, and so
+            // is animatecameracompleted's blanket (0x10c = 0x60, 0x110 = 1: its reference shows bare sand
+            // where the blanket of animatecamera, 0x40 / 0, lies); the other such spheres are out of view.
             c if PLACED.contains(&c)
                 && o.data.len() >= 0x114
                 && record_endian(&o.data).is_some_and(|le| {
                     let r = Rec { d: &o.data, le };
-                    r.u32(0x110) & 0x19 == 0x01 && r.u32(0x10c) & 0x0800_0000 != 0
+                    r.u32(0x110) & 0x19 == 0x01 && r.u32(0x10c) & 0x20 != 0 && r.u32(0x10c) & 0xf7ff_ff00 == 0
                 })
                 && std::env::var_os("REBORN_SHOWHIDDEN").is_none() =>
             {

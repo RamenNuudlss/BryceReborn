@@ -1921,3 +1921,69 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
 - Open, storm's cones: gdb (workdata/chanprobe.sh) at (2.187, 0.398, −9.909) gives diffusion = ambience value 0.0795,
   ambient colour (0.1686, 0.2706, 0.2980), specularity 0.4383; ours 0.177 and (0.133, 0.208, 0.247). Their textures
   use mapping modes 4, 7 and 8, which are not checked against Bryce yet.
+
+## Hidden objects, plane interiors, shadow rays through transparent solids, precision (round after c1c606e)
+
+- Hidden objects: word 0x110 = 1 with 0x20 in word 0x10c, whatever bit 0x08000000 of 0x10c says.
+  animatecameracompleted's blanket (0x10c = 0x60, 0x110 = 1) is absent from Bryce's render (bare sand where
+  animatecamera's blanket, 0x40 / 0, lies); the earlier note that it "is drawn" came from the old camera pose.
+  animatecameracompleted 0.9963/0.53 -> 0.9998/0.22.
+- An infinite plane has no interior filter. gdb at 0x5e44e1 (workdata/filt44e1.sh) over animatemat's first
+  pass: the only "inside" material that reaches the filter is the fire ball's, never the water plane's
+  (record 872 = (0, 0.573, 0.973)), although the plane's vfunc +0x168 (0x532f30: `xor al, al`) reports
+  "entering" (workdata/inside168.sh). Ray tree of a water pixel: (0.0448, 0.1053, 0.1547) + 0.4407·(0.5105,
+  0.4688, 0.3795) = (0.2711, 0.3133, 0.3245), the ground under the water unfiltered. animatemat 0.9962/1.44 ->
+  0.9991/0.71, animatematcompleted 0.9965/1.29 -> 0.9994/0.56.
+- The interior filter block (0x5e4154..0x5e44e1) belongs to the ray's inside object (ctx+0x128 / +0x12c),
+  not to the ray that spawned it: it sets a colour f (esp+0x30; white with flag 8, else memory 0x328 with
+  the 0x4000 / 0x8000 variants) and a scalar dim (esp+0x70) = max(1 − u·0.02·d, 1 − u), u = 1 −
+  2^(−2.88539·(ior − 1)) = 1 − e^(−2·(ior − 1)) (0x62c9b8, 0x62c9c0; ior forced to 1 by flags 2, 4, 0x100,
+  0x200, 0x400; d = ctx+0x58, and dim = 1 − u when the ray hits nothing). Consumers: the ray weight ctx+0xd8
+  at a hit (0x5e596e: × dim, × f) and at a miss (0x5e467d..0x5e46dc), and a shadow ray's T and filter
+  (0x5e45f7..0x5e464b on a miss, 0x5e4fe2..0x5e5012 at a transparent hit). Seen in thelight's ray tree: shadow
+  rays that start inside the glass (ior 1.01) and meet nothing return T 0.9802 = e^(−0.02).
+  So a ray reflected off an inner face also brings its colour back through f: thelight's glass (R weight
+  0.3362, interior (0.859, 0.867, 0.843)) adds its inner reflections with weights (0.2886, 0.2912, 0.2833) at
+  two successive inner hits, while the outer hit's reflection has 0.3364. Ported for the plain filter
+  (REBORN_NOINSIDEREFL); the dim factor and the filter on shadow rays inside an object are not ported.
+- Reflection is added to the full local colour on refracting materials too. Ray tree, skeletondream's ground
+  (ior 1.4237, R weight 0.2778) at (0.078, 0.001, −4.239): local (0.1847, 0.7369, 0.2547), after the
+  reflected child (0.6167, 0.2949, 0.3987): (0.3560, 0.8188, 0.3654). Ours scaled the local term by 1 − R.
+  skeletondream 0.9817/16.31 -> 0.9985/1.46 (REBORN_FRESNELKL keeps the scale). thelight's glass has no
+  local colour to speak of on its outer face ((0.0014, 0, 0.0177)); with the inner-reflection filter above it
+  stays at 0.9982 and its colour error falls 2.00 -> 1.54.
+- Shadow rays cross both faces of a transparent solid: the continuation is a nested shadow ray from the
+  hit. Ray tree, camerascenecompleted, sand at (2.108, 1.188, 0.676): the sun's ray enters the tube at
+  (2.050, 1.265, 0.710) with T 0.2373, leaves at (1.978, 1.362, 0.753) with T 0.2373 and returns 0.0563;
+  the sand is (0.4173, 0.3723, 0.2694) where ours, counting one face, had (0.529, 0.472, 0.342).
+  (REBORN_NOSHADOWEXIT.)
+- A backlit transparent surface's shadow ray starts on the light's side of the surface. Ray tree,
+  camerascenecompleted's beach ball (T 0.3729): the far inner face at (1.706, 1.265, 0.713) sends a sun ray
+  that meets nothing (T 1.0000), local colour (0.4199, 0.4199, 0.2141) = ambient + diffuse × 0.373 (the
+  backlit scale 0x5e2adc only); the front face at (1.793, 1.292, 0.484) sends one that crosses the ball
+  once (out at (1.745, 1.355, 0.512), T 0.3729), local (0.2778, 0.2778, 0.1265). Ours now gives (0.420, 0.420,
+  0.216) and (0.278, 0.278, 0.127). (REBORN_SHADOWSTARTN.) camerascenecompleted 0.9956/1.15 -> 0.9998/0.26,
+  camerascene 0.9991 -> 0.9995; sulfurplanet 0.9709/3.73 -> 0.9702/3.76 (kept: the tree shows where Bryce's
+  ray starts).
+- Spheres, cylinders and cones are intersected in doubles, like Bryce's tracer (f64 ray context). In f32
+  a ray from 46 units away met channelmarker's struts (radius 0.03) at t 45.98634 where the containment
+  test puts the surface at 45.985, so the boolean walk (which samples 1e-3 either side of a member hit)
+  took the entry for an interior crossing and returned the far, unlit side. Bryce's hit for pixel (192,
+  160): (−1.761, 7.318, 7.044), t 45.985, colour (0.6354, 0.2895, 0.1621); ours now t 45.98515, (0.616, 0.356,
+  0.157). (REBORN_F32SHAPES.) The lattice now matches the reference strut for strut; the score moves little
+  (0.9967 -> 0.9971) because the picture is mostly dark water.
+- Lights: flag word 0x110 bit 0x100 = on (0x5e287a), 0x800 = no shadow ray (0x5e2b2b), 0x400 = no falloff,
+  0x80000000 = 1/(d+1)², else 1/(d+1) with d+1 = distance − (−1.0) (0x62c920). Bit 0x200 marks a light whose
+  sphere is a surface in the scene: vlx's Radial Light 1 (0x80001300, at (0, 2.85, 0), scale 0.46) is hit
+  by camera rays at (−0.284, 2.678, 0.313) and (0.276, 2.650, −0.304), both 0.457 from its centre, each with
+  local colour (0.0665, 0.0982, 0.1482) and a straight-on child ray (workdata/raytree2.sh vlx 120 95). Not
+  ported; lights with the bit: vlx, pendulum, skeletondream (sphere), calypsospacebase, lightcompleted,
+  movingsmoker (cone).
+- pendulum: the bob is Cylinder 1 (m1 y scale 0.25) with material flags 0x10148 (volume bit 0x100) and a
+  3dTxt_TxtData texture we do not read; Bryce draws it striped and it casts two shadows, ours is flat blue
+  with none. Open.
+- New probes: workdata/inside168.sh, filt44e1.sh, raytree2.sh (ray tree of one pixel's sample, armed at
+  0x5d5170 so volume scenes stay fast; pick a pixel the load-time render has not reached yet),
+  sampleargs.sh, rtstruct.sh, dis.sh (listing from an address), diffmap.py / crop.py / shift.py (where a
+  render differs from its reference), one.sh (render and score one scene); examples recdiff2, grouplens;
+  REBORN_CSGDEBUG prints the boolean walk.
