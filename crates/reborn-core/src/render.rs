@@ -649,7 +649,12 @@ impl Scene {
                         // Bryce's transmission colour (0x5e3630): transparent colour × lerp(white,
                         // diffuse colour, u), u = 1 − e^(−4.328·(ior − 1)).
                         let tint = if weighted && std::env::var_os("REBORN_SCHLICK").is_none() {
-                            let u = 1.0 - (-4.32808512266689 * (m.ior - 1.0).max(0.0)).exp();
+                            // The constant feeds Axiom's exp2 (0x5e367b `call [0x63c0a8]`): u = 1 − 2^(−4.328·(ior − 1))
+                            // = 1 − e^(−3·(ior − 1)). gdb ray tree, camerascene's water (ior 1.31): Bryce's
+                            // transmitted tint red 0.411 gives u 0.6057; 2^ gives 0.6055, e^ 0.739.
+                            // REBORN_TINTEXP keeps e^.
+                            let x = -4.32808512266689 * (m.ior - 1.0).max(0.0);
+                            let u = 1.0 - if std::env::var_os("REBORN_TINTEXP").is_some() { x.exp() } else { x.exp2() };
                             (if m.trans_col_is_diffuse { base } else { m.trans_color_at(p, ns) }) * Vec3::ONE.lerp(base, u)
                         } else if m.trans_col_is_diffuse {
                             base

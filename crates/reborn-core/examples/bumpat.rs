@@ -4,7 +4,10 @@
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let imp = reborn_core::br3::import_at(std::fs::read(&a[1]).unwrap(), None).unwrap();
-    let o = imp.scene.objects.iter().find(|o| o.name == a[2]).expect("object");
+    let o = match a[2].strip_prefix('#') {
+        Some(k) => &imp.scene.objects[k.parse::<usize>().unwrap()],
+        None => imp.scene.objects.iter().find(|o| o.name == a[2]).expect("object"),
+    };
     let v: Vec<f32> = a[3..].iter().map(|s| s.parse().unwrap()).collect();
     let amt = o.material.bump.as_ref().map_or(0.0, |b| b.amount);
     println!("amount {amt}");

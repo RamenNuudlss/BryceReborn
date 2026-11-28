@@ -1642,3 +1642,12 @@ the inside test, and keep the smoothed normal on front hits. REBORN_SMOOTHFACING
 arrangingobjectscompleted 0.9968/1.93 -> 0.9992/0.93 (passes), brycetitleart 0.519/3.09 -> 0.694/0.28,
 oldcanyon 1.36 -> 1.22; lavalake colour 7.44 -> 7.84, calypsospacebase 10.14 -> 10.38, animatecameracompleted
 0.9936 -> 0.9927 (open).
+
+## Transmission tint exponent is base 2
+
+0x5e3630 computes the tint mix u with Axiom's exp2 (0x5e367b `call [0x63c0a8]`): u = 1 − 2^(−4.32808·(ior − 1))
+= 1 − e^(−3·(ior − 1)); we had e^(−4.328·(ior − 1)). gdb ray tree on camerascene's water (ior 1.31, T 0.9961,
+diffuse (0.0275, 1, 0.9216)) at pixel (320, 450): total (0.6272, 0.8604, 1.1899) = 0.5623·sky (0.7888, 0.8121,
+1.1331) + 0.4377·tint·sand (1.0216, 0.9130, 0.6624) + highlight, giving tint red 0.411, u 0.6057 (2^: 0.6055,
+e^: 0.739). REBORN_TINTEXP keeps e^. camerascene 0.9960/1.19 -> 0.9985/0.45, duck 5.77 -> 5.43; animatecamera
+0.9958/2.85 -> 0.9934/2.36, animatecameracompleted 0.9927/3.14 -> 0.9905/2.65 (colour better, structure lower).
