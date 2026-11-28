@@ -240,6 +240,9 @@ pub struct Material {
     pub amb_val: Option<TexRef>,
     pub spec_val: Option<TexRef>,
     pub refl_val: Option<TexRef>,
+    /// Texture driving the metallicity (channel 11, memory 0x2ec): its value goes to S+0xb0 as it is
+    /// (0x5625fa..0x56260a). gdb on kairock: S+0xb0 = 0.4265, 0.4218, 0.4290 = that texture's value.
+    pub metal_val: Option<TexRef>,
     /// Bryce's transparent colour: filters light passing through the surface.
     pub trans_color: Vec3,
     /// Raw refraction value (record 884, memory 0x334) used for the transmitted ray's direction; it can be
@@ -508,6 +511,7 @@ impl Material {
             .chain(self.amb_val.iter_mut())
             .chain(self.spec_val.iter_mut())
             .chain(self.refl_val.iter_mut())
+            .chain(self.metal_val.iter_mut())
         {
             *space = TexSpace::for_object(&tex.mapping, m, t, lo, hi, shape);
         }
@@ -625,6 +629,7 @@ impl Material {
             amb_val: None,
             spec_val: None,
             refl_val: None,
+            metal_val: None,
             metallic: 0.0,
         }
     }

@@ -1854,3 +1854,48 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   zero-height floors render now; gdb ray tree on lavalake, camera ray (0.766396, −0.342109, 0.543690): Bryce hits
   the terrain at (3.846, 0.438, 20.587), the point we hit, with colour (0.5141, 0.1298, 0.0038) against our
   (0.1793, 0.0379, 0.0072): the lights there are still open).
+
+## Haze routine on atmosphere-off skies; volumes and the sun
+
+- The exact haze routine (0x594620) also serves skies with the atmosphere off. gdb (workdata/lightray.sh: the
+  ray's colour at 0x5e6696 / 0x5e669b) on lavalake, camera ray (0.766396, −0.342109, 0.543690), distance 60.158:
+  (0.0988, 0.0146, 0.0079) -> (0.5141, 0.1298, 0.0038); the routine gives (0.5177, 0.1300, 0.0038) from our (0.106,
+  0.015, 0.008); the fitted model kept for these skies gave (0.179, 0.038, 0.007). The per-light sums on that ray
+  (0x5e313d) equal ours (third lamp: colour (0.9766, 0.0591, 0.0008), I 6.1961, 1/falloff 0.07088). lavalake
+  0.9847/8.20 -> 0.9999/0.15 (passes), calypsospacebase 0.8762/10.22 -> 0.8955/6.27; nothing worse (31 pass).
+  REBORN_FITHAZEOFF keeps the fitted model.
+- Volumes on the sun's shadow ray: the ray is dimmed by what the volume's march lets through, not by the
+  material's transparency. gdb: through animatemat's fire ball (flags 0x10140, T 0) the shadow ray returns T 1.0000
+  (workdata/raytree.sh: in at (2.384, 0.447, 0.664), out at (2.321, 0.733, 0.389); Bryce's pixel (0.6482, 0.5887,
+  0.4844), ours now (0.6488, 0.5893, 0.4886), was (0.3865, 0.3510, 0.2644)); in asteroidcloud (same flags) the
+  sun's T at hits behind the cloud sphere takes values such as 0.2415, 0.1886, 0.0794 (workdata/lightprobe.sh).
+  Ported with the viewing march's opacity for the exactly marched non-beam volumes (Scene::shadow_volume_alpha;
+  REBORN_SUNVOLT keeps the transparency). animatemat 0.9839/3.46 -> 0.9962/1.44, animatematcompleted 0.9698 ->
+  0.9792, materialscompleted 0.97 -> 0.68; asteroidcloud 0.9037/27.36 -> 0.8993/26.70 (its cloud is not marched
+  exactly yet).
+
+## Colour mode 10 argument order; cloud layers at night
+
+- Colour mode 10 (0x5a5026) jitters the value with noise type 9 at (x, z, y) of component A's point, as its
+  instructions say (the same as mode 14's). gdb (workdata/chanprobe.sh) on kairock's "alienred38" at three points:
+  Bryce (0.3882, 0.2863, 0.1725), (0.4078, 0.3020, 0.2000), (0.3961, 0.2902, 0.1843); ours now the same to four
+  decimals (with (x, y, z): (0.5098, 0.3333, 0.2000), ...). REBORN_MODE10XYZ restores the old order.
+- Cloud layers (static decode: docs/re-notes/cloud-layers.md): with the sun below the horizon the low layer is
+  lit by sky+0x3d0 = min((−0.5y, −0.5y, −0.625y), (0.374, 0.374, 0.438)) instead of the sun colour (0x58fd4f..);
+  the high layer's colour runs from the sun colour to that over −y = 0..0.25 (0x58fcad..); the low layer is shaded
+  by its texture's bump vector, clamp(1 + 2·(L·bump), 0.125, 1.5) (0x593481..0x593503); the hue's lightness is
+  130/255; flag 0x400000 fixes the textures' third coordinate. (Flag 0x80000, offsets relative to an object, is
+  not ported.) gdb (workdata/domestages.sh) on thelight, ray (0.398474, 0.355514, −0.845475): after sun/moon
+  (0.3999, 0.3999, 1.0819) on both sides; after the clouds Bryce (0.2102, 0.2103, 0.2180), ours was (0.2793, 0.2794,
+  0.2798), now (0.2108, 0.2109, 0.2187). REBORN_OLDCLOUDS keeps the earlier port.
+- Full run for this section and the volume shadows: 33 pass. kairock 0.9873/2.44 -> 0.9996/0.31, wetdune2
+  0.9106/7.43 -> 1.0000/0.02, oldcanyon 0.58 -> 0.09, thelight 0.9919/10.23 -> 0.9983/2.01, channelmarker
+  0.9469/2.19 -> 0.9761/0.84, torusballet colour 6.57 -> 5.81; nothing worse.
+- Metallicity channel (index 11, memory 0x2ec, file block 792): with a texture its value is written to S+0xb0 as
+  it is (0x5625fa..0x56260a). gdb on kairock: S+0xb0 = 0.4265, 0.4218, 0.4290 at three points where our texture A
+  gives 0.42646, 0.42183, 0.42900. Ported as Material::metal_val.
+- Blend mode 14 (value blend 0x5a7180, case at 0x5a72d9): the weight is noise type 9 at component A's point
+  buffer scaled by (0.125, 0.25, 0.125) (0x62b6c8 / 0x62b6d0), passed twice through −(2t − 3)t² and clamped to
+  0..1; the blend is the usual lerp by that weight. With it "Moltensand" (watertest's water bump, also in
+  calypsospacebase) is evaluated instead of approximated: watertest 0.9854/11.88 -> 0.9909/10.05. Not yet compared
+  value-for-value with the running program. REBORN_NOBLEND14 restores the approximation.

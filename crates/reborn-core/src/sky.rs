@@ -288,12 +288,13 @@ impl ExactClouds {
     /// Applies the cloud layers to `col` for a ray from `o` along `d` (d.y > 0). `y` is the sun's
     /// height, `a` the light colour, `horizon` the c330 colour.
     pub fn apply(&self, col: Vec3, o: Vec3, d: Vec3, y: f32, a: Vec3, horizon: Vec3, flags: u32, u: f32) -> Vec3 {
-        self.apply_k(col, o, d, y, a, horizon, flags, u).0
+        self.apply_k(col, o, d, y, a, horizon, flags, u, Vec3::Y).0
     }
 
     /// `apply`, also returning the high and low layers' coverage weights (the star dimming uses them).
     #[allow(clippy::too_many_arguments)]
-    pub fn apply_k(&self, col: Vec3, o: Vec3, d: Vec3, y: f32, a: Vec3, horizon: Vec3, flags: u32, u: f32) -> (Vec3, Option<f32>, Option<f32>) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_k(&self, col: Vec3, o: Vec3, d: Vec3, y: f32, a: Vec3, horizon: Vec3, flags: u32, u: f32, sun: Vec3) -> (Vec3, Option<f32>, Option<f32>) {
         let (mut kh_out, mut kl_out) = (None, None);
         if d.y <= 0.0 || flags & 0x10 == 0 {
             return (col, None, None);
@@ -304,7 +305,18 @@ impl ExactClouds {
         let mut col = col;
         // Set-up (0x58fa58..0x58fca7): cloud colours pulled toward a sun-height hue.
         let hue = (((255.0 + 150.0 * y) as i32).rem_euclid(255)) as f32 / 255.0;
-        let hcol = hls(hue, 0.51, 1.0);
+        // Lightness 130/255 (immediate 0x3f028283 at 0x58fad5). REBORN_OLDCLOUDS keeps the earlier port.
+        let oldc = std::env::var_os("REBORN_OLDCLOUDS").is_some();
+        let hcol = hls(hue, if oldc { 0.51 } else { 130.0 / 255.0 }, 1.0);
+        // Light colours of the layers (docs/re-notes/cloud-layers.md): with the sun below the horizon the low
+        // layer is lit by sky+0x3d0 = min((−0.5y, −0.5y, −0.625y), (0.374, 0.374, 0.438)) instead of the sun
+        // colour (sky+0x4a8, 0x58fd4f..0x58fe69), and the high layer's colour sky+0x538 goes from the sun
+        // colour to it over −y = 0..0.25 (0x58fcad..0x58fd65).
+        let c3d0 = Vec3::new(-0.5 * y, -0.5 * y, -0.625 * y).min(Vec3::new(0.374, 0.374, 0.438));
+        let light = if y < 0.0 && !oldc { c3d0 } else { a };
+        let c538 = if oldc || -y <= 0.0 { a } else if -y >= 0.25 { c3d0 } else { a + (c3d0 - a) * (4.0 * -y) };
+        // Flag 0x400000: the textures' third coordinate is a constant (0x58ff30).
+        let (h3_low, h3_high) = if flags & 0x400000 != 0 && !oldc { (9.765625, 34.1796875) } else { (self.level, self.level + 24.414_062_5) };
         let e = (-10.0 * y.abs()).exp();
         let mut c520 = self.cloud_color.lerp(hcol, e);
         let c52c = self.ambient.lerp(hcol, e * 0.75);
@@ -316,9 +328,9 @@ impl ExactClouds {
                 let t = (h - o.y) / dd.y;
                 let x = (t * dd.x + o.x + self.wind.0 * 0.5) * sc;
                 let z = (t * dd.z + o.z + self.wind.1 * 0.5) * sc;
-                let (v, _) = tex.eval(&self.perm, [x + 0.5 * z, z, h], &g);
+                let (v, _) = tex.eval(&self.perm, [x + 0.5 * z, z, h3_high], &g);
                 let k = ((self.cover + 0.5 * (2.0 * v - 1.0) * self.amp) * self.octave(x, z, 40.0, 0.008)).clamp(0.0, 1.0) as f32;
-                let cc = a.lerp(horizon, w * w);
+                let cc = c538.lerp(horizon, w * w);
                 col = col.lerp(cc, k);
                 kh_out = Some(k);
             }
@@ -329,21 +341,28 @@ impl ExactClouds {
                 let t = (h - o.y) / dd.y;
                 let x = (t * dd.x + o.x + self.wind.0) * sc;
                 let z = (t * dd.z + o.z + self.wind.1) * sc;
-                let (v1, _) = tex.eval(&self.perm, [x + 360.3, z + 360.3, h], &g);
+                let (v1, _) = tex.eval(&self.perm, [x + 360.3, z + 360.3, h3_low], &g);
                 let k = ((self.cover + (2.0 * v1 - 1.0) * self.amp) * self.octave(x, z, 20.0, 0.005)) as f32;
                 kl_out = Some(k);
                 if k > 0.0 {
                     let u2 = u * u;
-                    let (v2, _) = tex.eval(&self.perm, [x * 0.5, z * 0.5, h], &g);
+                    let (v2, _) = tex.eval(&self.perm, [x * 0.5, z * 0.5, h3_low], &g);
                     let l = (u2 + v2 as f32 - 0.5).clamp(0.0, 1.0);
-                    let mut cl = c52c.lerp(a, l);
-                    let (v3, _) = tex.eval(&self.perm, [x, z, h * 0.5], &g);
+                    let mut cl = c52c.lerp(light, l);
+                    let (v3, _) = tex.eval(&self.perm, [x, z, h3_low * 0.5], &g);
                     let dk = (2.0 * v3 as f32 - 1.0 + 0.4).clamp(0.0, 1.0);
                     cl = c520.lerp(cl, dk);
-                    // (Bryce also shades by the texture's bump normal here, within 0.125..1.5.)
+                    // Shading by the texture's bump vector of that third evaluation (0x593481..0x593503):
+                    // times clamp(1 + 2·(L·bump), 0.125, 1.5), L the sun direction (the moon's at night,
+                    // sky+0x490), when the texture builds a bump (byte T+4 & 4).
+                    if tex.outputs & 4 != 0 && !oldc {
+                        let ldir = (if y < 0.0 { -sun } else { sun }).as_dvec3();
+                        let b = tex.bump(&self.perm, [x, z, h3_low * 0.5], &g);
+                        cl *= (1.0 + 2.0 * (ldir.x * b[0] + ldir.y * b[1] + ldir.z * b[2])).clamp(0.125, 1.5) as f32;
+                    }
                     let m = 1.0 - k.min(4.0) * 0.15 - u * 0.5;
                     cl *= m;
-                    cl = cl.lerp(a, ((1.0 - k) * u2).clamp(0.0, 1.0));
+                    cl = cl.lerp(light, ((1.0 - if oldc { k } else { k.min(4.0) }) * u2).clamp(0.0, 1.0));
                     col = col.lerp(cl, k.min(1.0));
                 }
             }
@@ -649,7 +668,7 @@ impl ExactDome {
             fv *= 1.0 - (3.8 * col.max_element()).clamp(0.0, 1.0);
         }
         if let Some(cl) = clouds {
-            let (c2, kh, kl) = cl.apply_k(col, origin, d, self.sun.y.clamp(-1.0, 1.0), self.a, self.c330, f, u);
+            let (c2, kh, kl) = cl.apply_k(col, origin, d, self.sun.y.clamp(-1.0, 1.0), self.a, self.c330, f, u, self.sun);
             col = c2;
             if let Some(kh) = kh {
                 fv *= 1.0 - (1.0 - (-10.0 * kh).exp()).clamp(0.0, 1.0);
@@ -935,9 +954,12 @@ impl Sky {
             return color;
         }
         // Bryce's surface haze and ground fog (0x594620 with the hit distance, tracer 0x5e6696).
-        // AtmosphereOff skies keep the fitted model (calypsospacebase reads worse with the exact one).
+        // AtmosphereOff skies go through it too: gdb (workdata/lightray.sh, colour at 0x5e6696 / 0x5e669b) on
+        // lavalake, camera ray (0.766396, -0.342109, 0.543690), distance 60.158: (0.0988, 0.0146, 0.0079) ->
+        // (0.5141, 0.1298, 0.0038); the routine gives (0.5177, 0.1300, 0.0038) from our (0.106, 0.015, 0.008),
+        // the old fitted model (0.179, 0.038, 0.007). REBORN_FITHAZEOFF keeps the fitted model for them.
         if std::env::var_os("REBORN_FITHAZE").is_none() {
-            if let Some(b) = self.bryce.as_ref().filter(|b| b.mode != SkyMode::AtmosphereOff || std::env::var_os("REBORN_EXACTHAZEOFF").is_some()) {
+            if let Some(b) = self.bryce.as_ref().filter(|b| b.mode != SkyMode::AtmosphereOff || std::env::var_os("REBORN_FITHAZEOFF").is_none()) {
                 let d = (hit - origin).normalize_or_zero();
                 let sun = if self.night > 0.0 { -self.sun_dir } else { self.sun_dir };
                 let ex = ExactDome::new(b, sun, self.haze_color, self.sun_rec_a, self.sun_rec_b, (self.fog_height, self.fog_density_raw, self.fog_color));

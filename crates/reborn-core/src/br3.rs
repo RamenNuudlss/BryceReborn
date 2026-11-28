@@ -418,6 +418,7 @@ struct BrMaterial {
     amb_val_tex: Option<u32>,
     spec_val_tex: Option<u32>,
     refl_val_tex: Option<u32>,
+    metal_val_tex: Option<u32>,
     /// Picture textures ("pctx" slot) driving the diffuse and ambient colours.
     diffuse_pict: Option<u32>,
     ambient_pict: Option<u32>,
@@ -541,6 +542,7 @@ fn read_material(d: &[u8]) -> Option<BrMaterial> {
         amb_val_tex: tex_ptr(MAT_VALUES + 40 - 28),
         spec_val_tex: tex_ptr(MAT_VALUES + 40 * 2 - 28),
         refl_val_tex: tex_ptr(MAT_VALUES + 40 * 4 - 28),
+        metal_val_tex: tex_ptr(MAT_VALUES + 40 * 6 - 28),
         diffuse_c: r.col(MAT_DIFFUSE_C),
         ambient_c: r.col(MAT_AMBIENT_C),
         specular_c: r.col(MAT_SPECULAR_C),
@@ -726,6 +728,7 @@ impl BrMaterial {
             m.amb_val = bind(self.amb_val_tex);
             m.spec_val = bind(self.spec_val_tex);
             m.refl_val = bind(self.refl_val_tex);
+            m.metal_val = bind(self.metal_val_tex);
         }
         // A textured transparency channel is evaluated even when the material's own value is 0:
         // T = min(1, 1 − v) (sulfurplanet's cloud plane: transparency 0, flags 0x10048).

@@ -224,7 +224,22 @@ impl Scene {
         let start = ray.o;
         let mut fz_entry = None;
         for _ in 0..8 {
-            match self.intersect(&ray) {
+            let hit = self.intersect(&ray);
+            // A volume on the way dims the sun by what its march lets through, not by the material's
+            // transparency. gdb: the shadow ray through animatemat's fire ball (flags 0x10140, T 0) comes back
+            // with T 1.0000 (workdata/raytree.sh: in at (2.384, 0.447, 0.664), out at (2.321, 0.733, 0.389)),
+            // while asteroidcloud's cloud sphere (same flags) returns fractions such as 0.2415, 0.1886, 0.0794
+            // (workdata/lightprobe.sh). Ported with the viewing march's opacity for the exactly marched
+            // volumes; REBORN_SUNVOLT keeps the transparency.
+            if let Some((a, adv)) = hit.as_ref().and_then(|h| self.shadow_volume_alpha(&ray, h)) {
+                vis *= 1.0 - a;
+                if vis < 0.01 {
+                    return (0.0, Vec3::ZERO);
+                }
+                ray.o = ray.o + ray.d * adv;
+                continue;
+            }
+            match hit {
                 None => return (vis, col),
                 Some(h) if Some(h.obj) == own => {
                     ray.o = ray.o + ray.d * (h.t + 1e-3);
@@ -273,6 +288,34 @@ impl Scene {
             }
         }
         (vis, col)
+    }
+
+    /// Opacity of an exactly marched, non-beam volume along a shadow ray that meets it at `h`, and how far
+    /// to advance the ray past it. None for everything else.
+    fn shadow_volume_alpha(&self, ray: &Ray, h: &crate::scene::Hit) -> Option<(f32, f32)> {
+        if std::env::var_os("REBORN_SUNVOLT").is_some() {
+            return None;
+        }
+        let o = &self.objects[h.obj];
+        let v = o.material.volume.as_ref()?;
+        let ex = v.exact.filter(|e| !e.beam)?;
+        if o.material.bflags & 0x2080 != 0 {
+            return None;
+        }
+        let sphere = match &o.shape {
+            crate::scene::Shape::Sphere { center, radius } => Some((*center, *radius)),
+            crate::scene::Shape::Cylinder | crate::scene::Shape::Cone => None,
+            _ => return None,
+        };
+        let inside = h.n.dot(ray.d) > 0.0;
+        let (entry, exit_t, adv) = if inside {
+            (ray.o, h.t, h.t + 1e-3)
+        } else {
+            let e = ray.o + ray.d * h.t;
+            let x = o.intersect(&Ray { o: e + ray.d * 1e-3, d: ray.d }, f32::INFINITY).map(|(t, _)| t + 1e-3).unwrap_or(0.0);
+            (e, x, h.t + x + 1e-3)
+        };
+        Some((self.march_exact(ray, o, entry, exit_t, v, &ex, sphere).1, adv))
     }
 
     pub fn trace(&self, ray: &Ray, depth: u32, max_depth: u32) -> Vec3 {
@@ -459,6 +502,7 @@ impl Scene {
         // power by the light colour (esp+0x10), and 0x5e313d.. multiplies the sum of that and the diffuse
         // term by colour · intensity / falloff again. REBORN_SPECLC1 keeps it once.
         let spec_lc2 = std::env::var_os("REBORN_SPECLC1").is_none();
+        let metallic = Material::value_at(&m.metal_val, p, nt).unwrap_or(m.metallic);
         let ambient = self.sky.ambient * (self.sky.surface_ambient * amb_k) * m.ambient_at(p, nt).or(m.ambient_color).unwrap_or(base);
         // Calibrated on a plain sphere rendered by Bryce: diffuse = c·d·(0.93·N·L·sun + 0.096),
         // i.e. (1 - w)·N·L + w with w = 0.1 from the sky record.
@@ -484,12 +528,12 @@ impl Scene {
             if x > 0.0 {
                 let pw = |e: f32| x.powf(255.0 * (1.0 - e));
                 let lc2 = if spec_lc2 { self.sky.sun_color * (255.0 / 287.0) * sun_tint } else { Vec3::ONE };
-                spec_c * Vec3::ONE.lerp(base, m.metallic) * spec_k * Vec3::new(pw(e.x), pw(e.y), pw(e.z)) * shadow * self.sky.sun_color * sun_tint * lc2
+                spec_c * Vec3::ONE.lerp(base, metallic) * spec_k * Vec3::new(pw(e.x), pw(e.y), pw(e.z)) * shadow * self.sky.sun_color * sun_tint * lc2
             } else {
                 Vec3::ZERO
             }
         } else if spec_k > 0.0 && ndotl > 0.0 {
-            spec_c * Vec3::ONE.lerp(base, if std::env::var_os("REBORN_NOMETALSPEC").is_some() { 0.0 } else { m.metallic }) * spec_k * std::env::var("REBORN_SPECK").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0) * ns.dot(h).max(0.0).powf(m.shininess) * vis * self.sky.sun_color * sun_tint
+            spec_c * Vec3::ONE.lerp(base, if std::env::var_os("REBORN_NOMETALSPEC").is_some() { 0.0 } else { metallic }) * spec_k * std::env::var("REBORN_SPECK").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0) * ns.dot(h).max(0.0).powf(m.shininess) * vis * self.sky.sun_color * sun_tint
         } else {
             Vec3::ZERO
         };
@@ -569,7 +613,7 @@ impl Scene {
             Vec3::ZERO
         };
         let local = fill + ambient * envk("REBORN_AMBK", 1.0) + diffuse * envk("REBORN_DIFFK", 1.0) + base * diff_k * lit
-            + spec_c * Vec3::ONE.lerp(base, m.metallic) * spec_k * envk("REBORN_LSPECK", 1.0) * lit_spec;
+            + spec_c * Vec3::ONE.lerp(base, metallic) * spec_k * envk("REBORN_LSPECK", 1.0) * lit_spec;
 
         // A textured reflection channel is the texture's value times the channel constant (memory 0x2c4):
         // 0x562544 `fld [esi+0x2c4]; fmul st(1); fstp [edi+0x78]` (only when the constant is > 0).
@@ -650,7 +694,7 @@ impl Scene {
                 // 1e-3 below the surface, at -1.097856. REBORN_NORMALOFFSET keeps the old start.
                 let ro = if std::env::var_os("REBORN_NORMALOFFSET").is_some() { p + n * 1e-3 } else { p + rd * 1e-3 };
                 let r = self.trace(&Ray { o: ro, d: rd }, depth + 1, max_depth);
-                let tint = if m.fresnel { Vec3::ONE } else { Vec3::ONE.lerp(base, m.metallic) };
+                let tint = if m.fresnel { Vec3::ONE } else { Vec3::ONE.lerp(base, metallic) };
                 if lerp_t && std::env::var_os("REBORN_REFLAFTER").is_some() {
                     refl_add = r * kr * tint;
                 } else {

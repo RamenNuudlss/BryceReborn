@@ -23,6 +23,14 @@ thread_local! {
     /// Set when a bump read the state while it was still None (the renderer then redoes the pixel
     /// with the state the pixels before it leave).
     pub static STALE_NEED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Blend mode 14's weight for the texture being evaluated (Bryce's global 0x637380).
+    static W14: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+}
+
+/// Set blend mode 14's weight from component A's point buffer (0x5a72d9..0x5a7342, then the clamp at 0x5a7350).
+fn set_w14(pm: &Perm, q: [f64; 3]) {
+    let n = noise(pm, 9, q[0] * 0.125, q[1] * 0.25, q[2] * 0.125, 2);
+    W14.with(|c| c.set(c01(sm(sm(n)))));
 }
 const COMPS: [usize; 3] = [0x50, 0x160, 0x270];
 /// Octave accumulators implemented (and verified) in bnoise::accumulate.
@@ -287,7 +295,7 @@ impl Texture {
                 && ACC_OK.contains(&c.acc)
                 && (c.turb == 0.0 || c.t_type == 0 || (supported(c.t_type) && ACC_OK.contains(&c.t_acc)))
                 && (c.colour.mode == 0 || !c.has_colour || matches!(c.colour.mode, 1 | 2 | 3 | 4 | 5 | 6 | 7 | 9 | 10 | 12 | 14))
-        }) && self.blend.iter().take(self.ncomp.saturating_sub(1)).all(|&b| b != 14)
+        }) && (std::env::var_os("REBORN_NOBLEND14").is_none() || self.blend.iter().take(self.ncomp.saturating_sub(1)).all(|&b| b != 14))
             && matches!(self.colour.mode, 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 9 | 10 | 12 | 14)
     }
 
@@ -422,6 +430,9 @@ impl Texture {
         };
         // Only components with a bump vector take part: the first one sets it, later ones blend in
         // by their blend mode (alienred38, DesertBump3D: no blend call for bump-less components).
+        if self.blend.contains(&14) {
+            set_w14(pm, self.comp_value_q(&self.comps[0], pm, warp(p), g).1);
+        }
         let (mut v, n0) = comp(&self.comps[0]);
         let mut n = self.comps[0].bump_on.then_some(n0);
         for k in 1..self.ncomp {
@@ -462,6 +473,9 @@ impl Texture {
         let mut col = self.stored_colour;
         let a = &self.comps[0];
         let (mut v, qa) = self.comp_value_q(a, pm, p, g);
+        if self.blend.contains(&14) {
+            set_w14(pm, qa);
+        }
         if a.has_colour {
             if let Some(c) = lookup(&a.colour, v, pm, qa, qa, g) {
                 col = c;
@@ -670,6 +684,8 @@ fn blend_weight(mode: i32, va: f64, vb: f64, g: &Globals) -> f64 {
         3 => c01(g.g500),
         4 => g.g388,
         5 => sm(c01(g.g358 * 4.0 - 0.125)),
+        // Mode 14 (0x5a72d9): noise type 9 at component A's point scaled (0.125, 0.25, 0.125), smoothed twice.
+        6 => W14.with(|c| c.get()),
         7 => c01((va - vb) * 3.0),
         8 => c01((vb - va) * 3.0),
         _ => 0.0,
@@ -748,7 +764,11 @@ fn lookup(m: &ColourMap, t: f64, pm: &Perm, q: [f64; 3], q0: [f64; 3], g: &Globa
         10 => {
             // Bryce 0x5a5026: the value jittered by noise type 9 at component A's point, then the
             // mode-7 gradient.
-            let n = noise(pm, 9, q0[0], q0[1], q0[2], 2) - 0.5 + t;
+            // The buffer is built as (x, z, y) (0x5a5026.., the same instructions as mode 14's). gdb
+            // (workdata/chanprobe.sh) on kairock's alienred38 at three points: Bryce's colours (0.3882, 0.2863,
+            // 0.1725), (0.4078, 0.3020, 0.2000), (0.3961, 0.2902, 0.1843); with (x, y, z) ours were (0.5098,
+            // 0.3333, 0.2000), (0.5255, 0.3529, 0.2235), (0.4941, 0.3333, 0.2039). REBORN_MODE10XYZ: the old order.
+            let n = if std::env::var_os("REBORN_MODE10XYZ").is_some() { noise(pm, 9, q0[0], q0[1], q0[2], 2) } else { noise(pm, 9, q0[0], q0[2], q0[1], 2) } - 0.5 + t;
             Some(grad(&m.c, n.clamp(0.0, 1.0), false))
         }
         7 => Some(jitter(pm, grad(&m.c, t, false), q)),
