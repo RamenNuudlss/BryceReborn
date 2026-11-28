@@ -124,7 +124,10 @@ impl Composite {
                     let b = [d[o], d[o + 1], d[o + 2], d[o + 3]];
                     if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
                 };
-                if (w(56) == 0x23bf || w(56) == 0x3bf) && (16..=8192).contains(&w(0)) && (16..=8192).contains(&w(4)) {
+                // Word 14 is the render flag word: 0x3bf plus 0x2000 (antialiasing) and / or 0x4000 (adaptive
+                // on-screen renderer). Files with 0x63bf were not recognised before, which lost their saved
+                // current time (animatematcompleted: 2.04 s).
+                if w(56) & !0x6000 == 0x3bf && (16..=8192).contains(&w(0)) && (16..=8192).contains(&w(4)) {
                     return Some((d, le));
                 }
             }
@@ -867,6 +870,8 @@ fn is_track(class: &str) -> bool {
 
 /// Scene time the tracks are evaluated at on load (the document's saved current time).
 static EVAL_TIME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Set when the import was asked for an explicit time (not the document's saved current time).
+static EXPLICIT_TIME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Value bytes of a track's key in effect at the document's current time.
 /// Keys after the first are laid out at a stride of value + 44 bytes; the time of key k (k >= 1)
@@ -1299,6 +1304,13 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
         if o.class == "C3dBaseCamera" && tracks.iter().any(|t| t.class.starts_with("Cam_e")) {
             o.name = format!("*{}", o.name);
         }
+        // At the document's saved time the camera record already holds the live pose, and Bryce's own
+        // interpolation of the camera's orientation between keys is not what our per-angle curves give: gdb
+        // (workdata/camrays.sh) on dockworld4 (saved time 5.25 s, between keys): Bryce's first row of camera rays
+        // lies 8 px to the right of ours with a 0.33 degree roll; with the record's pose the render matches
+        // (full-resolution error 1.99 -> 0.84; channelmarker 3.52 -> 1.26, watertest 11.79 -> 11.54). Camera
+        // tracks are evaluated only for an explicitly requested time (REBORN_CAMTRACK=1: always).
+        let cam_saved = o.class == "C3dBaseCamera" && !EXPLICIT_TIME.load(std::sync::atomic::Ordering::Relaxed) && std::env::var_os("REBORN_CAMTRACK").is_none();
         if std::env::var_os("REBORN_NOTRACK").is_some() || (o.class == "C3dBaseCamera" && std::env::var_os("REBORN_NOCAMTRACK").is_some()) {
             out.push(o);
             continue;
@@ -1354,7 +1366,16 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
                 if let Some((a, ale)) = get("Cam_eCraOrient", 3) {
                     if a.len() >= 24 {
                         let bank = get("Cam_eBank", 1).map(|(b, bl)| get_f64(&b, 0, bl)).unwrap_or(get_f64(&a, 16, ale));
-                        let rows = camera_rows(get_f64(&a, 0, ale), get_f64(&a, 8, ale), bank * std::env::var("REBORN_BANKSIGN").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(-1.0));
+                        let bank_s = bank * std::env::var("REBORN_BANKSIGN").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(-1.0);
+                        let rows = if cam_saved {
+                            // The record's own pitch / yaw matrix, with the bank on top (the record carries the
+                            // roll apart: oldcanyon).
+                            let rec: [[f64; 3]; 3] = std::array::from_fn(|i| std::array::from_fn(|j| get_f64(d, 0x17c + 24 * i + 8 * j, le)));
+                            let rz = camera_rows(0.0, 0.0, bank_s);
+                            std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| rz[i][k] * rec[k][j]).sum()))
+                        } else {
+                            camera_rows(get_f64(&a, 0, ale), get_f64(&a, 8, ale), bank_s)
+                        };
                         if std::env::var_os("REBORN_CAMDEBUG").is_some() {
                             eprintln!("camrows {} pitch {} yaw {} bank {} rows {:?}", o.name, get_f64(&a, 0, ale), get_f64(&a, 8, ale), bank, rows);
                         }
@@ -1447,6 +1468,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
     let anim = comp.anim_settings();
     let now = at.unwrap_or_else(|| anim.map_or(0.0, |a| a[2] as f64));
     EVAL_TIME.store(if std::env::var_os("REBORN_TIME0").is_some() { 0f64 } else { now }.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    EXPLICIT_TIME.store(at.is_some(), std::sync::atomic::Ordering::Relaxed);
     // Single-key Obj_e tracks right before each record (for saving edits back).
     let mut obj_tracks: HashMap<u32, [Option<(Vec<usize>, bool)>; 3]> = HashMap::new();
     let mut mat_saves: HashMap<u32, MatSave> = HashMap::new();

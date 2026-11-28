@@ -1899,3 +1899,25 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   0..1; the blend is the usual lerp by that weight. With it "Moltensand" (watertest's water bump, also in
   calypsospacebase) is evaluated instead of approximated: watertest 0.9854/11.88 -> 0.9909/10.05. Not yet compared
   value-for-value with the running program. REBORN_NOBLEND14 restores the approximation.
+
+## Document settings block recognised with flag 0x4000; the camera at the saved time
+
+- The settings block was only recognised with word 14 = 0x23bf or 0x3bf. Files with 0x63bf lost everything read
+  from it, in particular the saved current time (words 0x3c..: end time, frames per second, current time, ...):
+  animatematcompleted is saved at 2.04 s and was rendered at 0. Now matched as (word & ~0x6000) == 0x3bf.
+  animatematcompleted 0.9792/3.79 -> 0.9965/1.29; nothing else moves.
+- At the saved time the live camera's record holds its pose; our evaluation of the camera's orientation tracks
+  between keys (Bezier per angle, like Bryce's value tracks) does not give Bryce's orientation. gdb
+  (workdata/camrays.sh, mapped with workdata/raypix.py) on dockworld4 (saved at 5.25 s): Bryce's first row of camera
+  rays starts 8 px right of ours and runs 0.33 degrees rolled. With the record's pose the full-resolution error
+  falls 1.99 -> 0.84 (channelmarker 3.52 -> 1.26, watertest 11.79 -> 11.54; no change on storm, pendulum,
+  torusballet, eteggs, animatecameracompleted, animatematcompleted). Camera tracks are now evaluated only for an
+  explicitly requested time (REBORN_CAMTRACK=1 forces them). How Bryce interpolates the camera orientation is
+  open (matters for other times only). Object tracks stay: torusballet needs them (7.17 with, 12.53 without),
+  though storm is closer without (9.89 -> 9.01): open.
+- Refined after the full run: the record's matrix carries pitch and yaw only; the bank (track or record field) is
+  still applied on top, Rz(−bank)·M (oldcanyon needs it: 1.0000/0.09, against 0.9973/2.45 without). Full run:
+  channelmarker 0.9761/0.84 -> 0.9967/0.47, dockworld4 0.9757/0.84 -> 0.9950/0.49, nothing worse (33 pass).
+- Open, storm's cones: gdb (workdata/chanprobe.sh) at (2.187, 0.398, −9.909) gives diffusion = ambience value 0.0795,
+  ambient colour (0.1686, 0.2706, 0.2980), specularity 0.4383; ours 0.177 and (0.133, 0.208, 0.247). Their textures
+  use mapping modes 4, 7 and 8, which are not checked against Bryce yet.
