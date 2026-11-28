@@ -1523,9 +1523,50 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
         }
     }
     let mut sources: Vec<Option<SaveInfo>> = Vec::new();
-    let (raw, applied) = materialize(comp.objects());
+    let (mut raw, applied) = materialize(comp.objects());
+    // A square light that is a member of a boolean group and switched off (word 0x110: 0x10000000 set, the
+    // "on" bit 0x100 clear) is a solid in the scene: citydesertdusklanding's Square Light 4 / 5 (0x10000048,
+    // rows 12.74 × 0.27 × 12.74) are the flat pads under its domes. gdb ray tree at pixel (20, 200): the ray
+    // enters the group's object at (33.614, 2.946, 31.584), the pad's z face (centre z 25.22 + 6.37), and
+    // leaves at (33.775, 2.893, 31.521) through its underside (centre y 3.02 − 0.135): a box of the record's
+    // rows, like C3dCube. REBORN_NOLIGHTBODY drops them as before.
+    if std::env::var_os("REBORN_NOLIGHTBODY").is_none() {
+        for o in raw.iter_mut().filter(|o| o.class == "C3dCubeLight" && o.data.len() >= 0x1dc) {
+            if let Some(le) = record_endian(&o.data) {
+                let f = Rec { d: &o.data, le }.u32(0x110);
+                if f & 0x1000_0000 != 0 && f & 0x100 == 0 {
+                    o.class = "C3dCube".to_string();
+                }
+            }
+        }
+        // Bit 0x200 of a light's flag word: the light's body is a surface in the scene as well, with the
+        // light's own material. calypsospacebase's six cone lights (0x10000348; material T 0.502, yellow
+        // (0.949, 0.992, 0.122), ambience 1) show in Bryce's render as translucent yellow cones from each
+        // lamp to the ground: over the dark sky at (620, 140) the reference has (90, 108, 63) where the
+        // scene without them has (4, 32, 59), over the lit ground at (600, 170) (157, 133, 67) against
+        // (161, 112, 97). vlx's Radial Light 1 (0x80001300, rows 0.46) is met by camera rays 0.457 from its
+        // centre (workdata/raytree2.sh), the radius of a C3dSphere with those rows. The body is a second
+        // record of the matching primitive class; which classes get one is REBORN_LIGHTBODIES (default
+        // "cone"; "cone,sphere" adds sphere lights, "none" drops them).
+        let which = std::env::var("REBORN_LIGHTBODIES").unwrap_or_else(|_| "cone".to_string());
+        let mut bodies = Vec::new();
+        for o in raw.iter().filter(|o| o.data.len() >= 0x1dc) {
+            let class = match o.class.as_str() {
+                "C3dConeLight" if which.contains("cone") => "C3dCone",
+                "C3dSphereLight" if which.contains("sphere") => "C3dSphere",
+                _ => continue,
+            };
+            if let Some(le) = record_endian(&o.data) {
+                if (Rec { d: &o.data, le }).u32(0x110) & 0x200 != 0 {
+                    bodies.push(RawObject { class: class.to_string(), name: o.name.clone(), id: o.id, ptr: o.ptr, data: o.data.clone() });
+                }
+            }
+        }
+        raw.extend(bodies);
+    }
     let mut notes = vec![format!("{applied} track values applied at time {now:.2}")];
     let mut objects = Vec::new();
+    let mut csg_sub: Vec<(u32, u32, crate::scene::Role)> = Vec::new();
     let mut lights: Vec<crate::scene::Light> = Vec::new();
     let mut cams: Vec<BrCamera> = Vec::new();
     // World centre of every placed object, by runtime pointer (targets of tracking links).
@@ -2184,7 +2225,17 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                             objects.push(ob);
                             sources.push(None);
                         }
-                        lights.push(crate::scene::Light { position, color, intensity, cone, parallel, softness, falloff, gel: None, visible, apex: apex_w, mat: light_mat, mat_frame: (mw, centre) });
+                        // The light loop takes a light only with bit 0x100 of its flag word (0x5e2874..0x5e288a: `and ecx,
+                        // 0x100; je next`) and skips its shadow ray with bit 0x800 (0x5e2b25). citydesertdusklanding's
+                        // dome lights (0x908) light the buildings under the domes: Bryce's pixel (416, 352) is
+                        // (51, 112, 34) where ours, shadowed, was (36, 14, 7). REBORN_LIGHTOFFLIT / REBORN_LIGHT800SHADOW
+                        // keep the old behaviour.
+                        if flags & 0x100 == 0 && std::env::var_os("REBORN_LIGHTOFFLIT").is_none() {
+                            notes.push(format!("light {} is switched off (flags {flags:#x})", o.name));
+                            continue;
+                        }
+                        let no_shadow = flags & 0x800 != 0 && std::env::var_os("REBORN_LIGHT800SHADOW").is_none();
+                        lights.push(crate::scene::Light { no_shadow, position, color, intensity, cone, parallel, softness, falloff, gel: None, visible, apex: apex_w, mat: light_mat, mat_frame: (mw, centre) });
                     }
                 }
             }
@@ -2475,8 +2526,13 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
         let exact_night = sky.bryce.filter(|_| std::env::var_os("REBORN_MOONK").is_none()).map(|b| {
             crate::sky::ExactDome::new(&b, -sky.sun_dir, sky.haze_color, sky.sun_rec_a, sky.sun_rec_b, (sky.fog_height, sky.fog_density_raw, sky.fog_color)).night_light()
         });
+        // The night colour does not depend on the sun's own colour: dockworld4's sun record colour is black
+        // and Bryce's light loop still has the sun object at colour (0.3349, 0.3349, 0.4186), I 1.1255
+        // (workdata/lightprobe.sh at (12.857, 4.526, 4.060)); on the ray (0.961599, −0.191990, 0.196131)
+        // Bryce's (0.1559, 0.0956, 0.0743) is our far lamp's (0.1095, 0.0671, 0.0486) plus base · N·L 0.253 ·
+        // 1.1255 · that colour. REBORN_NIGHTSUNCOL keeps "no moonlight under a black sun".
         match exact_night {
-            Some(c) if sky.sun_color != Vec3::ZERO => sky.sun_color = c * (287.0 / 255.0),
+            Some(c) if sky.sun_color != Vec3::ZERO || std::env::var_os("REBORN_NIGHTSUNCOL").is_none() => sky.sun_color = c * (287.0 / 255.0),
             _ => sky.sun_color *= envk("REBORN_MOONK", 0.5),
         }
         notes.push(format!("night: moon light from {:.2?}, colour {:.4?}", sky.sun_dir.to_array(), sky.sun_color.to_array()));
@@ -2522,6 +2578,33 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                 o.csg = None;
             }
         }
+        // A group with the boolean-member bit (word 0x110: 0x10000000) and a role is a member of the group
+        // that holds it: its solid joins that group's boolean. citydesertdusklanding: the building groups
+        // (0x10020048) inside each dome group lie inside the dome sphere, and Bryce's ray through the dome
+        // at pixel (416, 352) goes on to the ground at (10.624, 0.031, 25.389) (workdata/raytree2.sh, probe
+        // pixel (130, 110)) where ours met a building at (9.257, 1.669, 27.606): the union has no inner
+        // faces. REBORN_NONESTEDCSG keeps nested groups as separate solids.
+        if std::env::var_os("REBORN_NONESTEDCSG").is_none() {
+            for o in raw.iter().filter(|o| o.class == "C3dGroupType" && o.data.len() >= 0x114) {
+                let f = Rec { d: &o.data, le: record_le(&o.class, &o.data) }.u32(0x110);
+                use crate::scene::Role::*;
+                let role = if f & 0x10 != 0 {
+                    Negative
+                } else if f & 0x20 != 0 {
+                    Intersect
+                } else if f & 0x08 != 0 {
+                    Positive
+                } else {
+                    continue;
+                };
+                if f & 0x1000_0000 == 0 || !active.contains(&o.ptr) {
+                    continue;
+                }
+                if let Some(&parent) = groups.parent.get(&o.ptr).filter(|p| **p != 0 && **p != o.ptr) {
+                    csg_sub.push((o.ptr, parent, role));
+                }
+            }
+        }
     }
     // Atmosphere Off: the sun no longer lights surfaces; only light objects do (lavalake, statue).
     // The sun lights surfaces when its flags have 0x100, whatever the sky mode: heirspinner (Atmosphere
@@ -2560,7 +2643,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
         Some(k) => lights.into_iter().enumerate().filter(|(i, _)| *i == k).map(|(_, l)| l).collect(),
         None => lights,
     };
-    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render() }, notes, sources, sky_save, anim, doc_size: comp.doc_size() })
+    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), csg_sub }, notes, sources, sky_save, anim, doc_size: comp.doc_size() })
 }
 
 /// Terrain record: 900-byte header then an N×N grid of 16-bit heights.

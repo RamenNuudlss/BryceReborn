@@ -743,6 +743,7 @@ impl Sky {
         if let Some(b) = &self.bryce {
             let exact_ok = match std::env::var("REBORN_EXACTDOME").as_deref() {
                 Ok("all") => b.mode != SkyMode::AtmosphereOff,
+                Ok("withoff") => true,
                 Ok("off") => false,
                 // Verified so far: day skies in Soft mode (terrain1 matches Bryce's sky to ~0.005).
                 // Verified so far: day skies in Soft and Darker modes (terrain1, discogateway: every
@@ -773,6 +774,18 @@ impl Sky {
                 return c;
             }
             let mut c = self.bryce_dome(b, dir);
+            // With the atmosphere off the background still goes through the haze and fog of the surface
+            // routine, as a surface infinitely far away (the result no longer changes beyond ~1000 units).
+            // calypsospacebase (haze 0.20, colour (0.37, 0.44, 0.47), fog 0.020 at 3.5), column x = 560 of its
+            // reference from y = 100 down to the horizon at 148: (10, 36, 62), (16, 41, 64), (24, 47, 68),
+            // (35, 56, 74), (66, 82, 92); this gives (11, 37, 62), (16, 41, 65), (25, 48, 69), (36, 56, 74), (66,
+            // 82, 92), the flat background colour (4, 32, 59) everywhere. REBORN_OFFDOMEFLAT keeps it flat.
+            if b.mode == SkyMode::AtmosphereOff && std::env::var_os("REBORN_OFFDOMEFLAT").is_none() && std::env::var_os("REBORN_FITHAZEOFF").is_none() {
+                let dist = std::env::var("REBORN_OFFDOMEHAZE").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0e5);
+                let sun = if self.night > 0.0 { -self.sun_dir } else { self.sun_dir };
+                let ex = ExactDome::new(b, sun, self.haze_color, self.sun_rec_a, self.sun_rec_b, (self.fog_height, self.fog_density_raw, self.fog_color));
+                c = ex.along(c, origin.y, dir, dist);
+            }
             // Sun disc (about 2.2° radius in reference renders) with a soft halo.
             if b.mode != SkyMode::AtmosphereOff && self.night == 0.0 && std::env::var_os("REBORN_NOSUNDISC").is_none() {
                 let cs = dir.dot(self.sun_dir);

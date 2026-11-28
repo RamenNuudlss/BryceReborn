@@ -724,6 +724,8 @@ pub struct Light {
     pub softness: f32,
     /// Light Lab falloff: 0 none, 1 linear (Bryce's default, fitted on reference renders), 2 squared.
     pub falloff: u8,
+    /// Flag word 0x110 bit 0x800: the light loop skips this light's shadow ray (0x5e2b25..0x5e2b3b).
+    pub no_shadow: bool,
     /// Picture gel: the image a spotlight projects (tints the beam by it).
     pub gel: Option<std::sync::Arc<crate::picture::Image>>,
     /// Visible light (record word 0x110 bit 0x80000000): the radius of the light object, inside which
@@ -855,6 +857,10 @@ pub struct Scene {
     /// words 2, 3 and 14; 0x2000 antialiasing, 0x4000 the 4x4 adaptive renderer). Bryce renders the scene
     /// that way by itself right after loading it.
     pub screen_render: Option<(usize, usize, u32)>,
+    /// Boolean groups that are themselves members of a boolean group: (sub-group, parent group, role).
+    /// The sub-group's solid takes part in the parent's like a primitive (citydesertdusklanding: the
+    /// building groups inside each dome group are swallowed by the dome's union).
+    pub csg_sub: Vec<(u32, u32, Role)>,
 }
 
 thread_local! {
@@ -901,6 +907,7 @@ impl Scene {
                     }
                     continue;
                 }
+                let g = self.csg_top(g);
                 if !groups.contains(&g) {
                     groups.push(g);
                 }
@@ -941,6 +948,33 @@ impl Scene {
         best
     }
 
+    /// The outermost boolean group that group `g` is a member of (itself when it is not nested).
+    fn csg_top(&self, g: u32) -> u32 {
+        let mut g = g;
+        for _ in 0..16 {
+            match self.csg_sub.iter().find(|(c, _, _)| *c == g) {
+                Some(&(_, p, _)) => g = p,
+                None => break,
+            }
+        }
+        g
+    }
+
+    /// Whether group `og` is `g` or nested somewhere inside it, and whether an odd number of negative roles
+    /// lies on the way up (the member's faces then cut the solid the other way round).
+    fn csg_within(&self, og: u32, g: u32) -> Option<bool> {
+        let (mut x, mut neg) = (og, false);
+        for _ in 0..16 {
+            if x == g {
+                return Some(neg);
+            }
+            let &(_, p, r) = self.csg_sub.iter().find(|(c, _, _)| *c == x)?;
+            neg ^= r == Role::Negative;
+            x = p;
+        }
+        None
+    }
+
     /// Inside the boolean solid of group `g`: in some positive, in no negative, and in every
     /// intersect object.
     fn csg_inside(&self, g: u32, p: Vec3) -> bool {
@@ -965,6 +999,28 @@ impl Scene {
                 _ => {}
             }
         }
+        // Nested boolean groups are members with their own role.
+        for &(c, par, role) in &self.csg_sub {
+            if par != g {
+                continue;
+            }
+            let inside = self.csg_inside(c, p);
+            match role {
+                Role::Positive => pos |= inside,
+                Role::Negative => {
+                    if inside {
+                        return false;
+                    }
+                }
+                Role::Intersect => {
+                    if all && !inside {
+                        return false;
+                    }
+                    any_int = true;
+                    in_int |= inside;
+                }
+            }
+        }
         pos && (all || !any_int || in_int)
     }
 
@@ -978,7 +1034,7 @@ impl Scene {
             let start = Ray { o: ray.o + ray.d * t0, d: ray.d };
             let mut near: Option<(f32, Vec3, usize)> = None;
             for (i, o) in self.objects.iter().enumerate() {
-                if o.csg.is_some_and(|(gg, _)| gg == g) {
+                if o.csg.is_some_and(|(gg, _)| gg == g || self.csg_within(gg, g).is_some()) {
                     if let Some((t, n)) = o.intersect(&start, near.map_or(t_max - t0, |h| h.0)) {
                         near = Some((t, n, i));
                     }
@@ -996,7 +1052,7 @@ impl Scene {
             }
             if p_in != p_out {
                 // Cut faces of negative objects face the other way.
-                let n = if self.objects[i].csg.is_some_and(|(_, r)| r == Role::Negative) { -n } else { n };
+                let n = if self.objects[i].csg.is_some_and(|(gg, r)| (r == Role::Negative) ^ self.csg_within(gg, g).unwrap_or(false)) { -n } else { n };
                 return Some(Hit { t: th, n, obj: i, front: None });
             }
             t0 = th + eps;

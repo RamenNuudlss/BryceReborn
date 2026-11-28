@@ -80,6 +80,11 @@ fn fuzzy_closed_scale(shape: &crate::scene::Shape) -> Option<f32> {
     }
 }
 
+/// A flag-4 (glow) surface material: shadow rays pass it unchanged (sample flag 0x80, 0x5e4db0 -> 0x5e514a).
+fn glow4(m: &Material) -> bool {
+    m.bflags & 4 != 0 && m.volume.is_none() && std::env::var_os("REBORN_NOGLOW4").is_none()
+}
+
 /// Restores the entered-object marker when a shadow walk ends.
 struct EnteredGuard(Option<usize>);
 impl Drop for EnteredGuard {
@@ -140,7 +145,7 @@ impl Scene {
                 continue;
             }
             let m = &self.objects[h.obj].material;
-            let vol = m.volume.is_some() && std::env::var_os("REBORN_VOLSHADOW").is_none();
+            let vol = (m.volume.is_some() && std::env::var_os("REBORN_VOLSHADOW").is_none()) || glow4(m);
             if !vol {
                 if m.transparency <= 0.0 {
                     // An opaque hit ends the shadow ray; the filter gathered so far stays (Bryce's
@@ -265,7 +270,7 @@ impl Scene {
             }
             match hit {
                 None => return (vis, col),
-                Some(h) if Some(h.obj) == own => {
+                Some(h) if Some(h.obj) == own || glow4(&self.objects[h.obj].material) => {
                     ray.o = ray.o + ray.d * (h.t + 1e-3);
                 }
                 Some(h) if self.objects[h.obj].material.volume.is_some() && self.objects[h.obj].material.bflags & 0x2080 != 0 => {
@@ -464,11 +469,56 @@ impl Scene {
             let a = self.fuzzy_opacity(hit.obj, p, q, t_tex);
             fuzzy = Some((a, b));
         }
+        // Surface materials with flag 0x2000 (0x5e5407..0x5e55f8): a straight continuation ray is traced
+        // from the hit in a fresh context and its colour is stored at ctx+0xcc, where the light loop's
+        // sum starts (0x5e280f), so the surface's own lighting is added on top of what lies behind. The
+        // continuation is hazed from the eye like any ray. gdb ray tree, citydesertdusklanding's pad (Square
+        // Light 5, material flags 0x12048) at pixel (20, 200): ground (0.2619, 0.0950, 0.1934) -> exit hit
+        // (0.3528, 0.1045, 0.1695) -> entry hit (0.4295, 0.1121, 0.1494), i.e. only haze toward (1, 0.172, 0)
+        // by 0.123 over 9.3 units and again by 0.1185 over 36.1. The same tree shape (one straight child
+        // per hit) shows on vlx's light sphere (flags 0x12004, T 0.5), so no separate transmitted ray.
+        // REBORN_NOPASS2000 shades such surfaces as ordinary ones.
+        let mut behind = Vec3::ZERO;
+        let pass2000 = m.bflags & 0x2000 != 0 && m.volume.is_none() && fuzzy.is_none() && depth < 64 && std::env::var_os("REBORN_NOPASS2000").is_none();
+        if pass2000 {
+            let child = Ray { o: p + ray.d * 1e-3, d: ray.d };
+            let was = crate::scene::ENTERED.with(|e| e.replace(if inside { None } else { Some(hit.obj) }));
+            // The child's haze runs from the eye, and every level hazes what it returns again: the three
+            // steps above are a ≈ 0.14, 0.123, 0.1185 at 45.4, 36.3 and 36.1 from the camera.
+            let hz = HAZE_FROM.with(|h| h.get());
+            HAZE_FROM.with(|h| h.set((hz.0 + hit.t + 1e-3, Some(hz.1.unwrap_or(ray.o)))));
+            behind = self.trace(&child, depth + 1, max_depth);
+            HAZE_FROM.with(|h| h.set(hz));
+            crate::scene::ENTERED.with(|e| e.set(was));
+        }
         // Textures are evaluated with the hit's own normal: Bryce's material routine builds the bump from
         // the same evaluation that gives colour and values (0x561540), so their slope terms (texture
         // globals) cannot see the bumped normal. REBORN_TEXBUMPN passes the bumped one as before.
         let nt = if std::env::var_os("REBORN_TEXBUMPN").is_some() { ns } else { n };
         let base = m.color_at(p, nt);
+
+        // Material flag 4 (0x5e4c1a..0x5e4d41, right after the material routine): the shading sample is
+        // rewritten to a glow: flags = 0xa0, diffusion 0, ambient colour = diffuse colour, ambience =
+        // 0.3 − 0.3·T (0x62c9d0), specularity 0, T = 0.7 + 0.3·T (0x62c9d8 / 0x62c9e0), reflection, ior and the
+        // Fresnel terms 0. This is the default material of light objects, whose bodies are surfaces when their
+        // flag word has 0x200. gdb ray trees: calypsospacebase's cone light (T 0.502, colour (0.949, 0.992,
+        // 0.122)) returns (0.1418, 0.1482, 0.0182) + 0.851 × its straight child at both the entry and the
+        // exit hit; vlx's light sphere (T 0.5, white, sky ambient (0.44, 0.65, 0.99)) (0.0665, 0.0982,
+        // 0.1482) + 0.85 × child. Sample flag 0x20 keeps shadows off it (0x5e2b41) and 0x80 lets shadow rays
+        // through (0x5e4db0 -> 0x5e514a). REBORN_NOGLOW4 shades such materials as ordinary ones.
+        if m.bflags & 4 != 0 && m.volume.is_none() && fuzzy.is_none() && !pass2000 && std::env::var_os("REBORN_NOGLOW4").is_none() {
+            let t0 = m.trans_at(p, nt).unwrap_or(m.transparency);
+            let mut color = self.sky.ambient * (self.sky.surface_ambient * 0.3 * (1.0 - t0)) * base;
+            if depth < max_depth {
+                let child = Ray { o: p + ray.d * 1e-3, d: ray.d };
+                let was = crate::scene::ENTERED.with(|e| e.replace((!inside).then_some(hit.obj)));
+                let t = self.trace(&child, depth + 1, max_depth);
+                crate::scene::ENTERED.with(|e| e.set(was));
+                color += t * (0.7 + 0.3 * t0) * m.trans_color_at(p, nt);
+            }
+            let (hz_off, hz_eye) = HAZE_FROM.with(|h| h.get());
+            return self.sky.atmosphere(color, hz_eye.unwrap_or(ray.o), p, hit.t + hz_off);
+        }
 
         // Local illumination.
         let l = self.sky.sun_dir;
@@ -607,7 +657,7 @@ impl Scene {
                 crate::scene::ENTERED.with(|e| e.set(if inside { None } else { Some(hit.obj) }));
             }
             let old_shadow = std::env::var_os("REBORN_OLDSHADOW").is_some();
-            let (tr, tcol) = if std::env::var_os("REBORN_NOLIGHTSHADOW").is_some() {
+            let (tr, tcol) = if l.no_shadow || std::env::var_os("REBORN_NOLIGHTSHADOW").is_some() {
                 (1.0, Vec3::ONE)
             } else if old_shadow {
                 let b = self.light_blocked(shadow_ray.o, shadow_ray.d, if far { f32::INFINITY } else { d2.sqrt() });
@@ -672,7 +722,7 @@ impl Scene {
             Some(v) => v,
             None => m.reflection,
         };
-        let mut kt = if fuzzy.is_some() { 0.0 } else { m.trans_at(p, nt).unwrap_or(m.transparency) };
+        let mut kt = if fuzzy.is_some() || pass2000 { 0.0 } else { m.trans_at(p, nt).unwrap_or(m.transparency) };
         // The tracer lerps toward the transmitted colour only when the shading sample's flags (the
         // material flag word, 0x5678a0 copies memory 0x324 to S+0) have 8: 0x5e674c `test byte ptr
         // [esp+0x118], 8; je 0x5e69c9`. Every other transparent material goes through the weighted
@@ -730,7 +780,7 @@ impl Scene {
         // transmitted child, 0.2010). Opt-in (REBORN_INSIDENOLOCAL, with
         // REBORN_BACKLIT): camerascenecompleted's reference shows a ball's back faces shaded from inside.
         let (local, spec) = if inside && transp && std::env::var_os("REBORN_INSIDENOLOCAL").is_some() { (Vec3::ZERO, Vec3::ZERO) } else { (local, spec) };
-        let mut color = local * kl + spec;
+        let mut color = local * kl + spec + behind;
         let mut refl_add = Vec3::ZERO;
         if depth < max_depth {
             if kr > 0.005 {

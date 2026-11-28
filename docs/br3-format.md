@@ -1987,3 +1987,82 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   sampleargs.sh, rtstruct.sh, dis.sh (listing from an address), diffmap.py / crop.py / shift.py (where a
   render differs from its reference), one.sh (render and score one scene); examples recdiff2, grouplens;
   REBORN_CSGDEBUG prints the boolean walk.
+
+## Moonlight under a black sun, light bodies, flag 0x2000 surfaces, light on / no-shadow bits
+
+- The night light does not depend on the sun's own colour. dockworld4's sun record colour is black; Bryce's
+  light loop still has the sun object at colour (0.3349, 0.3349, 0.4186), I 1.1255 (workdata/lightprobe.sh at
+  (12.857, 4.526, 4.060)). On the ray o (−3.89288, 7.93159, 0.58214) d (0.961599, −0.191990, 0.196131)
+  (workdata/lightray.sh) Bryce's colour (0.1559, 0.0956, 0.0743) is our far lamp's term (0.1095, 0.0671,
+  0.0486, N·L 0.6987 against Bryce's 0.6985) plus base · N·L 0.253 · 1.1255 · that colour. The bump vectors
+  at four plank points equal Bryce's to 4 decimals (workdata/bumpnear.sh against examples/bumpat).
+  dockworld4 0.9950/0.49 -> 1.0000/0.02; no other scene changes (39 pass). REBORN_NIGHTSUNCOL.
+- A square light that belongs to a boolean group and is switched off (flag word 0x110 = 0x10000048: group
+  member bit 0x10000000, no "on" bit 0x100) is a solid. citydesertdusklanding's Square Light 4 / 5 (rows
+  12.74 × 0.27 × 12.74) are the pads under the domes: ray tree at pixel (20, 200), the ray enters the
+  group's object at (33.614, 2.946, 31.584) (the pad's z face, centre z 25.22 + 6.37) and leaves at (33.775,
+  2.893, 31.521) (its underside, centre y 3.02 − 0.135): a box of the record's rows like C3dCube. Imported
+  as a cube (REBORN_NOLIGHTBODY). Cone and sphere lights with the member bit (calypsospacebase's cone
+  lights are 0x10000348) are not treated: no evidence yet for their bodies.
+- Surface materials with flag 0x2000 (0x5e5407..0x5e55f8): the tracer sends a straight continuation ray from
+  the hit (white weight, same direction, inside list updated through the object's vfunc +0x168), stores its
+  colour at ctx+0xcc, and the light loop's sum starts from that slot (0x5e280f..0x5e283b), so the surface's
+  own lighting and ambient are added on top of what lies behind; no separate transmitted ray shows in the
+  trees (vlx's light sphere has T 0.5 and one child per hit). Each level then hazes its result from the eye.
+  The pad (material flags 0x12048, black): ground (0.2619, 0.0950, 0.1934) -> exit hit (0.3528, 0.1045,
+  0.1695) -> entry hit (0.4295, 0.1121, 0.1494); ours (0.262, 0.100, 0.199) -> (0.353, 0.109, 0.174) -> (0.430,
+  0.116, 0.153). REBORN_NOPASS2000. citydesertdusklanding 0.9603/3.48 -> 0.9638/2.58.
+  (vlx's light sphere: local (0.0665, 0.0982, 0.1482) = 0.151 × the sky ambient (0.44, 0.65, 0.99) and its
+  child weighted 0.85 at both hits; the sphere is not in our scene and the 0.85 is not explained.)
+- Light flag word 0x110 (memory +0x87c) in the light loop 0x5e2680: bit 0x100 = the light is on
+  (0x5e2874..0x5e288a skips it otherwise), bit 0x800 = no shadow ray (0x5e2b25..0x5e2b3b jumps past the
+  shadow call, as does shading-sample flag 0x20). citydesertdusklanding's dome lights are 0x908: Bryce's
+  pixel (416, 352) on a building under the dome is (51, 112, 34), ours with shadows (36, 14, 7). Cube lights
+  with 0x8 or 0x10000048 have no 0x100 and are off. REBORN_LIGHTOFFLIT, REBORN_LIGHT800SHADOW.
+
+## Nested boolean groups, flag-4 glow materials, light bodies (bit 0x200)
+
+- A group that has the boolean-member bit (word 0x110: 0x10000000) and a role is a member of the group that
+  holds it; its solid takes part in that group's boolean like a primitive. citydesertdusklanding: seven
+  building groups (0x10020048, each a positive cube with an intersect cube) sit inside each dome group
+  with the dome spheres (0x10000048). Bryce's ray through the dome at pixel (416, 352) (workdata/raytree2.sh,
+  probe pixel (130, 110)) meets the dome at (7.589, 3.487, 30.140) and then the ground at (10.624, 0.031,
+  25.389); ours met a building at (9.257, 1.669, 27.606): inside the union there are no faces. Scene.csg_sub
+  holds (sub-group, parent, role); REBORN_NONESTEDCSG keeps the groups apart.
+  citydesertdusklanding 0.9638/2.58 -> 0.9993/0.56 (with the light bits above); 40 pass, none worse.
+- Material flag 4 turns the shading sample into a glow (0x5e4c1a..0x5e4d41, straight after the material
+  routine 0x5626d0): sample flags = 0xa0, diffusion (S+0x10) = 0, ambient colour (S+0x18) = diffuse colour
+  (S+4), ambience (S+0x28) = 0.3 − 0.3·T (0x62c9d0), specularity (S+0x40) = 0, T (S+0x60) = 0.7 + 0.3·T
+  (0x62c9d8 = −0.3, 0x62c9e0 = 0.7), and S+0x78, +0x80, +0x88 (ior), +0xb0, +0xc0, +0xd0 = 0. Sample flag 0x20
+  keeps shadows off the surface (0x5e2b41), 0x80 sends shadow rays straight through it (0x5e4db0 ->
+  0x5e514a). It is the default material of light objects. gdb ray trees: calypsospacebase's cone light
+  (material T 0.502, colour (0.949, 0.992, 0.122)): each hit = (0.1418, 0.1482, 0.0182) + 0.851 × its
+  straight child, i.e. 0.1494 × colour × sky ambient (1, 1, 1) and 0.7 + 0.3·0.502; vlx's light sphere (T 0.5,
+  white, sky ambient (0.44, 0.65, 0.99)): (0.0665, 0.0982, 0.1482) + 0.85 × child. REBORN_NOGLOW4.
+- A light whose flag word has 0x200 has its body in the scene as a surface with that material: the
+  primitive of the light's class with the light's rows (cone light -> C3dCone, apex at local y = +1;
+  sphere light -> C3dSphere: vlx's is hit 0.457 from its centre with rows 0.46). calypsospacebase's six
+  cone lights (0x10000348) are the translucent yellow cones of its reference; our colours on the ray of
+  probe pixel (194, 44) follow Bryce's (local 0.145 / 0.151 / 0.025 against 0.1418 / 0.1482 / 0.0182; the
+  rest of that pixel's difference is the night sky near the horizon behind the cone: Bryce (0.1415, 0.2230,
+  0.2930), ours (0.016, 0.125, 0.231)). calypsospacebase 0.9269/4.15 -> 0.9935/2.03; lightcompleted and
+  movingsmoker (cone lights 0x3300) keep their scores. REBORN_LIGHTBODIES=cone|cone,sphere|none.
+
+## Mapping mode 3 (Parametric Scaled) and the atmosphere-off background
+
+- The mapping routine 0x55f440 dispatches on the mode through the table at 0x5610d8: 0 0x55f705, 1 0x55f893,
+  2 0x55f9c8, 3 0x55fba3, 4 0x55fe4b, 5 0x55ff8d, 6 0x5602f4, 7 0x560593, 8 0x560847, 9 0x560a1e, 10 0x560ce0.
+- Mode 3 (0x55fba3..0x55fc5c): the three frequencies are multiplied by the signed sum of the matching row
+  of the object's world matrix times 0.5 (0x629648), and the mapping then runs as the parametric one.
+  gdb at the picture lookup 0x5c789a (workdata/pictprobe.sh: esi = [esp+0xa4], u at +8, v at +0x10) on
+  calypsospacebase, pictures of frequency 3 (scale 0.1176): tower cone (rows (−1.8794, 0, 0.6840), (0, 4,
+  0)) at (−10.0325, 1.5683, 28.9473): (−0.47741, 1.17619), ours (−0.47741, 1.17623); dome sphere (rows of
+  length 4.7065, height row 1.56885, in a slightly turned group) at (−7.7076, 8.7689, 27.2576): (−1.71826,
+  0.64015), ours (−1.71827, 0.64013). Before, mode 3 fell through to world space and the window lights
+  were about 2.5 times too dense. REBORN_MODE3WORLD. (examples/pictuv prints our picture (u, v).)
+- With the atmosphere off the background goes through the surface haze / fog routine as a point
+  infinitely far away. calypsospacebase's reference, column x = 560 from y = 100 to the horizon at 148:
+  (10, 36, 62), (16, 41, 64), (24, 47, 68), (35, 56, 74), (66, 82, 92); ours now (11, 37, 62), (16, 41, 65), (25,
+  48, 69), (36, 56, 74), (66, 82, 92) (it was the flat (4, 32, 59)). The same shows in the ray tree of a cone
+  pixel there: the sky behind the cone is (0.1415, 0.2230, 0.2930). REBORN_OFFDOMEFLAT.
+  calypsospacebase 0.9935/2.03 -> 0.9982/1.41 with both.

@@ -128,7 +128,22 @@ impl TexSpace {
                     top: Some((to_local, t.as_dvec3(), lo, hi, thr)),
                 }
             }
-            2 if std::env::var_os("REBORN_NOPARAM").is_none() => {
+            2 | 3 if std::env::var_os("REBORN_NOPARAM").is_none() && (map.mode == 2 || std::env::var_os("REBORN_MODE3WORLD").is_none()) => {
+                // Mode 3, Parametric Scaled (0x55fba3..0x55fc5c): each frequency is first multiplied by the
+                // signed sum of the matching row of the object's world matrix times 0.5 (0x629648), then
+                // the mapping goes on as the parametric one. gdb at the picture lookup 0x5c789a
+                // (workdata/pictprobe.sh) on calypsospacebase, pictures of frequency 3: the tower cone (rows
+                // (−1.8794, 0, 0.6840), (0, 4, 0), ..) gets (u, v) = (−0.59767, 2.0000) × our parametric
+                // (3u, 3v) at five points, and (−1.8794 + 0.6840)/2 = −0.5977, 4/2 = 2; the dome sphere (in a
+                // slightly turned group) (−1.51089, 0.78442), its height row 1.56885/2. Our matrix columns
+                // are twice the record's rows, hence the quarter. REBORN_MODE3WORLD maps it as world space
+                // as before.
+                let f = if map.mode == 3 {
+                    let rs = |c: Vec3| ((c.x + c.y + c.z) * 0.25) as f64;
+                    f * glam::DVec3::new(rs(m.x_axis), rs(m.y_axis), rs(m.z_axis))
+                } else {
+                    f
+                };
                 // Parametric: (u, v, 1) · R · diag(f) + offset; our primitives are half the size of
                 // Bryce's [-1, 1] cube, hence the factor 2 on the local point.
                 // Bryce's cube is half its siblings' size (±0.25 of the record rows), and its
