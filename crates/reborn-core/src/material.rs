@@ -784,6 +784,9 @@ impl Material {
             // is used as it is for object and world mappings (0x5b12d8).
             let g = { let tp = space.apply(p); tex.bump(perm, tp, &globals(n, tp)) };
             let g = Vec3::new(g[0] as f32, g[1] as f32, g[2] as f32);
+            if std::env::var_os("REBORN_BUMPDEBUG").is_some() {
+                eprintln!("bump vec {g:.6} tp {:?}", space.apply(p));
+            }
             return (n - g * b.amount * sgn).normalize_or_zero();
         }
         if let Some((tex, perm, space)) = &b.tex {

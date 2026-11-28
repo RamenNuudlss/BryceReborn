@@ -1681,3 +1681,15 @@ Light::mat_tint (REBORN_LIGHTTEXWORLD keeps the lit world point). At Bryce's thr
 ours is now (0.09, 0.11, 0.51), (0.11, 0.13, 0.52), (0.47, 0.58, 0.80) against (0.357, 0.439, 0.714), (0.671,
 0.808, 0.937), (0.776, 0.867, 0.957): same trend, not yet exact (type-8 noise unverified). lightcompleted
 0.9979/1.28 -> 0.9992/0.81 (passes).
+
+## Cone lights: the material is evaluated on the cone's base disc
+
+0x539d6f..0x53a0bc (the cone light's routine 0x539bc0, material flag 0x40): v = normalize(local point − (0, 1, 0)),
+s = −2 / v.y (0x6282d0), local texture point (s·v.x, −1, s·v.z) mapped back with the object matrix (0x604cb0); the
+normal is the transformed (0, −1, 0) (0x5c8ba0), u = angle about the axis, v = radius. gdb (workdata/beamlight.sh)
+on lightcompleted's spotlight, six beam samples: Bryce lc (0.4235, 0.5216, 0.7647), (0.6078, 0.7451, 0.9059),
+(0.5412, 0.6627, 0.8549), (0.1451, 0.1804, 0.5490), (0.2235, 0.2745, 0.6078), (0.1451, 0.1765, 0.5490); ours
+(0.4275, 0.5255, 0.7686), (0.6118, 0.7490, 0.9059), (0.5608, 0.6863, 0.8667), (0.1490, 0.1843, 0.5529), (0.2235,
+0.2706, 0.6078), (0.1451, 0.1765, 0.5490). The unit-sphere mapping (0x59cf60) stays for the other light classes
+(REBORN_CONETEXSPHERE forces it). Noise type 8 was checked against the running program at ten points
+(workdata/n8probe.sh: exact to the printed digits). lightcompleted 0.9992/0.81 -> 0.9999/0.35.

@@ -686,6 +686,18 @@ impl Light {
             return m.color_at(p, Vec3::Y);
         }
         let inv = mw.inverse();
+        if let (Some(_), Some((_, false))) = (self.apex, self.cone) {
+            // Cone light (0x539d6f..0x53a0bc): the local point is projected from the apex (0, 1, 0)
+            // onto the base plane y = -1 (s = -2 / v.y, 0x6282d0), mapped back with the object
+            // matrix (0x604cb0); the normal is the transformed (0, -1, 0).
+            let v = (inv * (p - c) - Vec3::Y).normalize_or_zero();
+            if v.y.abs() > 1e-12 && std::env::var_os("REBORN_CONETEXSPHERE").is_none() {
+                let s = -2.0 / v.y;
+                let q = c + mw * Vec3::new(s * v.x, -1.0, s * v.z);
+                let n = (inv.transpose() * Vec3::NEG_Y).normalize_or_zero();
+                return m.color_at(q, n);
+            }
+        }
         let dir = (inv * (p - c)).normalize_or_zero();
         let q = c + mw * dir;
         let n = (inv.transpose() * dir).normalize_or_zero();
