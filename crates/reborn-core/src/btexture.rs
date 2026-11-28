@@ -10,6 +10,20 @@ use crate::bnoise::{accumulate, noise, supported, Perm};
 
 /// Runtime offset 0 of the texture object inside a C3dTexture record.
 const BASE: usize = 0x1f8;
+
+thread_local! {
+    /// Bryce's shifted-point globals 0x6374b8 / 0x6374d0 / 0x6374e8 (the texture point moved by +0.001
+    /// along x, y, z, after the texture-wide distortion). Only 0x5a5970 writes them: the evaluator
+    /// prologue 0x5a6570 (textures whose distortion has a noise type, tex+0x3f0) calls it when the
+    /// distortion amount (tex+0x14) is not 0 and a component builds a bump vector (tex+0x420). With
+    /// amount 0 nothing writes them and the components' shifted buffers (0x5a66d6..0x5a6862) are
+    /// filled from whatever the last such evaluation, of any texture, left there. The renderer
+    /// carries this state from pixel to pixel in Bryce's raster order. None: not written yet.
+    pub static STALE: std::cell::Cell<Option<[[f64; 3]; 3]>> = const { std::cell::Cell::new(None) };
+    /// Set when a bump read the state while it was still None (the renderer then redoes the pixel
+    /// with the state the pixels before it leave).
+    pub static STALE_NEED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 const COMPS: [usize; 3] = [0x50, 0x160, 0x270];
 /// Octave accumulators implemented (and verified) in bnoise::accumulate.
 const ACC_OK: [u32; 12] = [0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12];
@@ -74,6 +88,9 @@ pub struct Texture {
     pub gturb: Option<Box<Component>>,
     /// Header word 0x41c set: the texture-wide turbulence restarts each axis (see `turbulence_with`).
     pub gturb_fresh: bool,
+    /// The texture-wide distortion has a noise type (header word 0x10, bits 2..7), whatever its amount:
+    /// Bryce's evaluator then takes the prologue 0x5a6570 (tex+0x3f0 != 0, 0x5a817d).
+    pub gt_typed: bool,
     /// Output selector (file 0x414; Bryce's in-memory 0x418).
     pub sel: i32,
     /// Per-blend colour operation (file 0x3fc / 0x400; Bryce blend 0x5a7180's op argument).
@@ -229,6 +246,7 @@ impl Texture {
             sel: r.i(0x414),
             cops: [r.i(0x3fc), r.i(0x400)],
             gturb_fresh: r.i(0x41c) != 0 && std::env::var_os("REBORN_GTURBHALVED").is_none(),
+            gt_typed: (r.i(0x10) >> 2) & 63 != 0,
             gturb: {
                 // Bryce (texture setup 0x5b0920; evaluator prologue 0x5a6570): word at 0x10 as a
                 // component's noise word, amount (integer) at 0x14 scaled by 1/3600, angles at
@@ -355,6 +373,30 @@ impl Texture {
             q
         };
         let h = std::env::var("REBORN_BUMPH").ok().and_then(|v| v.parse().ok()).unwrap_or(0.001);
+        // Textures whose distortion has a noise type share Bryce's shifted-point globals (see STALE):
+        // with an amount they write them, with amount 0 they read what is there. gdb on b3dboxanim
+        // (workdata/bumpcomp.sh): the far mountain's "BlackWhite7" (type set, amount 0) builds its
+        // vector from component values at three points left by the islands' "Ilands7", the same three
+        // values (0.12142, 0.16822, 0.04644) at different hit points.
+        let any_bump = self.comps[..self.ncomp].iter().any(|c| c.bump_on);
+        let shifted: Option<[[f64; 3]; 3]> = if self.gt_typed && any_bump && std::env::var_os("REBORN_NOSTALEBUMP").is_none() {
+            if self.gturb.is_some() {
+                let s = [0, 1, 2].map(|i| {
+                    let mut q = p;
+                    q[i] += h;
+                    warp(q)
+                });
+                STALE.with(|c| c.set(Some(s)));
+                Some(s)
+            } else {
+                Some(STALE.with(|c| c.get()).unwrap_or_else(|| {
+                    STALE_NEED.with(|n| n.set(true));
+                    [[0.0; 3]; 3]
+                }))
+            }
+        } else {
+            None
+        };
         let comp = |c: &Component| -> (f64, [f64; 3]) {
             let v0 = self.comp_value(c, pm, warp(p), g);
             if !c.bump_on && std::env::var_os("REBORN_BUMPALL").is_none() {
@@ -362,9 +404,15 @@ impl Texture {
             }
             let mut d = [0.0; 3];
             for i in 0..3 {
-                let mut q = p;
-                q[i] += h;
-                d[i] = self.comp_value(c, pm, warp(q), g) - v0;
+                let q = match shifted {
+                    Some(s) => s[i],
+                    None => {
+                        let mut q = p;
+                        q[i] += h;
+                        warp(q)
+                    }
+                };
+                d[i] = self.comp_value(c, pm, q, g) - v0;
             }
             let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] + 0.5 / (c.octaves as f64 + 1.0)).sqrt();
             if std::env::var_os("REBORN_BUMPDEBUG").is_some() {

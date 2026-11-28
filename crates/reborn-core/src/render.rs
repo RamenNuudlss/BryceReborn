@@ -352,6 +352,9 @@ impl Scene {
         // (0x5e79e0), else a = 1 − T. gdb ray tree on b3dboxanim's cloud sphere (flags 0x1004a): the
         // exit hit equals its child, the entry hit equals B (opacity 0 near the rim).
         // REBORN_NOFLAG2 shades it as an ordinary surface.
+        // The material (bump included) is evaluated before the continuation is traced (0x5e4bc0 comes
+        // before 0x5e55fb), which matters for the shared bump state (btexture::STALE).
+        let ns = m.bumped_normal(p, n);
         let mut fuzzy: Option<(f32, Vec3)> = None;
         // The ray depth limit (0x5e59f6) is tested after this section, so continuations are not bounded
         // by it (gdb: discogateway's camera ray goes through flag-2 spheres to depth 8); 64 is a safety cap.
@@ -374,8 +377,11 @@ impl Scene {
             let a = self.fuzzy_opacity(hit.obj, p, q, t_tex);
             fuzzy = Some((a, b));
         }
-        let ns = m.bumped_normal(p, n);
-        let base = m.color_at(p, ns);
+        // Textures are evaluated with the hit's own normal: Bryce's material routine builds the bump from
+        // the same evaluation that gives colour and values (0x561540), so their slope terms (texture
+        // globals) cannot see the bumped normal. REBORN_TEXBUMPN passes the bumped one as before.
+        let nt = if std::env::var_os("REBORN_TEXBUMPN").is_some() { ns } else { n };
+        let base = m.color_at(p, nt);
 
         // Local illumination.
         let l = self.sky.sun_dir;
@@ -384,7 +390,7 @@ impl Scene {
         // (T 1) at pixel (507, 184): its entry hit gains base·0.73 over the transmitted 0.201 although the
         // sun is behind it. Opt-in (REBORN_BACKLIT): together with the inside rule it
         // lost materials1 / animatetutor passes; the interplay is not understood yet.
-        let transp = m.trans_at(p, ns).unwrap_or(m.transparency) > 0.0 && std::env::var_os("REBORN_BACKLIT").is_some();
+        let transp = m.trans_at(p, nt).unwrap_or(m.transparency) > 0.0 && std::env::var_os("REBORN_BACKLIT").is_some();
         let ndotl = if transp { ns.dot(l).abs() } else { ns.dot(l).max(0.0) };
         let back_sun = transp && ns.dot(l) < 0.0;
         // Experiment (REBORN_SELFSKIP=inside|all): leave the shaded object out of its own sun test.
@@ -416,10 +422,10 @@ impl Scene {
         // The light colour is lerped toward itself the same way: lc·(f + (1 − f)·X) (0x5e2bd8..0x5e2cd7,
         // X still on the FPU stack); an opaque hit leaves f = 0 (gdb: booleanwaist's shadowed floor).
         let sun_tint = if std::env::var_os("REBORN_FIXEDSHADOW").is_some() { sun_tint } else { sun_tint + (Vec3::ONE - sun_tint) * shadow_x };
-        let amb_k = Material::value_at(&m.amb_val, p, ns).or(m.pict_value(1, p)).unwrap_or(m.ambient);
-        let diff_k = Material::value_at(&m.diff_val, p, ns).or(m.pict_value(0, p)).unwrap_or(m.diffuse);
-        let spec_k = Material::value_at(&m.spec_val, p, ns).or(m.pict_value(2, p)).unwrap_or(m.specular);
-        let ambient = self.sky.ambient * (self.sky.surface_ambient * amb_k) * m.ambient_at(p, ns).or(m.ambient_color).unwrap_or(base);
+        let amb_k = Material::value_at(&m.amb_val, p, nt).or(m.pict_value(1, p)).unwrap_or(m.ambient);
+        let diff_k = Material::value_at(&m.diff_val, p, nt).or(m.pict_value(0, p)).unwrap_or(m.diffuse);
+        let spec_k = Material::value_at(&m.spec_val, p, nt).or(m.pict_value(2, p)).unwrap_or(m.specular);
+        let ambient = self.sky.ambient * (self.sky.surface_ambient * amb_k) * m.ambient_at(p, nt).or(m.ambient_color).unwrap_or(base);
         // Calibrated on a plain sphere rendered by Bryce: diffuse = c·d·(0.93·N·L·sun + 0.096),
         // i.e. (1 - w)·N·L + w with w = 0.1 from the sky record.
         let w = if std::env::var_os("REBORN_NOFLOOR").is_some() { 0.0 } else { self.sky.diffuse_floor };
@@ -433,7 +439,7 @@ impl Scene {
             base * diff_k * (ndotl * self.sky.sun_color * shadow * (1.0 - w) + Vec3::splat(w))
         };
         let h = (l - ray.d).normalize();
-        let spec_c = if m.spec_col_is_diffuse { base } else { m.spec_color_at(p, ns) };
+        let spec_c = if m.spec_col_is_diffuse { base } else { m.spec_color_at(p, nt) };
         let spec = if spec_k > 0.0 && ndotl > 0.0 && m.spec_exp.is_some() && std::env::var_os("REBORN_BLINNSUN").is_none() {
             // The sun goes through the same light loop as light objects (0x5e2ed3..0x5e3198): Phong
             // x = R·V raised to 255·(1 − e) per channel, weighted like its diffuse term by the light
@@ -527,12 +533,12 @@ impl Scene {
         // 0x562544 `fld [esi+0x2c4]; fmul st(1); fstp [edi+0x78]` (only when the constant is > 0).
         // gdb on wetdune2's ground: S+0x78 = 0.353 x our texture value at three hits. REBORN_RAWREFL
         // keeps the raw texture value.
-        let mut kr = match Material::value_at(&m.refl_val, p, ns) {
+        let mut kr = match Material::value_at(&m.refl_val, p, nt) {
             Some(v) if std::env::var_os("REBORN_RAWREFL").is_none() => if m.reflection > 0.0 { v * m.reflection } else { 0.0 },
             Some(v) => v,
             None => m.reflection,
         };
-        let mut kt = if fuzzy.is_some() { 0.0 } else { m.trans_at(p, ns).unwrap_or(m.transparency) };
+        let mut kt = if fuzzy.is_some() { 0.0 } else { m.trans_at(p, nt).unwrap_or(m.transparency) };
         // The tracer lerps toward the transmitted colour only when the shading sample's flags (the
         // material flag word, 0x5678a0 copies memory 0x324 to S+0) have 8: 0x5e674c `test byte ptr
         // [esp+0x118], 8; je 0x5e69c9`. Every other transparent material goes through the weighted
@@ -644,7 +650,7 @@ impl Scene {
                     }
                     if lerp_t {
                         // Bryce (0x5e694a): colour + T·(behind − colour).
-                        color = color + (t * (if m.trans_col_is_diffuse { base } else { m.trans_color_at(p, ns) }) - color) * kt;
+                        color = color + (t * (if m.trans_col_is_diffuse { base } else { m.trans_color_at(p, nt) }) - color) * kt;
                     } else {
                         // Bryce's transmission colour (0x5e3630): transparent colour × lerp(white,
                         // diffuse colour, u), u = 1 − e^(−4.328·(ior − 1)).
@@ -655,11 +661,11 @@ impl Scene {
                             // REBORN_TINTEXP keeps e^.
                             let x = -4.32808512266689 * (m.ior - 1.0).max(0.0);
                             let u = 1.0 - if std::env::var_os("REBORN_TINTEXP").is_some() { x.exp() } else { x.exp2() };
-                            (if m.trans_col_is_diffuse { base } else { m.trans_color_at(p, ns) }) * Vec3::ONE.lerp(base, u)
+                            (if m.trans_col_is_diffuse { base } else { m.trans_color_at(p, nt) }) * Vec3::ONE.lerp(base, u)
                         } else if m.trans_col_is_diffuse {
                             base
                         } else {
-                            m.trans_color_at(p, ns)
+                            m.trans_color_at(p, nt)
                         };
                         color += t * kt * if std::env::var_os("REBORN_OLDTRANS").is_some() { base } else { tint };
                     }
@@ -942,47 +948,130 @@ impl Scene {
         if ex.additive { behind + acc * a } else { behind * (1.0 - a) + acc * a }
     }
 
-    /// Render to 8-bit RGB.
-    pub fn render(&self, s: &RenderSettings) -> Vec<u8> {
+    /// One pixel: its samples' mean colour as 8-bit RGB.
+    fn render_pixel(&self, s: &RenderSettings, x: usize, y: usize, probe: &Option<Vec<usize>>) -> [u8; 3] {
         let aspect = s.width as f32 / s.height as f32;
         let aa = s.aa.max(1);
+        let mut acc = Vec3::ZERO;
+        for sy in 0..aa {
+            for sx in 0..aa {
+                let fx = x as f32 + (sx as f32 + 0.5) / aa as f32;
+                let fy = y as f32 + (sy as f32 + 0.5) / aa as f32;
+                let u = fx / s.width as f32 * 2.0 - 1.0;
+                let v = 1.0 - fy / s.height as f32 * 2.0;
+                let ray = self.camera.ray(u, v, aspect);
+                let before = crate::btexture::STALE.with(|c| c.get());
+                let c = self.trace(&ray, 0, s.max_depth);
+                if let Some(q) = probe {
+                    if q.len() == 2 && q[0] == x && q[1] == y && sx == 0 && sy == 0 {
+                        let hit = self.intersect(&ray);
+                        eprintln!("pixprobe {x},{y}: colour {c:.3} hit {:?}", hit.map(|h| (ray.o + ray.d * h.t, h.obj)));
+                        eprintln!("  shifted-point state before {before:?}");
+                        let after = crate::btexture::STALE.with(|c| c.replace(before));
+                        SHADE_PROBE.store(true, std::sync::atomic::Ordering::Relaxed);
+                        self.trace(&ray, 0, s.max_depth);
+                        SHADE_PROBE.store(false, std::sync::atomic::Ordering::Relaxed);
+                        crate::btexture::STALE.with(|c| c.set(after));
+                    }
+                }
+                acc += c;
+            }
+        }
+        let c = acc / (aa * aa) as f32;
+        // Soft shoulder instead of a hard clip so the sun and highlights don't band.
+        let c = Vec3::new(soft(c.x), soft(c.y), soft(c.z));
+        // Bryce converts min(c, 1)·255 with msvcrt _ftol (0x61fba0 → IAT 0x63cb88), i.e. truncation
+        // (0x5ebe21.., 0x5ed827..). REBORN_ROUNDPX keeps rounding.
+        let half = if std::env::var_os("REBORN_ROUNDPX").is_some() { 0.5 } else { 0.0 };
+        [(c.x * 255.0 + half) as u8, (c.y * 255.0 + half) as u8, (c.z * 255.0 + half) as u8]
+    }
+
+    /// The shifted-point state (btexture::STALE) Bryce's last progressive pass starts with: what the
+    /// pass before it left. Every pass renders all the pixels of its grid in raster order (gdb,
+    /// workdata/stalelog.sh on b3dboxanim: bump counts per pass 314, 991, 4036, 16204, 64922, then the
+    /// 1-px pass; the far mountain reads one constant state per pass), so that is the last write of
+    /// the 2-px pass's last writing pixel, else of the coarser passes. Their samples sit at
+    /// block·k + 1 px (docs/br3-format.md, pixel sample position). Zero when nothing ever writes.
+    fn stale_seed(&self, s: &RenderSettings) -> [[f64; 3]; 3] {
+        let aspect = s.width as f32 / s.height as f32;
+        let off: f32 = std::env::var("REBORN_SEEDOFF").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0);
+        for b in [2usize, 4, 8, 16, 32] {
+            let (nx, ny) = (s.width.div_ceil(b), s.height.div_ceil(b));
+            let found = (0..ny).into_par_iter().rev().find_map_first(|j| {
+                (0..nx).rev().find_map(|k| {
+                    let (fx, fy) = ((b * k) as f32 + off, (b * j) as f32 + off);
+                    let ray = self.camera.ray(fx / s.width as f32 * 2.0 - 1.0, 1.0 - fy / s.height as f32 * 2.0, aspect);
+                    crate::btexture::STALE.with(|c| c.set(None));
+                    self.trace(&ray, 0, s.max_depth);
+                    crate::btexture::STALE.with(|c| c.get())
+                })
+            });
+            if let Some(st) = found {
+                if std::env::var_os("REBORN_STALEDEBUG").is_some() {
+                    eprintln!("shifted-point seed from the {b}-px pass: {st:?}");
+                }
+                return st;
+            }
+        }
+        [[0.0; 3]; 3]
+    }
+
+    /// Render to 8-bit RGB.
+    pub fn render(&self, s: &RenderSettings) -> Vec<u8> {
+        use crate::btexture::{STALE, STALE_NEED};
         let mut out = vec![0u8; s.width * s.height * 3];
         // REBORN_PIXPROBE=x,y prints that pixel's colour and hit point.
         let probe: Option<Vec<usize>> = std::env::var("REBORN_PIXPROBE").ok().map(|pp| pp.split(',').filter_map(|t| t.parse().ok()).collect());
-        out.par_chunks_mut(s.width * 3).enumerate().for_each(|(y, row)| {
-            for x in 0..s.width {
-                let mut acc = Vec3::ZERO;
-                for sy in 0..aa {
-                    for sx in 0..aa {
-                        let fx = x as f32 + (sx as f32 + 0.5) / aa as f32;
-                        let fy = y as f32 + (sy as f32 + 0.5) / aa as f32;
-                        let u = fx / s.width as f32 * 2.0 - 1.0;
-                        let v = 1.0 - fy / s.height as f32 * 2.0;
-                        let ray = self.camera.ray(u, v, aspect);
-                        let c = self.trace(&ray, 0, s.max_depth);
-                        if let Some(q) = &probe {
-                            if q.len() == 2 && q[0] == x && q[1] == y && sx == 0 && sy == 0 {
-                                let hit = self.intersect(&ray);
-                                eprintln!("pixprobe {x},{y}: colour {c:.3} hit {:?}", hit.map(|h| (ray.o + ray.d * h.t, h.obj)));
-                                SHADE_PROBE.store(true, std::sync::atomic::Ordering::Relaxed);
-                                self.trace(&ray, 0, s.max_depth);
-                                SHADE_PROBE.store(false, std::sync::atomic::Ordering::Relaxed);
-                            }
-                        }
-                        acc += c;
+        // First every pixel on its own, noting which ones wrote Bryce's shifted-point state and which
+        // read it before writing it themselves.
+        type St = [[f64; 3]; 3];
+        let notes: Vec<Vec<(usize, bool, Option<St>)>> = out
+            .par_chunks_mut(s.width * 3)
+            .enumerate()
+            .map(|(y, row)| {
+                let mut notes = Vec::new();
+                for x in 0..s.width {
+                    STALE.with(|c| c.set(None));
+                    STALE_NEED.with(|c| c.set(false));
+                    let px = self.render_pixel(s, x, y, &None);
+                    row[x * 3..x * 3 + 3].copy_from_slice(&px);
+                    let (need, st) = (STALE_NEED.with(|c| c.get()), STALE.with(|c| c.get()));
+                    if need || st.is_some() {
+                        notes.push((x, need, st));
                     }
                 }
-                let c = acc / (aa * aa) as f32;
-                // Soft shoulder instead of a hard clip so the sun and highlights don't band.
-                let c = Vec3::new(soft(c.x), soft(c.y), soft(c.z));
-                // Bryce converts min(c, 1)·255 with msvcrt _ftol (0x61fba0 → IAT 0x63cb88), i.e. truncation
-                // (0x5ebe21.., 0x5ed827..). REBORN_ROUNDPX keeps rounding.
-                let half = if std::env::var_os("REBORN_ROUNDPX").is_some() { 0.5 } else { 0.0 };
-                row[x * 3] = (c.x * 255.0 + half) as u8;
-                row[x * 3 + 1] = (c.y * 255.0 + half) as u8;
-                row[x * 3 + 2] = (c.z * 255.0 + half) as u8;
+                notes
+            })
+            .collect();
+        // Then, in raster order, hand each reader the state the pixels before it left, and redo it.
+        let mut state: Option<St> = None;
+        let mut redo: Vec<(usize, usize, St)> = Vec::new();
+        for (y, row) in notes.iter().enumerate() {
+            for &(x, need, st) in row {
+                if need {
+                    let cur = *state.get_or_insert_with(|| self.stale_seed(s));
+                    redo.push((x, y, cur));
+                }
+                if st.is_some() {
+                    state = st;
+                }
             }
-        });
+        }
+        let fixed: Vec<(usize, usize, [u8; 3])> = redo
+            .par_iter()
+            .map(|&(x, y, st)| {
+                STALE.with(|c| c.set(Some(st)));
+                (x, y, self.render_pixel(s, x, y, &None))
+            })
+            .collect();
+        for (x, y, px) in fixed {
+            out[(y * s.width + x) * 3..(y * s.width + x) * 3 + 3].copy_from_slice(&px);
+        }
+        if let Some(q) = probe.as_ref().filter(|q| q.len() == 2 && q[0] < s.width && q[1] < s.height) {
+            let st = redo.iter().find(|r| r.0 == q[0] && r.1 == q[1]).map(|r| r.2);
+            STALE.with(|c| c.set(st));
+            self.render_pixel(s, q[0], q[1], &probe);
+        }
         out
     }
 }

@@ -1693,3 +1693,32 @@ on lightcompleted's spotlight, six beam samples: Bryce lc (0.4235, 0.5216, 0.764
 0.2706, 0.6078), (0.1451, 0.1765, 0.5490). The unit-sphere mapping (0x59cf60) stays for the other light classes
 (REBORN_CONETEXSPHERE forces it). Noise type 8 was checked against the running program at ten points
 (workdata/n8probe.sh: exact to the printed digits). lightcompleted 0.9992/0.81 -> 0.9999/0.35.
+
+## Shared shifted-point state of the texture evaluator (stale bump points)
+
+The evaluator 0x5a8170 takes the prologue 0x5a6570 when the texture-wide distortion has a noise type (tex+0x3f0,
+the type's function), else 0x5a60b0. 0x5a60b0 builds each component's three shifted buffers (0x6373e0, 0x637428,
+0x637470 + 24k) from its own base buffer (base − column·(−0.001), constant 0x62b7c8 = −0.001). 0x5a6570 instead
+fills them from the globals 0x6374b8 / 0x6374d0 / 0x6374e8 (0x5a66d6..0x5a6862), and those are written only by
+0x5a5970, which it calls when the distortion amount (tex+0x14) is not 0 and a component builds a bump vector
+(tex+0x420, the OR of the components' bump words, set per evaluation at 0x5b0bcb / 0x5b17ee). With amount 0 the
+globals keep what the last such evaluation of any texture left.
+
+gdb on b3dboxanim (workdata/bumpcomp.sh, stalewho.sh, stalelog.sh, lastwriter.sh): the far mountain's bump
+texture "BlackWhite7" (type 6, amount 0) evaluates its components at points left by the islands' "Ilands7"
+(type 6, amount 24): the same three values at different hit points ((0.12142, 0.16822, 0.04644) in an early pass,
+(0.01026, 0.01426, 0.02679) in the last), so its vector is (N − v0)/len. The state seen by the mountain is constant
+within a progressive pass and equals what the previous pass's last sample left: the 2-px pass ends at sample
+(639, 479) of a 640x480 lattice, base (2.661046, −0.038088, −1.097538), state (2.664596, −0.033748, −1.093987) ...
+Ported: btexture::STALE (thread-local) written and read in Texture::bump; Scene::render notes per pixel what it
+wrote and whether it read an unset state, hands readers the state the pixels before them left in raster order
+(seed: the coarser grid's last writing sample, Scene::stale_seed) and redoes them. Our seed is (2.664653,
+−0.033777, −1.094257): the refracted ray under the water lands 1e-3 off, which still flips some texels of this
+black/white texture (open). REBORN_NOSTALEBUMP restores independent shifted points.
+
+Also: textures are evaluated with the hit's own normal, not the bumped one (the bump comes out of the same
+evaluation, 0x561540; gdb order of component builds: colour texture first, then the bump texture, then 0x5617e2);
+REBORN_TEXBUMPN restores the bumped normal. And the bump is evaluated before a flag-2 continuation is traced.
+Scenes with reader textures: b3dboxanim (BlackWhite7 / BlackWhite24); discogateway and randomspheres have
+LowSmogg volumes of that kind (no bump). b3dboxanim 0.9980/2.46 -> 0.9982/2.26, sulfurplanet 0.8993/9.13 ->
+0.9697/3.68, oldcanyon 1.22 -> 0.61, arrangingobjectscompleted 0.93 -> 0.86; nothing worse.

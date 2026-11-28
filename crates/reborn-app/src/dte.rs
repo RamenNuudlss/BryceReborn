@@ -89,6 +89,7 @@ pub fn new_texture() -> Texture {
         vsel: [0, 0],
         gturb: None,
         gturb_fresh: false,
+        gt_typed: false,
         sel: 0,
         cops: [0, 0],
         gfilter: None,
