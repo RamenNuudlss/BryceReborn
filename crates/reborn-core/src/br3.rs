@@ -2040,9 +2040,14 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                     // samples. REBORN_NOLIGHTTEX keeps the constant.
                     let mut light_mat = None;
                     if std::env::var_os("REBORN_NOLIGHTMAT").is_none() {
-                        if let Some(m) = material_for(o.id).filter(|m| m.flags & 0x40 != 0) {
+                        // Without flag 0x40 the light colour is simply multiplied by the material's diffuse colour
+                        // (mem +0x178: 0x59d32a for sphere lights, 0x53a0f3.. for cone lights). gdb
+                        // (workdata/lightprobe.sh) on technocity's street lamps (flags 0x108, light and material
+                        // colour both (1, 0.706, 0.329)): lc (1.0000, 0.4983, 0.1085), the square.
+                        // REBORN_LIGHTMAT40 keeps the old rule (flag 0x40 only).
+                        if let Some(m) = material_for(o.id).filter(|m| m.flags & 0x40 != 0 || std::env::var_os("REBORN_LIGHTMAT40").is_none()) {
                             let mut mat = m.to_material(&textures, perm.as_ref(), &picts);
-                            let textured = !matches!(mat.texture, crate::material::Texture::Solid(_)) || mat.colour_mix.is_some();
+                            let textured = m.flags & 0x40 != 0 && (!matches!(mat.texture, crate::material::Texture::Solid(_)) || mat.colour_mix.is_some());
                             if textured && std::env::var_os("REBORN_NOLIGHTTEX").is_none() {
                                 let mwk = mw * 2.0;
                                 mat.place_textures(mwk, centre, Vec3::splat(-0.5), Vec3::splat(0.5), crate::material::ParamShape::Sphere);

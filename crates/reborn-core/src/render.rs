@@ -388,9 +388,11 @@ impl Scene {
         // Backlit transparent surfaces (0x5e2ac1..0x5e2ae0): with N·L < 0 and S+0x60 > 0 the light loop
         // uses |N·L|, and the highlight uses −L in place of R. gdb ray tree, renderanimate's clear cone
         // (T 1) at pixel (507, 184): its entry hit gains base·0.73 over the transmitted 0.201 although the
-        // sun is behind it. Opt-in (REBORN_BACKLIT): together with the inside rule it
-        // lost materials1 / animatetutor passes; the interplay is not understood yet.
-        let transp = m.trans_at(p, nt).unwrap_or(m.transparency) > 0.0 && std::env::var_os("REBORN_BACKLIT").is_some();
+        // sun is behind it. The light is also scaled by the transparency (0x5e2adc), which the first
+        // port lacked (it then cost materials1 / animatetutor their passes). gdb ray tree, camerascene's
+        // beach ball (T 0.3729): its front hit, facing away from the sun, casts the sun's shadow ray.
+        // REBORN_NOBACKLIT leaves such hits unlit.
+        let transp = m.trans_at(p, nt).unwrap_or(m.transparency) > 0.0 && std::env::var_os("REBORN_NOBACKLIT").is_none();
         let ndotl = if transp { ns.dot(l).abs() } else { ns.dot(l).max(0.0) };
         let back_sun = transp && ns.dot(l) < 0.0;
         // Experiment (REBORN_SELFSKIP=inside|all): leave the shaded object out of its own sun test.

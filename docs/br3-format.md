@@ -1747,3 +1747,21 @@ tracer in order, mapped to image coordinates with workdata/raypix.py).
   Kept because the code and the ray positions show Bryce does it.
 - camerascene's dune bump was compared on the way (workdata/bumpcomp.sh): component values and vectors and the
   mixer weight equal Bryce's at three points; its speckle was the missing antialiasing.
+
+## Light colour times the light's material colour; backlit transparent surfaces
+
+- A light object's colour is multiplied by its material's diffuse colour (mem +0x178) whenever the material does not
+  carry flag 0x40 (0x59d32a for sphere lights, the same three multiplies in the cone light routine at 0x53a0f3..);
+  with flag 0x40 the textured evaluation takes its place. gdb (workdata/lightprobe.sh) on technocity's street lamps
+  (record flags 0x108; light colour and material colour both (1, 0.706, 0.329)): lc (1.0000, 0.4983, 0.1085).
+  technocity 0.9951/1.95 -> 0.9986/0.55, brycetitleart 0.715 -> 0.736; nothing worse. REBORN_LIGHTMAT40 restores the
+  old rule.
+- Backlit transparent surfaces are now on by default: with N·L < 0 and S+0x60 > 0 the light loop uses |N·L| and
+  scales the light by the transparency (0x5e2ac1..0x5e2ae0: `fchs`, then I·[S+0x60]); the missing scale is what made
+  the first port lose passes. gdb ray tree (workdata/raytree.sh) on camerascene's beach ball (T 0.3729, refraction
+  0.04): the front hit, whose normal faces away from the sun, casts the sun's shadow ray (T 0.3729 through the far
+  side). camerascene 0.9987/0.37 -> 0.9991/0.34 (passes), camerascenecompleted 0.9929/1.60 -> 0.9954/1.23,
+  animatetutor / animatetutorcompleted / editingmapcompleted 0.15 -> 0.09, thelight 0.9894 -> 0.9910, sulfurplanet
+  0.9697 -> 0.9716; channelmarker 0.8474/3.86 -> 0.8302/4.36 and torusballet 0.9367/7.38 -> 0.9343/7.70 go down
+  (both have larger open differences; kept because the code and the ray tree show the rule). REBORN_NOBACKLIT
+  turns it off; the "inside, no local shading" rule stays opt-in (REBORN_INSIDENOLOCAL).
