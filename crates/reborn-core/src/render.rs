@@ -249,6 +249,18 @@ impl Scene {
                         eprintln!("  sunray hit obj {} at {hp:.3} T {:.3} tc {:.3} flags {:#x}", h.obj, m.trans_at(hp, h.n).unwrap_or(m.transparency), m.trans_color_at(hp, h.n), m.bflags);
                     }
                     vis *= if std::env::var_os("REBORN_SHADOWNOTEX").is_some() { m.transparency } else { m.trans_at(hp, h.n).unwrap_or(m.transparency) };
+                    // The sun's shadow rays go through the same transmittance as any light's (0x5e32f0): the
+                    // transparency times (1 + c·((0.98·|cos|)^0.8 − 1))·(1 + c·|cos|⁴), c = 1 − e^(−10·(ior − 1))
+                    // (0 with flag 8). gdb ray trees: animatecamera's sea (T 0.8644, ior 1.31) passes 0.4371 of
+                    // the sun to the sand below, b3dboxanim's (0.6102, 1.1525) 0.7436; the formula gives 0.447 and
+                    // 0.732 with our normals. Volumes keep the plain value. REBORN_SUNPLAIN: the plain value.
+                    if m.volume.is_none() && std::env::var_os("REBORN_SUNPLAIN").is_none() {
+                        let c = if m.bflags & 8 != 0 && std::env::var_os("REBORN_NOFLAG8FILTER").is_none() { 0.0 } else { 1.0 - (-10.0 * (m.ior - 1.0).max(0.0)).exp() };
+                        if c > 0.0 {
+                            let cos = h.n.dot(ray.d).abs();
+                            vis *= (1.0 + c * ((0.98 * cos).powf(0.8) - 1.0)) * (1.0 + c * cos.powi(4));
+                        }
+                    }
                     if vis < 0.01 {
                         return (0.0, Vec3::ZERO);
                     }
@@ -1191,7 +1203,11 @@ impl Scene {
                 notes
             })
             .collect();
-        let bryce_aa = s.aa == 1 && w >= 2 && h >= 2 && std::env::var_os("REBORN_NOBRYCEAA").is_none();
+        // The sweep runs only with render flag 0x2000 (0x5d5f79), the document's antialiasing setting: files
+        // without it (creatingobjectscompleted, terrain1: flag word 0x3bf) match their references without
+        // the sweep (full-resolution error 2.65 -> 1.18 and 0.17 -> 0.09). REBORN_AAALWAYS ignores the flag.
+        let doc_aa = self.screen_render.map_or(true, |r| r.2 & 0x2000 != 0) || std::env::var_os("REBORN_AAALWAYS").is_some();
+        let bryce_aa = s.aa == 1 && doc_aa && w >= 2 && h >= 2 && std::env::var_os("REBORN_NOBRYCEAA").is_none();
         let thr: i32 = std::env::var("REBORN_AATHRESH").ok().and_then(|v| v.parse().ok()).unwrap_or(20);
         let flagged = |buf: &[u8], y: usize| Self::aa_flagged(buf, w, y, thr);
         // First antialiasing pass on the bytes as they are; every pixel on its own again.

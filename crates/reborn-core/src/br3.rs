@@ -1956,7 +1956,14 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                             *skipped.entry("C3dHeightField (unknown grid)".into()).or_default() += 1;
                             continue;
                         };
-                        Shape::Terrain(TerrainShape::new(field, Vec3::splat(-0.5), Vec3::ONE))
+                        {
+                            let mut ts = TerrainShape::new(field, Vec3::splat(-0.5), Vec3::ONE);
+                            let (lo, hi) = (r.f64(720), r.f64(728));
+                            if lo.is_finite() && hi.is_finite() && lo < hi && (-0.01..=1.0).contains(&lo) && (0.0..=1.01).contains(&hi) {
+                                ts.clip = (lo as f32, hi as f32);
+                            }
+                            Shape::Terrain(ts)
+                        }
                     }
                 };
                 let Some(x) = Xform::from_world(m, t) else { continue };

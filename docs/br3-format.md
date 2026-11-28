@@ -1822,3 +1822,35 @@ the parent's running colour (workdata/raytree.sh), b3dboxanim's corner pixel: af
 0.4045) = 0.4213 x sky, final (0.3113, 0.3877, 0.4780); ours was (0.2820, 0.3617, 0.4706), now (0.3075, 0.3849,
 0.4774) (the rest is the sky and ground colours themselves). REBORN_PLAININTERIOR keeps the plain filter.
 Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (passes; 29 pass), nothing worse.
+
+## Terrain clip altitudes, document antialiasing flag, sun through transparent surfaces
+
+- Height field record, doubles at 720 and 728: the lower and upper clip altitude (0..1 of the box height; the
+  Terrain Editor's clipping bracket). Seen: -0.0001 / 1.0001 and -0.00001 / 1.00001 (nothing clipped), 0.011673 on
+  every "Blanket" (its zero cells are cut away, which is the earlier "zero-height clipping"), 0.027237 on the
+  lighthouse base, 0.0 on brycetitleart's terrain. gdb (workdata/chanprobe.sh, now printing the material pointer)
+  on animatecamera: the terrain's material is hit at y 0.00098 (its zero-height floor, sand (0.8627, 0.7922,
+  0.6078)) inside its footprint, the plane's green material at the same height outside it; our global rule had
+  cut that floor away and shown the green plane through the sea. Triangles with a vertex outside the range are
+  dropped (examples/hfflags lists the values; REBORN_HOLES=any|all|off restore the global rules).
+- Render to Disk antialiases only with render flag 0x2000 in the document settings: creatingobjectscompleted and
+  terrain1 (flag word 0x3bf) match their references without the sweep (full-resolution error 2.65 -> 1.18 and
+  0.17 -> 0.09). REBORN_AAALWAYS ignores the flag.
+- The sun's shadow rays use the light transmittance 0x5e32f0 like every light: transparency·(1 + c·((0.98·|cos|)^0.8
+  − 1))·(1 + c·|cos|⁴), c = 1 − e^(−10·(ior − 1)), 0 with flag 8. gdb ray trees (workdata/raytree.sh):
+  animatecamera's sea (T 0.8644, ior 1.31) lets 0.4371 of the sun reach the sand, b3dboxanim's (0.6102, 1.1525)
+  0.7436. With it the sand under animatecamera's sea is (0.508, 0.459, 0.322) like Bryce's (0.5084, 0.4586, 0.3215)
+  and the whole ray (0.3557, 0.4394, 0.5294) against (0.3569, 0.4420, 0.5308). Applied inside the sun's own shadow
+  routine (which keeps its handling of volumes and flag-2 objects: the generic routine made sulfurplanet 0.971 ->
+  0.866). REBORN_SUNPLAIN restores the plain transparency.
+- The cut is made at the hit's own height (a rim triangle running down to a clipped vertex stays visible above the
+  level): camerascenecompleted's blanket reaches one cell further at its front edge in Bryce's render;
+  arrangingobjectscompleted 0.74 -> 0.61, camerascenecompleted 0.9954/1.23 -> 0.9956/1.15 against whole-triangle
+  dropping (REBORN_CLIPTRIS).
+- Full run of this section: 30 pass. animatecamera 0.9935/2.29 -> 0.9998/0.23 (passes), animatecameracompleted
+  0.9905/2.59 -> 0.9964/0.53, discogateway 0.9742/5.32 -> 0.9781/4.67, b3dboxanim 0.92 -> 0.81,
+  creatingobjectscompleted 1.03 -> 0.97. Down: brycetitleart 0.7363/0.15 -> 0.7004/0.21 (its file has no
+  antialiasing flag), calypsospacebase 0.8863 -> 0.8762 and lavalake 0.9870/7.82 -> 0.9847/8.20 (their terrains'
+  zero-height floors render now; gdb ray tree on lavalake, camera ray (0.766396, −0.342109, 0.543690): Bryce hits
+  the terrain at (3.846, 0.438, 20.587), the point we hit, with colour (0.5141, 0.1298, 0.0038) against our
+  (0.1793, 0.0379, 0.0072): the lights there are still open).

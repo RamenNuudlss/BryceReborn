@@ -38,12 +38,14 @@ fn grid_scale(n: usize) -> f32 {
 }
 
 /// Terrain zero-height clipping: 0 off, 1 triangles with all vertices at zero, 2 with any vertex at zero.
-fn holes_mode() -> u8 {
-    static V: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+/// None: per terrain (TerrainShape::clip_zero).
+fn holes_mode() -> Option<u8> {
+    static V: std::sync::OnceLock<Option<u8>> = std::sync::OnceLock::new();
     *V.get_or_init(|| match std::env::var("REBORN_HOLES").as_deref() {
-        Ok("off") => 0,
-        Ok("all") => 1,
-        _ => 2,
+        Ok("off") => Some(0),
+        Ok("all") => Some(1),
+        Ok("any") => Some(2),
+        _ => None,
     })
 }
 
@@ -65,6 +67,13 @@ pub struct TerrainShape {
     /// Box extents; heights 0..1 map to min.y..min.y+size.y.
     pub size: Vec3,
     normals: Vec<Vec3>,
+    /// Clip altitudes (0..1 of the box height): cells below the first or above the second are not rendered.
+    /// Record doubles at 720 and 728 (the Terrain Editor's clipping bracket): -0.0001 / 1.0001 or -0.00001 /
+    /// 1.00001 on ordinary terrains, 0.011673 on the "Blanket" terrains (whose zero cells Bryce's rays pass:
+    /// gdb, camerascene), 0.027237 on the lighthouse base. gdb (workdata/chanprobe.sh with the material
+    /// pointer) on animatecamera: Terrain 1 (-0.00001) is hit on its zero-height floor at y 0.00098 with its
+    /// own sand material, the green plane at the same height only outside its footprint.
+    pub clip: (f32, f32),
 }
 
 impl TerrainShape {
@@ -80,7 +89,7 @@ impl TerrainShape {
                 normals.push(Vec3::new(l.x * k, l.y, l.z * k));
             }
         }
-        TerrainShape { field: Arc::new(field), min, size, normals }
+        TerrainShape { field: Arc::new(field), min, size, normals, clip: (-1.0, 2.0) }
     }
 
     /// Inside the terrain solid: within its footprint and below the (bilinear) surface.
@@ -186,11 +195,25 @@ impl TerrainShape {
                     // better than "all three zero", none worse; not yet read in the debugger).
                     // REBORN_HOLES=off keeps them; =all drops only triangles with all three at zero.
                     match holes_mode() {
-                        1 if a.y == 0.0 && b.y == 0.0 && c.y == 0.0 => continue,
-                        2 if a.y == 0.0 || b.y == 0.0 || c.y == 0.0 => continue,
+                        Some(1) if a.y == 0.0 && b.y == 0.0 && c.y == 0.0 => continue,
+                        Some(2) if a.y == 0.0 || b.y == 0.0 || c.y == 0.0 => continue,
                         _ => {}
                     }
                     if let Some((t, u, v)) = tri_hit(o, d, a, b, c) {
+                        // The surface is cut at the clip altitudes (the hit's own height), so a rim triangle that
+                        // runs down to a clipped vertex stays visible above the level: camerascenecompleted's
+                        // blanket reaches about one cell further at its front edge in Bryce's render than with
+                        // whole triangles dropped. REBORN_CLIPTRIS drops triangles with a vertex outside instead.
+                        if holes_mode().is_none() {
+                            let out = |h: f32| h < self.clip.0 || h > self.clip.1;
+                            if std::env::var_os("REBORN_CLIPTRIS").is_some() {
+                                if out(a.y) || out(b.y) || out(c.y) {
+                                    continue;
+                                }
+                            } else if out(o.y + d.y * t) {
+                                continue;
+                            }
+                        }
                         if t > 1e-4 && t <= tmax + 1e-3 && best.map_or(true, |(bt, _)| t < bt) {
                             let nl = self.vnormal(ia.0, ia.1) * (1.0 - u - v)
                                 + self.vnormal(ib.0, ib.1) * u

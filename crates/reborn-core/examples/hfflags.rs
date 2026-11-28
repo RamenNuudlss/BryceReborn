@@ -10,7 +10,12 @@ fn main() {
                 if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
             };
             let name = std::path::Path::new(&f).file_stem().unwrap().to_string_lossy().to_string();
-            println!("{name:26} {:22} len {:7} w476 {:#x} w480 {:#x} w272 {:#x} w744 {:#x}", o.name, o.data.len(), w(476), w(480), w(0x110), w(744));
+            let d = |i: usize| {
+                let mut b = [0u8; 8];
+                b.copy_from_slice(&o.data[i..i + 8]);
+                if le { f64::from_le_bytes(b) } else { f64::from_be_bytes(b) }
+            };
+            println!("{name:26} {:22} w476 {:#x} d704 {:.6} d712 {:.6} d720 {:.6} d728 {:.6} d736 {:.6}", o.name, w(476), d(704), d(712), d(720), d(728), d(736));
         }
     }
 }
