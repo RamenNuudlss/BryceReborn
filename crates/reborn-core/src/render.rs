@@ -13,6 +13,11 @@ thread_local! {
 /// Set while REBORN_PIXPROBE re-traces its pixel: trace prints its shading terms.
 static SHADE_PROBE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Turn the per-hit shading printout on or off (examples/tracepx).
+pub fn set_shade_probe(on: bool) {
+    SHADE_PROBE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 use crate::material::Material;
 use glam::Vec3;
 use rayon::prelude::*;
@@ -429,6 +434,19 @@ impl Scene {
         let amb_k = Material::value_at(&m.amb_val, p, nt).or(m.pict_value(1, p)).unwrap_or(m.ambient);
         let diff_k = Material::value_at(&m.diff_val, p, nt).or(m.pict_value(0, p)).unwrap_or(m.diffuse);
         let spec_k = Material::value_at(&m.spec_val, p, nt).or(m.pict_value(2, p)).unwrap_or(m.specular);
+        // A texture-driven reflection channel overwrites the specularity sample with diffusion − value
+        // (0x562570..0x5625a9: v + S+0x40 is stored, then max(0, S+0x10 − v) is stored over it). gdb
+        // (workdata/chanprobe.sh) on technocity's buildings (diffusion 0.7843, specularity 0.22): S+0x40 =
+        // 0.7843, 0.5968, 0.5195 where the texture value is 0, 0.1875, 0.2648. REBORN_NOREFLSPEC keeps the
+        // material's specularity.
+        let spec_k = match Material::value_at(&m.refl_val, p, nt) {
+            Some(v) if std::env::var_os("REBORN_NOREFLSPEC").is_none() => (diff_k - v).max(0.0),
+            _ => spec_k,
+        };
+        // The highlight carries the light colour twice: 0x5e3098..0x5e30d2 multiply specular colour, factor and
+        // power by the light colour (esp+0x10), and 0x5e313d.. multiplies the sum of that and the diffuse
+        // term by colour · intensity / falloff again. REBORN_SPECLC1 keeps it once.
+        let spec_lc2 = std::env::var_os("REBORN_SPECLC1").is_none();
         let ambient = self.sky.ambient * (self.sky.surface_ambient * amb_k) * m.ambient_at(p, nt).or(m.ambient_color).unwrap_or(base);
         // Calibrated on a plain sphere rendered by Bryce: diffuse = c·d·(0.93·N·L·sun + 0.096),
         // i.e. (1 - w)·N·L + w with w = 0.1 from the sky record.
@@ -453,7 +471,8 @@ impl Scene {
             let x = r.dot(-ray.d);
             if x > 0.0 {
                 let pw = |e: f32| x.powf(255.0 * (1.0 - e));
-                spec_c * Vec3::ONE.lerp(base, m.metallic) * spec_k * Vec3::new(pw(e.x), pw(e.y), pw(e.z)) * shadow * self.sky.sun_color * sun_tint
+                let lc2 = if spec_lc2 { self.sky.sun_color * (255.0 / 287.0) * sun_tint } else { Vec3::ONE };
+                spec_c * Vec3::ONE.lerp(base, m.metallic) * spec_k * Vec3::new(pw(e.x), pw(e.y), pw(e.z)) * shadow * self.sky.sun_color * sun_tint * lc2
             } else {
                 Vec3::ZERO
             }
@@ -504,6 +523,9 @@ impl Scene {
             }
             let tcol = if std::env::var_os("REBORN_NOSHADOWLERP").is_some() { tcol } else { tcol + (Vec3::ONE - tcol) * x };
             let tint = l.gel_tint(-ld) * tcol * l.mat_tint(p);
+            if SHADE_PROBE.load(std::sync::atomic::Ordering::Relaxed) {
+                eprintln!("  light at {:.3}: nl {nl:.4} dist {:.4} tr {tr:.3} beam {beam:.3} fall {:.4} colour {:.4} tint {tint:.4} I {}", l.position, d2.sqrt(), l.falloff(d2), l.color, l.intensity);
+            }
             if !blocked {
                 let fall = if far { 1.0 } else { l.falloff(d2) };
                 lit += l.color * tint * (l.intensity * lk * nl * beam / fall);
@@ -513,9 +535,13 @@ impl Scene {
                         // channel x^(255·(1 − e)) with e the specular exponent colour (S+0x48).
                         let r = if transp && nl_raw < 0.0 { -ld } else { ns * (2.0 * nl) - ld };
                         let x = r.dot(-ray.d);
+                        if SHADE_PROBE.load(std::sync::atomic::Ordering::Relaxed) {
+                            eprintln!("    highlight x {x:.5} exponent colour {e:.4}");
+                        }
                         if x > 0.0 {
                             let pw = |e: f32| x.powf(255.0 * (1.0 - e));
-                            lit_spec += l.color * tint * Vec3::new(pw(e.x), pw(e.y), pw(e.z)) * (l.intensity * lk * beam / fall);
+                            let lc2 = if spec_lc2 { l.color * tint } else { Vec3::ONE };
+                            lit_spec += l.color * tint * lc2 * Vec3::new(pw(e.x), pw(e.y), pw(e.z)) * (l.intensity * lk * beam / fall);
                         }
                     } else {
                         let h = (ld - ray.d).normalize();

@@ -1765,3 +1765,23 @@ tracer in order, mapped to image coordinates with workdata/raypix.py).
   0.9697 -> 0.9716; channelmarker 0.8474/3.86 -> 0.8302/4.36 and torusballet 0.9367/7.38 -> 0.9343/7.70 go down
   (both have larger open differences; kept because the code and the ray tree show the rule). REBORN_NOBACKLIT
   turns it off; the "inside, no local shading" rule stays opt-in (REBORN_INSIDENOLOCAL).
+
+## Highlights: light colour twice; specularity overwritten by a textured reflection channel
+
+- Light loop 0x5e3098..0x5e30d2: the specular term per channel is S+0x30 (specular colour) · factor · x^(255·(1 − e))
+  · light colour (esp+0x10..0x18); 0x5e313d..0x5e3198 then adds light colour · intensity / falloff · (specular +
+  diffuse) to the sums. So the highlight carries the light colour squared (the sun too: it runs through the same
+  loop; its colour is sun colour / (287/255)). The factor is S+0x40 when S+0xb0 (metallicity) is 0.
+- Material routine, reflection channel (index 9, file block 712, constant mem 0x2c4), 0x562531..0x5625a9: with a
+  texture, v = its value; S+0x78 = constant · v (constant > 0); then min(1, v + S+0x40) is stored to S+0x40 and
+  immediately overwritten with max(0, S+0x10 − v). So such a material's specularity sample is diffusion − v, whatever
+  its specularity. gdb (workdata/chanprobe.sh) on technocity (buildings: diffusion 0.7843, specularity 0.22): S+0x40
+  = 0.7843 / 0.5968 / 0.5195 with S+0x28 (the same texture's value on the ambience channel) 0 / 0.1875 / 0.2648;
+  materials without that texture keep 0.4.
+- Check: technocity, camera ray through (2.44406, 0.70646, −0.20565) (workdata/raytree.sh): Bryce (0.7493, 0.2179,
+  0.0241); ours was (0.2876, 0.1480, 0.0361), now (0.7493, 0.2179, 0.0241) (examples/tracepx). technocity
+  0.9986/0.55 -> 0.99985/0.17. REBORN_SPECLC1 / REBORN_NOREFLSPEC restore the old terms.
+  Full run: 28 scenes pass; discorock 0.9758/3.43 -> 0.9999/0.12, channelmarker 0.8302/4.36 -> 0.9468/2.19,
+  watertest 0.9797/15.08 -> 0.9854/11.88, torusballet 0.9343/7.70 -> 0.9450/6.57, thelight colour 10.71 -> 10.27;
+  calypsospacebase 0.8894 -> 0.8864, sulfurplanet 0.9716 -> 0.9708 and skeletondream colour 16.24 -> 16.31 go
+  down slightly (larger open differences there).
