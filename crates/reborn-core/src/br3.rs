@@ -733,6 +733,7 @@ impl BrMaterial {
                     quality: self.vol_quality,
                     additive: self.flags & 0x2000 != 0,
                     beam: self.flags & 0x100 == 0 && self.flags & 0x400 != 0,
+                    unit: 1.0,
                 }),
             });
         }
@@ -2100,6 +2101,22 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                                     (Shape::Cone, crate::material::ParamShape::Cone)
                                 };
                                 mat.place_textures(mwk, centre, Vec3::splat(-0.5), Vec3::splat(0.5), ps);
+                                // A cone light's lit volume is its cone continued past the base: gdb ray tree in
+                                // lightcompleted, the camera ray enters the volume at (0.065, 2.441, −0.137) =
+                                // light-local (2.08, −3.53, 0.90), radius 2.27 = (1 − y)/2. Built as the same cone
+                                // scaled 64× about its apex; `unit` keeps the march in Bryce's local units.
+                                // REBORN_SHORTBEAM keeps the object's own cone.
+                                let x = if o.class == "C3dConeLight" && std::env::var_os("REBORN_SHORTBEAM").is_none() {
+                                    let sc = 64.0f32;
+                                    let apex_w = centre + mwk * Vec3::new(0.0, 0.5, 0.0);
+                                    let big = mwk * sc;
+                                    if let Some(v) = mat.volume.as_mut().and_then(|v| v.exact.as_mut()) {
+                                        v.unit = sc;
+                                    }
+                                    crate::scene::Xform::from_world(big, apex_w - big * Vec3::new(0.0, 0.5, 0.0))?
+                                } else {
+                                    x
+                                };
                                 Some(Object { csg: None, name: o.name.clone(), shape, material: mat, xform: Some(x) })
                             });
                         let visible = if beam_obj.is_some() { None } else { visible };

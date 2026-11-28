@@ -409,6 +409,9 @@ pub struct VolExact {
     pub additive: bool,
     /// Material flag 0x400: light-scattering volume (march 0x5e9f20, visible light beams).
     pub beam: bool,
+    /// Scale from our object-local frame to Bryce's memory-local march units beyond the usual ×2
+    /// (1 for ordinary objects; cone lights' extended beam cones are built scaled up).
+    pub unit: f32,
 }
 
 /// A Bryce procedural texture bound to an object placement.

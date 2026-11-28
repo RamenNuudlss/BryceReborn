@@ -808,7 +808,7 @@ impl Scene {
             };
             match sphere {
                 Some((center, radius)) => (l - center) / radius,
-                None => l * 2.0,
+                None => l * 2.0 * ex.unit,
             }
         };
         let (l0, l1) = (to_unit(entry), to_unit(exit));

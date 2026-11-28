@@ -1651,3 +1651,13 @@ diffuse (0.0275, 1, 0.9216)) at pixel (320, 450): total (0.6272, 0.8604, 1.1899)
 1.1331) + 0.4377·tint·sand (1.0216, 0.9130, 0.6624) + highlight, giving tint red 0.411, u 0.6057 (2^: 0.6055,
 e^: 0.739). REBORN_TINTEXP keeps e^. camerascene 0.9960/1.19 -> 0.9985/0.45, duck 5.77 -> 5.43; animatecamera
 0.9958/2.85 -> 0.9934/2.36, animatecameracompleted 0.9927/3.14 -> 0.9905/2.65 (colour better, structure lower).
+
+## Cone lights: the lit volume is the cone continued past its base
+
+gdb ray tree in lightcompleted: the camera ray d (−0.8839, 0.4074, 0.2299) enters the spotlight's 0x400 volume at
+(0.065, 2.441, −0.137), i.e. light-local (2.08, −3.53, 0.90): radius 2.27 = (1 − y)/2 at y = −3.53, far below the
+object's base (y = −1). The beam march's samples reach 5–6 units from the lamp (workdata/beamstats.sh). The
+light's beam object is now the same cone scaled 64× about its apex, with VolExact::unit keeping the march in
+Bryce's local units. REBORN_SHORTBEAM keeps the object's own cone. lightcompleted 0.9948/5.27 -> 0.9979/1.28;
+no other scene changes. Still open there: the spotlight's texture (noise type 8) is only approximated, so the
+lit sand patch comes out blue-speckled where Bryce's is near white.
