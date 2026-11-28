@@ -1785,3 +1785,40 @@ tracer in order, mapped to image coordinates with workdata/raypix.py).
   watertest 0.9797/15.08 -> 0.9854/11.88, torusballet 0.9343/7.70 -> 0.9450/6.57, thelight colour 10.71 -> 10.27;
   calypsospacebase 0.8894 -> 0.8864, sulfurplanet 0.9716 -> 0.9708 and skeletondream colour 16.24 -> 16.31 go
   down slightly (larger open differences there).
+
+## Render to Disk (the reference path): order, starting state, document render record
+
+- The reference renders are made with File > Render to Disk (tools/calib/worker.sh). gdb on that path
+  (workdata/diskrays.sh, prefix 2): the tracer is called from the per-sample routine 0x5d5170 under 0x428311;
+  camera rays go through the pixel centres of row 0, then for every further row its pixel centres followed by the
+  antialiasing of the row above, with the seven offsets of 0x5d62b0 (b3dboxanim, rays 96 001..: row 137 from x =
+  396.5, then (60.5, 136), (60.25, 136.25), (60.75, 136.25), (60, 136.5), (60.5, 136.5), (60.25, 136.75), (60.75,
+  136.75), (61.5, 136) ...). Same pixels as the on-screen sweep, different order. Ported in Scene::render.
+- The document settings block (found by its word 14) is: document width, height; render width, height; 0, 0;
+  height, width; ...; word 14 = render flag word. gdb (workdata/renderflags.sh, 0x42e172) reads the same word in
+  memory: 0x23bf b3dboxanim, 0x63bf animatecamera / camerascene. 0x2000 = antialiasing sweep, 0x4000 = the 4x4
+  adaptive on-screen renderer 0x5d6f10 (decoded in docs/re-notes/adaptive-renderer.md, with a Python model whose
+  ray order equals the debugger's for animatecamera; not ported: Render to Disk does not use it).
+  Composite::screen_render returns (render width, height, flags).
+- After loading a file Bryce renders by itself: 1104 preview rays (caller 0x5ed719, no shifted-point writes), then
+  the on-screen render at the saved render size without any click (workdata/nanolog.sh, b3dboxanim: 320x240, the
+  progressive passes, then the sweep). A Render to Disk started afterwards finds the shifted-point state that left:
+  (2.600557, -0.034305, -1.188485) at its first ray. Scene::stale_seed simulates that render's order to get the
+  last write (sweep, else passes). Ours gives (2.6571, -0.0345, -1.0923): the last writing sweep pixel differs
+  because the water in the bottom right corner is not yet pixel-exact (open).
+- Secondary rays start on the ray's own line (hit point + direction·1e-3) instead of 1e-3 along the normal: the
+  refracted ray under b3dboxanim's water now lands at texture point (2.6610436, -0.0380876, -1.0975356) against
+  Bryce's (2.6610464, -0.0380876, -1.0975383) (was -1.0978561). REBORN_NORMALOFFSET restores the old start.
+- All three together: no scene moves on the 64x48 score (28 pass).
+
+## Interior filter variants (material flags 0x4000, 0x8000)
+
+0x5e41db..0x5e43e6, after the filter f is set to memory 0x328: flag 0x4000: k = min(1, 0.03·d²) with d = ctx+0x58
+(the distance the ray travelled, constant 0x62c9b0), f = f + (1 − f)·(1 − k) (0x5686f0, 0x597860, 0x597510). Flag
+0x8000: the ray's end point in the medium object's frame (ctx+0x128, 0x532d40 / 0x5c8c00), its y clamped to the
+object's box (vfunc 0x184), a = (y + max.y)/(max.y − min.y), f = f + (1 − f)·a. (A further factor at
+0x5e445c..0x5e44df, max(1 − x·0.02·d, 1 − x) with x = 1 − 2^(−2.885·(ior − 1)), is not ported.) gdb ray tree with
+the parent's running colour (workdata/raytree.sh), b3dboxanim's corner pixel: after the reflection (0.2594, 0.3224,
+0.4045) = 0.4213 x sky, final (0.3113, 0.3877, 0.4780); ours was (0.2820, 0.3617, 0.4706), now (0.3075, 0.3849,
+0.4774) (the rest is the sky and ground colours themselves). REBORN_PLAININTERIOR keeps the plain filter.
+Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (passes; 29 pass), nothing worse.

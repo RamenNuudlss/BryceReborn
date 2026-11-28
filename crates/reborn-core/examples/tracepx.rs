@@ -1,11 +1,15 @@
 //! tracepx <scene.br3> <width> <height> x y: trace the one camera ray through pixel (x, y) (centre at
 //! x + 0.5) and print its colour; debug environment switches then print for this ray only.
+//! tracepx <scene.br3> ray ox oy oz dx dy dz: an arbitrary ray (depth 0).
 //! tracepx <scene.br3> to px py pz: the camera ray through a world point instead (REBORN_PROBEALL-style
 //! shading output with REBORN_SHADEPROBE=1).
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let imp = reborn_core::br3::import_at(std::fs::read(&a[1]).unwrap(), None).unwrap();
-    let r = if a[2] == "to" {
+    let f = |i: usize| a[i].parse::<f32>().unwrap();
+    let r = if a[2] == "ray" {
+        reborn_core::scene::Ray { o: glam::Vec3::new(f(3), f(4), f(5)), d: glam::Vec3::new(f(6), f(7), f(8)).normalize() }
+    } else if a[2] == "to" {
         let p = glam::Vec3::new(a[3].parse().unwrap(), a[4].parse().unwrap(), a[5].parse().unwrap());
         let o = imp.scene.camera.position;
         reborn_core::scene::Ray { o, d: (p - o).normalize() }

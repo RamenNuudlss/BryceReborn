@@ -34,6 +34,7 @@ pub fn classic() -> Scene {
         },
     ];
     Scene {
+        screen_render: None,
         lights: Vec::new(),
         objects,
         sky: Sky::default(),
@@ -82,6 +83,7 @@ pub fn checker() -> Scene {
         },
     ];
     Scene {
+        screen_render: None,
         lights: Vec::new(),
         objects,
         sky,

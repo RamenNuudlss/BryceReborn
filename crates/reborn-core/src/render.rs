@@ -632,7 +632,12 @@ impl Scene {
                 // surface. REBORN_BUMPREFL keeps the bumped normal.
                 let below = reflect(ray.d, ns).dot(n) < 0.0 && std::env::var_os("REBORN_BUMPREFL").is_none();
                 let rd = reflect(ray.d, if below { n } else { ns }).normalize();
-                let r = self.trace(&Ray { o: p + n * 1e-3, d: rd }, depth + 1, max_depth);
+                // Secondary rays start at the hit point itself (the tracer's child context copies ctx+0x138,
+                // tmin 1e-4): a start moved along the normal shifts the ray sideways. gdb, b3dboxanim's
+                // corner pixel: the refracted ray under the water lands at texture z -1.097538; ours, started
+                // 1e-3 below the surface, at -1.097856. REBORN_NORMALOFFSET keeps the old start.
+                let ro = if std::env::var_os("REBORN_NORMALOFFSET").is_some() { p + n * 1e-3 } else { p + rd * 1e-3 };
+                let r = self.trace(&Ray { o: ro, d: rd }, depth + 1, max_depth);
                 let tint = if m.fresnel { Vec3::ONE } else { Vec3::ONE.lerp(base, m.metallic) };
                 if lerp_t && std::env::var_os("REBORN_REFLAFTER").is_some() {
                     refl_add = r * kr * tint;
@@ -671,12 +676,41 @@ impl Scene {
                     // inside list); leaving it, it does not. REBORN_NOENTERED keeps the old culling.
                     let entered = (!inside && std::env::var_os("REBORN_NOENTERED").is_none()).then_some(hit.obj);
                     let was = crate::scene::ENTERED.with(|e| e.replace(entered));
-                    let mut t = self.trace(&Ray { o: p - n * 1e-3, d: td.normalize() }, depth + 1, max_depth);
+                    let tdn = td.normalize();
+                    let to = if std::env::var_os("REBORN_NORMALOFFSET").is_some() { p - n * 1e-3 } else { p + tdn * 1e-3 };
+                    let mut t = self.trace(&Ray { o: to, d: tdn }, depth + 1, max_depth);
                     crate::scene::ENTERED.with(|e| e.set(was));
                     // Light seen through the inside of the object is filtered by its interior colour
                     // (0x5e44e1 / 0x5e46a9..; renderanimate's water). REBORN_NOINTERIOR skips it.
                     if !inside && std::env::var_os("REBORN_NOINTERIOR").is_none() {
-                        t *= m.interior;
+                        // Material flag 0x4000 fades the filter in with the distance d the ray travelled inside
+                        // (0x5e41fd..0x5e42b9): f = V + (1 − V)·(1 − k), k = min(1, 0.03·d²) (0x62c9b0). Flag
+                        // 0x8000 then whitens it by the height of the ray's end in the object's box
+                        // (0x5e42be..0x5e43e6): f += (1 − f)·(y + max.y)/(max.y − min.y), y clamped to the box.
+                        // gdb ray tree, b3dboxanim's water (flags 0x1c040, V (0.098, 0.278, 0.592)), corner
+                        // pixel, 0.135 under water: Bryce (0.3113, 0.3877, 0.4780); with the plain filter ours
+                        // was (0.2820, 0.3617, 0.4706). REBORN_PLAININTERIOR keeps the plain filter.
+                        let mut f = m.interior;
+                        if m.bflags & 0xc000 != 0 && std::env::var_os("REBORN_PLAININTERIOR").is_none() {
+                            let child = Ray { o: to, d: tdn };
+                            let end = self.intersect(&child);
+                            if m.bflags & 0x4000 != 0 {
+                                let k = end.as_ref().map_or(1.0, |e| (0.03 * e.t * e.t).min(1.0));
+                                f = f + (Vec3::ONE - f) * (1.0 - k);
+                            }
+                            if m.bflags & 0x8000 != 0 {
+                                let o = &self.objects[hit.obj];
+                                if let (Some(e), Some(x), Some(sc)) = (end.as_ref(), o.xform.as_ref(), fuzzy_closed_scale(&o.shape)) {
+                                    let centre = match &o.shape {
+                                        crate::scene::Shape::Cube { min, max } => (min.y + max.y) * 0.5,
+                                        _ => 0.0,
+                                    };
+                                    let y = (((x.to_local * (child.o + child.d * e.t - x.origin)).y - centre) * sc).clamp(-1.0, 1.0);
+                                    f = f + (Vec3::ONE - f) * ((y + 1.0) * 0.5);
+                                }
+                            }
+                        }
+                        t *= f;
                     }
                     if lerp_t {
                         // Bryce (0x5e694a): colour + T·(behind − colour).
@@ -1037,26 +1071,109 @@ impl Scene {
         [(acc[0] as f64 * 31.875) as u8, (acc[1] * 31.875) as u8, (acc[2] * 31.875) as u8]
     }
 
-    /// Render to 8-bit RGB.
+    /// Pixels of row `y` that Bryce's antialiasing takes (0x5d9920 with 20): those whose bytes differ by
+    /// more than `thr` in a channel from the right, lower or lower-right neighbour, or the right one from
+    /// the lower-right one. With each pixel's own bytes.
+    fn aa_flagged(buf: &[u8], w: usize, y: usize, thr: i32) -> Vec<(usize, [u8; 3])> {
+        let px = |x: usize, y: usize| -> [u8; 3] { [buf[(y * w + x) * 3], buf[(y * w + x) * 3 + 1], buf[(y * w + x) * 3 + 2]] };
+        let differ = |a: [u8; 3], b: [u8; 3]| (0..3).any(|k| (a[k] as i32 - b[k] as i32).abs() > thr);
+        (0..w - 1)
+            .filter_map(|x| {
+                let (p1, p2, p3, p4) = (px(x, y), px(x + 1, y), px(x, y + 1), px(x + 1, y + 1));
+                (differ(p1, p3) || differ(p1, p2) || differ(p1, p4) || differ(p2, p4)).then_some((x, p1))
+            })
+            .collect()
+    }
+
+    /// The shifted-point state (btexture::STALE) a Render to Disk starts with: what the on-screen render
+    /// Bryce makes by itself after loading the file left there. gdb (workdata/nanolog.sh, b3dboxanim): after
+    /// the load come 1104 preview rays (no writes), then the on-screen render at the file's saved size
+    /// (320x240: the progressive passes, then the antialiasing sweep) without any click; a Render to Disk
+    /// started afterwards (workdata/diskrays.sh) finds (2.600557, -0.034305, -1.188485) at its first ray.
+    /// So: the last write of that render in its order (docs/re-notes/final-stage.md): the sweep's last
+    /// writing pixel, else the passes' last writing pixel. Files with flag 0x4000 use the 4x4 adaptive
+    /// renderer on screen (docs/re-notes/adaptive-renderer.md), whose order is not ported: they are
+    /// treated like the others here. Zero when nothing writes. REBORN_SCREENSIZE=w,h overrides the size.
+    fn stale_seed(&self) -> [[f64; 3]; 3] {
+        use crate::btexture::STALE;
+        let zero = [[0.0; 3]; 3];
+        let over = std::env::var("REBORN_SCREENSIZE").ok().and_then(|v| v.split_once(',').and_then(|(a, b)| Some((a.parse::<usize>().ok()?, b.parse::<usize>().ok()?, 0x23bfu32))));
+        let Some((w, h, flags)) = over.or(self.screen_render).filter(|r| r.0 >= 2 && r.1 >= 2) else { return zero };
+        let s = RenderSettings { width: w, height: h, aa: 1, max_depth: bryce_max_depth() };
+        let mut buf = vec![0u8; w * h * 3];
+        let wrote: Vec<Vec<(usize, [[f64; 3]; 3])>> = buf
+            .par_chunks_mut(w * 3)
+            .enumerate()
+            .map(|(y, row)| {
+                let mut v = Vec::new();
+                for x in 0..w {
+                    STALE.with(|c| c.set(None));
+                    let px = self.render_pixel(&s, x, y, &None);
+                    row[x * 3..x * 3 + 3].copy_from_slice(&px);
+                    if let Some(st) = STALE.with(|c| c.get()) {
+                        v.push((x, st));
+                    }
+                }
+                v
+            })
+            .collect();
+        let debug = std::env::var_os("REBORN_STALEDEBUG").is_some();
+        if flags & 0x2000 != 0 {
+            let found = (0..h - 1).into_par_iter().rev().find_map_first(|y| {
+                Self::aa_flagged(&buf, w, y, 20).into_iter().rev().find_map(|(x, old)| {
+                    STALE.with(|c| c.set(None));
+                    self.aa_pixel(&s, x, y, old);
+                    STALE.with(|c| c.get())
+                })
+            });
+            if let Some(st) = found {
+                if debug {
+                    eprintln!("shifted-point seed from the {w}x{h} on-screen sweep: {st:?}");
+                }
+                return st;
+            }
+        }
+        // The passes: 16, 8, 4, 2, 1 px, each over its grid's pixels that no coarser pass took.
+        let mut order: Vec<(usize, usize)> = Vec::new();
+        let (mut step, mut first) = (16usize, true);
+        while step > 0 {
+            for y in (0..h).step_by(step) {
+                for x in (0..w).step_by(step) {
+                    if first || y % (2 * step) != 0 || x % (2 * step) != 0 {
+                        order.push((x, y));
+                    }
+                }
+            }
+            step /= 2;
+            first = false;
+        }
+        let st = order.iter().rev().find_map(|&(x, y)| wrote[y].binary_search_by_key(&x, |n| n.0).ok().map(|i| wrote[y][i].1));
+        if debug {
+            eprintln!("shifted-point seed from the {w}x{h} on-screen passes: {st:?}");
+        }
+        st.unwrap_or(zero)
+    }
+
+    /// Render to 8-bit RGB, the way Bryce's Render to Disk does (the path its reference renders take).
     ///
-    /// Order matters for Bryce's shared shifted-point state (btexture::STALE): Bryce traces the pixels
-    /// in progressive passes of 16, 8, 4, 2 and 1 px (0x5d55f0; each pass takes, in raster order, the
-    /// pixels on its grid that no coarser pass took), then makes one antialiasing sweep in raster
-    /// order (0x5d62b0) over the pixels that differ from their right, lower or lower-right neighbour
-    /// by more than 20 in a channel (0x5d9920; also the right against the lower-right one), tracing
-    /// seven more samples for each. Pixels are traced in parallel here, each noting what it wrote and
-    /// whether it read the state before writing it; those readers are then redone with the state that
-    /// order hands them. `aa` 1 is Bryce's normal antialiasing (REBORN_NOBRYCEAA: none), 0 none, larger
-    /// values a plain aa x aa supersampling instead.
+    /// gdb on that path (workdata/diskrays.sh; tracer called from 0x5d5170 under 0x428311): the pixel
+    /// centres of row 0, then for every further row its pixel centres followed by the antialiasing of
+    /// the row above. Antialiasing (decoded on the on-screen twin 0x5d62b0 / 0x5d9920,
+    /// docs/re-notes/final-stage.md; the disk rays show the same seven offsets): a pixel whose bytes
+    /// differ from its right, lower or lower-right neighbour by more than 20 in a channel (or the right
+    /// one from the lower-right one) gets seven more rays. The order matters for Bryce's shared
+    /// shifted-point state (btexture::STALE): pixels are traced in parallel here, each noting what it
+    /// wrote and whether it read the state before writing it, and the readers are redone with the state
+    /// that order hands them. `aa` 1 is Bryce's normal antialiasing (REBORN_NOBRYCEAA: none), 0 none,
+    /// larger values a plain aa x aa supersampling instead.
     pub fn render(&self, s: &RenderSettings) -> Vec<u8> {
         use crate::btexture::{STALE, STALE_NEED};
         type St = [[f64; 3]; 3];
-        type Note = (usize, bool, Option<St>);
         let (w, h) = (s.width, s.height);
         let mut out = vec![0u8; w * h * 3];
         // REBORN_PIXPROBE=x,y prints that pixel's colour and hit point.
         let probe: Option<Vec<usize>> = std::env::var("REBORN_PIXPROBE").ok().map(|pp| pp.split(',').filter_map(|t| t.parse().ok()).collect());
-        let notes: Vec<Vec<Note>> = out
+        let notes: Vec<Vec<(usize, bool, Option<St>)>> = out
             .par_chunks_mut(w * 3)
             .enumerate()
             .map(|(y, row)| {
@@ -1074,33 +1191,58 @@ impl Scene {
                 notes
             })
             .collect();
-        // The state in Bryce's pass order. Before the first write it is zero (a fresh program).
-        let mut state: St = [[0.0; 3]; 3];
-        let mut probe_state: Option<St> = None;
-        if notes.iter().any(|r| !r.is_empty()) {
-            let mut redo: Vec<(usize, usize, St)> = Vec::new();
-            let find = |x: usize, y: usize| notes[y].binary_search_by_key(&x, |n| n.0).ok().map(|i| notes[y][i]);
-            let (mut step, mut first) = (16usize, true);
-            while step > 0 {
-                for y in (0..h).step_by(step) {
-                    for x in (0..w).step_by(step) {
-                        if !first && y % (2 * step) == 0 && x % (2 * step) == 0 {
-                            continue;
+        let bryce_aa = s.aa == 1 && w >= 2 && h >= 2 && std::env::var_os("REBORN_NOBRYCEAA").is_none();
+        let thr: i32 = std::env::var("REBORN_AATHRESH").ok().and_then(|v| v.parse().ok()).unwrap_or(20);
+        let flagged = |buf: &[u8], y: usize| Self::aa_flagged(buf, w, y, thr);
+        // First antialiasing pass on the bytes as they are; every pixel on its own again.
+        type Aa = (usize, [u8; 3], [u8; 3], bool, Option<St>);
+        let aa0: Vec<Vec<Aa>> = if bryce_aa {
+            (0..h - 1)
+                .into_par_iter()
+                .map(|y| {
+                    flagged(&out, y)
+                        .into_iter()
+                        .map(|(x, old)| {
+                            STALE.with(|c| c.set(None));
+                            STALE_NEED.with(|c| c.set(false));
+                            let v = self.aa_pixel(s, x, y, old);
+                            (x, old, v, STALE_NEED.with(|c| c.get()), STALE.with(|c| c.get()))
+                        })
+                        .collect()
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        // The state in Bryce's order.
+        let any_notes = notes.iter().any(|r| !r.is_empty()) || aa0.iter().any(|r| r.iter().any(|a| a.3 || a.4.is_some()));
+        let mut redo_b: Vec<(usize, usize, St)> = Vec::new();
+        let mut redo_a: std::collections::HashMap<(usize, usize), St> = Default::default();
+        let mut aa_row_state: Vec<St> = Vec::new();
+        if any_notes {
+            let mut state = self.stale_seed();
+            for y in 0..h {
+                for &(x, need, st) in &notes[y] {
+                    if need {
+                        redo_b.push((x, y, state));
+                    }
+                    if let Some(st) = st {
+                        state = st;
+                    }
+                }
+                if bryce_aa && y >= 1 {
+                    aa_row_state.push(state);
+                    for &(x, _, _, need, st) in &aa0[y - 1] {
+                        if need {
+                            redo_a.insert((x, y - 1), state);
                         }
-                        if let Some((_, need, st)) = find(x, y) {
-                            if need {
-                                redo.push((x, y, state));
-                            }
-                            if let Some(st) = st {
-                                state = st;
-                            }
+                        if let Some(st) = st {
+                            state = st;
                         }
                     }
                 }
-                step /= 2;
-                first = false;
             }
-            let fixed: Vec<(usize, usize, [u8; 3])> = redo
+            let fixed: Vec<(usize, usize, [u8; 3])> = redo_b
                 .par_iter()
                 .map(|&(x, y, st)| {
                     STALE.with(|c| c.set(Some(st)));
@@ -1110,60 +1252,39 @@ impl Scene {
             for (x, y, px) in fixed {
                 out[(y * w + x) * 3..(y * w + x) * 3 + 3].copy_from_slice(&px);
             }
-            if let Some(q) = probe.as_ref().filter(|q| q.len() == 2) {
-                probe_state = redo.iter().find(|r| r.0 == q[0] && r.1 == q[1]).map(|r| r.2);
-            }
         }
         if let Some(q) = probe.as_ref().filter(|q| q.len() == 2 && q[0] < w && q[1] < h) {
-            STALE.with(|c| c.set(probe_state));
+            STALE.with(|c| c.set(redo_b.iter().find(|r| r.0 == q[0] && r.1 == q[1]).map(|r| r.2)));
             self.render_pixel(s, q[0], q[1], &probe);
         }
-        if s.aa != 1 || w < 2 || h < 2 || std::env::var_os("REBORN_NOBRYCEAA").is_some() {
+        if !bryce_aa {
             return out;
         }
-        // The antialiasing sweep. The test reads the bytes of the progressive passes: a pixel is
-        // replaced before its right and lower neighbours are looked at, never after.
-        let thr: i32 = std::env::var("REBORN_AATHRESH").ok().and_then(|v| v.parse().ok()).unwrap_or(20);
-        let px = |x: usize, y: usize| -> [u8; 3] { [out[(y * w + x) * 3], out[(y * w + x) * 3 + 1], out[(y * w + x) * 3 + 2]] };
-        let differ = |a: [u8; 3], b: [u8; 3]| (0..3).any(|k| (a[k] as i32 - b[k] as i32).abs() > thr);
-        let todo: Vec<(usize, usize, [u8; 3])> = (0..h - 1)
-            .flat_map(|y| (0..w - 1).map(move |x| (x, y)))
-            .filter_map(|(x, y)| {
-                let (p1, p2, p3, p4) = (px(x, y), px(x + 1, y), px(x, y + 1), px(x + 1, y + 1));
-                (differ(p1, p3) || differ(p1, p2) || differ(p1, p4) || differ(p2, p4)).then_some((x, y, p1))
+        // The antialiased values: those of the first pass where nothing changed under them, the rest
+        // traced again with the state the order gives them.
+        let rows: Vec<Vec<(usize, [u8; 3])>> = (0..h - 1)
+            .into_par_iter()
+            .map(|y| {
+                let first: std::collections::HashMap<usize, &Aa> = aa0[y].iter().map(|a| (a.0, a)).collect();
+                flagged(&out, y)
+                    .into_iter()
+                    .map(|(x, old)| {
+                        let st = redo_a.get(&(x, y)).copied();
+                        match first.get(&x) {
+                            Some(a) if a.1 == old && st.is_none() => (x, a.2),
+                            _ => {
+                                STALE.with(|c| c.set(st.or_else(|| aa_row_state.get(y).copied())));
+                                (x, self.aa_pixel(s, x, y, old))
+                            }
+                        }
+                    })
+                    .collect()
             })
             .collect();
-        let done: Vec<([u8; 3], bool, Option<St>)> = todo
-            .par_iter()
-            .map(|&(x, y, old)| {
-                STALE.with(|c| c.set(None));
-                STALE_NEED.with(|c| c.set(false));
-                let v = self.aa_pixel(s, x, y, old);
-                (v, STALE_NEED.with(|c| c.get()), STALE.with(|c| c.get()))
-            })
-            .collect();
-        let mut redo: Vec<(usize, St)> = Vec::new();
-        for (i, &(_, need, st)) in done.iter().enumerate() {
-            if need {
-                redo.push((i, state));
+        for (y, row) in rows.iter().enumerate() {
+            for &(x, v) in row {
+                out[(y * w + x) * 3..(y * w + x) * 3 + 3].copy_from_slice(&v);
             }
-            if let Some(st) = st {
-                state = st;
-            }
-        }
-        let fixed: Vec<(usize, [u8; 3])> = redo
-            .par_iter()
-            .map(|&(i, st)| {
-                STALE.with(|c| c.set(Some(st)));
-                (i, self.aa_pixel(s, todo[i].0, todo[i].1, todo[i].2))
-            })
-            .collect();
-        let mut vals: Vec<[u8; 3]> = done.iter().map(|d| d.0).collect();
-        for (i, v) in fixed {
-            vals[i] = v;
-        }
-        for (&(x, y, _), v) in todo.iter().zip(&vals) {
-            out[(y * w + x) * 3..(y * w + x) * 3 + 3].copy_from_slice(v);
         }
         out
     }

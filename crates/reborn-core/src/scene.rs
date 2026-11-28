@@ -739,6 +739,10 @@ pub struct Scene {
     pub sky: Sky,
     pub camera: Camera,
     pub lights: Vec<Light>,
+    /// The file's saved on-screen render: width, height and render flag word (document settings block,
+    /// words 2, 3 and 14; 0x2000 antialiasing, 0x4000 the 4x4 adaptive renderer). Bryce renders the scene
+    /// that way by itself right after loading it.
+    pub screen_render: Option<(usize, usize, u32)>,
 }
 
 thread_local! {

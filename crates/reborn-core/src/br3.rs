@@ -132,6 +132,28 @@ impl Composite {
         None
     }
 
+    /// The saved on-screen render: (width, height, flag word) from the document settings block (words 2, 3
+    /// and 14). gdb (workdata/renderflags.sh, 0x42e172): the flag word in memory is 0x23bf for b3dboxanim
+    /// and 0x63bf for animatecamera / camerascene, the same word as in their files.
+    pub fn screen_render(&self) -> Option<(usize, usize, u32)> {
+        for &(off, size) in self.blocks.values() {
+            if !(64..=416).contains(&size) {
+                continue;
+            }
+            let d = &self.data[off + 12..off + 12 + size];
+            for le in [false, true] {
+                let w = |o: usize| {
+                    let b = [d[o], d[o + 1], d[o + 2], d[o + 3]];
+                    if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
+                };
+                if w(56) & !0x6000 == 0x3bf && (16..=8192).contains(&w(0)) && (16..=8192).contains(&w(4)) && (1..=8192).contains(&w(8)) && (1..=8192).contains(&w(12)) {
+                    return Some((w(8) as usize, w(12) as usize, w(56)));
+                }
+            }
+        }
+        None
+    }
+
     /// Document resolution (Document Setup), from the settings block.
     pub fn doc_size(&self) -> Option<(u32, u32)> {
         let (d, le) = self.doc_block()?;
@@ -2506,7 +2528,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
         Some(k) => lights.into_iter().enumerate().filter(|(i, _)| *i == k).map(|(_, l)| l).collect(),
         None => lights,
     };
-    Ok(Import { scene: Scene { objects, sky, camera, lights }, notes, sources, sky_save, anim, doc_size: comp.doc_size() })
+    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render() }, notes, sources, sky_save, anim, doc_size: comp.doc_size() })
 }
 
 /// Terrain record: 900-byte header then an N×N grid of 16-bit heights.
