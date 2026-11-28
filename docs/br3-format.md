@@ -1722,3 +1722,28 @@ REBORN_TEXBUMPN restores the bumped normal. And the bump is evaluated before a f
 Scenes with reader textures: b3dboxanim (BlackWhite7 / BlackWhite24); discogateway and randomspheres have
 LowSmogg volumes of that kind (no bump). b3dboxanim 0.9980/2.46 -> 0.9982/2.26, sulfurplanet 0.8993/9.13 ->
 0.9697/3.68, oldcanyon 1.22 -> 0.61, arrangingobjectscompleted 0.93 -> 0.86; nothing worse.
+
+## Render order and antialiasing (0x5d55f0, 0x5d5170, 0x5d62b0, 0x5d9920)
+
+Static decode in docs/re-notes/final-stage.md; debugger facts from workdata/lastwriter.sh (camera rays through the
+tracer in order, mapped to image coordinates with workdata/raypix.py).
+
+- Progressive passes of 16, 8, 4, 2, 1 px: each traces, in raster order, the pixels on its grid that no coarser
+  pass took, at the pixel centre (col + 0.5, row + 0.5), stores trunc(clamp01(c)·255) and fills the block.
+  (The earlier "sample at block·k + 1" reading came from a probe window rendered at half the size assumed.)
+- Then, with render flag 0x2000 (the document's normal antialiasing), one sweep in raster order over x < W − 1,
+  y < H − 1: a pixel is supersampled when its bytes differ by more than 20 in a channel from the right, lower or
+  lower-right neighbour, or the right neighbour from the lower-right one (0x5d9920, `push 0x14`). Seven more rays at
+  (.5, 0) (.25, .25) (.75, .25) (0, .5) (.5, .5) (.25, .75) (.75, .75) of the pixel; the pixel becomes
+  trunc(31.875·(byte/255 + Σ clamp01(sample))), summed in f32. gdb on b3dboxanim (probe window 320x240): rays
+  76 801.. come in groups of seven at exactly those offsets, and flat pixels are skipped.
+- Ported in Scene::render (`aa` 1; REBORN_NOBRYCEAA turns the sweep off, REBORN_AATHRESH changes 20) with the same
+  order for the shared shifted-point state: pass order for the base pixels, then the sweep.
+- Against the 54 references at full resolution the mean absolute error falls from 4.87 to 4.42 and 50 scenes
+  improve (b3dboxanim 4.73 -> 2.97, camerascene 1.45 -> 0.58). On the 64x48 score: syncrovelo 0.25 -> 0.08,
+  booleanwaist 0.28 -> 0.18, technocity 2.30 -> 1.95, channelmarker 0.8305 -> 0.8474, brycetitleart 0.694 -> 0.715;
+  slightly lower on citydesertdusklanding (0.9528 -> 0.9521), duck (0.9794 -> 0.9786), wetdune2 (0.9123 ->
+  0.9106), skeletondream and creatingobjectscompleted (colour +0.2 / +0.06): scenes with other open differences.
+  Kept because the code and the ray positions show Bryce does it.
+- camerascene's dune bump was compared on the way (workdata/bumpcomp.sh): component values and vectors and the
+  mixer weight equal Bryce's at three points; its speckle was the missing antialiasing.
