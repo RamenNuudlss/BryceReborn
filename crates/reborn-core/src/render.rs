@@ -80,6 +80,37 @@ fn fuzzy_closed_scale(shape: &crate::scene::Shape) -> Option<f32> {
     }
 }
 
+thread_local! {
+    /// The object a shadow ray starts inside, set by the caller for the next shadow walk.
+    static SHADOW_IN: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// What a shadow ray pays for the stretch it travelled inside a transparent solid (0x5e4154..0x5e44e1 set
+/// the pair, 0x5e4fe2..0x5e5012 apply it at a transparent hit and 0x5e45f7..0x5e464b when the ray meets
+/// nothing): T × dim and filter × f, with f the interior colour (white with flag 8) and dim = max(1 −
+/// u·0.02·d, 1 − u) at a hit d away, 1 − u on a miss, u = 1 − e^(−2·(ior − 1)) (ior taken as 1 with flags
+/// 2, 4, 0x100, 0x200, 0x400). gdb ray tree, thelight's glass (ior 1.01): shadow rays that start inside it
+/// and meet nothing come back with T 0.9802 = e^(−0.02). The 0x4000 / 0x8000 variants of f are left out
+/// (such materials pay nothing here). Whether a hit enters the object is decided by containment just past it:
+/// our cube hits always carry a normal that faces the ray. REBORN_NOSHADOWIN turns it off.
+fn shadow_inside_cost(m: &Material, d: Option<f32>) -> (f32, Vec3) {
+    if m.volume.is_some() || m.bflags & 0xc000 != 0 || std::env::var_os("REBORN_NOSHADOWIN").is_some() {
+        return (1.0, Vec3::ONE);
+    }
+    let f = if m.bflags & 8 != 0 { Vec3::ONE } else { m.interior };
+    let ior = if m.bflags & 0x706 != 0 { 1.0 } else { m.ior_raw };
+    let dim = if ior > 1.0 {
+        let u = 1.0 - (-2.0 * (ior - 1.0)).exp();
+        match d {
+            Some(d) => (1.0 - u * 0.02 * d).max(1.0 - u),
+            None => 1.0 - u,
+        }
+    } else {
+        1.0
+    };
+    (dim, f)
+}
+
 /// A flag-4 (glow) surface material: shadow rays pass it unchanged (sample flag 0x80, 0x5e4db0 -> 0x5e514a).
 fn glow4(m: &Material) -> bool {
     m.bflags & 4 != 0 && m.volume.is_none() && std::env::var_os("REBORN_NOGLOW4").is_none()
@@ -130,11 +161,14 @@ impl Scene {
         let start = o;
         let mut fz_entry = None;
         let guard = EnteredGuard(crate::scene::ENTERED.with(|e| e.get()));
+        let mut cur_in = SHADOW_IN.with(|c| c.take());
+        let mut reached = true;
         for _ in 0..8 {
             let Some(h) = self.intersect(&ray) else { break };
             if travelled + h.t >= max_t {
                 break;
             }
+            reached = false;
             if let Some(f) = self.fuzzy_shadow(&h, &ray, start, &mut fz_entry) {
                 t *= f;
                 if t <= 1e-4 {
@@ -166,6 +200,12 @@ impl Scene {
                 }
                 t *= k;
                 col *= shadow_filter(m, m.trans_color_at(ray.o + ray.d * h.t, h.n), k);
+                if let Some(x) = cur_in {
+                    let (dim, f) = shadow_inside_cost(&self.objects[x].material, Some(h.t));
+                    t *= dim;
+                    col *= f;
+                }
+                cur_in = (!matches!(self.objects[h.obj].shape, crate::scene::Shape::Plane { .. }) && self.objects[h.obj].contains(ray.o + ray.d * (h.t + 2e-3))).then_some(h.obj);
                 if t <= 1e-4 {
                     return (0.0, Vec3::ZERO);
                 }
@@ -173,6 +213,12 @@ impl Scene {
             }
             travelled += h.t + 1e-3;
             ray.o = ray.o + ray.d * (h.t + 1e-3);
+            reached = true;
+        }
+        if let (true, Some(x)) = (reached, cur_in) {
+            let (dim, f) = shadow_inside_cost(&self.objects[x].material, None);
+            t *= dim;
+            col *= f;
         }
         (t, col)
     }
@@ -252,6 +298,7 @@ impl Scene {
         let start = ray.o;
         let mut fz_entry = None;
         let guard = EnteredGuard(crate::scene::ENTERED.with(|e| e.get()));
+        let mut cur_in = SHADOW_IN.with(|c| c.take());
         for _ in 0..8 {
             let hit = self.intersect(&ray);
             // A volume on the way dims the sun by what its march lets through, not by the material's
@@ -269,7 +316,14 @@ impl Scene {
                 continue;
             }
             match hit {
-                None => return (vis, col),
+                None => {
+                    if let Some(x) = cur_in {
+                        let (dim, f) = shadow_inside_cost(&self.objects[x].material, None);
+                        vis *= dim;
+                        col *= f;
+                    }
+                    return (vis, col);
+                }
                 Some(h) if Some(h.obj) == own || glow4(&self.objects[h.obj].material) => {
                     ray.o = ray.o + ray.d * (h.t + 1e-3);
                 }
@@ -313,6 +367,14 @@ impl Scene {
                         col *= shadow_filter(m, m.trans_color_at(hp, h.n), t_hit);
                     }
                     if m.volume.is_none() {
+                        if let Some(x) = cur_in {
+                            let (dim, f) = shadow_inside_cost(&self.objects[x].material, Some(h.t));
+                            vis *= dim;
+                            if filt {
+                                col *= f;
+                            }
+                        }
+                        cur_in = (!matches!(self.objects[h.obj].shape, crate::scene::Shape::Plane { .. }) && self.objects[h.obj].contains(ray.o + ray.d * (h.t + 2e-3))).then_some(h.obj);
                         shadow_mark(&h, ray.d, guard.0);
                     }
                     ray.o = ray.o + ray.d * (h.t + 1e-3);
@@ -552,6 +614,11 @@ impl Scene {
         if back_sun && through {
             crate::scene::ENTERED.with(|e| e.set(if inside { None } else { Some(hit.obj) }));
         }
+        // The shadow ray starts inside the hit object when the hit was seen from inside and the ray leaves
+        // on the viewer's side, or seen from outside and the ray leaves through the surface.
+        let closed = m.volume.is_none() && !matches!(obj.shape, crate::scene::Shape::Plane { .. });
+        let starts_in = |through_surface: bool| (closed && (inside != through_surface)).then_some(hit.obj);
+        SHADOW_IN.with(|c| c.set(starts_in(back_sun && through)));
         let (vis, sun_tint) = if ndotl <= 0.0 {
             (0.0, Vec3::ONE)
         } else if std::env::var_os("REBORN_SUNTRANSMIT").is_none() || own.is_some() {
@@ -562,6 +629,7 @@ impl Scene {
             self.transmit(p + sun_n * 1e-3, self.sky.sun_dir, f32::INFINITY)
         };
         drop(sun_entered);
+        SHADOW_IN.with(|c| c.set(None));
         // Cloud shadows: a sun shadow ray that reaches the sky is attenuated by the cloud layers
         // (Bryce 0x594130; beautdesert2's foreground gets T = 0 there). REBORN_NOCLOUDSHADOW skips it.
         let vis = match (&self.sky.exact_clouds, &self.sky.bryce) {
@@ -656,6 +724,7 @@ impl Scene {
             if back_l {
                 crate::scene::ENTERED.with(|e| e.set(if inside { None } else { Some(hit.obj) }));
             }
+            SHADOW_IN.with(|c| c.set(starts_in(back_l)));
             let old_shadow = std::env::var_os("REBORN_OLDSHADOW").is_some();
             let (tr, tcol) = if l.no_shadow || std::env::var_os("REBORN_NOLIGHTSHADOW").is_some() {
                 (1.0, Vec3::ONE)
@@ -849,6 +918,7 @@ impl Scene {
                     let tdn = td.normalize();
                     let to = if std::env::var_os("REBORN_NORMALOFFSET").is_some() { p - n * 1e-3 } else { p + tdn * 1e-3 };
                     let mut t = self.trace(&Ray { o: to, d: tdn }, depth + 1, max_depth);
+                    let t_raw = t;
                     crate::scene::ENTERED.with(|e| e.set(was));
                     // Light seen through the inside of the object is filtered by its interior colour
                     // (0x5e44e1 / 0x5e46a9..; renderanimate's water). REBORN_NOINTERIOR skips it.
@@ -888,7 +958,20 @@ impl Scene {
                         }
                         t *= f;
                     }
-                    if lerp_t {
+                    if lerp_t && std::env::var_os("REBORN_LERPONLY").is_none() {
+                        // Flag-8 materials get both steps: the weighted transmission of every transparent
+                        // material (T × transparent colour, through the interior filter) is added, and then
+                        // the colour is lerped toward a second, identical ray by T (0x5e674c..0x5e694a: colour
+                        // + T·(behind − colour), behind unweighted). gdb ray tree, thelight's lightning mesh
+                        // (flags 0x10048, T 0.6441, transparent colour (0.9216, 1, 0.9686)): at (−30.873, 39.456,
+                        // 57.713) local (1.2632, 0.2962, 1.0990), child (1.0853, 0.7977, 1.1635) twice: after the
+                        // first (1.9074, 0.8099, 1.8249) = local + (0.5936, 0.6440, 0.6238) × child; at the next
+                        // hit (1.3049, 0.3300, 1.1096) -> (1.6882, 0.7805, 1.5959) with child (0.7522, 0.8072,
+                        // 0.9246) (weights × the glass's interior colour) -> (1.0853, 0.7977, 1.1635) = lerp by
+                        // 0.6441 toward the child. REBORN_LERPONLY keeps the lerp alone (with the colour on it).
+                        color += t * kt * (if m.trans_col_is_diffuse { base } else { m.trans_color_at(p, nt) });
+                        color = color + (t_raw - color) * kt;
+                    } else if lerp_t {
                         // Bryce (0x5e694a): colour + T·(behind − colour).
                         color = color + (t * (if m.trans_col_is_diffuse { base } else { m.trans_color_at(p, nt) }) - color) * kt;
                     } else {

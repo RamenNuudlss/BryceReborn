@@ -2080,3 +2080,16 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   against (254, 160, 208) at (272, 350)) with the same diffuse texture colour and material values
   (workdata/chanprobe.sh at (−30.867, 39.439, 57.731): dif (0.4863, 0.3529, 0.1529), amb (0.8667, 0, 0.9686),
   T 0.6441, S40 0.3898, exponent colour (0, 0, 0)).
+
+- Shadow rays inside a transparent solid, second port (kept): whether a shadow-ray hit enters the object is
+  decided by containment just past the hit, because our cube hits always carry a normal that faces the ray
+  (the first port charged the "inside" cost on the air above animatecamera's OCEAN slab). thelight
+  0.9982/1.54 -> 0.9990/1.00, torusballet 0.9459 -> 0.9468, eteggs 0.7662 -> 0.7655, nothing else moves.
+- Flag-8 materials transmit twice (0x5e6016.. then 0x5e674c..0x5e694a): the weighted transmission every
+  transparent material gets (T × transparent colour, × the interior colour of the object the child travels
+  in) is added, then the colour is lerped toward a second, identical child by T. Ray tree, thelight's
+  lightning mesh (flags 0x10048, T 0.6441, transparent colour (0.9216, 1, 0.9686)), probe pixel (136, 175): at
+  (−30.873, 39.456, 57.713) local (1.2632, 0.2962, 1.0990), child (1.0853, 0.7977, 1.1635): (1.9074, 0.8099,
+  1.8249) = local + (0.5936, 0.6440, 0.6238) × child; at (−30.865, 39.455, 57.696) local (1.3049, 0.3300,
+  1.1096), child (0.7522, 0.8072, 0.9246): (1.6882, 0.7805, 1.5959) (weights × (0.859, 0.867, 0.843)), then
+  (1.0853, 0.7977, 1.1635) = that lerped by 0.6441 toward the child. REBORN_LERPONLY.
