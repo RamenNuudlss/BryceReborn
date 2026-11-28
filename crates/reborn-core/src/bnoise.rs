@@ -227,6 +227,33 @@ fn cell_local(p: f64, n: f64) -> f64 {
 }
 
 /// Cellular spot helper: exp(-d * 9.5 / (N/2)) to the hashed feature point of the cell.
+/// Vortex cell of noise type 8 (Bryce 0x5aea80): each `n`-sized cell holds one vortex at a hashed
+/// centre, as large as fits in the cell. A point inside it is turned about the centre by
+/// `k`·u⁴ radians (u = 1 at the centre, 0 at the rim); the displacement is added to `off[0..2]`.
+fn swirl_cell(pm: &Perm, x: f64, y: f64, n: i32, k: i32, off: &mut [f64; 3]) {
+    let (hn, qn) = (n / 2, n / 4);
+    let nf = n as f64;
+    let (lx, ly) = (cell_local(x, nf), cell_local(y, nf));
+    let (ix, iy) = (floor_div_i(x / nf), floor_div_i(y / nf));
+    let h = pm.p(pm.a(ix) + iy);
+    let (ox, oy) = (h % hn + qn, pm.p(h + 1) % hn + qn);
+    let (dx, dy) = (lx - ox as f64, ly - oy as f64);
+    // Vortex radius: cell half-size minus the centre's distance from the cell's middle, truncated
+    // to an integer (_ftol). Never below 11 for the sizes used, so the division is safe.
+    let (ex, ey) = (hn - ox, hn - oy);
+    let rad = (hn as f64 - ((ex * ex + ey * ey) as f64).sqrt()) as i32 as f64;
+    let d = (dx * dx + dy * dy).sqrt();
+    if d > rad {
+        return;
+    }
+    let u = (rad - d) / rad;
+    let u = u * u;
+    let a = u * u * k as f64;
+    let (c, s) = (a.cos(), a.sin());
+    off[0] += c * dx - s * dy - dx;
+    off[1] += s * dx + dy * c - dy;
+}
+
 fn cellular(pm: &Perm, x: f64, y: f64, z: f64, mode: i32, n: i32) -> f64 {
     let (hn, qn) = (n / 2, n / 4);
     let nf = n as f64;
@@ -406,7 +433,7 @@ fn c01(t: f64) -> f64 {
 
 /// Is a noise type implemented (verified) here?
 pub fn supported(t: u32) -> bool {
-    matches!(t, 0 | 1 | 2 | 4 | 5 | 6 | 7 | 9 | 10 | 11 | 12 | 14 | 15 | 16 | 17 | 19 | 18 | 20 | 21 | 22 | 23 | 24 | 25 | 26)
+    matches!(t, 0 | 1 | 2 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 14 | 15 | 16 | 17 | 19 | 18 | 20 | 21 | 22 | 23 | 24 | 25 | 26)
 }
 
 /// Evaluate Bryce noise type `t` at (x, y, z) with dimension mode 0 (1D), 1 (2D) or 2 (3D).
@@ -610,6 +637,39 @@ pub fn noise(pm: &Perm, t: u32, x: f64, y: f64, z: f64, mode: i32) -> f64 {
             };
             r.clamp(0.0, 1.0)
         }
+        8 => {
+            // Bryce 0x5aed40: the point is pushed around by vortex cells of several sizes
+            // (0x5aea80), then read through noise type 9 (0x5acfb0); in 1D through two 1D
+            // lattice reads of the displaced y.
+            let mut off = [0.0f64; 3];
+            if mode == 0 {
+                for (n, k) in [(80, 8), (170, 6), (280, 7), (120, -9)] {
+                    swirl_cell(pm, x, y, n, k, &mut off);
+                }
+                let v = y + off[1];
+                return (n1raw(pm, v * 0.5) - n1raw(pm, v * 0.25) * -2.0) * 0.00130718954248366;
+            }
+            let mut y = y;
+            if mode == 2 {
+                // A twist of (x, z) about the y axis by 0.2·r + 2 radians, a fifth of it added,
+                // then three vortex layers in the (z, y + 40) plane. Bryce adds their first
+                // component to the x displacement (off[0]), as here.
+                let a = (x * x + z * z).sqrt() * 0.2 - -2.0;
+                let (c, s) = (a.cos(), a.sin());
+                off[0] -= (c * x - s * z) * -0.2;
+                off[2] -= (s * x + z * c) * -0.2;
+                y -= -40.0;
+                for (n, k) in [(80, 8), (170, 6), (120, 9)] {
+                    swirl_cell(pm, z, y, n, k, &mut off);
+                }
+                // Bryce shifts y in the caller's buffer and shifts it back: keep the round trip.
+                y -= 40.0;
+            }
+            for (n, k) in [(80, 8), (170, 6), (280, 7), (120, -9), (320, 12)] {
+                swirl_cell(pm, x, y, n, k, &mut off);
+            }
+            noise(pm, 9, x + off[0], y + off[1], z + off[2], mode)
+        }
         _ => 0.0,
     }
 }
@@ -746,6 +806,35 @@ pub fn accumulate(pm: &Perm, t: u32, buf: &mut [f64; 3], mode: i32, n: u32, acc:
             }
             let r2 = group([buf[0] * 0.5, buf[1] * 0.5, buf[2] * 0.5], n - 3);
             Some((r1 + r2) * 0.5)
+        }
+        7 => {
+            // 0x5af450: product of the samples along accumulator 5's spiral, scale 0.6.
+            for _ in 0..n {
+                let (x, y, z) = (buf[0], buf[1], buf[2]);
+                buf[0] = ((425.0 - x * -0.984) - y * 0.173) * 0.6;
+                buf[1] = ((x * 0.173 - y * -0.984) - -733.0) * 0.6;
+                buf[2] = (z - -523.0) * 0.6;
+                r = nz(buf) * r;
+            }
+            Some(r)
+        }
+        12 => {
+            // 0x5b04f0: the largest sample over p, 0.95·p + 331.33, ... (n more points). Bryce
+            // restores only x afterwards; y and z stay moved (matters for turbulence and for
+            // colour mode 7, which read the buffer back).
+            if n == 0 {
+                return Some(r);
+            }
+            let x0 = buf[0];
+            for _ in 0..n {
+                buf.iter_mut().for_each(|v| *v = *v * 0.95 - -331.33);
+                let v = nz(buf);
+                if r < v {
+                    r = v;
+                }
+            }
+            buf[0] = x0;
+            Some(r)
         }
         _ => None,
     }

@@ -623,6 +623,8 @@ pub struct Light {
     /// The light object's own textured material (flag 0x40): Bryce's light routine multiplies the light
     /// colour by its colour at the lit point.
     pub mat: Option<std::sync::Arc<Material>>,
+    /// The light object's memory matrix and centre, for `mat_tint`.
+    pub mat_frame: (Mat3, Vec3),
 }
 
 impl Light {
@@ -673,11 +675,21 @@ impl Light {
 
     /// Picture gel tint in direction `d` (white without a gel or outside a spotlight).
     /// The light material's colour at the lit world point (white without a textured material).
+    /// Bryce's light routine (0x59cf60) evaluates the material on the light's unit sphere at the direction
+    /// of the lit point: the point goes to light-local space (0x532d40 / 0x5c8c00), is normalised
+    /// (0x4a6700, 1/sqrt), and mapped back with the object matrix (0x604cb0) as the texture point, with the
+    /// transformed direction as the normal.
     pub fn mat_tint(&self, p: Vec3) -> Vec3 {
-        match &self.mat {
-            Some(m) => m.color_at(p, Vec3::Y),
-            None => Vec3::ONE,
+        let Some(m) = &self.mat else { return Vec3::ONE };
+        let (mw, c) = self.mat_frame;
+        if std::env::var_os("REBORN_LIGHTTEXWORLD").is_some() || mw.determinant().abs() < 1e-12 {
+            return m.color_at(p, Vec3::Y);
         }
+        let inv = mw.inverse();
+        let dir = (inv * (p - c)).normalize_or_zero();
+        let q = c + mw * dir;
+        let n = (inv.transpose() * dir).normalize_or_zero();
+        m.color_at(q, n)
     }
 
     pub fn gel_tint(&self, d: Vec3) -> Vec3 {

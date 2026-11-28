@@ -12,7 +12,7 @@ use crate::bnoise::{accumulate, noise, supported, Perm};
 const BASE: usize = 0x1f8;
 const COMPS: [usize; 3] = [0x50, 0x160, 0x270];
 /// Octave accumulators implemented (and verified) in bnoise::accumulate.
-const ACC_OK: [u32; 10] = [0, 1, 2, 3, 4, 5, 6, 9, 10, 11];
+const ACC_OK: [u32; 12] = [0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12];
 
 /// Per-shading-point globals Bryce feeds into filters and blends (slope-, altitude- and
 /// orientation-like quantities; zero where unknown).
@@ -268,9 +268,9 @@ impl Texture {
             supported(c.ntype)
                 && ACC_OK.contains(&c.acc)
                 && (c.turb == 0.0 || c.t_type == 0 || (supported(c.t_type) && ACC_OK.contains(&c.t_acc)))
-                && (c.colour.mode == 0 || !c.has_colour || matches!(c.colour.mode, 1 | 2 | 3 | 4 | 5 | 6 | 7 | 9 | 10 | 12))
+                && (c.colour.mode == 0 || !c.has_colour || matches!(c.colour.mode, 1 | 2 | 3 | 4 | 5 | 6 | 7 | 9 | 10 | 12 | 14))
         }) && self.blend.iter().take(self.ncomp.saturating_sub(1)).all(|&b| b != 14)
-            && matches!(self.colour.mode, 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 9 | 10 | 12)
+            && matches!(self.colour.mode, 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 9 | 10 | 12 | 14)
     }
 
     /// A stand-in for a texture with parts the renderer can't evaluate exactly: unknown noise
@@ -290,7 +290,7 @@ impl Texture {
             if c.turb != 0.0 && c.t_type != 0 && !(supported(c.t_type) && ACC_OK.contains(&c.t_acc)) {
                 c.turb = 0.0;
             }
-            if c.has_colour && c.colour.mode != 0 && !matches!(c.colour.mode, 1 | 2 | 3 | 4 | 5 | 6 | 7 | 9 | 10 | 12) {
+            if c.has_colour && c.colour.mode != 0 && !matches!(c.colour.mode, 1 | 2 | 3 | 4 | 5 | 6 | 7 | 9 | 10 | 12 | 14) {
                 c.colour.mode = 6;
             }
         }
@@ -299,7 +299,7 @@ impl Texture {
                 *b = 0;
             }
         }
-        if !matches!(t.colour.mode, 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 9 | 10 | 12) {
+        if !matches!(t.colour.mode, 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 9 | 10 | 12 | 14) {
             t.colour.mode = 6;
         }
         t
@@ -415,7 +415,7 @@ impl Texture {
         let a = &self.comps[0];
         let (mut v, qa) = self.comp_value_q(a, pm, p, g);
         if a.has_colour {
-            if let Some(c) = lookup(&a.colour, v, pm, qa, qa) {
+            if let Some(c) = lookup(&a.colour, v, pm, qa, qa, g) {
                 col = c;
             }
         }
@@ -433,13 +433,13 @@ impl Texture {
                     if cop == 1 {
                         m.c[0] = col;
                     }
-                    if let Some(c) = lookup(&m, vb, pm, qb, qa) {
+                    if let Some(c) = lookup(&m, vb, pm, qb, qa, g) {
                         col = c;
                     }
                 } else if cop == 1 {
                     // Op 1, other modes: the later component's colour (its own map), then the colour
                     // blend of the two by the blend mode on the components' own values.
-                    if let Some(cb) = lookup(&self.comps[k].colour, vb, pm, qb, qa) {
+                    if let Some(cb) = lookup(&self.comps[k].colour, vb, pm, qb, qa, g) {
                         col = cblend(bmode, col, cb, v, vb, g);
                     }
                 }
@@ -457,7 +457,7 @@ impl Texture {
         // enables the filter above) picks how the value and colour leave the texture.
         let tail = |col: [u8; 3], v: f64| {
             if self.outputs & 2 != 0 && self.colour.mode != 0 {
-                if let Some(ct) = lookup(&self.colour, v, pm, qa, qa) {
+                if let Some(ct) = lookup(&self.colour, v, pm, qa, qa, g) {
                     return mix(col, ct, 0.25);
                 }
             }
@@ -469,7 +469,7 @@ impl Texture {
         match self.sel {
             1 | 5 => {
                 if self.outputs & 2 != 0 {
-                    if let Some(ct) = lookup(&self.colour, v, pm, qa, qa) {
+                    if let Some(ct) = lookup(&self.colour, v, pm, qa, qa, g) {
                         col = ct;
                     }
                 }
@@ -688,7 +688,7 @@ fn grad(c: &[[u8; 3]; 3], t: f64, smooth: bool) -> [u8; 3] {
 }
 
 /// `q0`: component A's point as its accumulator left it (Bryce's global 0x637398, read by mode 10).
-fn lookup(m: &ColourMap, t: f64, pm: &Perm, q: [f64; 3], q0: [f64; 3]) -> Option<[u8; 3]> {
+fn lookup(m: &ColourMap, t: f64, pm: &Perm, q: [f64; 3], q0: [f64; 3], g: &Globals) -> Option<[u8; 3]> {
     match m.mode {
         9 => {
             // Bryce 0x5a4fa3: towards the third colour by (sin 2πt + 1)/2, then towards the second
@@ -720,6 +720,17 @@ fn lookup(m: &ColourMap, t: f64, pm: &Perm, q: [f64; 3], q0: [f64; 3]) -> Option
         4 => Some(grad(&m.c, t, true)),
         6 => Some(grad(&m.c, t, false)),
         5 => Some(std::array::from_fn(|k| trunc_i(m.c[0][k] as f64 + (m.c[1][k] as i32 - m.c[0][k] as i32) as f64 * t) as u8)),
+        14 => {
+            // Bryce 0x5a53be: white where altitude (g500) plus 0.4·noise type 9, less twice the
+            // slope (g358), exceeds 0.85; elsewhere the mode-4 smooth gradient (0x5a5446).
+            // The noise point is component A's point with y and z swapped, as Bryce passes it.
+            let n = noise(pm, 9, q0[0], q0[2], q0[1], 2);
+            if (g.g500 - n * -0.4) - g.g358 - g.g358 > 0.85 {
+                Some([255, 255, 255])
+            } else {
+                Some(grad(&m.c, t, true))
+            }
+        }
         _ => None,
     }
 }

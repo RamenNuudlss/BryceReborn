@@ -1661,3 +1661,23 @@ light's beam object is now the same cone scaled 64× about its apex, with VolExa
 Bryce's local units. REBORN_SHORTBEAM keeps the object's own cone. lightcompleted 0.9948/5.27 -> 0.9979/1.28;
 no other scene changes. Still open there: the spotlight's texture (noise type 8) is only approximated, so the
 lit sand patch comes out blue-speckled where Bryce's is near white.
+
+## Remaining texture features: noise type 8, accumulators 7 and 12, colour mode 14
+
+Decoded statically (docs/re-notes/texture-missing.md, with a Python model in workdata/notes/texmissing) and
+ported: noise type 8 (0x5aed40: vortex cells 0x5aea80 displace the point, read through type 9), accumulator 7
+(0x5af450: product along accumulator 5's spiral, scale 0.6), accumulator 12 (0x5b04f0: maximum over p, 0.95p +
+331.33, ...), colour mode 14 (0x5a53be: white where g500 + 0.4·noise9 − 2·g358 > 0.85, else the mode-4 gradient).
+Not yet compared value-for-value with the running program. With these every texture in the 54 scenes is
+evaluated without the approximation fallback. b3dboxanim 0.9948/4.43 -> 0.9980/2.46, discogateway 0.967/12.6 ->
+0.974/5.4; calypsospacebase 0.8928/10.38 -> 0.8893/9.77.
+
+## A light's textured material is evaluated on its unit sphere
+
+0x59cf60: the lit point goes to light-local space (0x532d40, 0x5c8c00), is normalised (0x4a6700, 1/sqrt), and
+mapped back with the object matrix (0x604cb0) to give the texture point; the normal is the transformed direction
+(0x5c8ba0), with spherical uv from it. So the tint depends only on the direction from the lamp. Ported in
+Light::mat_tint (REBORN_LIGHTTEXWORLD keeps the lit world point). At Bryce's three beam samples in lightcompleted
+ours is now (0.09, 0.11, 0.51), (0.11, 0.13, 0.52), (0.47, 0.58, 0.80) against (0.357, 0.439, 0.714), (0.671,
+0.808, 0.937), (0.776, 0.867, 0.957): same trend, not yet exact (type-8 noise unverified). lightcompleted
+0.9979/1.28 -> 0.9992/0.81 (passes).

@@ -588,7 +588,7 @@ impl App {
             // Parallel lights shine straight down by default, like Bryce's.
             let parallel = (name == "parallel light").then_some(Vec3::NEG_Y);
             self.sel_light = Some(scene.lights.len());
-            scene.lights.push(reborn_core::scene::Light { position: Vec3::new(0.0, 3.0, 0.0), color: Vec3::ONE, intensity: if parallel.is_some() { 0.5 } else { 5.0 }, cone, parallel, softness: 0.0, falloff: 1, gel: None, visible: None, apex: None, mat: None });
+            scene.lights.push(reborn_core::scene::Light { position: Vec3::new(0.0, 3.0, 0.0), color: Vec3::ONE, intensity: if parallel.is_some() { 0.5 } else { 5.0 }, cone, parallel, softness: 0.0, falloff: 1, gel: None, visible: None, apex: None, mat: None, mat_frame: (reborn_core::glam::Mat3::IDENTITY, Vec3::ZERO) });
             self.rendered = false;
             self.refresh();
             return true;

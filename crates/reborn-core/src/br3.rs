@@ -2045,7 +2045,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                             let textured = !matches!(mat.texture, crate::material::Texture::Solid(_)) || mat.colour_mix.is_some();
                             if textured && std::env::var_os("REBORN_NOLIGHTTEX").is_none() {
                                 let mwk = mw * 2.0;
-                                mat.place_textures(mwk, centre, Vec3::splat(-0.5), Vec3::splat(0.5), crate::material::ParamShape::Other);
+                                mat.place_textures(mwk, centre, Vec3::splat(-0.5), Vec3::splat(0.5), crate::material::ParamShape::Sphere);
                                 light_mat = Some(std::sync::Arc::new(mat));
                             } else {
                                 color *= m.diffuse_c;
@@ -2125,7 +2125,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                             objects.push(ob);
                             sources.push(None);
                         }
-                        lights.push(crate::scene::Light { position, color, intensity, cone, parallel, softness, falloff, gel: None, visible, apex: apex_w, mat: light_mat });
+                        lights.push(crate::scene::Light { position, color, intensity, cone, parallel, softness, falloff, gel: None, visible, apex: apex_w, mat: light_mat, mat_frame: (mw, centre) });
                     }
                 }
             }
