@@ -2066,3 +2066,17 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   48, 69), (36, 56, 74), (66, 82, 92) (it was the flat (4, 32, 59)). The same shows in the ray tree of a cone
   pixel there: the sky behind the cone is (0.1415, 0.2230, 0.2930). REBORN_OFFDOMEFLAT.
   calypsospacebase 0.9935/2.03 -> 0.9982/1.41 with both.
+
+- Shadow rays inside a transparent solid (decoded, NOT ported): the stretch a shadow ray travels inside
+  an object costs T × dim and filter × f (the pair set at 0x5e4154..0x5e44e1; applied at a transparent hit,
+  0x5e4fe2..0x5e5012, and when the ray meets nothing, 0x5e45f7..0x5e464b). thelight's glass (ior 1.01,
+  interior (0.859, 0.867, 0.843)): shadow rays that start inside it and reach their light without a hit
+  come back with T 0.9802 = e^(−0.02), and the highlight on its inner face at (−31.702, 39.440, 57.027) is
+  (1.5485, 1.3228, 1.2116) where ours has (2.066, 1.736, 1.663). A first port (kept outside the repository)
+  took thelight 0.9982/1.54 -> 0.99898/1.00, renderanimate 0.9994 -> 0.9999, lighttut and lightcompleted
+  colour down, but animatecamera / animatecameracompleted 0.9998/0.22 -> 0.9946/1.56 (the sea floor seen
+  through the OCEAN slab shifts by ~12 levels: which crossing pays there is not understood), so it was
+  withdrawn. thelight's other difference: its lightning mesh is bluer / brighter in Bryce ((255, 173, 254)
+  against (254, 160, 208) at (272, 350)) with the same diffuse texture colour and material values
+  (workdata/chanprobe.sh at (−30.867, 39.439, 57.731): dif (0.4863, 0.3529, 0.1529), amb (0.8667, 0, 0.9686),
+  T 0.6441, S40 0.3898, exponent colour (0, 0, 0)).
