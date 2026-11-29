@@ -2402,3 +2402,19 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   world point as on a surface, and every rotated texture was turned the wrong way. asteroidcloud
   0.9516/14.18 -> 0.9999/0.18 (passes). REBORN_TEXROTOLD. (The decode also solves that ray's march step as
   0.0286 in the unit frame against the port's 0.01424; not looked into, the picture matches.)
+
+- eteggs, more reads (grid 240 x 240; still open, static decode requested in docs/re-notes/terrain-boolean.md):
+  * Terrain 2's heights: 48.7 % at exactly 1536/65536 (the plateau), 10.5 % at 1504/65536 (a band around the
+    ridges), 8.1 % at 1.0, 1.6 % zeros (examples/hfstats now lists the most frequent values). The ray of grid
+    pixel (157, 187) crosses y = 0 over a band cell (all neighbours 1504: examples/hfcell) and reaches the
+    wall (0.510, -0.814, -2.048); Bryce reports the plane's object there, colour (0.0609, 0.0409, 0.0356), and
+    casts no shadow ray (ours hits the same point and lights it: (0.1022, 0.0820, 0.0593)). The plateau
+    (1536) is not carved. Word 476 of the terrain record is 6 on Terrain 2 (6/256 = 1536/65536), 2 on
+    Terrain 1 / 3 / 4, 5 on Terrain 5 / 6, 0x10 on the tutorials' Blanket, 0 / 1 / 2 elsewhere
+    (examples/hfflags); its clip doubles are -0.0001 / 1.0001.
+  * Group 2 (Terrain 1, transparent, intersect spheres), grid pixel (109, 131): Bryce hits the terrain at
+    (-0.440, 0.866, -0.759); the refracted child (0.2956, -0.4256, 0.8553) goes straight to the ground plane
+    at (0.161, 0.001, 0.980), no exit surface of the group; ours sends the ray on unbent into a sphere face
+    at (-0.049, 0.666, 0.169), which is the big green dome of our picture.
+  * Tried and dropped: "base side of the sheet is inside, columns under 0.0232 too" (0.7653 / 19.5) and the
+    plain local-below rule (0.7325); the default stays (0.8185).
