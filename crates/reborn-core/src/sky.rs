@@ -679,6 +679,14 @@ impl ExactDome {
         }
         let thr = (1.22f32 * dsun).to_radians().cos().min(0.999_402_95);
         col = if s < thr { col.lerp(self.a, pw(u * u, 85.0) * self.c380) } else { col.lerp(self.a, self.c380) };
+        // Inside the disc proper (d·sun >= the unclamped cos(1.22°·size), [esp+0xe8]) Bryce adds 0.30518
+        // (0x62aac0, the moon's K) to all three channels after that lerp (0x591cd9..0x591d2b). gdb on
+        // watertest (workdata/domestages3.sh, ray (0.7374, 0.1490, -0.6588)): colour after the sun stage
+        // (1.5661, 1.2791, 0.7850) against ours (1.1999, 0.9129, 0.4188), 0.3662 = 1.2 × 0.30518 apart.
+        // REBORN_NOSUNDISCK leaves it out.
+        if s >= thr && s >= (1.22f32 * dsun).to_radians().cos() && std::env::var_os("REBORN_NOSUNDISCK").is_none() {
+            col += Vec3::splat(0.305_180_44);
+        }
         col *= 0.7 + 0.5 * u;
         let v = (1.0 - s) * 0.5; // night direction is -sun
         let q = pw(v, self.c378);

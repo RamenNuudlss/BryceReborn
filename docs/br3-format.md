@@ -2461,3 +2461,15 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   has value 0 and a zero vector; blend 6). Ours after the change: (0.035495, 0, 0.015514).
 - Ported in btexture::Texture::parse. bouncingbal full resolution: within 1 level 63.80 % -> 99.75 %,
   identical 55.03 % -> 98.56 %; no other scene moves. REBORN_BUMPWORD reads the file word again.
+
+## Sun disc brightness term
+
+- Inside the sun's disc Bryce adds 0.30518 (0x62aac0, the constant of the moon's disc) to the three
+  channels right after `col = lerp(col, A, c380)` when d·sun >= cos(1.22 deg · size) (0x591cd9..0x591d2b;
+  the compare uses the unclamped value at [esp+0xe8], the branch itself the clamped one). The later
+  `col *= 0.7 + 0.5u` applies to it.
+- gdb on watertest (workdata/domestages3.sh watertest "0.735262 0.150305 -0.660907 0.004"): colour after
+  the sun stage (1.5661, 1.2791, 0.7850) and after the clouds (1.2171, 0.9806, 0.5892; k 0.4447); ours
+  were (1.1999, 0.9129, 0.4188) and are now (1.5661, 1.2791, 0.7850) and (1.2172, 0.9807, 0.5892).
+- Ported in Sky::color_full. watertest full resolution: more than 16 off 2.790 % -> 1.764 %; no other
+  scene moves. REBORN_NOSUNDISCK leaves the term out.
