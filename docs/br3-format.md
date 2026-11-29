@@ -2357,3 +2357,35 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   object-local point in Bryce's units. Which normal mode 7 sees was the decode's open point; against
   storm's reference the world normal as the tracer returns it gives 0.9969/1.00, the object-local one
   0.988, the reversed one 0.989 (world space as before: 0.9693/3.40). REBORN_NOMODE78, REBORN_MODE7N.
+
+- Selector-2 channel mix: the divisor is the top of the scene's bounding box, not the object's. gdb
+  (workdata/altmixprobe.sh at 0x561a5f: st0, the hit point, six doubles of argument 3), storm grid pixel
+  (334, 228): q = 0.179962 for the hit (2.9868, 0.4161, -10.9931) on a cone whose own top is 0.483; argument
+  3 is (-4, -1, -29.6431) .. (17.1486, 2.3121, 4), i.e. the 441 cones (tight bounds (0.4516, -0.39, -29.6446)
+  .. (17.1517, 2.319, -2.0512) with our poses) joined with the water plane's box. (animatetutor's 7.25,
+  taken for the object's top before, is presumably that scene's top as well.) At that hit Bryce's diffuse
+  colour is (0.0080, 0.0082, 0.0085) = A + q^2 (B - A) with A 0.0039, B (0.1451, 0.1490, 0.1647); ours had
+  q = 0.86 and (0.108, 0.111, 0.123). Mode 8's noise pair was checked on the way (workdata/mode8probe.sh, st0
+  at 0x560899 / 0x5608f5): local point (-0.356349, -0.993706, -0.930984) -> 0.667042, 0.598215; ours
+  (examples/noise9) 0.667041, 0.598214, so the local point is in Bryce's units as ported. storm 0.9969/1.00
+  -> 0.9992/0.33 (passes). REBORN_OBJMIXTOP.
+
+- A local light's shadow ray that meets nothing gets the cloud layers' shadow factor, like the sun's.
+  torusballet grid pixel (210, 169) (raytree2.sh with ALL=1, workdata/lightpx.sh): ground point (5.2246,
+  0.0010, -0.3965), lamp 10.2 away along (-0.5033, 0.8628, 0.0477), no hit, T = 0.79016; the sun's ray
+  (-0.8125, 0.1587, 0.5610), no hit, T = 0.1478. examples/cloudshadow gives 0.79016 and 0.14771 for those
+  rays once the wind below is right. REBORN_NOLAMPCLOUD.
+- Cloud wind, the rule for files with sky tracks: sky flag 0x200 and a Sky_eWindSpeed track turn it on; the
+  offset is speed x (1 + round(200 t)) along the wind direction (record 840, degrees), and the octave phase
+  +0x1b8 is that magnitude. workdata/skymem.sh:
+  | scene | flags | speed, direction | time | +0x188, +0x190 | +0x1b8 |
+  |---|---|---|---|---|---|
+  | torusballet | 0x3c1312b9 | 0.5, 317 | 10.04 | 734.6448, -685.0674 | 1004.5 |
+  | watertest | 0x3e1103d3 | 0.5, 0 | 3.26 | 327, 0 | 327 |
+  | pendulum | 0x2f5 | 0.5, 0 | 1.4 | 140.5 (c4e8) | 140.5 |
+  | wetdune2 | 0x340000d9 | 0.13, 0 | 10.02 | 0, 0 | 0 |
+  syncrovelo (0x3c001059), beautdesert2 (0x3621b1f9) and oldcanyon (0x3e1700f9), read earlier, have 0 and
+  lack the bit. bouncingbal has the bit (0x3c0002d3) but no Sky_eWindSpeed track and matches its reference
+  only without an offset. (The earlier test, a keyed track of 252 bytes or more, happened to pick the same
+  scenes except torusballet, and had no direction.) torusballet 0.9693/5.12 -> 0.9998/0.22 (passes).
+  REBORN_WINDKEYED.

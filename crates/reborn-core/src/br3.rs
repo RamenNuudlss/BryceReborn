@@ -1888,13 +1888,31 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                         // tracks, and wetdune2's clouds match its reference with the offset at 0 (1.0000) and not
                         // with 260.65 (0.926).
                         // REBORN_NOWINDTIME keeps the offset at 0.
-                        let wind_off = comp
-                            .objects()
-                            .iter()
-                            .find(|t| t.class == "Sky_eWindSpeed" && t.data.len() >= 0xfc)
-                            .map(|t| f64::from_be_bytes(t.data[0xc0..0xc8].try_into().unwrap()))
-                            .filter(|v| v.is_finite() && v.abs() < 1e4 && std::env::var_os("REBORN_NOWINDTIME").is_none())
-                            .map_or(0.0, |speed| speed * (1.0 + (200.0 * now).round()));
+                        // What turns the wind on is sky flag 0x200, and it blows along the wind direction
+                        // (record 840, degrees): workdata/skymem.sh on torusballet (flags 0x3c1312b9, speed 0.5,
+                        // direction 317, 10.04 s): +0x188 / +0x190 = 734.6448, −685.0674 = 1004.5 × (cos, sin) 317°
+                        // and +0x1b8 = 1004.5 = 0.5 × 2009; watertest (0x3e1103d3) 327, 0; pendulum (0x2f5) 140.5;
+                        // wetdune2 (0x340000d9, speed 0.13, 10.02 s) 0, 0 like syncrovelo, beautdesert2 and
+                        // oldcanyon, none of which has the bit. The file must also carry a Sky_eWindSpeed track:
+                        // bouncingbal (0x3c0002d3, record speed 0.5, four sky tracks, none of them the wind's)
+                        // matches its reference with no offset (1.0000) and not with one (0.954).
+                        // REBORN_WINDKEYED restores the keyed-track test.
+                        let wind_off = if std::env::var_os("REBORN_WINDKEYED").is_some() {
+                            comp.objects()
+                                .iter()
+                                .find(|t| t.class == "Sky_eWindSpeed" && t.data.len() >= 0xfc)
+                                .map(|t| f64::from_be_bytes(t.data[0xc0..0xc8].try_into().unwrap()))
+                                .filter(|v| v.is_finite() && v.abs() < 1e4 && std::env::var_os("REBORN_NOWINDTIME").is_none())
+                                .map_or(0.0, |speed| speed * (1.0 + (200.0 * now).round()))
+                        } else {
+                            let speed = r.f64(848);
+                            if r.u32(SKY_FLAGS) & 0x200 != 0 && comp.objects().iter().any(|t| t.class == "Sky_eWindSpeed") && speed.is_finite() && speed.abs() < 1e4 && std::env::var_os("REBORN_NOWINDTIME").is_none() {
+                                speed * (1.0 + (200.0 * now).round())
+                            } else {
+                                0.0
+                            }
+                        };
+                        let wind_dir = if std::env::var_os("REBORN_WINDKEYED").is_some() { 0.0 } else { r.f64(840).to_radians() };
                         if let Some(perm) = perm.as_ref() {
                             sky.exact_clouds = Some(crate::sky::ExactClouds {
                                 high: find("high cloud texture"),
@@ -1914,7 +1932,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                                 {
                                     (r.f64(304), r.f64(312))
                                 } else {
-                                    (wind_off, 0.0)
+                                    (wind_off * wind_dir.cos(), wind_off * wind_dir.sin())
                                 },
                                 cover: r.f64(SKY_COVER),
                                 amp: r.f64(SKY_AMPLITUDE),
@@ -2735,6 +2753,42 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
         Some(k) => lights.into_iter().enumerate().filter(|(i, _)| *i == k).map(|(_, l)| l).collect(),
         None => lights,
     };
+    // Selector-2 channel mixes (0x561a4f): q = hit y / [arg 3 + 0x20], and arg 3 is the bounding box of the
+    // whole scene, not the object's. gdb (workdata/altmixprobe.sh), storm grid pixel (334, 228): q = 0.179962
+    // for the hit (2.9868, 0.4161, −10.9931) on a cone whose own top is 0.483; the box is (−4, −1, −29.6431)
+    // .. (17.1486, 2.3121, 4): the 441 cones' tight bounds are (0.4516, −0.39, −29.6446) .. (17.1517, 2.319,
+    // −2.0512) with our poses, the rest is the water plane's box. REBORN_OBJMIXTOP keeps each object's own top.
+    let mut objects = objects;
+    if std::env::var_os("REBORN_OBJMIXTOP").is_none() {
+        let mut top = f32::NEG_INFINITY;
+        for o in &objects {
+            use crate::scene::Shape;
+            let t = match (&o.xform, &o.shape) {
+                (_, Shape::Plane { .. }) => continue,
+                (None, Shape::Sphere { center, radius }) => center.y + radius,
+                (None, Shape::Cube { max, .. }) => max.y,
+                (None, _) => continue,
+                (Some(x), shape) => {
+                    // Support of the local shape along the world's up: g = row y of the world matrix.
+                    let g = x.to_local.inverse().row(1);
+                    let s = match shape {
+                        Shape::Sphere { center, radius } => g.dot(*center) + radius * g.length(),
+                        Shape::Cube { min, max } => (g * *min).max(g * *max).element_sum(),
+                        Shape::Cylinder => 0.5 * g.y.abs() + 0.5 * g.x.hypot(g.z),
+                        Shape::Cone => (0.5 * g.y).max(-0.5 * g.y + 0.5 * g.x.hypot(g.z)),
+                        _ => 0.5 * (g.x.abs() + g.y.abs() + g.z.abs()),
+                    };
+                    x.origin.y + s
+                }
+            };
+            top = top.max(t);
+        }
+        if top.is_finite() {
+            for o in &mut objects {
+                o.material.set_scene_top(top);
+            }
+        }
+    }
     Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), csg_sub }, notes, sources, sky_save, anim, doc_size: comp.doc_size() })
 }
 

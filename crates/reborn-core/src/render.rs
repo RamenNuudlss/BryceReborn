@@ -842,6 +842,18 @@ impl Scene {
             } else {
                 self.transmit(shadow_ray.o, shadow_ray.d, if far { f32::INFINITY } else { d2.sqrt() })
             };
+            // A local light's shadow ray that meets nothing gets the cloud layers' factor like the sun's
+            // (the miss branch of the shadow routine, 0x594130). gdb ray tree (ALL=1) and workdata/lightpx.sh,
+            // torusballet grid pixel (210, 169): the ground point (5.2246, 0.0010, −0.3965), lamp 10.2 away
+            // along (−0.5033, 0.8628, 0.0477), nothing between: T = 0.79016 (examples/cloudshadow gives
+            // 0.7386 for that ray, and 0.1587 against Bryce's 0.1478 for the sun's). REBORN_NOLAMPCLOUD
+            // leaves lamps out.
+            let tr = match (&self.sky.exact_clouds, &self.sky.bryce) {
+                (Some(cl), Some(b)) if tr > 0.0 && !l.no_shadow && std::env::var_os("REBORN_NOLAMPCLOUD").is_none() && std::env::var_os("REBORN_NOCLOUDSHADOW").is_none() => {
+                    tr * cl.shadow(p, ld, b.flags)
+                }
+                _ => tr,
+            };
             // Bryce's light loop lerps the light's intensity by the shadow amount (0x5e2b82..0x5e2ba4):
             // I·(T + (1 − T)·X), X a render-wide value (gdb on booleanwaist: X = 0.54 for both its light
             // object and the sun, i.e. 1 − shadow intensity). REBORN_NOSHADOWLERP keeps blocked lights dark.

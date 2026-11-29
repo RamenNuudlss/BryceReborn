@@ -500,6 +500,19 @@ pub fn globals(n: Vec3, tp: [f64; 3]) -> crate::btexture::Globals {
 }
 
 impl Material {
+    /// The selector-2 mixes divide the hit's height by the top of the scene's bounding box.
+    pub fn set_scene_top(&mut self, top: f32) {
+        if let Some((_, _, t)) = &mut self.alt_mix {
+            *t = top;
+        }
+        if let Some(ChanMix::Alt(_, _, t)) = &mut self.amb_mix {
+            *t = top;
+        }
+        if let Some(Bump { mix: Some(ChanMix::Alt(_, _, t)), .. }) = &mut self.bump {
+            *t = top;
+        }
+    }
+
     /// Place this material's Bryce textures on an object (see `TexSpace::for_object`).
     pub fn place_textures(&mut self, m: glam::Mat3, t: Vec3, lo: Vec3, hi: Vec3, shape: ParamShape) {
         if let Texture::Bryce { tex, space, .. } = &mut self.texture {
