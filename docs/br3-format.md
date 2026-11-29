@@ -2447,3 +2447,17 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   open base, colour (0.7417, 0.5471, 0.1029)). With the normals above this is now the default: brycetitleart
   lights 222 of the reference's 222 pixels and one more, 0.9260 -> 0.9993/0.00 (passes).
   REBORN_TERRSHADOWSIDE=n.
+
+## Component bump word is flags & 4 (full-resolution round, after 288fa4b)
+
+- Bryce's component setup 0x5b06e0 ends with `mov ecx,[esi]; and ecx,4; mov [esi+4],ecx` (0x5b07c6..0x5b07cf):
+  the bump word the evaluator tests (0x5a693e) is rebuilt from the component's flag word each time a texture
+  is prepared (0x5a5601 runs it for the three components at +0x220 / +0x330 / +0x440), so the word stored in
+  the file at c+4 does not decide. In all earlier checked textures the two agreed (examples/texwords over
+  the 54 scenes: the file word is set only where flag 4 is; 784 components have flag 4 with a zero word).
+- gdb on bouncingbal (workdata/bumpcomp.sh bouncingbal "0 0 0 100000"): the ground's "SlopeBump25" has flags
+  6 / 4, file words 0 / 0 and memory words 4 / 4; the material bump (0x5617e2, amount 1.882353) at
+  (-116.131178, 0.019605, 38.641585) is (0.035494, 0, 0.015509), its second component's vector (the first
+  has value 0 and a zero vector; blend 6). Ours after the change: (0.035495, 0, 0.015514).
+- Ported in btexture::Texture::parse. bouncingbal full resolution: within 1 level 63.80 % -> 99.75 %,
+  identical 55.03 % -> 98.56 %; no other scene moves. REBORN_BUMPWORD reads the file word again.

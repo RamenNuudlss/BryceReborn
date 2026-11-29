@@ -226,7 +226,12 @@ impl Texture {
                 Component {
                     has_colour: r.i(c) & 2 != 0,
                     flags: r.i(c),
-                    bump_on: r.i(c + 4) != 0,
+                    // Bryce's component setup (0x5b06e0, at 0x5b07c6..0x5b07cf) rewrites the bump word
+                    // as flags & 4 whenever a texture is prepared, so the file's own word at c+4 does
+                    // not decide. gdb on bouncingbal (workdata/bumpcomp.sh): the ground's "SlopeBump25"
+                    // has flags 6 / 4 and file words 0 / 0, memory words 4 / 4, and its second
+                    // component's vector is the material's bump. REBORN_BUMPWORD reads the file word.
+                    bump_on: if std::env::var_os("REBORN_BUMPWORD").is_some() { r.i(c + 4) != 0 } else { r.i(c) & 4 != 0 },
                     ntype: ((w >> 2) & 63) as u32,
                     mode: w & 3,
                     octaves: ((w >> 8) % 10) as u32,
