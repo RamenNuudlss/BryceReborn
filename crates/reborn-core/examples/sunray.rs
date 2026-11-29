@@ -8,7 +8,7 @@ fn main() {
     let Some(h) = imp.scene.intersect(&r) else { println!("miss"); return };
     let p = r.o + r.d * h.t;
     let l = imp.scene.sky.sun_dir;
-    println!("hit obj {} t {:.6} p {:.6} n {:.4} front {:?} sun {:.5} n.l {:.4}", h.obj, h.t, p, h.n, h.front, l, h.n.dot(l));
+    println!("hit obj {} t {:.6} p {:.6} n {:.4} front {:?} geo {:?} sun {:.5} n.l {:.4}", h.obj, h.t, p, h.n, h.front, h.geo, l, h.n.dot(l));
     for e in [0.0f32, 1e-4, 1e-3, 1e-2] {
         let mut o = p + h.n * e;
         let mut line = format!("  start +{e}:");
