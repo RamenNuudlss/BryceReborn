@@ -714,14 +714,14 @@ impl Scene {
         // On a terrain the shadow ray leaves from the light's side of the hit triangle, P ± 1e-4·G with G
         // the triangle's own normal: sulfurplanet pixel (60, 380), origin − hit = 1.00e-4 × (0.281, −0.894,
         // 0.349) = −G (ours: G (−0.28105, 0.89402, −0.34891), G·L = −0.045) while the smoothed normal has
-        // N·L = +0.0285. So a facet turned from the light can shadow itself: the ray starts under it. A
-        // cloud plane seen from below (sulfurplanet pixel (370, 290)) starts at y =
-        // 20.0001 the same way. Opt-in (REBORN_TERRSHADOWSIDE=g) until brycetitleart is understood: there it
-        // lights every pixel the reference lights (222 of 222, against 139 with the shading-normal side) but
-        // 564 others too (335 before), the lights sitting behind the terrain's open base; a base under the
-        // terrain is not the answer (tried: no pixel stays lit). sulfurplanet 0.9990 -> 0.9992 with it,
-        // brycetitleart 0.8292 -> 0.7964, b3dboxanim colour 0.60 -> 0.66.
-        let terr_side = std::env::var("REBORN_TERRSHADOWSIDE").as_deref() == Ok("g");
+        // N·L = +0.0285; brycetitleart grid pixel (188, 38), hit (2.91509, 11.98018, −54.00916), origin
+        // (2.91514, 11.98017, −54.00907), behind the facet, toward the lamps. So a facet turned from the light
+        // can shadow itself, or be lit from behind through the terrain's open base. A cloud plane seen from
+        // below (sulfurplanet pixel (370, 290)) starts at y = 20.0001 the same way. With Bryce's vertex
+        // normals (TerrainShape::new) brycetitleart then lights 222 of the reference's 222 pixels and one
+        // more (0.9993); with the shading-normal side 104. Other shapes keep the shading-normal side.
+        // REBORN_TERRSHADOWSIDE=n restores it for terrains.
+        let terr_side = std::env::var("REBORN_TERRSHADOWSIDE").as_deref() != Ok("n");
         let light_side = |l: Vec3, fallback: Vec3| match hit.geo {
             Some(g) if terr_side => if g.dot(l) >= 0.0 { g } else { -g },
             _ => fallback,

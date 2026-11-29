@@ -87,10 +87,25 @@ impl TerrainShape {
         // Bryce's grid spacing is 1/N of the box (vertex i at local -128 + i, see `grid_scale`), so
         // the slopes are N/(N-1) times local_normal's (which assumes 1/(N-1)).
         let k = if old_grid() { 1.0 } else { n as f32 / (n - 1) as f32 };
+        // Bryce's vertex normals (0x5de8c0, docs/re-notes/terrain-normals.md): g = (-2 dHx, 4, -2 dHz) with H
+        // the raw 16-bit heights and the neighbour indices clamped to the grid, made unit length in that raw
+        // frame (x, z in cells, y in height units) before any blending. So a vertex on a cliff is an almost
+        // horizontal unit vector that all but vanishes beside a flat one once the frame's y scale (65535 per
+        // box height) is applied: the tilt of a cliff stays inside the cliff's own cell. REBORN_TERRNORMOLD
+        // keeps the unnormalised gradients blended over the triangle.
+        let raw = std::env::var_os("REBORN_TERRNORMOLD").is_none();
         for z in 0..n {
             for x in 0..n {
-                let l = field.local_normal(x, z);
-                normals.push(Vec3::new(l.x * k, l.y, l.z * k));
+                if raw {
+                    let h = |x: usize, z: usize| field.get(x, z) as f64 * 65535.0;
+                    let gx = -2.0 * (h((x + 1).min(n - 1), z) - h(x.saturating_sub(1), z));
+                    let gz = -2.0 * (h(x, (z + 1).min(n - 1)) - h(x, z.saturating_sub(1)));
+                    let inv = 1.0 / (gx * gx + 16.0 + gz * gz).sqrt();
+                    normals.push(Vec3::new((gx * inv) as f32, (4.0 * inv) as f32, (gz * inv) as f32));
+                } else {
+                    let l = field.local_normal(x, z);
+                    normals.push(Vec3::new(l.x * k, l.y, l.z * k));
+                }
             }
         }
         TerrainShape { field: Arc::new(field), min, size, normals, clip: (-1.0, 2.0) }
@@ -219,9 +234,19 @@ impl TerrainShape {
                             }
                         }
                         if t > 1e-4 && t <= tmax + 1e-3 && best.map_or(true, |(bt, _)| t < bt) {
-                            let nl = self.vnormal(ia.0, ia.1) * (1.0 - u - v)
-                                + self.vnormal(ib.0, ib.1) * u
-                                + self.vnormal(ic.0, ic.1) * v;
+                            let nl = if std::env::var_os("REBORN_TERRNORMOLD").is_none() {
+                                // The four corner normals of the cell, blended bilinearly at the hit's
+                                // position in the cell and normalised (0x5dec50..0x5ded46), then from the raw
+                                // frame to the local one: x, z cells -> box, y height units -> box.
+                                let q = o + d * t;
+                                let (fx, fz) = ((q.x - ux as f32).clamp(0.0, 1.0), (q.z - uz as f32).clamp(0.0, 1.0));
+                                let b = (self.vnormal(ux, uz) * (1.0 - fx) + self.vnormal(ux + 1, uz) * fx) * (1.0 - fz)
+                                    + (self.vnormal(ux, uz + 1) * (1.0 - fx) + self.vnormal(ux + 1, uz + 1) * fx) * fz;
+                                let b = b.normalize_or_zero();
+                                Vec3::new(b.x * g, b.y * 65535.0, b.z * g)
+                            } else {
+                                self.vnormal(ia.0, ia.1) * (1.0 - u - v) + self.vnormal(ib.0, ib.1) * u + self.vnormal(ic.0, ic.1) * v
+                            };
                             // Local normal -> world (inverse-transpose of the box scale).
                             let nw = Vec3::new(nl.x / self.size.x, nl.y / self.size.y, nl.z / self.size.z)
                                 .normalize();

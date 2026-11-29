@@ -2431,3 +2431,19 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   plane kept; grid pixel (157, 187): three crossings, first hit the crack wall with the plane as owner).
   Ported as Scene::intersect_csg_interval for groups with a terrain member (REBORN_CSGINTERVAL=all|off).
   eteggs 0.8184/16.42 -> 0.9993/0.67 (passes).
+
+- Terrain shading normals (ported from the static decode in docs/re-notes/terrain-normals.md, 0x5de8c0):
+  per vertex g = (-2 (H(i+1, j) - H(i-1, j)), 4, -2 (H(i, j+1) - H(i, j-1))) with H the raw 16-bit height
+  and the indices clamped to the grid, made unit length in that raw frame; the four corners of the hit
+  cell are blended bilinearly at the hit's position and normalised; then to the local frame (x, z cells ->
+  box, y height units -> box) and to world by the inverse transpose. A cliff vertex is thus an almost
+  horizontal unit vector that hardly counts beside a flat one, and the tilt stays in the cliff's own cell;
+  the port blended unnormalised gradients over the triangle and tilted the neighbouring plateau by up to
+  87 degrees. brycetitleart 0.8292/0.08 -> 0.9260/0.03, oldcanyon colour 0.08 -> 0.01, beautdesert2 0.03 ->
+  0.00, sulfurplanet 0.58 -> 0.51, eteggs 0.67 -> 0.64. REBORN_TERRNORMOLD.
+- Shadow ray side on terrains, settled: the origin is P -/+ 1e-4 G on the light's side of the hit triangle
+  (second sample: brycetitleart grid pixel (188, 38), raytree2p.sh with LW=600: hit (2.91509, 11.98018,
+  -54.00916), shadow origin (2.91514, 11.98017, -54.00907), three of the four lamps reach it through the
+  open base, colour (0.7417, 0.5471, 0.1029)). With the normals above this is now the default: brycetitleart
+  lights 222 of the reference's 222 pixels and one more, 0.9260 -> 0.9993/0.00 (passes).
+  REBORN_TERRSHADOWSIDE=n.
