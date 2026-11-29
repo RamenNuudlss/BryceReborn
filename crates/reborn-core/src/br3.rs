@@ -961,6 +961,11 @@ fn track_bracket_tcb(d: &[u8]) -> Option<(Vec<(&[u8], bool)>, usize, f64, Vec<[f
         times.push(if k == 0 { 0.0 } else { f64at(at - 44) });
     }
     let k = times.iter().rposition(|&kt| kt <= t + 1e-6).unwrap_or(0);
+    // Several blocks that all sit at time 0 are not a time sequence: the first one holds the value. gdb at
+    // the bump step 0x5617e2 on channelmarker's water (Mat_eBump with four 40-byte blocks, all at time 0:
+    // 0.2712, 0.3729, 0.1356, 0.3729): amount 5.423728 = 20 × 0.27119, the first block; taking the last
+    // gave 7.4576 and waves 1.37 times too steep. REBORN_LASTEQKEY keeps the last.
+    let k = if times.len() > 1 && times.iter().all(|&kt| kt == 0.0) && std::env::var_os("REBORN_LASTEQKEY").is_none() { 0 } else { k };
     if std::env::var_os("REBORN_TRACKDEBUG").is_some() {
         let vals: Vec<String> = keys.iter().map(|(kd, kle)| (0..(kd.len() / 8).min(3)).map(|i| format!("{:.2}", get_f64(kd, 8 * i, *kle))).collect::<Vec<_>>().join(",")).collect();
         eprintln!("track: t {t:.3} vlen {vlen} times {times:?} -> key {k} vals {vals:?}");

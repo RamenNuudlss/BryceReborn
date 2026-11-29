@@ -2162,3 +2162,12 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   holds the points locally above its surface") carves both, leaving a large empty wedge; the local-below
   rule (REBORN_TERRLOCALIN) carves neither. What separates the two plateau points is not found.
   examples/hfrow prints a height row.
+
+- Track blocks that all sit at time 0 are not a time sequence: the first block is the value. channelmarker's
+  water has a Mat_eBump track of four 40-byte blocks (0.2712, 0.3729, 0.1356, 0.3729, every time word 0);
+  gdb at the bump step (workdata/bumpnear.sh at (4.876, 0.805, 3.454)) gives amount 5.423728 = 20 × 0.27119.
+  Ours took the last block (7.4576), so the waves were 1.37 times too steep and the lamp's reflections in
+  the water (ray tree of pixel (185, 479): water at (−0.559, 0.805, −7.409), reflected ray (−0.0894, 0.4975,
+  0.8628) into the lamp glass, colour (7.96, 2.81, 1.74) × 0.1334) fell elsewhere. channelmarker 0.9986 ->
+  0.9989, asteroidcloud 0.8993/26.70 -> 0.9516/14.18 (its material channels are such tracks).
+  REBORN_LASTEQKEY.
