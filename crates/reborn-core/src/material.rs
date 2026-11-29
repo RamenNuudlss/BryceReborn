@@ -109,7 +109,15 @@ impl TexSpace {
     /// with world = m * local + t and local bounds lo..hi.
     pub fn for_object(map: &crate::btexture::Mapping, m: glam::Mat3, t: Vec3, lo: Vec3, hi: Vec3, shape: ParamShape) -> Self {
         let r = map.rotation();
+        // Bryce turns the point with the row-vector product p·R(q) (0x5c9360 builds R by rows, 0x5c8c00
+        // multiplies), i.e. R(q)ᵀ·p; `rotation()` returns R(q)ᵀ's rows, so they are this matrix's rows.
+        // gdb at the evaluator 0x5b10c0 (workdata/texcalls.sh), asteroidcloud's cloud, first march sample at
+        // the world point (−4.19906, 3.99459, 4.50552), scale 0.51, quaternion (0.703233, 0.073913,
+        // 0.703233, 0.073913): the texture point is (1.33557, −0.75750, −1.07074) = 0.5·0.51·R(q)ᵀ·P
+        // ((1.33558, −0.75749, −1.07076)); with R(q), as before, (1.149, −1.219, −0.836).
+        // docs/re-notes/volume-texture-point.md. REBORN_TEXROTOLD keeps R(q).
         let rot = glam::DMat3::from_cols(r[0].into(), r[1].into(), r[2].into());
+        let rot = if std::env::var_os("REBORN_TEXROTOLD").is_some() { rot } else { rot.transpose() };
         let f = glam::DVec3::from(map.freq());
         let off = glam::DVec3::from(map.offset);
         match map.mode {

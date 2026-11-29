@@ -2389,3 +2389,16 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   only without an offset. (The earlier test, a keyed track of 252 bytes or more, happened to pick the same
   scenes except torusballet, and had no direction.) torusballet 0.9693/5.12 -> 0.9998/0.22 (passes).
   REBORN_WINDKEYED.
+
+- Texture rotation is the row-vector product p . R(q), i.e. R(q)^T . p (0x5c9360 builds R(q) by rows, 0x5c8c00
+  multiplies; docs/re-notes/volume-texture-point.md has the call chain of a volume sample: 0x5e7ce0 ->
+  0x561a30 -> 0x55f440 -> 0x5b10c0, and the evaluator's buffer: point at +8). Measured at 0x5b10c0
+  (workdata/texcalls.sh) on asteroidcloud's cloud: at the first march sample, the world point (-4.19906,
+  3.99459, 4.50552) (the camera sits on the ellipsoid), seven of the material's textures (scale 0.51,
+  quaternion (0.703233, 0.073913, 0.703233, 0.073913)) get (1.33557, -0.75750, -1.07074), the eighth (the
+  density's, scale (0.51, 0.55, 0.30), quaternion (-0.690853, 0.075192, -0.715399, 0.072612)) (0.94881,
+  -1.33211, -0.61074); 0.5 . s . R(q)^T . P gives (1.33558, -0.75749, -1.07076) and (0.94883, -1.33211,
+  -0.61075), R(q) . P as the port had it (1.149, -1.219, -0.836). So in a volume a mode-1 texture takes the
+  world point as on a surface, and every rotated texture was turned the wrong way. asteroidcloud
+  0.9516/14.18 -> 0.9999/0.18 (passes). REBORN_TEXROTOLD. (The decode also solves that ray's march step as
+  0.0286 in the unit frame against the port's 0.01424; not looked into, the picture matches.)
