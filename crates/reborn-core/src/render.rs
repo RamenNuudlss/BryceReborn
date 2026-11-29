@@ -192,6 +192,21 @@ impl Scene {
                 break;
             }
             reached = false;
+            // A marched volume dims a light's shadow ray by its march's opacity, as it does the sun's
+            // (pendulum's bob, a 0x100 volume, throws a shadow from each of the two radial lights in the
+            // reference). REBORN_LIGHTVOLT lets such rays through as before.
+            if std::env::var_os("REBORN_LIGHTVOLT").is_none() && travelled + h.t < max_t {
+                if let Some((a, adv)) = self.shadow_volume_alpha(&ray, &h) {
+                    t *= 1.0 - a;
+                    if t <= 1e-4 {
+                        return (0.0, Vec3::ZERO);
+                    }
+                    travelled += adv;
+                    ray.o = ray.o + ray.d * adv;
+                    reached = true;
+                    continue;
+                }
+            }
             if let Some(f) = self.fuzzy_shadow(&h, &ray, start, &mut fz_entry) {
                 t *= f;
                 if t <= 1e-4 {
@@ -695,6 +710,22 @@ impl Scene {
         let closed = m.volume.is_none() && !matches!(obj.shape, crate::scene::Shape::Plane { .. });
         let starts_in = |through_surface: bool| (closed && (inside != through_surface)).then_some(hit.obj);
         SHADOW_IN.with(|c| c.set(starts_in(back_sun && through)));
+        // On a terrain the shadow ray leaves from the light's side of the hit triangle, P ± 1e-4·G with G
+        // the triangle's own normal: sulfurplanet pixel (60, 380), origin − hit = 1.00e-4 × (0.281, −0.894,
+        // 0.349) = −G (ours: G (−0.28105, 0.89402, −0.34891), G·L = −0.045) while the smoothed normal has
+        // N·L = +0.0285. So a facet turned from the light can shadow itself: the ray starts under it. A
+        // cloud plane seen from below (sulfurplanet pixel (370, 290)) starts at y =
+        // 20.0001 the same way. Opt-in (REBORN_TERRSHADOWSIDE=g) until brycetitleart is understood: there it
+        // lights every pixel the reference lights (222 of 222, against 139 with the shading-normal side) but
+        // 564 others too (335 before), the lights sitting behind the terrain's open base; a base under the
+        // terrain is not the answer (tried: no pixel stays lit). sulfurplanet 0.9990 -> 0.9992 with it,
+        // brycetitleart 0.8292 -> 0.7964, b3dboxanim colour 0.60 -> 0.66.
+        let terr_side = std::env::var("REBORN_TERRSHADOWSIDE").as_deref() == Ok("g");
+        let light_side = |l: Vec3, fallback: Vec3| match hit.geo {
+            Some(g) if terr_side => if g.dot(l) >= 0.0 { g } else { -g },
+            _ => fallback,
+        };
+        let sun_n = light_side(self.sky.sun_dir, sun_n);
         let (vis, sun_tint) = if ndotl <= 0.0 {
             (0.0, Vec3::ONE)
         } else if std::env::var_os("REBORN_SUNTRANSMIT").is_none() || own.is_some() {
@@ -795,7 +826,7 @@ impl Scene {
             }
             // Backlit: start on the light's side (see the sun's ray above).
             let back_l = transp && nl_raw < 0.0 && through;
-            let shadow_ray = Ray { o: shadow_start(p, if back_l { -n } else { n }, ld), d: ld };
+            let shadow_ray = Ray { o: shadow_start(p, light_side(ld, if back_l { -n } else { n }), ld), d: ld };
             let _l_entered = EnteredGuard(crate::scene::ENTERED.with(|e| e.get()));
             if back_l {
                 crate::scene::ENTERED.with(|e| e.set(if inside { None } else { Some(hit.obj) }));

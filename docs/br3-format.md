@@ -2303,3 +2303,36 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   sphere's own normal (0.012, 0.304, -0.953), which is what ours used (our importer dropped bumps <= 0.01)
   and whose reflection met another object (0.1837, 0.1712, 0.1944). Now exact: (0.3357, 0.2825, 0.3991).
   discogateway 0.9970/1.48 -> 0.9999/0.11 (passes). REBORN_BUMPMIN=0.01.
+- Shadow ray side on terrains (open). The measured origin above is exactly P - 1e-4.G with G the hit
+  triangle's own normal (examples/sunray prints it: (-0.28105, 0.89402, -0.34891), G.L = -0.045), i.e. the
+  light's side of the facet, as at the cloud plane (y = 20.0001). Hit::geo now carries G for terrain hits
+  and REBORN_TERRSHADOWSIDE=g starts terrain shadow rays that way; it is not the default: brycetitleart
+  (letters as a terrain stood on edge, four lights behind its open base, a nearly black picture of thin
+  lit edges) then lights all 222 pixels the reference lights (139 with the shading-normal side) but 564
+  others (335 before), 0.8292 -> 0.7964, and b3dboxanim's colour goes 0.60 -> 0.66. A base face under the
+  terrain was tried and leaves no pixel lit, so the rays that light the reference's edges do leave through
+  the bottom. What stops the others in Bryce is not read yet: the pixel probes miss this scene because its
+  load-time render (320 x 240, about two minutes with the antialiasing pass) is still running when the
+  Render click arrives, which stops it instead of restarting (LW=<seconds> on raytree2.sh / raytree2p.sh /
+  fzprobe.sh now sets the wait before attaching; 420 was still not enough to get a sample).
+
+- pendulum's bob (Cylinder 1, material flags 0x10148: a 0x100 volume). Ray tree of grid pixel (274, 248) (the
+  file's grid is 480 x 360): entry (-0.7109, 1.2312, -0.5397), straight child to the exit (-0.6162, 1.2132,
+  -0.6471), then the ground (0.3965, 0.3521, 0.3482); both bob hits return (0.2447, 0.2756, 0.3075): a march,
+  no reflected ray (the material's reflection 0.797 plays no part).
+  * Its texture comes from a track key, not from the material record (no `brtx` in any of the four material
+    records): Mat_eDiffuseC (348 bytes, two 40-byte blocks) has key 0 plain (0.596, 0, 0.596) and key 1 at
+    1.53 s with `brtx` + the pointer of C3dTexture "Starflowers" (examples/ptrfind lists where a record's
+    pointer occurs). The scene sits at 1.4 s and the reference shows the bob banded, so the texture slot of
+    the later key is in force on the way there. REBORN_KEYTEXHOLD.
+  * The 3dTxt_TxtData record (1280 bytes) before that texture is a C3dTexture body without its 308-byte
+    head (same word layout from +308 on); the texture's last word (offset 1584) is its pointer. Not read.
+  * The reference has a shadow of the bob from each radial light: a marched volume dims a local light's
+    shadow ray by its march's opacity, as it already did the sun's. REBORN_LIGHTVOLT.
+  pendulum 0.9796/5.78 -> 0.9977/2.19.
+- Scalar and colour tracks are linear between keys. pendulum, 1.4 s between keys at 0 and 1.53 s (fraction
+  0.915): Bryce's sky memory at the low cloud call (domestages3.sh) has cover 0.3399 = 0.5 + 0.915 (0.325 -
+  0.5), amplitude 1.3660 (keys 1, 1.4) and level 64.7276, also what the sky record holds; the eased curve
+  of the vector tracks (0x5171e0) gave 0.3455, 1.3531, 63.7192. Every track kind except the 3-vector ones
+  now runs linearly (quaternions keep their slerp). pendulum 0.9977/2.19 -> 0.9997/0.66 (passes).
+  REBORN_SCALAREASE.

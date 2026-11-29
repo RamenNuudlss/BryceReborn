@@ -21,11 +21,15 @@ pub struct Hit {
     /// the geometric normal (ctx+0x150) and keeps the smoothed one for shading, so a rim hit whose smoothed
     /// normal tilts away is still a front hit. None for other shapes (the returned normal decides).
     pub front: Option<bool>,
+    /// Terrains: the hit triangle's geometric normal in world space (upper side). None for other shapes.
+    pub geo: Option<Vec3>,
 }
 
 thread_local! {
     /// Set by TerrainShape::intersect for its returned hit: the triangle faces the ray.
     static TERRAIN_FRONT: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    /// The hit triangle's geometric normal in the terrain's local frame (upper side).
+    static TERRAIN_GEO: std::cell::Cell<Option<Vec3>> = const { std::cell::Cell::new(None) };
 }
 
 /// Grid units per box width. Bryce's heightfield vertex i sits at local x = -128 + i of its
@@ -227,6 +231,7 @@ impl TerrainShape {
                                 geo = -geo;
                             }
                             TERRAIN_FRONT.with(|f| f.set(Some(geo.dot(d) < 0.0)));
+                            TERRAIN_GEO.with(|f| f.set(Some((geo * scale).normalize())));
                         }
                     }
                 }
@@ -903,7 +908,7 @@ impl Scene {
                             }
                             if (!any_int || in_int) && !in_neg {
                                 t_max = travelled + t;
-                                best = Some(Hit { t: t_max, n, obj: i, front: None });
+                                best = Some(Hit { t: t_max, n, obj: i, front: None, geo: None });
                                 break;
                             }
                             travelled += t + 1e-4;
@@ -938,7 +943,11 @@ impl Scene {
                     continue;
                 }
                 t_max = t;
-                best = Some(Hit { t, n, obj: i, front });
+                let geo = front.and(TERRAIN_GEO.with(|f| f.get())).map(|g| match &obj.xform {
+                    Some(x) => (x.to_local.transpose() * g).normalize(),
+                    None => g,
+                });
+                best = Some(Hit { t, n, obj: i, front, geo });
             }
         }
         if std::env::var_os("REBORN_NOCSG").is_none() {
@@ -952,7 +961,7 @@ impl Scene {
             for (i, obj) in self.objects.iter().enumerate().filter(|(_, o)| o.csg.is_some_and(|(g, r)| g != 0 && r != Role::Negative)) {
                 if let Some((t, n)) = obj.intersect(ray, t_max) {
                     t_max = t;
-                    best = Some(Hit { t, n, obj: i, front: None });
+                    best = Some(Hit { t, n, obj: i, front: None, geo: None });
                 }
             }
         }
@@ -1064,7 +1073,7 @@ impl Scene {
             if p_in != p_out {
                 // Cut faces of negative objects face the other way.
                 let n = if self.objects[i].csg.is_some_and(|(gg, r)| (r == Role::Negative) ^ self.csg_within(gg, g).unwrap_or(false)) { -n } else { n };
-                return Some(Hit { t: th, n, obj: i, front: None });
+                return Some(Hit { t: th, n, obj: i, front: None, geo: None });
             }
             t0 = th + eps;
         }

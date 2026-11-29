@@ -1101,6 +1101,15 @@ fn track_value_mode<'a>(d: &'a [u8], kind: Lerp, force: Option<&str>) -> Option<
                 let g = |v: &[u8]| get_f32(v, o, le) as f64;
                 put_f32(&mut out, o, spline(g(v0), g(v1), g(v2), g(v3)) as f32, le);
             }
+            // A channel block's texture slot (the 28 bytes before the values): on the way from a key
+            // without a texture to one with it, the texture is already there. pendulum's bob, a volume
+            // (flags 0x10148) whose material record names no texture: its Mat_eDiffuseC track has key 0
+            // plain (0.596, 0, 0.596) and key 1 at 1.53 s with `brtx` -> Starflowers; at 1.4 s Bryce
+            // draws the bob banded grey-blue, not flat. REBORN_KEYTEXHOLD keeps key k's slot.
+            let tagged = |v: &[u8]| v.len() >= 28 && (&v[..4] == b"brtx" || &v[..4] == b"xtrb");
+            if at == 28 && !tagged(v1) && tagged(v2) && out.len() >= 28 && std::env::var_os("REBORN_KEYTEXHOLD").is_none() {
+                out[..28].copy_from_slice(&v2[..28]);
+            }
         }
     }
     Some((std::borrow::Cow::Owned(out), le))
@@ -1356,7 +1365,13 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
                 Kind::F => Lerp::F32(0, 1),
                 Kind::Blk(_, n) => Lerp::F32(28, n),
             };
-            let force = (t.class == "SunL_eSunVctr").then_some("linear");
+            // Scalar and colour tracks run linearly between keys; the Bézier segments belong to the vector
+            // tracks. pendulum at 1.4 s between keys at 0 and 1.53 s (fraction 0.915), sky memory at the
+            // dome's cloud call (workdata/domestages3.sh): cover 0.3399 (keys 0.5, 0.325), amplitude 1.3660
+            // (1, 1.4), level 64.7276; the eased curve gave 0.3455, 1.3531, 63.7192.
+            // REBORN_SCALAREASE keeps the eased curve for them.
+            let scalar = !matches!(kind, Kind::V3) && std::env::var_os("REBORN_SCALAREASE").is_none();
+            let force = (t.class == "SunL_eSunVctr" || scalar).then_some("linear");
             let Some((v, tle)) = track_value_mode(&t.data, lerp, force) else { continue };
             let v: &[u8] = &v;
             match kind {
