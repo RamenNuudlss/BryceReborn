@@ -833,6 +833,13 @@ fn orient_slerp(d: &[u8]) -> Option<[f64; 4]> {
         (v.len() >= 32).then(|| [0, 1, 2, 3].map(|j| get_f64(v, 8 * j, le)))
     };
     let a = q(k)?;
+    if std::env::var_os("REBORN_ORIENTDEBUG").is_some() {
+        eprintln!("orient: {} keys k {k} f {f:.5} len {}", keys.len(), d.len());
+        for i in 0..keys.len() {
+            let (v, le) = keys[i];
+            eprintln!("   key {i}: {:?} spin {:?}", q(i), (v.len() >= 36).then(|| get_f32(v, 32, le)));
+        }
+    }
     if f <= 0.0 || k + 1 >= keys.len() {
         return Some(a);
     }
@@ -1439,12 +1446,21 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
                     // unit z row before scaling. beautdesert2's Terrain 1 (shear (0, −0.02114, 0)):
                     // Bryce's render-time matrix (object+0x388, gdb at 0x5e4865) and the record both have
                     // z row = S_z·(ẑ + shear₁·x̂) to 1e-5; without it the terrain sits 1.75 grid cells off.
-                    // Components 0 and 2 are not seen non-zero in the samples, so not applied.
+                    // All three: rows = diag(S) · [[1, 0, 0], [sh0, 1, 0], [sh1, sh2, 1]] · R. discogateway's
+                    // Sphere 14 and Sphere 15 (shear (−0.018987, −0.071339, 0.071025)): the record rows,
+                    // which equal Bryce's render-time matrix (workdata/objmatpx.sh: 22.34185 −0.65396
+                    // −6.24824 / −1.03283 22.76305 −4.43861 / 3.81296 5.13228 18.17693), divided by S and
+                    // expressed in R's rows give exactly that triangle (6 digits, both spheres).
+                    // REBORN_SHEAR1 applies component 1 only, as before.
                     if std::env::var_os("REBORN_NOSHEAR").is_none() {
                         if let Some((sh, shl)) = get("Obj_eShear", 3).filter(|(v, _)| v.len() >= 24) {
-                            let k = get_f64(&sh, 8, shl) as f32;
-                            if k.is_finite() && k.abs() > 1e-9 {
-                                cols[2] += cols[0] * k;
+                            let k = [0, 1, 2].map(|i| get_f64(&sh, 8 * i, shl) as f32).map(|v| if v.is_finite() { v } else { 0.0 });
+                            if std::env::var_os("REBORN_SHEAR1").is_some() {
+                                cols[2] += cols[0] * k[1];
+                            } else {
+                                let (x, y) = (cols[0], cols[1]);
+                                cols[1] += x * k[0];
+                                cols[2] += x * k[1] + y * k[2];
                             }
                         }
                     }
@@ -1871,14 +1887,34 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                                 // scene probed (syncrovelo, beautdesert2, oldcanyon: gdb at 0x5913c0) although
                                 // record 304 holds 1294 / 0.5 in the first two; where Bryce takes it from is not
                                 // found yet. REBORN_RECORDWIND keeps reading 304/312.
-                                wind: if std::env::var_os("REBORN_RECORDWIND").is_some() { (r.f64(304), r.f64(312)) } else { (wind_off, 0.0) },
+                                // A file without any Sky_e track keeps the record's wind: citydesertdusklanding
+                                // (workdata/skymem.sh) has +0x188 = 0.1953, +0x190 = 0.0488 = record 304 / 312.
+                                // REBORN_NORECORDWIND leaves it at 0 there.
+                                wind: if std::env::var_os("REBORN_RECORDWIND").is_some()
+                                    || (!comp.objects().iter().any(|t| t.class.starts_with("Sky_e")) && std::env::var_os("REBORN_NORECORDWIND").is_none())
+                                {
+                                    (r.f64(304), r.f64(312))
+                                } else {
+                                    (wind_off, 0.0)
+                                },
                                 cover: r.f64(SKY_COVER),
                                 amp: r.f64(SKY_AMPLITUDE),
                                 cloud_color: r.col(SKY_COLOR),
                                 ambient: r.col(SKY_AMBIENT),
                                 // Memory +0x510 (the cloud octave mix) equals record 856 in the probed scenes (0.8 in
                                 // syncrovelo and beautdesert2, 0 in oldcanyon); +0x518 is 0 where that matters.
-                                oct: (if std::env::var_os("REBORN_OCT344").is_some() { r.f64(344) } else { r.f64(856) }, if wind_off != 0.0 { wind_off } else { r.f64(352) }),
+                                // Files without any Sky_e track have 0 there although record 856 holds 0.2 or 0.8
+                                // (workdata/skymem.sh at the dome's entry: discogateway, duck (record 0.2),
+                                // sulfurplanet, citydesertdusklanding (record 0.8): +0x1b0 = +0x510 = 0). Files
+                                // with some sky tracks but no Sky_eWindTurb keep the record's value (syncrovelo,
+                                // beautdesert2: 0.8 in memory). REBORN_OCT856 reads the record regardless.
+                                oct: (if std::env::var_os("REBORN_OCT344").is_some() {
+                                    r.f64(344)
+                                } else if comp.objects().iter().any(|t| t.class.starts_with("Sky_e")) || std::env::var_os("REBORN_OCT856").is_some() {
+                                    r.f64(856)
+                                } else {
+                                    0.0
+                                }, if wind_off != 0.0 { wind_off } else { r.f64(352) }),
                             });
                         }
                     }

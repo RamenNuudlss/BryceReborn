@@ -80,6 +80,29 @@ fn fuzzy_closed_scale(shape: &crate::scene::Shape) -> Option<f32> {
     }
 }
 
+/// Where a shadow ray starts: 1e-4 off the hit point. gdb (workdata/raytree2p.sh), sulfurplanet pixel
+/// (60, 380): terrain hit (−1.96435876, 0.13375385, −9.43506286), shadow ray origin (−1.96433065,
+/// 0.13366445, −9.43502796), 1.00e-4 away along (0.281, −0.894, 0.349); with the sun 2.3° up the ray is
+/// stopped 0.018 further at (−1.948, 0.134, −9.444) and the hit keeps (0.2300, 0.0242, 0). Ours lifted the
+/// start 1e-3 along the normal, cleared that ridge and lit the point (0.4579, 0.1571, 0). The side is still
+/// ours (along the shading normal; Bryce's vector there points into the surface, toward the light's side
+/// of the facet); a cloud plane seen from below keeps its self-shadow either way (pixel (242, 243): no
+/// sun term in Bryce). The step grows with the coordinates' size (single precision).
+/// REBORN_SHADOWSTART=normal restores 1e-3, =ray starts along the ray.
+fn shadow_start(p: Vec3, n: Vec3, d: Vec3) -> Vec3 {
+    let eps = (1e-4f32).max(p.abs().max_element() * 2e-6);
+    match std::env::var("REBORN_SHADOWSTART").as_deref() {
+        Ok("normal") => p + n * 1e-3,
+        Ok("ray") => p + d * eps,
+        _ => p + n * eps,
+    }
+}
+
+thread_local! {
+    /// Open flag-2 entry hits on the current ray chain: object, ray direction, exit point once marked.
+    static FUZZ_EXIT: std::cell::RefCell<Vec<(usize, Vec3, Option<Vec3>)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 thread_local! {
     /// The object a shadow ray starts inside, set by the caller for the next shadow walk.
     static SHADOW_IN: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
@@ -262,7 +285,11 @@ impl Scene {
                 let d = ((x.to_local * (q - p)) * sc).length();
                 let t = m.transparency;
                 let k = (2.0 - (0.5 - t) * 1.8).clamp(1.0, 3.0);
-                let xx = ((d / k) * (d / k)).min(1.0);
+                // The cap is 2 (0x5e7c38: `fld [0x62ca08]; fcomp st(1)`, 0x62ca08 = 2.0), so a textured T above
+                // the material's value still leaves opacity on long chords. gdb (workdata/fzprobe.sh),
+                // discogateway pixel (16, 128): a = 0.82057 with T 0.7438, t 0.251 (x = 1.437) and 0.46880
+                // with T 1, t 0.29 (x = 1.385). REBORN_FUZZYCAP1 restores the cap of 1.
+                let xx = ((d / k) * (d / k)).min(if std::env::var_os("REBORN_FUZZYCAP1").is_some() { 1.0 } else { 2.0 });
                 let r = if t_tex == 0.0 { 1.0 - xx } else { 1.0 - xx + (t_tex - t) * (t + 1.0) };
                 1.0 - r.clamp(0.0, 1.0)
             }
@@ -291,7 +318,7 @@ impl Scene {
     }
 
     fn sun_visibility_col(&self, p: Vec3, n: Vec3, own: Option<usize>) -> (f32, Vec3) {
-        let mut ray = Ray { o: p + n * 1e-3, d: self.sky.sun_dir };
+        let mut ray = Ray { o: shadow_start(p, n, self.sky.sun_dir), d: self.sky.sun_dir };
         let mut vis = 1.0;
         let mut col = Vec3::ONE;
         let filt = std::env::var_os("REBORN_NOSUNFILTER").is_none();
@@ -508,8 +535,14 @@ impl Scene {
         // REBORN_NOFLAG2 shades it as an ordinary surface.
         // The material (bump included) is evaluated before the continuation is traced (0x5e4bc0 comes
         // before 0x5e55fb), which matters for the shared bump state (btexture::STALE).
-        let ns = m.bumped_normal(p, n);
+        // A surface seen from behind: the bump is applied to the surface's own normal and the result is
+        // turned toward the viewer afterwards (the light loop negates the shading normal ctx+0x168 when the
+        // geometric one, ctx+0x150, faces away: 0x5e2725..0x5e27d2), so the tilt is mirrored compared with
+        // bumping the turned normal. REBORN_BUMPFLIPFIRST bumps the turned normal as before.
+        let ns = if inside && std::env::var_os("REBORN_BUMPFLIPFIRST").is_none() { -m.bumped_normal(p, -n) } else { m.bumped_normal(p, n) };
         let mut fuzzy: Option<(f32, Vec3)> = None;
+        // The flag-8 lerp toward the unweighted continuation, applied after the haze (see below).
+        let mut late_lerp: Option<(Vec3, f32)> = None;
         // The ray depth limit (0x5e59f6) is tested after this section, so continuations are not bounded
         // by it (gdb: discogateway's camera ray goes through flag-2 spheres to depth 8); 64 is a safety cap.
         if m.bflags & 2 != 0 && m.bflags & 0x100 == 0 && depth < 64 && std::env::var_os("REBORN_NOFLAG2").is_none() {
@@ -520,11 +553,41 @@ impl Scene {
             if std::env::var_os("REBORN_FLAG2LOCALHAZE").is_none() {
                 HAZE_FROM.with(|h| h.set((hz.0 + hit.t + 1e-3, Some(hz.1.unwrap_or(ray.o)))));
             }
+            // The far end of the chord (0x5e5800..0x5e5846, 0x5e58ea): the exit hit walks up its parents
+            // while they share its direction and marks the continuation that started at this object's
+            // entry (flag +0x98, point +0xa0); the entry hit then uses that point, and only without a
+            // mark the child's own hit point. So fuzzy objects that overlap keep their full chord. gdb
+            // ray tree, discogateway pixel (16, 128): Sphere 4's entry at (−67.953, 27.275, 136.637)
+            // returns (0.316, 0.228, 0.071) over a child of (0.224, 0.233, 0.234) that enters the next
+            // sphere 9.9 further on. REBORN_FUZZYFIRSTHIT measures to the child's first hit as before.
+            let chain = std::env::var_os("REBORN_FUZZYFIRSTHIT").is_none();
+            if chain && !inside {
+                FUZZ_EXIT.with(|f| f.borrow_mut().push((hit.obj, ray.d, None)));
+                crate::scene::ENTERED_FUZZY.with(|e| e.borrow_mut().push(hit.obj));
+            }
             let b = self.trace(&child, depth + 1, max_depth);
             HAZE_FROM.with(|h| h.set(hz));
-            let q = self.intersect(&child).map(|h| child.o + child.d * h.t);
+            let marked = if chain && !inside {
+                crate::scene::ENTERED_FUZZY.with(|e| e.borrow_mut().pop());
+                FUZZ_EXIT.with(|f| f.borrow_mut().pop()).and_then(|e| e.2)
+            } else {
+                None
+            };
+            let q = marked.or_else(|| self.intersect(&child).map(|h| child.o + child.d * h.t));
             crate::scene::ENTERED.with(|e| e.set(was));
             if inside {
+                if chain {
+                    FUZZ_EXIT.with(|f| {
+                        // The walk also passes other surfaces' straight continuations (a flag-8 plane inside
+                        // the sphere: sulfurplanet pixel (375, 15), a = 0.51985 with the exit found beyond
+                        // the cloud plane); our rays through an ior-1 surface keep the direction only to
+                        // rounding, hence the tolerance. REBORN_FUZZYEXACTDIR compares exactly.
+                        let same = |a: Vec3, b: Vec3| if std::env::var_os("REBORN_FUZZYEXACTDIR").is_some() { a == b } else { (a - b).length_squared() < 1e-8 };
+                        if let Some(e) = f.borrow_mut().iter_mut().rev().find(|e| e.0 == hit.obj && same(e.1, ray.d) && e.2.is_none()) {
+                            e.2 = Some(p);
+                        }
+                    });
+                }
                 return b;
             }
             let t_tex = m.trans_at(p, n).unwrap_or(m.transparency);
@@ -591,7 +654,12 @@ impl Scene {
         // port lacked (it then cost materials1 / animatetutor their passes). gdb ray tree, camerascene's
         // beach ball (T 0.3729): its front hit, facing away from the sun, casts the sun's shadow ray.
         // REBORN_NOBACKLIT leaves such hits unlit.
-        let transp = m.trans_at(p, nt).unwrap_or(m.transparency) > 0.0 && std::env::var_os("REBORN_NOBACKLIT").is_none();
+        // A flag-2 entry hit is shaded with S.T = 0 (0x5e58d4), so it is not backlit: gdb (fzprobe.sh),
+        // discogateway pixel (16, 128), Sphere 4's entry with N·L = −0.529: local colour (0.3140, 0.1938,
+        // 0.0000) = its ambient term alone. REBORN_FUZZYBACKLIT keeps the backlit rule there.
+        let transp = m.trans_at(p, nt).unwrap_or(m.transparency) > 0.0
+            && (fuzzy.is_none() || std::env::var_os("REBORN_FUZZYBACKLIT").is_some())
+            && std::env::var_os("REBORN_NOBACKLIT").is_none();
         let ndotl = if transp { ns.dot(l).abs() } else { ns.dot(l).max(0.0) };
         let back_sun = transp && ns.dot(l) < 0.0;
         // Experiment (REBORN_SELFSKIP=inside|all): leave the shaded object out of its own sun test.
@@ -626,7 +694,7 @@ impl Scene {
             // scenes and loses on others (volumes on the shadow ray are not decoded yet).
             self.sun_visibility_col(p, sun_n, own)
         } else {
-            self.transmit(p + sun_n * 1e-3, self.sky.sun_dir, f32::INFINITY)
+            self.transmit(shadow_start(p, sun_n, self.sky.sun_dir), self.sky.sun_dir, f32::INFINITY)
         };
         drop(sun_entered);
         SHADOW_IN.with(|c| c.set(None));
@@ -719,7 +787,7 @@ impl Scene {
             }
             // Backlit: start on the light's side (see the sun's ray above).
             let back_l = transp && nl_raw < 0.0 && through;
-            let shadow_ray = Ray { o: p + if back_l { -n } else { n } * 1e-3, d: ld };
+            let shadow_ray = Ray { o: shadow_start(p, if back_l { -n } else { n }, ld), d: ld };
             let _l_entered = EnteredGuard(crate::scene::ENTERED.with(|e| e.get()));
             if back_l {
                 crate::scene::ENTERED.with(|e| e.set(if inside { None } else { Some(hit.obj) }));
@@ -969,8 +1037,34 @@ impl Scene {
                         // hit (1.3049, 0.3300, 1.1096) -> (1.6882, 0.7805, 1.5959) with child (0.7522, 0.8072,
                         // 0.9246) (weights × the glass's interior colour) -> (1.0853, 0.7977, 1.1635) = lerp by
                         // 0.6441 toward the child. REBORN_LERPONLY keeps the lerp alone (with the colour on it).
+                        // The lerp comes after the haze call (0x5e6696 haze, 0x5e674c lerp), so what lies behind
+                        // is not hazed again over this hit's distance: gdb (raytree2.sh / fzprobe.sh),
+                        // sulfurplanet pixel (260, 60), cloud plane at 50.9 with T 1: local (0.4173, 0.0470, 0)
+                        // hazed to (0.4604, 0.0423, 0), child (0.0924, −0.0002, −0.0003) and the hit returns the
+                        // child's colour exactly; ours hazed it to 0.1741. REBORN_FLAG8EARLY lerps before.
                         color += t * kt * (if m.trans_col_is_diffuse { base } else { m.trans_color_at(p, nt) });
-                        color = color + (t_raw - color) * kt;
+                        if std::env::var_os("REBORN_FLAG8EARLY").is_some() {
+                            color = color + (t_raw - color) * kt;
+                        } else if std::env::var_os("REBORN_FLAG8ONECHILD").is_some() {
+                            late_lerp = Some((t_raw, kt));
+                        } else {
+                            // The lerp's ray is a second one: the straight continuation of this ray, hazed
+                            // from the eye like a flag-2 continuation, while the weighted one above starts
+                            // afresh at the hit. gdb (raytree2p.sh, fzprobe.sh), sulfurplanet pixel (370, 290),
+                            // cloud plane at 180.5 with T 0.625: both children meet (41.164, 25.643, 216.404),
+                            // local colour (0.0078, 0.0018, 0); the first has ctx+0x70 = the plane hit and
+                            // ctx+0x68 = 51.27 and returns (0.1098, 0.0016, 0), the second ctx+0x70 = the eye,
+                            // 231.75, (0.3051, 0.0012, 0); the plane returns (0.5264, 0.0546, 0) = hazed
+                            // (0.8953, 0.1435, 0) lerped by 0.625 toward the second. REBORN_FLAG8ONECHILD
+                            // reuses the first child.
+                            let was = crate::scene::ENTERED.with(|e| e.replace((!inside && std::env::var_os("REBORN_NOENTERED").is_none()).then_some(hit.obj)));
+                            let hz = HAZE_FROM.with(|h| h.get());
+                            HAZE_FROM.with(|h| h.set((hz.0 + hit.t + 1e-3, Some(hz.1.unwrap_or(ray.o)))));
+                            let behind = self.trace(&Ray { o: p + ray.d * 1e-3, d: ray.d }, depth + 1, max_depth);
+                            HAZE_FROM.with(|h| h.set(hz));
+                            crate::scene::ENTERED.with(|e| e.set(was));
+                            late_lerp = Some((behind, kt));
+                        }
                     } else if lerp_t {
                         // Bryce (0x5e694a): colour + T·(behind − colour).
                         color = color + (t * (if m.trans_col_is_diffuse { base } else { m.trans_color_at(p, nt) }) - color) * kt;
@@ -998,6 +1092,13 @@ impl Scene {
         color += refl_add;
         let (hz_off, hz_eye) = HAZE_FROM.with(|h| h.get());
         let out = self.sky.atmosphere(color, hz_eye.unwrap_or(ray.o), p, hit.t + hz_off);
+        let out = match late_lerp {
+            Some((behind, k)) => out + (behind - out) * k,
+            None => out,
+        };
+        if (depth == 0 || std::env::var_os("REBORN_PROBEALL").is_some()) && SHADE_PROBE.load(std::sync::atomic::Ordering::Relaxed) {
+            eprintln!("  shade: hazed {out:.4} over {:.3} fuzzy {:?}", hit.t + hz_off, fuzzy.map(|f| f.0));
+        }
         let out = match fuzzy {
             Some((a, b)) if a != 1.0 => b + (out - b) * a,
             _ => out,

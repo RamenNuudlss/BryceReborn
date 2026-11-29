@@ -869,6 +869,11 @@ thread_local! {
     /// faces (gdb, animatetutor: rays leaving the beach-ball sphere inward hit Sphere 3 again on its far
     /// side). Rays that merely start inside a solid (a camera in a sphere) still skip its inner faces.
     pub static ENTERED: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// Flag-2 (fuzzy) objects the current chain of straight continuations is inside. Their counters
+    /// (+0x890) stay raised while the continuation is traced (0x5e5734 / 0x5e579e), so each one's far
+    /// side is met even when another object was entered in between (discogateway's overlapping spheres:
+    /// gdb ray tree at pixel (16, 128) has both exits). REBORN_FUZZYFIRSTHIT leaves it empty.
+    pub static ENTERED_FUZZY: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 impl Scene {
@@ -922,6 +927,12 @@ impl Scene {
                 // kairock: inside a cube). REBORN_SEEINNER restores the faces.
                 if std::env::var_os("REBORN_SEEINNER").is_none() && back && obj.material.volume.is_none() && obj.material.transparency < 0.5
                     && ENTERED.with(|e| e.get()) != Some(i)
+                    && !ENTERED_FUZZY.with(|e| e.borrow().contains(&i))
+                    // A terrain is a surface, not a solid: its faces stop a ray from either side. gdb ray
+                    // tree, sulfurplanet pixel (60, 380): the sun shadow ray from the terrain hit (−1.964,
+                    // 0.134, −9.435) is stopped by the same terrain at (−1.948, 0.134, −9.444) (T 0), a
+                    // face that points along the ray. REBORN_TERRCULL skips such faces as before.
+                    && (!matches!(obj.shape, Shape::Terrain(_)) || std::env::var_os("REBORN_TERRCULL").is_some())
                     && (!matches!(obj.shape, Shape::Plane { .. }) || std::env::var_os("REBORN_PLANECULL").is_some())
                 {
                     continue;

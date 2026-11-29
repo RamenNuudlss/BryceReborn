@@ -249,6 +249,9 @@ impl ExactClouds {
                 break;
             }
         }
+        if std::env::var_os("REBORN_CLOUDDEBUG").is_some() {
+            eprintln!("OCT sum {sum:.5} oct0 {:.5} oct1 {:.5} x {x:.5} z {z:.5} a {a} b {b}", self.oct.0, self.oct.1);
+        }
         1.0 - (1.0 - (sum * 0.8).clamp(0.0, 1.0)) * self.oct.0
     }
 

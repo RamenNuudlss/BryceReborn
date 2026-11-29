@@ -2171,3 +2171,98 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   0.8628) into the lamp glass, colour (7.96, 2.81, 1.74) × 0.1334) fell elsewhere. channelmarker 0.9986 ->
   0.9989, asteroidcloud 0.8993/26.70 -> 0.9516/14.18 (its material channels are such tracks).
   REBORN_LASTEQKEY.
+
+- Fuzzy (flag 2) objects that overlap, discogateway pixel (16, 128) (workdata/raytree2.sh, workdata/fzprobe.sh:
+  local colour ctx+0x21c, opacity [esp+0xb0], continuation [esp+0x10c], haze distance ctx+0x68 before the
+  haze call 0x5e6696, the colour after it at 0x5e669b, and S at 0x5e4c1a):
+  * The far end of the chord is the object's own exit, also when another object is entered first. The exit
+    hit walks up its parents while they keep its direction and marks the continuation that started at the
+    entry (0x5e5800..0x5e5846, flag +0x98, point +0xa0); the entry hit prefers that mark over its child's hit
+    point (0x5e58ea). The object's counter (+0x890) stays raised for the whole continuation, so its far face
+    is met. The tree: Sphere 14 in at t 85.9, out 123.5, Sphere 4 (a) in 167.2, Sphere 4 (b) in 177.1, (b) out
+    255.8, (a) out 263.5, a third in 271.8 / out 307.9, a fourth in 400.6 / out 577, sky. Ours lost (a)'s
+    exit (the inner-face skip knew one entered object) and measured (a)'s chord to (b)'s entry.
+    REBORN_FUZZYFIRSTHIT.
+  * 0x5e79e0 caps x = (d / k)^2 at 2, not 1 (0x5e7c38 `fld [0x62ca08]; fcomp st(1)`, 0x62ca08 = 2.0): with a
+    textured T above the material's t the opacity a = x - (T - t)(t + 1) still grows on long chords.
+    Measured a = 0.82057 (T 0.7438, t 0.251, x 1.437), 0.46880 (T 1, t 0.29, x 1.385), 0.02216 (T 1, t
+    0.251, x 0.959), 0.07409, 0; ours gives 0.82057, 0.46880, 0.02216, 0.0709, 0 after the change (0.3835
+    and 0.082 with the cap of 1). REBORN_FUZZYCAP1.
+  * The entry hit is shaded with S.T = 0 (0x5e58d4), so the backlit rule (|N.L| when N.L < 0 and S+0x60 > 0)
+    does not apply: Sphere 4 (a)'s entry, N.L = -0.529, has local colour (0.3140, 0.1938, 0.0000) = its
+    ambient term only; ours added 0.271 of sun. REBORN_FUZZYBACKLIT.
+  * The haze call's distance (ctx+0x68) is measured from the eye at every level (85.9, 167.2, 177.1, 271.8,
+    400.6) and its results equal ours to 4 digits, e.g. (0.0565, 0.0699, 0.1209) -> (0.1025, 0.1199, 0.1601).
+  * Pixel result (0.3084, 0.2329, 0.0846); ours (0.3123, 0.3176, 0.2863) before, (0.3105, 0.2349, 0.0864)
+    after. Left over there: the sky behind the last sphere is (0.3021, 0.2976, 0.2598) in Bryce's tree and
+    (0.3268, 0.3214, 0.2809) in ours (x 1.08, all channels), not explained yet.
+  * discogateway 0.9829/4.13 -> 0.9938/3.30, sulfurplanet 0.9702/3.97 -> 0.9924/3.18, nothing worse.
+
+- Obj_eShear, all three components: rows = diag(S) . [[1, 0, 0], [sh0, 1, 0], [sh1, sh2, 1]] . R (R from
+  Obj_eOrient, S from Obj_eScale). discogateway's Sphere 14 and Sphere 15 both carry shear (-0.018987,
+  -0.071339, 0.071025); Sphere 14's record rows equal Bryce's render-time matrix (workdata/objmatpx.sh at
+  pixel (16, 128): 22.34185 -0.65396 -6.24824 / -1.03283 22.76305 -4.43861 / 3.81296 5.13228 18.17693,
+  translation -37.55390 25.34312 79.86602), and M . R^T / S gives that triangle to 6 digits for both
+  spheres. Only sh1 was applied before, which left Sphere 14 turned about 4 degrees and its surface 0.3 off
+  along the probe ray. REBORN_SHEAR1.
+
+- Cloud octave mix and wind in files without sky tracks (workdata/skymem.sh: sky object = ecx at the dome's
+  entry 0x5913c0; +0x188 / +0x190 wind, +0x1b0 octave mix, copied to +0x4e8.. / +0x510 at 0x58ffaa..0x590067):
+  | scene | Sky_e tracks | record 304, 312 | record 856 | memory +0x188, +0x190 | memory +0x1b0 |
+  |---|---|---|---|---|---|
+  | discogateway | none | 0, 0 | 0.2 | (c4e8 0) | 0 (c510 0, domestages3.sh) |
+  | duck | none | 0, 0 | 0.2 | 0, 0 | 0 |
+  | sulfurplanet | none | 0, 0 | 0.8 | 0, 0 | 0 |
+  | citydesertdusklanding | none | 0.1953, 0.0488 | 0.8 | 0.1953, 0.0488 | 0 |
+  | syncrovelo, beautdesert2 (earlier probe) | some, no Sky_eWindTurb | 1294 / 0.5, 0 | 0.8 | 0, 0 | 0.8 |
+  So a file with no Sky_e track at all has octave mix 0 and the record's wind; a file with sky tracks has
+  the record's mix (equal to the Sky_eWindTurb key wherever that track exists) and the wind from the
+  Sky_eWindSpeed track rule above. With the mix at 0 the low layer's density is cover + (2 v - 1) amp
+  unscaled: discogateway's sky ray (-0.3760, 0.1415, 0.9157) has s30 = 2.4819 in Bryce (ours 2.2751 with
+  the mix 0.2) and the dome returns (0.2702, 0.2589, 0.2261). discogateway 0.9942/3.23 -> 0.9949/2.79,
+  channelmarker 0.9989 -> 0.9990 (passes), b3dboxanim colour 0.80 -> 0.55, citydesertdusklanding 0.9993 ->
+  0.9996; "no Sky_eWindTurb track" as the test was wrong (beautdesert2 1.0000 -> 0.9996, bouncingbal ->
+  0.9974). REBORN_OCT856, REBORN_NORECORDWIND.
+
+- Flag-8 materials: the lerp toward the continuation comes after the haze call (0x5e6696 haze, 0x5e674c lerp
+  with its own straight child ray). sulfurplanet pixel (260, 60) (raytree2.sh, fzprobe.sh): cloud plane at
+  (0.068, 20, 36.986), 50.9 from the eye, S.T = 1: local colour (0.4173, 0.0470, 0) -> hazed (0.4604, 0.0423,
+  0); the child returns the sky (0.0924, -0.0002, -0.0003) and so does the hit. Ours lerped first and then
+  hazed the result over 50.9 (0.1741). sulfurplanet 0.9924/3.18 -> 0.9968/0.94, nothing else moved.
+  REBORN_FLAG8EARLY.
+
+- Shadow rays start 1e-4 off the hit point (workdata/raytree2p.sh prints 8 decimals). sulfurplanet pixel
+  (60, 380): terrain hit (-1.96435876, 0.13375385, -9.43506286), shadow ray origin (-1.96433065, 0.13366445,
+  -9.43502796): 1.00e-4 away along (0.281, -0.894, 0.349), i.e. slightly into the surface (our smoothed
+  normal there is (-0.179, 0.933, -0.312), N.L = +0.0285 with the sun (0.8786, 0.0400, -0.4759)). The ray is
+  stopped at (-1.94827759, 0.13439618, -9.44372337), 0.018 on, T = 0, and the hit returns (0.2300, 0.0242, 0)
+  with X = 0.15 (workdata/shadowx.sh: st0 at 0x5e2b71 = record 416). Ours started 1e-3 along the normal,
+  cleared the ridge and returned (0.4579, 0.1571, 0). Now 1e-4 along the shading normal (examples/sunray
+  lists what each start meets); which side Bryce picks in general is not decoded: starting along the ray
+  instead loses the self-shadow of a cloud plane seen from below (pixel (242, 243): Bryce casts no shadow
+  ray that returns anything and the hit is ambient only, (0.7315, 0.0493, 0)). sulfurplanet 0.9968/0.94 ->
+  0.9978/0.85. REBORN_SHADOWSTART=normal|ray.
+  A terrain's faces stop rays from both sides (the inner-face skip no longer applies to terrains;
+  REBORN_TERRCULL), which changed no reference.
+
+- Flag-8 materials trace two children (sulfurplanet pixel (370, 290), raytree2p.sh with ALL=1 and fzprobe.sh;
+  cloud plane hit (31.6425, 20, 166.3414), 180.48 from the eye, T 0.625):
+  * the weighted transmission child starts afresh at the hit (ctx+0x70 = the hit point, haze distance from
+    there: 51.27) and returns (0.1098, 0.0016, 0); colour before it (0.8985, 0.2128, 0), after it (0.9671,
+    0.2138, 0) = + 0.625 x child;
+  * the haze call takes that to (0.8953, 0.1435, 0);
+  * the lerp child is the ray's straight continuation (ctx+0x70 = the eye, haze distance 231.75) and returns
+    (0.3051, 0.0012, 0) for the same hit; result (0.5264, 0.0546, 0) = lerp by T.
+  Ours reused the first child for the lerp (0.4174); now a second trace with the haze origin carried on
+  gives (0.5395, 0.0601, 0) (reference pixel (0.541, 0.059, 0)). REBORN_FLAG8ONECHILD.
+  The shadow ray of that backlit hit starts at y = 20.0001, i.e. 1e-4 on the light's side of the plane.
+- The fuzzy chord's exit mark passes other surfaces' straight continuations: pixel (375, 15) enters a fuzzy
+  sphere at (5.9030, 19.4477, 28.9632), crosses the cloud plane (flag 8) at (6.1253, 20, 30.0740) and leaves
+  the sphere at (6.3547, 20.5696, 31.2200) in the plane's child; a = 0.51985 (ours 0 before, measuring to
+  the plane), result (0.8160, 0.1234, 0), ours now (0.8189, 0.1239, 0). REBORN_FUZZYEXACTDIR.
+- Bump on a surface seen from behind: the light loop negates the shading normal ctx+0x168 when the geometric
+  normal ctx+0x150 faces away from the viewer (0x5e2725..0x5e27d2: G.V < 0 -> N = -N, written back). The
+  bump was applied to the surface's own normal before that, so the tilt is mirrored compared with bumping
+  the already turned normal. The cloud plane seen from below, sun term = local - ambient: pixel (370, 290)
+  Bryce (0.0045, 0.0018), ours (0.061, 0.024) -> (0.004, 0.002) (|N.L| 0.097 -> 0.007); pixel (375, 15)
+  Bryce (0.099, 0.019), ours (0.206, 0.039) -> (0.094, 0.018). REBORN_BUMPFLIPFIRST.
