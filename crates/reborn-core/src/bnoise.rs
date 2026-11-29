@@ -670,6 +670,12 @@ pub fn noise(pm: &Perm, t: u32, x: f64, y: f64, z: f64, mode: i32) -> f64 {
             }
             noise(pm, 9, x + off[0], y + off[1], z + off[2], mode)
         }
+        // Noise type 0 is the constant 0.5: Bryce's evaluator on a memory dump (workdata/texhook.py) hands
+        // the colour map of eteggs' Bizarr26 second component (type 0, filter 9, bias 0.21789883) the value
+        // 0.10895 = bias × 0.5 at every point, and the texture's colours (89, 98, 106), (94, 103, 111), (96,
+        // 105, 112) follow from it; with 0 ours were (108, 119, 128), (113, 124, 133), (114, 126, 135).
+        // REBORN_NOISE0ZERO keeps 0.
+        0 if std::env::var_os("REBORN_NOISE0ZERO").is_none() => 0.5,
         _ => 0.0,
     }
 }

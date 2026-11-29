@@ -715,6 +715,13 @@ impl BrMaterial {
             }
         }
         m.ambient_tex = bind(self.ambient_tex).filter(|t: &crate::material::TexRef| t.0.colour_known() && std::env::var_os("REBORN_NOAMBTEX").is_none());
+        // The ambient colour slot holding the diffuse slot's texture gives the surface colour itself: gdb
+        // (workdata/chanprobe.sh) on calypsospacebase's ground at (2.692, 0, 39.859): S+4 and S+0x18 are both
+        // (0.7294, 0.6118, 0.5294). Where that texture's colour is only approximated the ambient term fell
+        // back to the record's ambient colour (white there). REBORN_AMBRECORD keeps the record colour.
+        if m.ambient_tex.is_none() && self.ambient_tex.is_some() && self.ambient_tex == self.diffuse_tex && std::env::var_os("REBORN_AMBRECORD").is_none() {
+            m.ambient_color = None;
+        }
         // Ambient-colour textures: on, now that the ambient term uses the ambient colour untinted
         // (calibrated); together they give the lowest reference colour error.
         // Picture-driven value channels: renderanimate's blanket holds its picture in the diffusion (552)
@@ -765,7 +772,13 @@ impl BrMaterial {
                 }),
             });
         }
-        if self.bump > 0.01 {
+        // A bump height with nothing in the bump channel's slots bumps nothing: Bryce never reaches its bump
+        // step (0x5617e2, workdata/bumpnear.sh over the whole picture) in skeletondream, whose ground has
+        // height 0.0014 and an empty bump slot, and its reflected and refracted rays at (0.078, 0.001, −4.239)
+        // are those of the flat normal ((−0.6917, 0.5338, 0.4865) for (−0.6917, −0.5338, 0.4865) in). Ours
+        // wobbled the normal there to (0.012, 0.999, 0.040). REBORN_BUMPNOSLOT keeps that fallback.
+        let bump_slot = self.bump_tex.is_some() || self.bump_slots.0.iter().any(|p| p.is_some()) || std::env::var_os("REBORN_BUMPNOSLOT").is_some();
+        if self.bump > 0.01 && bump_slot {
             let tex = self.bump_tex.and_then(|p| textures.get(&p)).filter(|t| t.supported()).zip(perm).map(|(t, p)| (t.clone(), p.clone(), Default::default()));
             let k: f32 = std::env::var("REBORN_BUMPK").ok().and_then(|v| v.parse().ok()).unwrap_or(0.3);
             let exact = tex.is_some() && std::env::var_os("REBORN_OLDBUMP").is_none();
@@ -1823,6 +1836,25 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                     }
                     if flags & 0x10 != 0 && mode != SkyMode::AtmosphereOff && std::env::var_os("REBORN_NOCLOUDS").is_none() && std::env::var_os("REBORN_OLDCLOUDS").is_none() {
                         let find = |name: &str| raw.iter().find(|t| t.class == "C3dTexture" && t.name == name).and_then(|t| textures.get(&t.ptr)).cloned();
+                        // The cloud offset (memory +0x188, copied to +0x4e8 and, halved, +0x4f8) and the octave
+                        // phase (+0x1b8 -> +0x518) advance with time: wind speed × (1 + the time in 1/200 s
+                        // steps). gdb at the low layer's texture call 0x5930e6 (workdata/domestages3.sh) on
+                        // watertest (Sky_eWindSpeed 0.5, time 3.2633 s = step 653): c4e8 = c518 = 327.0000,
+                        // c4f0 = 0; its record 304 holds 307.5 (the value when it was saved, step 614) and
+                        // pendulum's 140.5 = 0.5 × 281 at its time 1.4 s. Scenes without the track have 0 in
+                        // memory (syncrovelo, beautdesert2, oldcanyon). Only wind direction 0 is seen.
+                        // Only a track that holds a key (252-byte record, the value again at 0xf4) advances:
+                        // wetdune2 (speed 0.13, time 10.02 s) and torusballet (0.5) have key-less 200-byte
+                        // tracks, and wetdune2's clouds match its reference with the offset at 0 (1.0000) and not
+                        // with 260.65 (0.926).
+                        // REBORN_NOWINDTIME keeps the offset at 0.
+                        let wind_off = comp
+                            .objects()
+                            .iter()
+                            .find(|t| t.class == "Sky_eWindSpeed" && t.data.len() >= 0xfc)
+                            .map(|t| f64::from_be_bytes(t.data[0xc0..0xc8].try_into().unwrap()))
+                            .filter(|v| v.is_finite() && v.abs() < 1e4 && std::env::var_os("REBORN_NOWINDTIME").is_none())
+                            .map_or(0.0, |speed| speed * (1.0 + (200.0 * now).round()));
                         if let Some(perm) = perm.as_ref() {
                             sky.exact_clouds = Some(crate::sky::ExactClouds {
                                 high: find("high cloud texture"),
@@ -1834,14 +1866,14 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                                 // scene probed (syncrovelo, beautdesert2, oldcanyon: gdb at 0x5913c0) although
                                 // record 304 holds 1294 / 0.5 in the first two; where Bryce takes it from is not
                                 // found yet. REBORN_RECORDWIND keeps reading 304/312.
-                                wind: if std::env::var_os("REBORN_RECORDWIND").is_some() { (r.f64(304), r.f64(312)) } else { (0.0, 0.0) },
+                                wind: if std::env::var_os("REBORN_RECORDWIND").is_some() { (r.f64(304), r.f64(312)) } else { (wind_off, 0.0) },
                                 cover: r.f64(SKY_COVER),
                                 amp: r.f64(SKY_AMPLITUDE),
                                 cloud_color: r.col(SKY_COLOR),
                                 ambient: r.col(SKY_AMBIENT),
                                 // Memory +0x510 (the cloud octave mix) equals record 856 in the probed scenes (0.8 in
                                 // syncrovelo and beautdesert2, 0 in oldcanyon); +0x518 is 0 where that matters.
-                                oct: (if std::env::var_os("REBORN_OCT344").is_some() { r.f64(344) } else { r.f64(856) }, r.f64(352)),
+                                oct: (if std::env::var_os("REBORN_OCT344").is_some() { r.f64(344) } else { r.f64(856) }, if wind_off != 0.0 { wind_off } else { r.f64(352) }),
                             });
                         }
                     }

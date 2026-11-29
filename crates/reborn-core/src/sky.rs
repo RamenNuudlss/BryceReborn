@@ -363,7 +363,12 @@ impl ExactClouds {
                     let m = 1.0 - k.min(4.0) * 0.15 - u * 0.5;
                     cl *= m;
                     cl = cl.lerp(light, ((1.0 - if oldc { k } else { k.min(4.0) }) * u2).clamp(0.0, 1.0));
+                    if std::env::var_os("REBORN_CLOUDDEBUG").is_some() {
+                        eprintln!("CLOUD low: x {x:.4} z {z:.4} h3 {h3_low:.4} v1 {v1:.4} v2 {v2:.4} v3 {v3:.4} cover {:.4} amp {:.4} oct {:.4} k {k:.4} l {l:.4} dk {dk:.4} m {m:.4} u {u:.4} cl {cl:.4} c520 {c520:.4} c52c {c52c:.4} light {light:.4}", self.cover, self.amp, self.octave(x, z, 20.0, 0.005));
+                    }
                     col = col.lerp(cl, k.min(1.0));
+                } else if std::env::var_os("REBORN_CLOUDDEBUG").is_some() {
+                    eprintln!("CLOUD low: x {x:.4} z {z:.4} v1 {v1:.4} cover {:.4} amp {:.4} oct {:.4} k {k:.4} (no cloud)", self.cover, self.amp, self.octave(x, z, 20.0, 0.005));
                 }
             }
         }

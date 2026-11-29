@@ -296,7 +296,7 @@ impl Texture {
                 && (c.turb == 0.0 || c.t_type == 0 || (supported(c.t_type) && ACC_OK.contains(&c.t_acc)))
                 && (c.colour.mode == 0 || !c.has_colour || matches!(c.colour.mode, 1 | 2 | 3 | 4 | 5 | 6 | 7 | 9 | 10 | 12 | 14))
         }) && (std::env::var_os("REBORN_NOBLEND14").is_none() || self.blend.iter().take(self.ncomp.saturating_sub(1)).all(|&b| b != 14))
-            && matches!(self.colour.mode, 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 9 | 10 | 12 | 14)
+            && (matches!(self.colour.mode, 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 9 | 10 | 12 | 14) || (!(0..=16).contains(&self.colour.mode) && std::env::var_os("REBORN_RAWCMODE").is_none()))
     }
 
     /// A stand-in for a texture with parts the renderer can't evaluate exactly: unknown noise
@@ -501,7 +501,15 @@ impl Texture {
                 } else if cop == 1 {
                     // Op 1, other modes: the later component's colour (its own map), then the colour
                     // blend of the two by the blend mode on the components' own values.
-                    if let Some(cb) = lookup(&self.comps[k].colour, vb, pm, qb, qa, g) {
+                    // The map's point buffer (mode 7's jitter) is still component A's here: Bryce's evaluator
+                    // on a memory dump (workdata/texat.py / texhook.py) gives channelmarker's BasicSin14
+                    // (maps 6 and 7, blend 8, op 1) (57, 90, 149), (28, 49, 153), (27, 29, 169), (34, 50, 126) b, g,
+                    // r at four points; with component B's own buffer ours had (30, 73, 155), (28, 34, 152), (28,
+                    // 26, 138), (30, 44, 137), with A's exactly Bryce's. REBORN_MODE7QB keeps B's buffer.
+                    if let Some(cb) = lookup(&self.comps[k].colour, vb, pm, if std::env::var_os("REBORN_MODE7QB").is_some() { qb } else { qa }, qa, g) {
+                        if std::env::var_os("REBORN_TEXCOLDEBUG").is_some() {
+                            eprintln!("  texcol: comp {k} op 1 mode {bmode}: a {col:?} (v {v:.5}) b {cb:?} (v {vb:.5}) weight {:.5}", blend_weight(bmode, v, vb, g));
+                        }
                         col = cblend(bmode, col, cb, v, vb, g);
                     }
                 }
@@ -520,6 +528,9 @@ impl Texture {
         let tail = |col: [u8; 3], v: f64| {
             if self.outputs & 2 != 0 && self.colour.mode != 0 {
                 if let Some(ct) = lookup(&self.colour, v, pm, qa, qa, g) {
+                    if std::env::var_os("REBORN_TEXCOLDEBUG").is_some() {
+                        eprintln!("  texcol: tail col {col:?} map {ct:?} at v {v:.5} sel {}", self.sel);
+                    }
                     return mix(col, ct, 0.25);
                 }
             }
@@ -753,6 +764,16 @@ fn grad(c: &[[u8; 3]; 3], t: f64, smooth: bool) -> [u8; 3] {
 
 /// `q0`: component A's point as its accumulator left it (Bryce's global 0x637398, read by mode 10).
 fn lookup(m: &ColourMap, t: f64, pm: &Perm, q: [f64; 3], q0: [f64; 3], g: &Globals) -> Option<[u8; 3]> {
+    // A mode above 16 (unsigned) leaves the routine at once (0x5a4d6a `cmp eax, 0x10; ja 0x5a55a9`): the
+    // colour it was handed, the map's first, comes back. calypsospacebase's planete17 has −128 as its
+    // texture-wide mode: gdb (workdata/chanprobe.sh) at (2.692, 0, 39.859) gives its diffuse (0.7294, 0.6118,
+    // 0.5294), the components' blend (0.9686, 0.7686, 0.5216) moved a quarter toward that first colour, and
+    // (0.7020, 0.5725, 0.4824) from (0.9333, 0.7137, 0.4549) at (2.395, 0, 39.859). Its bump, built from the
+    // same texture, gives Bryce's normals (0.11901, 0.94935, −0.2908) and (−0.07014, 0.99613, 0.05296) to five
+    // decimals (workdata/bumpnear.sh). REBORN_RAWCMODE keeps such textures as unsupported.
+    if !(0..=16).contains(&m.mode) && std::env::var_os("REBORN_RAWCMODE").is_none() {
+        return Some(m.c[0]);
+    }
     match m.mode {
         9 => {
             // Bryce 0x5a4fa3: towards the third colour by (sin 2πt + 1)/2, then towards the second

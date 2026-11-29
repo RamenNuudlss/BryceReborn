@@ -2093,3 +2093,72 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   1.8249) = local + (0.5936, 0.6440, 0.6238) × child; at (−30.865, 39.455, 57.696) local (1.3049, 0.3300,
   1.1096), child (0.7522, 0.8072, 0.9246): (1.6882, 0.7805, 1.5959) (weights × (0.859, 0.867, 0.843)), then
   (1.0853, 0.7977, 1.1635) = that lerped by 0.6441 toward the child. REBORN_LERPONLY.
+
+- A bump height with an empty bump channel bumps nothing. Bryce never reaches its bump step (0x5617e2;
+  workdata/bumpnear.sh with a radius covering the whole picture) in skeletondream, whose ground has bump
+  height 0.0014 and no texture in the bump slots; its reflected and refracted rays at (0.078, 0.001, −4.239)
+  are those of the flat normal. Ours used a fallback wobble (normal (0.012, 0.999, 0.040)), which bent the
+  skeleton's reflection. skeletondream 0.9985/1.46 -> 0.9997/0.64. REBORN_BUMPNOSLOT.
+
+- Cloud offset and time. The low layer's texture point is ((t·D.x + O.x + c4e8)·c508 + 360.3, ..) (0x5930e6);
+  gdb there (workdata/domestages3.sh) on watertest, ray (0.8523, 0.3130, −0.4190): arguments (360.40566,
+  360.28917, 36.13281), c508 0.000256, c4e8 = 327.0000, c4f0 = 0, c518 = 327.0000, v1 0.53215, coverage 0.4698,
+  layer colour (0.7581, 0.5917, 0.3432); the dome goes (1.1242, 0.7313, 0.7843) -> (0.9522, 0.6657, 0.5771).
+  With the offset at 0 ours had x 0.0219, v1 0.3832, coverage 0.1475. The offset is wind speed × (1 + the
+  time in 1/200 s steps): Sky_eWindSpeed 0.5 (single key, f64 at 0xc0 of the track record), time 3.2633 s =
+  step 653 -> 327; the record's 304 holds the value at save time (307.5 = 0.5 × 615; pendulum 140.5 = 0.5 ×
+  281 at 1.4 s). The octave phase c518 gets the same value. With it ours gives x 0.1057, v1 0.5322, 0.4698,
+  (0.7581, 0.5917, 0.3432). watertest 0.9914/10.10 -> 0.9993/0.51, pendulum 0.9607/8.36 -> 0.9796/5.78.
+  Only a track with a key (252-byte record) advances: wetdune2 (speed 0.13, 10.02 s) and torusballet have
+  key-less 200-byte tracks and wetdune2's clouds match its reference only with the offset at 0.
+  REBORN_NOWINDTIME. (REBORN_CLOUDDEBUG prints the low layer's terms; examples trackhex / trackf64 dump tracks.)
+- pendulum's bob (Cylinder 1, flags 0x10148, no texture in any slot) is marched as a volume in Bryce too: ray
+  tree at probe pixel (270, 252): in at (−0.694, 1.139, −0.402), straight on, out at (−0.600, 1.120, −0.508),
+  ground behind (0.4310, 0.3870, 0.3834), result (0.2483, 0.2541, 0.2537), no surface shading or reflection.
+  Ours marches it to a flat blue (0.07, 0.11, 0.78) and it casts no shadow; treated as an opaque surface its
+  two shadows match the reference exactly ((205, 194, 194), (195, 184, 184)) but the disc itself does not.
+  Open: the colour and opacity of a texture-less 0x100 march (docs/re-notes/volume-marches.md).
+
+- Ambient colour slot holding the diffuse slot's texture: the ambient colour is the surface colour (S+0x18 =
+  S+4; chanprobe on calypsospacebase's ground at (2.692, 0, 39.859): both (0.7294, 0.6118, 0.5294)). Where the
+  texture could not be bound as an ambient texture ours used the record's ambient colour. REBORN_AMBRECORD.
+- Colour map modes above 16 (unsigned compare at 0x5a4d6a, exit 0x5a55a9) return the colour they were handed,
+  the map's first. calypsospacebase's planete17 (three components, blends 8 and 11, colour ops 1 and 1,
+  texture-wide mode −128, outputs 2) is therefore its components' blend moved a quarter toward that first
+  colour by the output tail: ours (0.9686, 0.7686, 0.5216) -> (0.7294, 0.6118, 0.5294) and (0.9333, 0.7137,
+  0.4549) -> (0.7020, 0.5725, 0.4824), Bryce's values at (2.692, 0, 39.859) and (2.395, 0, 39.859). The
+  texture now counts as supported, so its bump is the exact one: amount 4.627 (it was a 0.035 fallback),
+  normals (0.11900, 0.94936, −0.29079) and (−0.07014, 0.99613, 0.05296) against Bryce's (0.11901, 0.94935,
+  −0.2908) and (−0.07014, 0.99613, 0.05296) (bumpnear.sh: vectors (−0.016796, 0.082119, 0.041041) and
+  (0.022020, −0.096648, −0.016626)). calypsospacebase 0.9982/1.41 -> 0.9997/0.29. REBORN_RAWCMODE.
+
+- Colour mode 7's jitter in a blend with colour op 1 reads component A's point buffer, not the later
+  component's. Bryce's evaluator run on a memory dump (workdata/texat.sh: gcore of the running Bryce with
+  coredump_filter 0x7f, then tools/re/coreemu.py; texhook.py logs the colour map 0x5a4d60 and colour blend
+  0x5a6ae0 calls) on channelmarker's BasicSin14 (maps 6 and 7, blend 8 / 4, ops 1 / 0, texture-wide map 4,
+  outputs 6): at (0.04643, 0.135, 0.07553) the calls are map 6 at 0.68368 -> (104, 82, 134), map 7 at
+  0.67813 -> (63, 104, 146) (ours with B's buffer (8, 71, 160)), blend 8, map 4 at 0.67988; result b, g, r
+  (57, 90, 149), and (28, 49, 153), (27, 29, 169), (34, 50, 126) at three more points: ours now equal at all
+  four (values already agreed to 6 decimals). This is the texture of the buoy and all its struts; gdb had
+  shown the buoy top's diffuse colour as (0.5843, 0.3529, 0.2235) against our (0.608, 0.286, 0.118).
+  REBORN_MODE7QB. (REBORN_TEXCOLDEBUG prints the blend's colours; examples texdump / texval.)
+
+- Noise type 0 is the constant 0.5. eteggs' Bizarr26 (two components: type 9, and type 0 with filter 9, gain
+  1.5529, bias 0.2179; blend 2, colour op 1, value selector 7): Bryce's evaluator hands the second
+  component's colour map the value 0.10895 = bias × 0.5 at every point (texhook.py), giving b, g, r (89, 98,
+  106), (94, 103, 111), (96, 105, 112) at three points; ours with 0 had (108, 119, 128), (113, 124, 133), (114,
+  126, 135) and now equals Bryce's. eteggs 0.7655/21.32 -> 0.8185/16.42. REBORN_NOISE0ZERO.
+- workdata/texall.py <scene> compares every texture of a scene between Bryce's evaluator (memory dump +
+  tools/re/coreemu.py through WSL) and examples/texval at eight random points (slope / altitude globals
+  zeroed on both sides). At 2026-11-28 it reports no difference for sulfurplanet, discogateway, storm and
+  torusballet; eteggs' PerturbedStratas differs by 2 levels in colour.
+
+- eteggs' ground (open). Group 1 is an infinite plane (positive, world y 0) minus Terrain 2 (negative, y scale
+  −1.56, surface at world y 0.0998 − 1.56·h: a plateau h 0.02295..0.02344 just above the plane, the cracks'
+  ridge h up to 1 reaching −1.46). Bryce ray trees: the ray through pixel (420, 500) crosses y = 0 at (−0.511,
+  0, −3.614) (plateau, h 0.02295) without meeting the plane and lands on the crack wall at (0.500, −0.818,
+  −2.116) (obj 0x1ea52e0; our terrain height there 0.588, on the surface); the ray through pixel (400, 600)
+  meets the plane at (−1.455, 0.001, −4.745) (obj 0x1ea4710; plateau, h 0.02344). Ours ("a flipped terrain
+  holds the points locally above its surface") carves both, leaving a large empty wedge; the local-below
+  rule (REBORN_TERRLOCALIN) carves neither. What separates the two plateau points is not found.
+  examples/hfrow prints a height row.
