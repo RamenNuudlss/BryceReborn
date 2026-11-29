@@ -456,6 +456,30 @@ pub struct ExactDome {
     fog_color: Vec3,
     stars: Option<std::sync::Arc<crate::stars::StarField>>,
     tint_k: (f32, f32),
+    /// The moon picture (flag 0x20000), read from the user's install.
+    moon: Option<std::sync::Arc<crate::picture::Image>>,
+}
+
+/// "moon image" (256 × 256) from Data/moonimage.dat of the user's Bryce folder (0x44bab0 loads it at
+/// start-up; docs/re-notes/moon.md §3.5). None when the install is not found.
+fn moon_image() -> Option<std::sync::Arc<crate::picture::Image>> {
+    static MOON: std::sync::OnceLock<Option<std::sync::Arc<crate::picture::Image>>> = std::sync::OnceLock::new();
+    MOON.get_or_init(|| {
+        let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+        if let Some(p) = std::env::var_os("REBORN_BRYCE") {
+            let p = std::path::PathBuf::from(p);
+            dirs.push(if p.is_file() { p.parent().map(|q| q.to_path_buf()).unwrap_or_default() } else { p });
+        }
+        for d in ["C:/Program Files/Bryce3D", "C:/Program Files (x86)/Bryce3D", "C:/Bryce3D", "D:/untitledBryce3drecomp/Bryce3D"] {
+            dirs.push(std::path::PathBuf::from(d));
+        }
+        let data = dirs.iter().find_map(|d| std::fs::read(d.join("Data").join("moonimage.dat")).ok())?;
+        let c = crate::br3::Composite::parse(data).ok()?;
+        let objs = c.objects();
+        let rec = objs.iter().find(|o| o.name == "moon image").or_else(|| objs.iter().find(|o| o.class.starts_with("Image")))?;
+        crate::picture::decode_rle2(&rec.data, 256, 256).map(std::sync::Arc::new)
+    })
+    .clone()
 }
 
 thread_local! {
@@ -605,6 +629,7 @@ impl ExactDome {
             // Stars: flags 0x8000 with a star or comet count (0x591427..0x591465, set-up 0x59046b..).
             tint_k: b.tint_k,
             stars: (f & 0x8000 != 0 && (b.stars.1 != 0 || b.stars.2 != 0) && std::env::var_os("REBORN_NOSTARS").is_none()).then(|| star_field(b.stars)),
+            moon: (f & 0x20000 != 0).then(moon_image).flatten(),
         }
     }
 
@@ -658,7 +683,80 @@ impl ExactDome {
         let v = (1.0 - s) * 0.5; // night direction is -sun
         let q = pw(v, self.c378);
         col = col.lerp(self.c, q * q * self.c3f0);
+        // The moon (docs/re-notes/moon.md, static decode of 0x591ee8..0x592baf): N = −sun. Its 22° / 46°
+        // rings are the sun's with N, C and c3f0 (0x591ee8..0x5923d6; the 46° one only inside the 0x10000
+        // block). REBORN_NOMOON skips rings and disc.
+        let moon_on = std::env::var_os("REBORN_NOMOON").is_none();
+        let nm = -self.sun;
+        let sm = d.dot(nm);
+        if moon_on && f & 0x10000 != 0 {
+            for (on, r, wd, k) in [(true, 22.0f32, self.c440, 0.9f32), (f & 0x200_0000 != 0, 46.0, self.c448, 0.06)] {
+                if !on {
+                    continue;
+                }
+                let c_in = (r - 0.2 * wd).to_radians().cos();
+                let c_mid = r.to_radians().cos();
+                let c_out = (0.8 * wd + r).to_radians().cos();
+                if sm > c_out && sm < c_in {
+                    let hc = hls(((sm - c_out) / (c_in - c_out)).rem_euclid(1.0), 0.5, 0.5);
+                    let h = hc.lerp(self.c, 0.95);
+                    let fr = if sm < c_mid { 1.0 - (c_mid - sm) / (c_mid - c_out) } else { 1.0 - (sm - c_mid) / (c_in - c_mid) };
+                    col = col.lerp(h, fr * self.c438 * k * self.c3f0);
+                }
+            }
+        }
         col += (self.c + Vec3::new(0.054_688_33, 0.066_407_26, 0.125_001_9)) * (pw(v, 120.0) * self.c3f0);
+        // The disc (0x592448..0x592baf): inside cos(1.8°·size) of N; gnomonic (U, V) across the disc; with
+        // flag 0x20000 the picture multiplies sky + 0.30518·tint by ((texel − 28)·0.55 + 148.3)/255, without
+        // it a plain +0.30518 with a two-step rim. The phase shading (0x40000) is not ported: the disc is
+        // drawn full.
+        let mut in_moon = false;
+        let rad_m = (1.8f32 * _dmoon).to_radians();
+        if moon_on && sm >= rad_m.cos() {
+            in_moon = true;
+            const K: f32 = 0.305_180_44;
+            let mut m = col;
+            if let (true, Some(img)) = (f & 0x20000 != 0, self.moon.as_ref()) {
+                let p = d / sm;
+                let h = nm.y.hypot(nm.z);
+                let (w, vy) = if h > 1e-7 {
+                    let (a, b) = (nm.z / h, nm.y / h);
+                    (b * p.y + a * p.z, a * p.y - b * p.z)
+                } else {
+                    (p.z, p.y)
+                };
+                let tan_m = rad_m.tan();
+                let (uu, vv) = ((h * p.x - nm.x * w) / tan_m, vy / tan_m);
+                m += (Vec3::ONE + (self.c330 - Vec3::ONE) * (1.0 - d.y.abs()).powi(3)) * K;
+                let frac = |x: f32| {
+                    let u = x - x.trunc() + 1.0;
+                    if u >= 1.0 { u - 1.0 } else { u }
+                };
+                let flip = std::env::var_os("REBORN_MOONFLIPV").is_some();
+                let uu = if std::env::var_os("REBORN_MOONFLIPU").is_some() { -uu } else { uu };
+                let (px, py) = (frac(0.49 * uu + 0.5) * 255.0, frac(if flip { 0.5 + 0.49 * vv } else { 0.5 - 0.49 * vv }) * 255.0);
+                let (ix, iy) = (px.trunc() as usize, py.trunc() as usize);
+                let (wx, wy) = (((px - ix as f32) * 256.0) as i32, ((py - iy as f32) * 256.0) as i32);
+                let at = |x: usize, y: usize, c: usize| img.px[y.min(255) * 256 + x.min(255)][c] as i32;
+                let mut t = [0.0f32; 3];
+                for (c, tc) in t.iter_mut().enumerate() {
+                    let a = at(ix, iy, c) + (((at(ix + 1, iy, c) - at(ix, iy, c)) * wx) >> 8);
+                    let b = at(ix, iy + 1, c) + (((at(ix + 1, iy + 1, c) - at(ix, iy + 1, c)) * wx) >> 8);
+                    *tc = ((a + (((b - a) * wy) >> 8)) & 0xff) as f32;
+                }
+                m *= (Vec3::from(t) - Vec3::splat(28.0)) * (0.55 / 255.0) + Vec3::splat(148.3 / 255.0);
+            } else {
+                let c0 = rad_m.cos();
+                if sm >= c0 + 8.661_383e-5 {
+                    m.x += K;
+                }
+                if sm >= c0 + 4.190_905e-5 {
+                    m.y += K;
+                }
+                m.z += K;
+            }
+            col = m;
+        }
         // Star visibility f (0x591476..0x5937fe): fades toward the horizon with haze, 0 in the sun disc,
         // dimmed by the dome's brightness and by cloud cover.
         let dbg = std::env::var("REBORN_DOMESTAGES").ok().and_then(|v| {
@@ -670,7 +768,7 @@ impl ExactDome {
         if self.stars.is_some() {
             let a = ((d.y.abs().min(1.0).acos() - std::f32::consts::FRAC_PI_4) * 4.0 / std::f32::consts::PI).max(0.0);
             fv = 1.0 - (1.2 * a * (1.0 - (-20.0 * self.haze).exp())).clamp(0.0, 1.0);
-            if s >= thr {
+            if s >= thr || in_moon {
                 fv = 0.0;
             }
             fv *= 1.0 - (3.8 * col.max_element()).clamp(0.0, 1.0);

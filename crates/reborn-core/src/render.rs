@@ -526,6 +526,7 @@ impl Scene {
         let obj = &self.objects[hit.obj];
         let m = &obj.material;
         let p = ray.o + ray.d * hit.t;
+        crate::material::MAP_NORMAL.with(|c| c.set(hit.n));
         if let Some(v) = &m.volume {
             // Normal along the ray: we start inside the volume (camera within a cloud).
             let inside = hit.n.dot(ray.d) > 0.0;

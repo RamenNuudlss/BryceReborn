@@ -87,6 +87,12 @@ impl Perm {
     }
 
     /// Find `Bryce 3D.exe` from REBORN_BRYCE (file or folder) or a few customary locations.
+    /// The install's lattice table, located once.
+    pub fn shared() -> Option<&'static Perm> {
+        static P: std::sync::OnceLock<Option<Perm>> = std::sync::OnceLock::new();
+        P.get_or_init(Perm::locate).as_ref()
+    }
+
     pub fn locate() -> Option<Perm> {
         let mut cands: Vec<std::path::PathBuf> = Vec::new();
         if let Some(p) = std::env::var_os("REBORN_BRYCE") {

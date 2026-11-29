@@ -31,6 +31,14 @@ pub struct TexSpace {
     pub param: Option<(ParamShape, glam::DMat3, glam::DVec3)>,
     /// Object Top (mode 9): to_local, origin, local bounds, threshold height.
     pub top: Option<(glam::DMat3, glam::DVec3, glam::DVec3, glam::DVec3, f64)>,
+    /// Modes 7 (sphere map of the hit normal) and 8 (noise of the object-local point): mode, world ->
+    /// Bryce-local (our local × 2), object origin.
+    pub special: Option<(u8, glam::DMat3, glam::DVec3)>,
+}
+
+thread_local! {
+    /// The hit normal the mapping routine sees (hit+0x30), set by the tracer before a material is evaluated.
+    pub static MAP_NORMAL: std::cell::Cell<Vec3> = const { std::cell::Cell::new(Vec3::Y) };
 }
 
 /// Primitive kinds for parametric (u, v). Local points are in Bryce's [-1, 1] cube.
@@ -87,14 +95,14 @@ impl ParamShape {
 
 impl Default for TexSpace {
     fn default() -> Self {
-        TexSpace { a: glam::DMat3::IDENTITY, b: glam::DVec3::ZERO, flat: false, param: None, top: None }
+        TexSpace { a: glam::DMat3::IDENTITY, b: glam::DVec3::ZERO, flat: false, param: None, top: None, special: None }
     }
 }
 
 impl TexSpace {
     /// p -> p (placed later with `Material::place_textures`).
     pub fn identity() -> Self {
-        TexSpace { a: glam::DMat3::IDENTITY, b: glam::DVec3::ZERO, flat: false, param: None, top: None }
+        TexSpace { a: glam::DMat3::IDENTITY, b: glam::DVec3::ZERO, flat: false, param: None, top: None, special: None }
     }
 
     /// Build the placement the original renderer uses for this texture on an object
@@ -112,7 +120,7 @@ impl TexSpace {
                 let s = glam::DMat3::from_diagonal(f * glam::DVec3::new(inv(ext.x), inv(ext.y), inv(ext.z)));
                 let to_local = m.as_dmat3().inverse();
                 let a = s * rot * to_local;
-                TexSpace { a, b: off - a * t.as_dvec3(), flat: false, param: None, top: None }
+                TexSpace { a, b: off - a * t.as_dvec3(), flat: false, param: None, top: None, special: None }
             }
             9 => {
                 // Object Top (0x560a1e): above the threshold (bounding-box bottom; a sphere's middle)
@@ -126,6 +134,7 @@ impl TexSpace {
                     flat: false,
                     param: None,
                     top: Some((to_local, t.as_dvec3(), lo, hi, thr)),
+                    special: None,
                 }
             }
             2 | 3 if std::env::var_os("REBORN_NOPARAM").is_none() && (map.mode == 2 || std::env::var_os("REBORN_MODE3WORLD").is_none()) => {
@@ -155,8 +164,20 @@ impl TexSpace {
                     glam::DVec3::splat(2.0)
                 };
                 let to_local = glam::DMat3::from_diagonal(k) * m.as_dmat3().inverse();
-                TexSpace { a: glam::DMat3::from_diagonal(f) * rot, b: off, flat: false, param: Some((shape, to_local, t.as_dvec3())), top: None }
+                TexSpace { a: glam::DMat3::from_diagonal(f) * rot, b: off, flat: false, param: Some((shape, to_local, t.as_dvec3())), top: None, special: None }
             }
+            // Modes 7 and 8 (docs/re-notes/mapping-modes-478.md, static decode of 0x560593..0x560842 and
+            // 0x560847..0x560a19): the point is (u, v, 1)·R·diag(f) + O with no half. Mode 7: u, v are the
+            // sphere-map angles of the hit normal; mode 8: two values of noise type 9 at 10 × the object-local
+            // point. storm's cones use both. REBORN_NOMODE78 maps them as world space as before.
+            7 | 8 if !map.picture && std::env::var_os("REBORN_NOMODE78").is_none() => TexSpace {
+                a: glam::DMat3::from_diagonal(f) * rot,
+                b: off,
+                flat: false,
+                param: None,
+                top: None,
+                special: Some((map.mode as u8, glam::DMat3::from_diagonal(glam::DVec3::splat(2.0)) * m.as_dmat3().inverse(), t.as_dvec3())),
+            },
             mode => {
                 // World space: scene units are 20.48 of the renderer's world units (empirical; unconfirmed).
                 let k: f64 = std::env::var("REBORN_TEXK").ok().and_then(|v| v.parse().ok()).unwrap_or(if std::env::var_os("REBORN_OLDFREQ").is_some() { 1.0 / 20.48 } else { 1.0 });
@@ -169,7 +190,7 @@ impl TexSpace {
                 let k = if map.picture { old.unwrap_or(1.0) } else { k };
                 let flip = if map.picture && old.is_none() { glam::DVec3::new(1.0, -1.0, 1.0) } else { glam::DVec3::ONE };
                 let s = glam::DMat3::from_diagonal(f * 0.5 * k * flip);
-                TexSpace { a: s * rot, b: off, flat: mode == 4, param: None, top: None }
+                TexSpace { a: s * rot, b: off, flat: mode == 4, param: None, top: None, special: None }
             }
         }
     }
@@ -184,6 +205,37 @@ impl TexSpace {
             let u = ((q.x - lo.x) / (hi.x - lo.x)).clamp(0.0, 1.0);
             let v = ((q.y - lo.z) / (hi.z - lo.z)).clamp(0.0, 1.0);
             return [u, v, 1.0];
+        }
+        if let Some((mode, inv, t)) = self.special {
+            let (u, v) = if mode == 7 {
+                let n = MAP_NORMAL.with(|c| c.get()).as_dvec3().normalize_or_zero();
+                // Which normal hit+0x30 is here is the decode's open point; REBORN_MODE7N=local|flip|localflip
+                // try the object-local and the reversed ones.
+                let n = match std::env::var("REBORN_MODE7N").as_deref() {
+                    Ok("local") => (inv.transpose().inverse() * n).normalize_or_zero(),
+                    Ok("localdir") => (inv * n).normalize_or_zero(),
+                    Ok("flip") => -n,
+                    Ok("localflip") => -(inv.transpose().inverse() * n).normalize_or_zero(),
+                    _ => n,
+                };
+                use std::f64::consts::PI;
+                // 0x5605e0..0x5606f0: θ = atan(−nx/nz) (+π when nz < 0), φ = atan(√(1 − ny²)/ny) (+π when
+                // ny < 0); exact zeros: nz == 0 gives 0 for nx < 0, else π/2; ny == 0 gives φ = 0.
+                let th = if n.z == 0.0 { if n.x < 0.0 { 0.0 } else { PI / 2.0 } } else { (-n.x / n.z).atan() + if n.z < 0.0 { PI } else { 0.0 } };
+                let ph = if n.y == 0.0 { 0.0 } else { ((1.0 - n.y * n.y).max(0.0).sqrt() / n.y).atan() + if n.y < 0.0 { PI } else { 0.0 } };
+                (th / (2.0 * PI), (PI - ph) / PI)
+            } else {
+                let l = inv * (p.as_dvec3() - t) * std::env::var("REBORN_MODE8K").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(1.0);
+                if std::env::var_os("REBORN_MODE8DEBUG").is_some() {
+                    eprintln!("mode8 local {l:.5}");
+                }
+                match crate::bnoise::Perm::shared() {
+                    Some(pm) => (crate::bnoise::noise(pm, 9, 10.0 * l.x, 10.0 * l.y, 10.0 * l.z, 2), crate::bnoise::noise(pm, 9, 10.0 * l.y, 10.0 * l.x, -10.0 * l.z, 2)),
+                    None => (0.5, 0.5),
+                }
+            };
+            let q = self.a * glam::DVec3::new(u, v, 1.0) + self.b;
+            return [q.x, q.y, 1.0];
         }
         if let Some((shape, inv, t)) = self.param {
             let (u, v) = shape.uv(inv * (p.as_dvec3() - t));
@@ -477,7 +529,7 @@ impl Material {
                         let rot = glam::DMat3::from_cols(r[0].into(), r[1].into(), r[2].into());
                         let f = glam::DVec3::from(tex.mapping.freq());
                         let a = glam::DMat3::from_diagonal(f * 0.5 * 2.0 * k) * rot * m.as_dmat3().inverse();
-                        *space = TexSpace { a, b: glam::DVec3::from(tex.mapping.offset) - a * t.as_dvec3(), flat: false, param: None, top: None };
+                        *space = TexSpace { a, b: glam::DVec3::from(tex.mapping.offset) - a * t.as_dvec3(), flat: false, param: None, top: None, special: None };
                     }
                 }
             }
@@ -732,6 +784,9 @@ impl Material {
             let (_, ca) = a.eval(p, n);
             let (_, cb) = b.eval(p, n);
             let q = if *top != 0.0 { p.y / *top } else { 0.0 };
+            if std::env::var_os("REBORN_MIXDEBUG").is_some() {
+                eprintln!("altmix A {ca:.4} B {cb:.4} y {:.4} top {top:.4} q {q:.4}", p.y);
+            }
             return ca.lerp(cb, (q * q).clamp(0.0, 1.0));
         }
         match &self.texture {
@@ -804,6 +859,24 @@ impl Material {
             // is used as it is for object and world mappings (0x5b12d8).
             let g = { let tp = space.apply(p); tex.bump(perm, tp, &globals(n, tp)) };
             let g = Vec3::new(g[0] as f32, g[1] as f32, g[2] as f32);
+            // The flattened modes turn the texture's (x, y) slope into a vector with the mode's tangents
+            // U, V (0x5b12e7: U·g.x + V·g.y; docs/re-notes/mapping-modes-478.md): mode 4 leaves a procedural
+            // texture's U = V = 0, so no bump at all; mode 7 has U = (−nz, 0, nx), V = (−nx, −1, −nz) of the
+            // hit normal; mode 8 U = +x, V = +z. REBORN_FLATBUMPRAW uses the raw vector as before.
+            let g = if std::env::var_os("REBORN_FLATBUMPRAW").is_some() {
+                g
+            } else if space.flat {
+                return n;
+            } else {
+                match space.special {
+                    Some((7, ..)) => {
+                        let m = MAP_NORMAL.with(|c| c.get()).normalize_or_zero();
+                        Vec3::new(-m.z, 0.0, m.x) * g.x + Vec3::new(-m.x, -1.0, -m.z) * g.y
+                    }
+                    Some((8, ..)) => Vec3::X * g.x + Vec3::Z * g.y,
+                    _ => g,
+                }
+            };
             if std::env::var_os("REBORN_BUMPDEBUG").is_some() {
                 eprintln!("bump vec {g:.6} tp {:?}", space.apply(p));
             }

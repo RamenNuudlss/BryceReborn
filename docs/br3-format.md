@@ -2336,3 +2336,24 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   of the vector tracks (0x5171e0) gave 0.3455, 1.3531, 63.7192. Every track kind except the 3-vector ones
   now runs linearly (quaternions keep their slerp). pendulum 0.9977/2.19 -> 0.9997/0.66 (passes).
   REBORN_SCALAREASE.
+
+- The moon (ported from the static decode in docs/re-notes/moon.md; torusballet is the reference with one):
+  N = -sun; rings as the sun's with N, C and c3f0 (flag 0x10000, the 46 degree one only with 0x2000000 as
+  well); the disc inside cos(1.8 deg x size), size as the sun's (c418, c420 with flag 0x100000); with flag
+  0x20000 the picture "moon image" of Data/moonimage.dat (read from the user's install; examples/moonimg
+  decodes it) multiplies sky + 0.30518 x tint by ((texel - 28) x 0.55 + 148.3)/255, sampled bilinearly at
+  (frac(0.49 U + 0.5), frac(0.5 - 0.49 V)) x 255 of the gnomonic (U, V); the star factor is 0 inside. Checked
+  against torusballet's reference: position, size and brightness agree and the picture's orientation is the
+  decoded one (correlation over the disc 0.976; mirrored in U 0.955, in both 0.934). The phase shading
+  (flag 0x40000) is not ported, such a moon is drawn full. torusballet 0.9469/5.79 -> 0.9693/5.12, nothing
+  else moved. REBORN_NOMOON, REBORN_MOONFLIPU / REBORN_MOONFLIPV.
+  Left in torusballet: the ground under the lamp is about 20 % brighter in ours (probe pixel, grid (210,
+  169): Bryce's colour before haze (0.3428, 0.2555, 0.0286), ours (0.416, 0.309, 0.029); the lamp has
+  single-key tracks, I 20, fall d + 1 = 11.2), and the cloud band at the top is darker.
+- Mapping modes 7 and 8 (ported from docs/re-notes/mapping-modes-478.md; storm's cones use 4, 7 and 8): the
+  point is (u, v, 1) . R . diag(f) + O without the half of the world modes. Mode 7: u = theta/2 pi, v = (pi -
+  phi)/pi of the hit normal (theta = atan(-nx/nz), +pi when nz < 0; phi = atan(sqrt(1 - ny^2)/ny), +pi when
+  ny < 0). Mode 8: u, v = noise type 9 at (10 Lx, 10 Ly, 10 Lz) and (10 Ly, 10 Lx, -10 Lz), L the
+  object-local point in Bryce's units. Which normal mode 7 sees was the decode's open point; against
+  storm's reference the world normal as the tracer returns it gives 0.9969/1.00, the object-local one
+  0.988, the reversed one 0.989 (world space as before: 0.9693/3.40). REBORN_NOMODE78, REBORN_MODE7N.
