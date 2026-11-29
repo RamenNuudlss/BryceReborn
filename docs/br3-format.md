@@ -2266,3 +2266,40 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   the already turned normal. The cloud plane seen from below, sun term = local - ambient: pixel (370, 290)
   Bryce (0.0045, 0.0018), ours (0.061, 0.024) -> (0.004, 0.002) (|N.L| 0.097 -> 0.007); pixel (375, 15)
   Bryce (0.099, 0.019), ours (0.206, 0.039) -> (0.094, 0.018). REBORN_BUMPFLIPFIRST.
+
+- vlx's light sphere body (Radial Light 1, material flags 0x12004, T 0.5) and the beam volume around it
+  (Sphere 3, radius about 11.3, the camera inside it). Ray tree of grid pixel (120, 95) (the file's render
+  grid is 240 x 180; raytree2.sh needs W=1500 on this slow scene):
+  * d0 from the camera hits the light sphere at (-0.284, 2.678, 0.313) and returns (0.5137, 0.6626, 0.9322);
+    d1 runs straight on to the sphere's far side (0.276, 2.650, -0.304): (0.1414, 0.1900, 0.2725); d2 from
+    there reaches the volume's wall at (7.560, 2.287, -8.333): (0.0881, 0.1080, 0.1462); behind it the
+    ground, (0.0015, 0.0013, 0).
+  * Both sphere hits are local (0.0665, 0.0982, 0.1482) + 0.85 x child: the flag-4 glow, with one child.
+    So with flags 4 and 0x2000 together the glow is the whole surface (ours took the 0x2000 pass-through
+    and lit the sphere by its own light: 4.0 and more). REBORN_PASS2000GLOW.
+  * The beam samples (their shadow rays toward the second light show in the tree) lie in front of the
+    sphere, the last one on the hit point, and behind it from the exit point on; none between entry and
+    exit: inside the closed sphere the ray's medium is the sphere (0x5e7890). REBORN_MARCHINSOLID.
+  * d0 - (local + 0.85 d1) = (0.327, 0.403, 0.552): the volume layer of a ray that started inside the
+    volume is composited on a glow hit as on any other (ours returned before that step).
+  * Sample spacing 0.162 on the depth-0 ray and 0.323 on the depth-2 ray: step x= depth when depth > 1
+    (0x5e868b, noted before as "port discrepancy 3"). Ours behind the sphere: 0.1256 -> 0.0914 (Bryce
+    0.0866). REBORN_NODEPTHSTEP.
+  * Ours at that pixel: (0.5216, 0.6723, 0.9453). Sphere light bodies are now on by default
+    (REBORN_LIGHTBODIES=cone restores cones only). vlx 0.9950/0.52 -> 0.9998/0.30.
+- Metallic reflection colour on refracting materials. discogateway's water (pixel (15, 430), hit (-9.161,
+  1.001, -6.572), ior 1.31): the reflected child (0.6450, 0.6343, 0.5866) is added with weights (0.325,
+  0.647, 0.621) = 0.647 x (0.502, 1, 0.96), i.e. the reflection colour 1 - (1 - diffuse) . metal .
+  |V.N|^S+0xb8 of 0x5e3480 with diffuse (0.027, 1, 0.922). plainprobe.sh there: S+0xb0 = 0.5411 / 0.5871 at
+  two points (the metallicity block, value 0, carries the bump texture's pointer), S+0xb8 = 0, S+0x78 =
+  0.0039. Ours left Fresnel materials' reflections white; now tinted (the cosine power is left out: S+0xb8
+  is 0 in every sample read). Pixel (0.2187, 0.4277, 0.3775), ours (0.2183, 0.4269, 0.3769) (0.4258, 0.4269,
+  0.3921 before). discogateway 0.9949/2.79 -> 0.9970/1.48. REBORN_FRESNELNOTINT. examples/matvals prints a
+  material's value blocks.
+- Bump amounts below 0.01 count. discogateway's mirror ball (Sphere 1, bump value 0.0078 with a texture):
+  ray tree of pixel (374, 154): hit (-4.965, 3.772, -15.196), reflected child along (0.1015, 0.6992, -0.7077)
+  reaching the sky (0.5953, 0.5133, 0.7024), result (0.3357, 0.2825, 0.3991) = local (0.0392, 0.0269, 0.0493)
+  + 0.498 x child. That direction is the mirror of the ray about (0.009, 0.324, -0.946), not about the
+  sphere's own normal (0.012, 0.304, -0.953), which is what ours used (our importer dropped bumps <= 0.01)
+  and whose reflection met another object (0.1837, 0.1712, 0.1944). Now exact: (0.3357, 0.2825, 0.3991).
+  discogateway 0.9970/1.48 -> 0.9999/0.11 (passes). REBORN_BUMPMIN=0.01.

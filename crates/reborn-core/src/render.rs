@@ -436,7 +436,7 @@ impl Scene {
             let x = o.intersect(&Ray { o: e + ray.d * 1e-3, d: ray.d }, f32::INFINITY).map(|(t, _)| t + 1e-3).unwrap_or(0.0);
             (e, x, h.t + x + 1e-3)
         };
-        Some((self.march_exact(ray, o, entry, exit_t, v, &ex, sphere).1, adv))
+        Some((self.march_exact(ray, o, entry, exit_t, v, &ex, sphere, 0).1, adv))
     }
 
     pub fn trace(&self, ray: &Ray, depth: u32, max_depth: u32) -> Vec3 {
@@ -604,7 +604,11 @@ impl Scene {
         // per hit) shows on vlx's light sphere (flags 0x12004, T 0.5), so no separate transmitted ray.
         // REBORN_NOPASS2000 shades such surfaces as ordinary ones.
         let mut behind = Vec3::ZERO;
-        let pass2000 = m.bflags & 0x2000 != 0 && m.volume.is_none() && fuzzy.is_none() && depth < 64 && std::env::var_os("REBORN_NOPASS2000").is_none();
+        // With flag 4 as well (a light's body, 0x12004) the glow below is the whole surface: gdb ray tree, vlx
+        // grid pixel (120, 95): the light sphere's entry and exit hits are each (0.0665, 0.0982, 0.1482) +
+        // 0.85 × one straight child. REBORN_PASS2000GLOW lets the pass-through take such materials as before.
+        let pass2000 = m.bflags & 0x2000 != 0 && m.volume.is_none() && fuzzy.is_none() && depth < 64 && std::env::var_os("REBORN_NOPASS2000").is_none()
+            && (m.bflags & 4 == 0 || std::env::var_os("REBORN_PASS2000GLOW").is_some() || std::env::var_os("REBORN_NOGLOW4").is_some());
         if pass2000 {
             let child = Ray { o: p + ray.d * 1e-3, d: ray.d };
             let was = crate::scene::ENTERED.with(|e| e.replace(if inside { None } else { Some(hit.obj) }));
@@ -642,7 +646,11 @@ impl Scene {
                 color += t * (0.7 + 0.3 * t0) * m.trans_color_at(p, nt);
             }
             let (hz_off, hz_eye) = HAZE_FROM.with(|h| h.get());
-            return self.sky.atmosphere(color, hz_eye.unwrap_or(ray.o), p, hit.t + hz_off);
+            let out = self.sky.atmosphere(color, hz_eye.unwrap_or(ray.o), p, hit.t + hz_off);
+            // A ray that started inside a volume still gets that volume's layer up to this hit (vlx: the
+            // camera sits inside the beam volume around the light; grid pixel (120, 95) returns (0.5137,
+            // 0.6626, 0.9322), of which the glow chain is only (0.187, 0.260, 0.380)).
+            return self.start_inside_volumes(ray, hit.t, hit.obj, out, depth);
         }
 
         // Local illumination.
@@ -945,7 +953,13 @@ impl Scene {
                 if inside && m.volume.is_none() && !matches!(obj.shape, crate::scene::Shape::Plane { .. }) && m.bflags & 0xc000 == 0 && std::env::var_os("REBORN_NOINSIDEREFL").is_none() && std::env::var_os("REBORN_NOINTERIOR").is_none() {
                     r *= m.interior;
                 }
-                let tint = if m.fresnel { Vec3::ONE } else { Vec3::ONE.lerp(base, metallic) };
+                // The reflection colour 1 − (1 − diffuse)·metal·|V·N|^S+0xb8 (0x5e3480) applies to refracting
+                // materials too. gdb, discogateway's water (ior 1.31, metallicity driven by its texture: S+0xb0
+                // = 0.5411 / 0.5871 at two points, S+0xb8 = 0; workdata/plainprobe.sh) at pixel (15, 430): the
+                // reflected child (0.6450, 0.6343, 0.5866) is added with weights (0.325, 0.647, 0.621) = 0.647 ×
+                // (0.502, 1, 0.96), diffuse (0.027, 1, 0.922). S+0xb8 is 0 in every sample read (statue, this
+                // water), so the cosine power is left out. REBORN_FRESNELNOTINT keeps such reflections white.
+                let tint = if m.fresnel && std::env::var_os("REBORN_FRESNELNOTINT").is_some() { Vec3::ONE } else { Vec3::ONE.lerp(base, metallic) };
                 if lerp_t && std::env::var_os("REBORN_REFLAFTER").is_some() {
                     refl_add = r * kr * tint;
                 } else {
@@ -1103,7 +1117,7 @@ impl Scene {
             Some((a, b)) if a != 1.0 => b + (out - b) * a,
             _ => out,
         };
-        let out = self.start_inside_volumes(ray, hit.t, hit.obj, out);
+        let out = self.start_inside_volumes(ray, hit.t, hit.obj, out, depth);
         if (depth == 0 || std::env::var_os("REBORN_PROBEALL").is_some()) && SHADE_PROBE.load(std::sync::atomic::Ordering::Relaxed) {
             eprintln!("  shade: before atmosphere {color:.3} after {out:.3}");
         }
@@ -1200,11 +1214,20 @@ impl Scene {
     /// the result onto the shaded colour (0x5e69c9: lerp, or add with flag 0x2000). vlx: the camera sits
     /// inside the 0x400 beam sphere, whose fog covers the ball and floor in Bryce's render.
     /// REBORN_NOSTARTINSIDE skips it.
-    fn start_inside_volumes(&self, ray: &Ray, hit_t: f32, hit_obj: usize, mut out: Vec3) -> Vec3 {
+    fn start_inside_volumes(&self, ray: &Ray, hit_t: f32, hit_obj: usize, mut out: Vec3, depth: u32) -> Vec3 {
         if std::env::var_os("REBORN_NOSTARTINSIDE").is_some() {
             return out;
         }
         let marched = MARCHED.with(|m| m.replace(None));
+        // A ray inside a closed surface it entered has that object as its medium (0x5e7890), not the volume
+        // around it: vlx grid pixel (120, 95), the beam volume around the light is marched up to the light
+        // sphere's entry (four samples) and again from its exit (five), with nothing between them.
+        // REBORN_MARCHINSOLID marches there as before.
+        if let Some(x) = crate::scene::ENTERED.with(|e| e.get()) {
+            if self.objects[x].material.volume.is_none() && self.objects[x].contains(ray.o + ray.d * 1e-3) && std::env::var_os("REBORN_MARCHINSOLID").is_none() {
+                return out;
+            }
+        }
         for (i, o) in self.objects.iter().enumerate() {
             let (Some(v), true) = (&o.material.volume, i != hit_obj && Some(i) != marched) else { continue };
             let Some(ex) = v.exact else { continue };
@@ -1221,7 +1244,7 @@ impl Scene {
             if seg <= 0.0 {
                 continue;
             }
-            let (acc, a) = self.march_exact(ray, o, ray.o, seg, v, &ex, sphere);
+            let (acc, a) = self.march_exact(ray, o, ray.o, seg, v, &ex, sphere, depth);
             out = if ex.additive { out + acc * a } else { out * (1.0 - a) + acc * a };
         }
         out
@@ -1229,7 +1252,7 @@ impl Scene {
 
     /// The shared march of 0x5e7ce0 / 0x5e9f20 over entry .. entry + d·exit_t: (premultiplied colour, A).
     #[allow(clippy::too_many_arguments)]
-    fn march_exact(&self, ray: &Ray, o: &crate::scene::Object, entry: Vec3, exit_t: f32, v: &crate::material::Volume, ex: &crate::material::VolExact, sphere: Option<(Vec3, f32)>) -> (Vec3, f32) {
+    fn march_exact(&self, ray: &Ray, o: &crate::scene::Object, entry: Vec3, exit_t: f32, v: &crate::material::Volume, ex: &crate::material::VolExact, sphere: Option<(Vec3, f32)>, depth: u32) -> (Vec3, f32) {
         let exit = entry + ray.d * exit_t;
         let to_unit = |p: Vec3| {
             let l = match &o.xform {
@@ -1245,6 +1268,10 @@ impl Scene {
         let dist = (l1 - l0).length() as f64;
         let s = ex.quality as f64;
         let step = if s.abs() < 1e-10 { 0.001 + 0.999 * (2f64).powf(-10.0 * 11.541560327111707) } else { 0.001 + 0.999 * (2f64).powf(s.log2() * 0.3010299956639812 * 11.541560327111707) };
+        // Rays deeper than 1 take proportionally longer steps (0x5e868b: `cmp eax, 1; jbe`, step ×= ctx+0xf0).
+        // gdb ray tree, vlx grid pixel (120, 95): the beam samples in front of the light sphere (depth 0)
+        // are 0.162 apart, those behind it on the depth-2 ray 0.323. REBORN_NODEPTHSTEP keeps one step.
+        let step = if depth > 1 && std::env::var_os("REBORN_NODEPTHSTEP").is_none() { step * depth as f64 } else { step };
         let (mut acc, mut a_sum) = (glam::DVec3::ZERO, 0.0f64);
         let mut t = 0.0f64;
         let mut cur = step;
@@ -1356,7 +1383,7 @@ impl Scene {
     #[allow(clippy::too_many_arguments)]
     fn trace_volume_exact(&self, ray: &Ray, o: &crate::scene::Object, entry: Vec3, exit_t: f32, v: &crate::material::Volume, ex: &crate::material::VolExact, sphere: Option<(Vec3, f32)>, depth: u32, max_depth: u32) -> Vec3 {
         let exit = entry + ray.d * exit_t;
-        let (acc, a) = self.march_exact(ray, o, entry, exit_t, v, ex, sphere);
+        let (acc, a) = self.march_exact(ray, o, entry, exit_t, v, ex, sphere, depth);
         let behind = if a < 0.999 && depth < max_depth + 8 {
             {
                 // The continuation has already been marched through this volume up to `exit`.

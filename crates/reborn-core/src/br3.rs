@@ -778,7 +778,11 @@ impl BrMaterial {
         // are those of the flat normal ((−0.6917, 0.5338, 0.4865) for (−0.6917, −0.5338, 0.4865) in). Ours
         // wobbled the normal there to (0.012, 0.999, 0.040). REBORN_BUMPNOSLOT keeps that fallback.
         let bump_slot = self.bump_tex.is_some() || self.bump_slots.0.iter().any(|p| p.is_some()) || std::env::var_os("REBORN_BUMPNOSLOT").is_some();
-        if self.bump > 0.01 && bump_slot {
+        // Small amounts count too: discogateway's mirror ball (Sphere 1, bump 0.0078 with a texture) reflects
+        // the camera ray of pixel (374, 154) along (0.1015, 0.6992, −0.7077) from (−4.965, 3.772, −15.196),
+        // i.e. off the normal (0.009, 0.324, −0.946), not the sphere's own (0.012, 0.304, −0.953).
+        // REBORN_BUMPMIN=0.01 restores the old cut-off.
+        if self.bump > std::env::var("REBORN_BUMPMIN").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0) && bump_slot {
             let tex = self.bump_tex.and_then(|p| textures.get(&p)).filter(|t| t.supported()).zip(perm).map(|(t, p)| (t.clone(), p.clone(), Default::default()));
             let k: f32 = std::env::var("REBORN_BUMPK").ok().and_then(|v| v.parse().ok()).unwrap_or(0.3);
             let exact = tex.is_some() && std::env::var_os("REBORN_OLDBUMP").is_none();
@@ -1582,7 +1586,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
         // centre (workdata/raytree2.sh), the radius of a C3dSphere with those rows. The body is a second
         // record of the matching primitive class; which classes get one is REBORN_LIGHTBODIES (default
         // "cone"; "cone,sphere" adds sphere lights, "none" drops them).
-        let which = std::env::var("REBORN_LIGHTBODIES").unwrap_or_else(|_| "cone".to_string());
+        let which = std::env::var("REBORN_LIGHTBODIES").unwrap_or_else(|_| "cone,sphere".to_string());
         let mut bodies = Vec::new();
         for o in raw.iter().filter(|o| o.data.len() >= 0x1dc) {
             let class = match o.class.as_str() {
