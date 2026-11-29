@@ -2218,6 +2218,11 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                     if f & 0x10 != 0 { Some(Negative) } else if f & 0x20 != 0 { Some(Intersect) } else if f & 0x08 != 0 { Some(Positive) } else { None }
                 };
                 let csg = role.map(|r| (groups.parent.get(&o.ptr).copied().unwrap_or(0), r));
+                let mut material = material;
+                material.cut_owner_positive = {
+                    let b = [o.data[0x110], o.data[0x111], o.data[0x112], o.data[0x113]];
+                    (if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }) & 0x80 != 0
+                };
                 centres.insert(o.ptr, x.origin);
                 object_ptrs.push(o.ptr);
                 objects.push(Object { csg, name: o.name.clone(), shape, material, xform: Some(x) });

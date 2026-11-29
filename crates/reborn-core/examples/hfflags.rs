@@ -15,7 +15,7 @@ fn main() {
                 b.copy_from_slice(&o.data[i..i + 8]);
                 if le { f64::from_le_bytes(b) } else { f64::from_be_bytes(b) }
             };
-            println!("{name:26} {:22} w476 {:#x} d704 {:.6} d712 {:.6} d720 {:.6} d728 {:.6} d736 {:.6}", o.name, w(476), d(704), d(712), d(720), d(728), d(736));
+            println!("{name:26} {:22} w476 {:#x} d704 {:.6} d712 {:.6} d720 {:.6} d728 {:.6} d736 {:.6} faces772 {:#x} boolfaces776 {:#x} smooth780 {:#x}", o.name, w(476), d(704), d(712), d(720), d(728), d(736), w(772), w(776), w(780));
         }
     }
 }

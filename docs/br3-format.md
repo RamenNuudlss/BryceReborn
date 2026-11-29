@@ -2418,3 +2418,16 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
     at (-0.049, 0.666, 0.169), which is the big green dome of our picture.
   * Tried and dropped: "base side of the sheet is inside, columns under 0.0232 too" (0.7653 / 19.5) and the
     plain local-below rule (0.7325); the default stays (0.8185).
+
+- Booleans are evaluated along the ray, not by point containment (static decode in
+  docs/re-notes/terrain-boolean.md: group all-hits 0x54eb80, intersect 0x5ee390, subtract 0x5ee150). Each
+  member lists its crossings of the whole line (a plane: its surface, then a far side 1e6 below); the k-th
+  is an entry (k even) or an exit (k odd); a member with fewer than two crossings is left out; each role's
+  list is unioned with a depth count; positive spans are cut to the intersect members' and then by the
+  negative members', whose crossings inside become the faces, with the member's own normals and the positive
+  member's material when the negative has object flag 0x80. A terrain is a sheet with an open base
+  (face words at record 772 / 776 are 0 in eteggs and brycetitleart), so as a negative member it carves only
+  between its first and second crossing. This predicts both eteggs reads above (plateau ray: one crossing,
+  plane kept; grid pixel (157, 187): three crossings, first hit the crack wall with the plane as owner).
+  Ported as Scene::intersect_csg_interval for groups with a terrain member (REBORN_CSGINTERVAL=all|off).
+  eteggs 0.8184/16.42 -> 0.9993/0.67 (passes).

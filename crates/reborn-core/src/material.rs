@@ -288,6 +288,9 @@ pub struct Material {
     pub fresnel: bool,
     /// Bryce material flag word (memory 0x324 = file 268); 0 for built-in materials.
     pub bflags: u32,
+    /// Object flag 0x80 (word 0x110): as a negative boolean member, its cut faces show the positive member's
+    /// material (0x5ee150: hit+0xe4 = the positive object).
+    pub cut_owner_positive: bool,
     /// Floor for Fresnel reflectance (Bryce water reads as mirror-like even head-on).
     pub min_reflect: f32,
     pub bump: Option<Bump>,
@@ -692,6 +695,7 @@ impl Material {
             ior: 1.0,
             fresnel: false,
             bflags: 0,
+            cut_owner_positive: false,
             min_reflect: 0.0,
             bump: None,
             noise: Arc::new(Noise::new(7)),

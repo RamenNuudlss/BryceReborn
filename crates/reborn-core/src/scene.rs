@@ -952,7 +952,15 @@ impl Scene {
         }
         if std::env::var_os("REBORN_NOCSG").is_none() {
             for g in groups {
-                if let Some(h) = self.intersect_csg(ray, g, t_max) {
+                let interval = std::env::var("REBORN_CSGINTERVAL").ok();
+                let plain = !self.csg_sub.iter().any(|(c, p, _)| *c == g || *p == g);
+                let use_interval = match interval.as_deref() {
+                    Some("off") => false,
+                    Some("all") => plain,
+                    _ => plain && self.objects.iter().any(|o| matches!(o.shape, Shape::Terrain(_)) && o.csg.is_some_and(|(gg, _)| gg == g)),
+                };
+                let h = if use_interval { self.intersect_csg_interval(ray, g, t_max) } else { self.intersect_csg(ray, g, t_max) };
+                if let Some(h) = h {
                     t_max = h.t;
                     best = Some(h);
                 }
@@ -1046,6 +1054,182 @@ impl Scene {
 
     /// Walk the ray across the group's member surfaces until it crosses the boolean solid's
     /// boundary.
+    /// Every crossing of the ray's whole line with one boolean member, in the member's list order (Bryce's
+    /// all-hits slot +0x150): by t, behind the origin included; a plane lists its surface first and its far
+    /// side at 1e6 below second (0x585379).
+    fn csg_crossings(&self, i: usize, ray: &Ray) -> Vec<(f32, Vec3)> {
+        let o = &self.objects[i];
+        if let Shape::Plane { y } = &o.shape {
+            let (lo, ld, n) = match &o.xform {
+                Some(x) => (x.to_local * (ray.o - x.origin), x.to_local * ray.d, (x.to_local.transpose() * Vec3::Y).normalize()),
+                None => (ray.o, ray.d, Vec3::Y),
+            };
+            if ld.y.abs() < 1e-12 {
+                return Vec::new();
+            }
+            return vec![((*y - lo.y) / ld.y, n), ((*y - 1.0e6 - lo.y) / ld.y, -n)];
+        }
+        let step = 1e-4 / ray.d.length().max(1e-9);
+        let walk = |dir: Vec3| {
+            let mut out: Vec<(f32, Vec3)> = Vec::new();
+            let mut acc = 0.0f32;
+            for _ in 0..64 {
+                match o.intersect(&Ray { o: ray.o + dir * acc, d: dir }, f32::INFINITY) {
+                    Some((t, n)) => {
+                        out.push((acc + t, n));
+                        acc += t + step;
+                    }
+                    None => break,
+                }
+            }
+            out
+        };
+        let mut all: Vec<(f32, Vec3)> = walk(-ray.d).into_iter().rev().map(|(t, n)| (-t, n)).collect();
+        all.extend(walk(ray.d));
+        all.dedup_by(|b, a| (b.0 - a.0).abs() < step * 0.5);
+        all
+    }
+
+    /// Bryce's boolean evaluation for one group (0x54eb80, 0x5ee390, 0x5ee150; docs/re-notes/terrain-boolean.md):
+    /// each member lists its crossings of the line, the k-th being an entry (k even) or an exit (k odd); a
+    /// member with fewer than two is left out; each role's entries are unioned with a depth count; the
+    /// positive spans are cut to the intersect members' and then by the negative members', whose crossings
+    /// inside become the new faces (normals as the member has them; the material of the positive member
+    /// when the negative has object flag 0x80). There is no point-containment test, so a terrain, a sheet
+    /// with an open base, carves only between its first and second (third and fourth, ..) crossing. gdb on
+    /// eteggs: the ray over a plateau cell crosses the flipped Terrain 2 once and meets the plane; the ray of
+    /// grid pixel (157, 187) crosses it three times and its first hit is the crack wall (0.510, -0.814,
+    /// -2.048), reported with the plane as material owner. Used for groups with a terrain member;
+    /// REBORN_CSGINTERVAL=all|off widens or disables it.
+    fn intersect_csg_interval(&self, ray: &Ray, g: u32, t_max: f32) -> Option<Hit> {
+        #[derive(Clone, Copy)]
+        struct E {
+            t: f32,
+            k: u32,
+            removed: bool,
+            n: Vec3,
+            owner: usize,
+            pos: usize,
+            flag80: bool,
+            role: u8,
+        }
+        let mut w: [Vec<E>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+        let mut present = [false; 3];
+        let mut any_pos = false;
+        for (i, o) in self.objects.iter().enumerate() {
+            let Some((gg, role)) = o.csg else { continue };
+            if gg != g || matches!(o.shape, Shape::Mesh(_)) {
+                continue;
+            }
+            let r = match role {
+                Role::Positive => 0usize,
+                Role::Negative => 1,
+                Role::Intersect => 2,
+            };
+            present[r] = true;
+            let hits = self.csg_crossings(i, ray);
+            any_pos |= r == 0 && !hits.is_empty();
+            if hits.len() <= 1 {
+                continue;
+            }
+            for (k, (t, n)) in hits.into_iter().enumerate() {
+                let e = E { t, k: k as u32, removed: false, n, owner: i, pos: i, flag80: o.material.cut_owner_positive, role: r as u8 };
+                let at = w[r].iter().position(|x| x.t >= t).unwrap_or(w[r].len());
+                w[r].insert(at, e);
+            }
+            let mut depth: u32 = 0;
+            for e in w[r].iter_mut() {
+                if e.k & 1 == 1 {
+                    if depth > 1 {
+                        e.removed = true;
+                    }
+                    depth = depth.wrapping_sub(1);
+                } else {
+                    if depth > 0 {
+                        e.removed = true;
+                    }
+                    depth = depth.wrapping_add(1);
+                }
+            }
+            w[r].retain(|e| !e.removed);
+        }
+        if !any_pos || w[0].is_empty() {
+            return None;
+        }
+        let merge = |pos: &[E], other: &[E]| {
+            let mut v: Vec<E> = pos.to_vec();
+            for e in other {
+                let at = v.iter().position(|x| x.t >= e.t).unwrap_or(v.len());
+                v.insert(at, *e);
+            }
+            v
+        };
+        let mut pos = std::mem::take(&mut w[0]);
+        if !w[2].is_empty() || present[2] {
+            let mut v = merge(&pos, &w[2]);
+            let (mut in_int, mut in_pos, mut pos_obj) = (false, false, 0usize);
+            for e in v.iter_mut() {
+                let exit = e.k & 1 == 1;
+                if e.role == 2 {
+                    if in_pos {
+                        e.role = 0;
+                        e.pos = pos_obj;
+                    } else {
+                        e.removed = true;
+                    }
+                    in_int = !exit;
+                } else {
+                    if !in_int {
+                        e.removed = true;
+                    }
+                    if !exit {
+                        pos_obj = e.pos;
+                    }
+                    in_pos = !exit;
+                }
+            }
+            v.retain(|e| !e.removed);
+            pos = v;
+        }
+        if !w[1].is_empty() || present[1] {
+            let mut v = merge(&pos, &w[1]);
+            let (mut in_neg, mut in_pos, mut pos_obj) = (false, false, 0usize);
+            for e in v.iter_mut() {
+                let exit = e.k & 1 == 1;
+                if e.role == 1 {
+                    if in_pos {
+                        e.k = if exit { 0 } else { 1 };
+                        e.role = 0;
+                        e.pos = pos_obj;
+                        if e.flag80 {
+                            e.owner = pos_obj;
+                        }
+                    } else {
+                        e.removed = true;
+                    }
+                    in_neg = !exit;
+                } else {
+                    if in_neg {
+                        e.removed = true;
+                    }
+                    if !exit {
+                        pos_obj = e.pos;
+                    }
+                    in_pos = !exit;
+                }
+            }
+            v.retain(|e| !e.removed);
+            pos = v;
+        }
+        let tmin = 1e-4 / ray.d.length().max(1e-9);
+        if std::env::var_os("REBORN_CSGDEBUG").is_some() {
+            for e in &pos {
+                eprintln!("  csg {g:#x}: t {:.5} k {} owner {} n {:.3}", e.t, e.k, self.objects[e.owner].name, e.n);
+            }
+        }
+        pos.iter().find(|e| e.t > tmin && e.t < t_max).map(|e| Hit { t: e.t, n: e.n, obj: e.owner, front: None, geo: None })
+    }
+
     fn intersect_csg(&self, ray: &Ray, g: u32, t_max: f32) -> Option<Hit> {
         let len = ray.d.length().max(1e-9);
         let eps = 1e-3 / len;
