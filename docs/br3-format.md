@@ -2514,3 +2514,18 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   scene moves. Probes added: workdata/disktree.sh, disktreep.sh, diskmat.sh, diskmode.sh (Render to Disk
   path, prefix 2); examples localat, originat, trackclasses, docwords, texwords; REBORN_TRACKOBJ=<name>
   prints an object's track keys.
+
+## Shadow rays from surfaces inside a transparent solid
+
+- A surface reached by a ray that entered a transparent solid starts its shadow rays inside that solid, and
+  they pay the inside filter (interior colour; see shadow_inside_cost) like rays that start inside the hit
+  object itself. gdb ray trees on creatingobjectscompleted's Render to Disk (workdata/disktreep.sh, pixels
+  (75, 305), (300, 280), (200, 460)): the seabed under the OCEAN slab (transparency 0.44068, ior 1,
+  interior (0, 0.573, 0.973)); the shadow ray leaves the slab with T 0.44067797 and the seabed returns
+  (0.21265252, 0.26505846, 0.30167085) at all three = ambient 0.1963 + sun 0.108 x (0.15 + 0.85 x
+  interior), the usual lerp of the filter by X = 1 - shadow intensity. Ours gave the grey 0.3042 and is
+  now (0.213, 0.265, 0.302); the pixel (0.2619, 0.3872, 0.5361) against Bryce's (0.26223, 0.38742, 0.53667).
+- Ported in Scene::shade through the entered-object marker (scene::ENTERED); planes and volumes are not
+  media. REBORN_NOMEDIUMSHADOW turns it off.
+- Full resolution, within 1 level: creatingobjectscompleted 75.31 % -> 98.58 %, renderanimate 94.09 ->
+  99.64, lighttut 87.13 -> 91.10, lightcompleted 80.46 -> 84.35, and small gains in six more; none worse.

@@ -709,7 +709,18 @@ impl Scene {
         // The shadow ray starts inside the hit object when the hit was seen from inside and the ray leaves
         // on the viewer's side, or seen from outside and the ray leaves through the surface.
         let closed = m.volume.is_none() && !matches!(obj.shape, crate::scene::Shape::Plane { .. });
-        let starts_in = |through_surface: bool| (closed && (inside != through_surface)).then_some(hit.obj);
+        // A surface that lies inside another transparent solid (reached by a ray that entered it) starts its
+        // shadow rays inside that solid, which then filters them by its interior colour like any stretch
+        // inside (shadow_inside_cost). gdb ray tree on creatingobjectscompleted's Render to Disk
+        // (workdata/disktreep.sh, pixels (75, 305), (300, 280), (200, 460)): the seabed under the OCEAN slab
+        // (T 0.44068, interior (0, 0.573, 0.973)) returns (0.21265, 0.26506, 0.30167) = ambient 0.1963 + the
+        // sun's 0.108 x (0.15 + 0.85 x interior), where ours had the grey 0.3042. REBORN_NOMEDIUMSHADOW
+        // leaves such rays unfiltered.
+        let medium = sun_entered.0.filter(|&mo| {
+            let mm = &self.objects[mo].material;
+            mo != hit.obj && mm.volume.is_none() && !matches!(self.objects[mo].shape, crate::scene::Shape::Plane { .. }) && std::env::var_os("REBORN_NOMEDIUMSHADOW").is_none()
+        });
+        let starts_in = |through_surface: bool| (closed && (inside != through_surface)).then_some(hit.obj).or(medium);
         SHADOW_IN.with(|c| c.set(starts_in(back_sun && through)));
         // On a terrain the shadow ray leaves from the light's side of the hit triangle, P ± 1e-4·G with G
         // the triangle's own normal: sulfurplanet pixel (60, 380), origin − hit = 1.00e-4 × (0.281, −0.894,
