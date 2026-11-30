@@ -2473,3 +2473,21 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   were (1.1999, 0.9129, 0.4188) and are now (1.5661, 1.2791, 0.7850) and (1.2172, 0.9807, 0.5892).
 - Ported in Sky::color_full. watertest full resolution: more than 16 off 2.790 % -> 1.764 %; no other
   scene moves. REBORN_NOSUNDISCK leaves the term out.
+
+## Document sample setting: the pixel's corner instead of its centre
+
+- Word 20 of the document settings block selects the render context's sample mode (rc+0x84, read by the
+  offset routine 0x5d8c50; table in docs/re-notes/final-stage.md 3.3). gdb on Render to Disk
+  (workdata/diskmode.sh, breakpoint 0x5d8c59): word 0 -> mode 1, one sample at the pixel centre
+  (bouncingbal, storm); word 1 -> mode 0, one sample at the pixel's corner (x, y) (watertest, skeletondream,
+  earth); word 2 -> mode 5 with rc+0x88 = 4, a 4x4 jittered grid (statue; not ported, it uses rand()).
+  Of the 54 scenes word 20 is 1 in earth, pendulum, skeletondream, vlx and watertest and 2 in statue
+  (examples/docwords).
+- Ray check (workdata/disktree.sh watertest 86 219): the first ray of that pixel is (0.9803, -0.0582,
+  -0.1885), the corner's; the centre's is (0.980103, -0.059395, -0.189394). The seven antialiasing offsets
+  are unchanged (workdata/diskrays.sh: (86.5, 219), (86.25, 219.25) ... (86.75, 219.75)), so with the
+  corner the eight samples form a regular pattern. In the references this showed as our picture sitting
+  half a pixel up and left of Bryce's in exactly those five scenes.
+- Ported: Composite::sample_word, Scene::sample_corner, Scene::render_pixel. Full resolution, within 1
+  level: skeletondream 23.67 % -> 97.85 %, pendulum 56.80 -> 96.88, watertest 63.59 -> 96.75, earth
+  73.29 -> 97.46, vlx 74.49 -> 98.25. REBORN_SAMPLECENTRE keeps the centre.

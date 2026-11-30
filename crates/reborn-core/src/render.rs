@@ -1448,10 +1448,15 @@ impl Scene {
         let aspect = s.width as f32 / s.height as f32;
         let aa = s.aa.max(1);
         let mut acc = Vec3::ZERO;
+        // Sample mode 0 (document sample word 1): the pixel's one sample goes through its corner (x, y).
+        // gdb on watertest's Render to Disk (workdata/disktree.sh watertest 86 219): first ray of that
+        // pixel (0.9803, -0.0582, -0.1885), the corner's; the centre's is (0.980103, -0.059395, -0.189394).
+        // The antialiasing offsets stay as they are. REBORN_SAMPLECENTRE keeps the centre.
+        let off = if aa == 1 && self.sample_corner && std::env::var_os("REBORN_SAMPLECENTRE").is_none() { 0.0 } else { 0.5 };
         for sy in 0..aa {
             for sx in 0..aa {
-                let fx = x as f32 + (sx as f32 + 0.5) / aa as f32;
-                let fy = y as f32 + (sy as f32 + 0.5) / aa as f32;
+                let fx = x as f32 + (sx as f32 + off) / aa as f32;
+                let fy = y as f32 + (sy as f32 + off) / aa as f32;
                 let u = fx / s.width as f32 * 2.0 - 1.0;
                 let v = 1.0 - fy / s.height as f32 * 2.0;
                 let ray = self.camera.ray(u, v, aspect);

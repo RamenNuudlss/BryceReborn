@@ -157,6 +157,20 @@ impl Composite {
         None
     }
 
+    /// The document's render sample setting: word 20 of the settings block (0 when the block is shorter).
+    /// gdb on Render to Disk (workdata/diskmode.sh, rc+0x84 at 0x5d8c59; the offsets per mode are the
+    /// table of 0x5d8c50, docs/re-notes/final-stage.md 3.3): word 0 gives sample mode 1, the pixel centre
+    /// (bouncingbal, storm); word 1 gives mode 0, the pixel's corner (watertest, skeletondream, earth);
+    /// word 2 gives mode 5 with a 4x4 jittered grid (statue).
+    pub fn sample_word(&self) -> u32 {
+        let Some((d, le)) = self.doc_block() else { return 0 };
+        if d.len() < 84 {
+            return 0;
+        }
+        let b = [d[80], d[81], d[82], d[83]];
+        if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
+    }
+
     /// Document resolution (Document Setup), from the settings block.
     pub fn doc_size(&self) -> Option<(u32, u32)> {
         let (d, le) = self.doc_block()?;
@@ -2794,7 +2808,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
             }
         }
     }
-    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), csg_sub }, notes, sources, sky_save, anim, doc_size: comp.doc_size() })
+    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, csg_sub }, notes, sources, sky_save, anim, doc_size: comp.doc_size() })
 }
 
 /// Terrain record: 900-byte header then an N×N grid of 16-bit heights.
