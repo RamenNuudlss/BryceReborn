@@ -2491,3 +2491,26 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
 - Ported: Composite::sample_word, Scene::sample_corner, Scene::render_pixel. Full resolution, within 1
   level: skeletondream 23.67 % -> 97.85 %, pendulum 56.80 -> 96.88, watertest 63.59 -> 96.75, earth
   73.29 -> 97.46, vlx 74.49 -> 98.25. REBORN_SAMPLECENTRE keeps the centre.
+
+## Tracking objects keep the record's pose; scale tracks are linear
+
+- storm's 441 cones track Sphere 1 and are animated; the file is saved at 6.708333 s, 0.0078 s before the
+  last key (6.716167 s). gdb on Render to Disk (workdata/diskmat.sh storm 405 380: the hit object's world
+  matrix, 12 doubles at object+0x388): Cone 147 has rows (-0.0373054, 0, -0.0919365), (0.36576, 0.0411912,
+  -0.1484157), (0.0190843, -0.1973624, -0.0077439) and origin (2.5679479, 0.2716788, -10.0655468), the
+  record's own matrix and position to every printed digit. Ours, from the tracks, sat 0.001 away with axes
+  0.2 degrees off, which moved the cone surface by up to 0.006 of its local radius (Bryce's hit points
+  (2.40335857, 0.37605756, -9.95864067) and two more lay off our cone by 0.0012, -0.0019, 0.0060).
+- What the parts are: the position track's Bezier value at that time equals the record's position to
+  1e-12 (so that curve is right); the scale is the straight blend of its two keys, 0.0992170 and 0.396868
+  at fraction 0.992335 between (0.205, 0.82) and (0.0984, 0.3936), where the Bezier segment gave 0.0987;
+  the orientation is the tracking aim (first axis level, y = 0), not the orientation keys.
+- Ported in br3::materialize: Obj_eScale is evaluated linearly (REBORN_SCALEEASE: the Bezier segment), and
+  an object that is a tracker in C3dObjTrackList keeps its record's pose at the saved time
+  (REBORN_TRACKERKEYS: evaluate its tracks; REBORN_OBJREC=1 keeps every object's record, which is wrong for
+  torusballet, statue and others whose records are not the live pose). Renders at an explicit time still
+  use the orientation keys of trackers; the aim itself is not ported.
+- storm full resolution: within 1 level 57.91 % -> 94.41 %, more than 16 off 7.957 % -> 0.144 %. No other
+  scene moves. Probes added: workdata/disktree.sh, disktreep.sh, diskmat.sh, diskmode.sh (Render to Disk
+  path, prefix 2); examples localat, originat, trackclasses, docwords, texwords; REBORN_TRACKOBJ=<name>
+  prints an object's track keys.

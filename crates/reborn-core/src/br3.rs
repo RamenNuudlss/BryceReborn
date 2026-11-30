@@ -992,7 +992,7 @@ fn track_bracket_tcb(d: &[u8]) -> Option<(Vec<(&[u8], bool)>, usize, f64, Vec<[f
     // gave 7.4576 and waves 1.37 times too steep. REBORN_LASTEQKEY keeps the last.
     let k = if times.len() > 1 && times.iter().all(|&kt| kt == 0.0) && std::env::var_os("REBORN_LASTEQKEY").is_none() { 0 } else { k };
     if std::env::var_os("REBORN_TRACKDEBUG").is_some() {
-        let vals: Vec<String> = keys.iter().map(|(kd, kle)| (0..(kd.len() / 8).min(3)).map(|i| format!("{:.2}", get_f64(kd, 8 * i, *kle))).collect::<Vec<_>>().join(",")).collect();
+        let vals: Vec<String> = keys.iter().map(|(kd, kle)| (0..(kd.len() / 8).min(3)).map(|i| format!("{:.6}", get_f64(kd, 8 * i, *kle))).collect::<Vec<_>>().join(",")).collect();
         eprintln!("track: t {t:.3} vlen {vlen} times {times:?} -> key {k} vals {vals:?}");
     }
     let f = match times.get(k + 1) {
@@ -1321,6 +1321,8 @@ fn camera_rows(pitch: f64, yaw: f64, bank: f64) -> [[f64; 3]; 3] {
 
 /// Apply all tracks to their owners and drop the track records.
 fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
+    // Objects that track a target (Linking > Track): their pointers.
+    let trackers: std::collections::HashSet<u32> = raw.iter().filter(|o| o.class == "C3dObjTrackList").flat_map(|o| track_list(&o.data)).map(|l| l.0).collect();
     let mut out = Vec::new();
     let mut pending: Vec<RawObject> = Vec::new();
     let mut applied = 0;
@@ -1368,7 +1370,40 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
             continue;
         }
         let le = record_le(&o.class, &o.data);
-        let get = |name: &str, n: usize| tracks.iter().rev().find(|t| t.class == name).and_then(|t| track_value(&t.data, Lerp::F64(n))).map(|(v, l)| (v.into_owned(), l));
+        // A tracking object's orientation is the aim at its target, not its orientation track; at the saved
+        // time the record holds it. gdb on storm's Render to Disk (workdata/diskmat.sh storm 405 380): Cone
+        // 147's world matrix and origin (2.5679479, 0.2716788, -10.0655468) equal its record's to every
+        // printed digit, with the first axis level (y = 0.0000000); the interpolated orientation keys give
+        // an axis 0.2 degrees off and an origin 0.001 away. Its position track's Bezier value equals the
+        // record's position to 1e-12 and the scale is the linear blend (below), so the record's pose is
+        // kept as a whole. REBORN_TRACKERKEYS evaluates the tracks as before; REBORN_OBJREC=1 keeps every
+        // object's record.
+        let obj_saved = o.class != "C3dBaseCamera"
+            && !EXPLICIT_TIME.load(std::sync::atomic::Ordering::Relaxed)
+            && (std::env::var_os("REBORN_OBJREC").is_some() || (trackers.contains(&o.ptr) && std::env::var_os("REBORN_TRACKERKEYS").is_none()));
+        // Scale tracks run linearly between keys. gdb on storm's Render to Disk (workdata/diskmat.sh storm
+        // 405 380): Cone 147's world matrix rows have lengths 0.0992170 and 0.396868 at 6.708333 s, between
+        // keys (0.205, 0.82) at 5.694167 s and (0.0984, 0.3936) at 6.716167 s: the straight blend at fraction
+        // 0.992335 gives 0.0992170 and 0.396868; the Bézier segment gave 0.0987. REBORN_SCALEEASE keeps it.
+        let lin_scale = std::env::var_os("REBORN_SCALEEASE").is_none();
+        let get = |name: &str, n: usize| {
+            tracks.iter().rev().filter(|_| !(obj_saved && name.starts_with("Obj_e"))).find(|t| t.class == name).and_then(|t| if name == "Obj_eScale" && lin_scale { track_value_mode(&t.data, Lerp::F64(n), Some("linear")) } else { track_value(&t.data, Lerp::F64(n)) }).map(|(v, l)| (v.into_owned(), l))
+        };
+        // REBORN_TRACKOBJ=<object name>: print that object's tracks (class, bracket, key times and values).
+        if std::env::var("REBORN_TRACKOBJ").is_ok_and(|n| n == o.name) {
+            if o.data.len() >= 0x1dc {
+                let rl = record_le(&o.class, &o.data);
+                eprintln!("trackobj {} record position {:?} matrix {:?}", o.name, (0..3).map(|i| get_f64(&o.data, 0x1c4 + 8 * i, rl)).collect::<Vec<_>>(), (0..9).map(|i| get_f64(&o.data, 0x17c + 8 * i, rl)).collect::<Vec<_>>());
+            }
+            for t in &tracks {
+                if let Some((keys, k, f, tcb)) = track_bracket_tcb(&t.data) {
+                    eprintln!("trackobj {} {} len {} key {k} f {f:.6}", o.name, t.class, t.data.len());
+                    for (i, (v, l)) in keys.iter().enumerate() {
+                        eprintln!("   key {i} {:?} tcb {:?} tail {:?}", (0..(v.len() / 8).min(6)).map(|j| get_f64(v, 8 * j, *l)).collect::<Vec<_>>(), tcb.get(i), (0..3).filter(|j| v.len() >= v.len() / 8 * 8 && 8 * (v.len() / 8) >= 12 * 0 && v.len() >= 12 + 4 * j).map(|j| get_f32(v, v.len() - 12 + 4 * j, *l)).collect::<Vec<_>>());
+                    }
+                }
+            }
+        }
         let d = &mut o.data;
         for t in &tracks {
             let Some((off, kind)) = track_target(&o.class, &t.class) else { continue };
