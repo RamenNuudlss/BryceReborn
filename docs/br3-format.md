@@ -2836,3 +2836,15 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   0.1109, 0); now (0.7162, 0.0880, -0.0002). REBORN_NOLIMITLERP keeps the stop.
 - sulfurplanet within 1 level 99.32 % -> 99.84 %, more than 16 off 0.264 % -> 0.011 % (passes); thelight
   0.549 -> 0.490. No scene worse; 27/54 pass.
+
+## No cut-off on light through transparent surfaces
+
+- A shadow ray keeps going through transparent surfaces however little is left, and its filter colour is
+  the product of the surfaces' filters; only an opaque hit ends it with a black filter. gdb ray tree with
+  shadow rays on camerascenecompleted (workdata/disknorm.sh camerascenecompleted 534 372): the sun's ray
+  crosses the ball twice (0.3729 each, transparent colour (1, 1, 0.502)) and the tube twice (0.2373 each),
+  T 0.00782877, and the sand under them is (0.38989, 0.34795, 0.21886): the shadow floor with the yellow
+  filter. Ours stopped below 0.01 with a black filter, (0.3219, 0.2872, 0.2075); now (0.3899, 0.3479,
+  0.2189). REBORN_SHADOWCUT keeps the cut-off.
+- rendertut within 1 level 94.90 % -> 97.85 % (the tube's shadow), camerascenecompleted more than 16 off
+  0.229 % -> 0.082 %, camerascene, eteggs, sulfurplanet slightly better; none worse.

@@ -461,7 +461,15 @@ impl Scene {
                             vis *= (1.0 + c * ((0.98 * cos).powf(0.8) - 1.0)) * (1.0 + c * cos.powi(4));
                         }
                     }
-                    if vis < 0.01 {
+                    // Only an opaque hit ends the walk and blacks the filter out. Through transparent
+                    // surfaces the amount may fall as low as it likes and the filter colour stays. gdb ray
+                    // tree with shadow rays on camerascenecompleted (workdata/disknorm.sh
+                    // camerascenecompleted 534 372): the sun's ray crosses the ball twice (0.3729 each,
+                    // transparent colour (1, 1, 0.502)) and the tube twice (0.2373 each): T 0.00782877,
+                    // and the sand there is (0.38989, 0.34795, 0.21886), the shadow floor times the
+                    // yellow filter; ours stopped under 0.01 with a black filter: (0.3219, 0.2872, 0.2075).
+                    // REBORN_SHADOWCUT keeps the cut-off.
+                    if vis <= 0.0 || (vis < 0.01 && std::env::var_os("REBORN_SHADOWCUT").is_some()) {
                         return (0.0, Vec3::ZERO);
                     }
                     if filt && m.volume.is_none() {
