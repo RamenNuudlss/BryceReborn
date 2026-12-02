@@ -2880,3 +2880,19 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
 - vlx within 1 level 98.34 % -> 99.94 %, no pixel more than 16 off (passes); channelmarker 98.73 -> 99.08,
   0.175 % -> 0.023 % (passes); arrangingobjectscompleted 0.252 -> 0.157; rendertut 0.163 -> 0.144; none
   worse; 29/54 pass. vlx renders about three times slower (14 members walked per ray).
+
+## Picture lookup: the lower row's columns when x + 1 wraps
+
+- Bryce's bilinear picture lookup (0x5c797c..0x5c79df) takes the upper row at columns x and x+1 (wrapped),
+  but derives the lower row's columns from the already wrapped x+1: "dec, wrap; inc, wrap". Away from the
+  seam that is x and x+1 again; in the last column, where x+1 wraps to 0, the decrement wraps to w-1...
+  of the *wrapped* value 0 minus 1 taken as w-2+1: the lower row reads columns w-2 and w-1 instead of
+  w-1 and 0.
+- gdb (workdata/chanspec.sh, FILT on the Blanket of arrangingobjectscompleted, a 160x160 stripe picture
+  whose column 159 is (3,124,201) and column 0 white): at picture x 159.394, y 381.53 Bryce's colour is
+  (0.1961, 0.5804, 0.8275) and at x 159.973 it is (0.4471, 0.7137, 0.8824) - the upper row blends toward
+  white, the lower row does not. `bumpat` gives both colours exactly with the rule above; the picture
+  bump lookup (bump_bryce) uses the same lower column. REBORN_PICTLOWERX restores columns x and x+1.
+- arrangingobjectscompleted more than 16 off 0.157 % -> 0.039 % (passes), camerascenecompleted
+  0.082 -> 0.045 (passes), rendertut 0.144 -> 0.121, six passing scenes slightly better; none worse;
+  31/54 pass.

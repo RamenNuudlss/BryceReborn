@@ -135,6 +135,19 @@ impl Image {
         let (fx, fy) = (x - x0, y - y0);
         let (xi, yi) = (Self::wrap_bryce(x0 as i64, self.w), Self::wrap_bryce(y0 as i64, self.h));
         let (x1, y1) = ((xi + 1) % self.w, (yi + 1) % self.h);
+        // The lower row's columns come from the wrapped x + 1 by "dec, wrap; inc, wrap" (0x5c797c..
+        // 0x5c79df): normally x and x + 1 again, but when x + 1 wrapped to 0 the decrement gives -1, which
+        // the negative wrap turns into w - 2, so the lower row reads columns w - 2 and w - 1. gdb on
+        // arrangingobjectscompleted's blanket (workdata/chanspec.sh with FILT, 160 x 160 stripes: column
+        // 159 (3, 124, 201, 96), column 0 white): at x 159.394, y 381.53 the colour is (50, 148, 211) and
+        // the value 0.4941, a white share of 0.186 = 0.394 x (1 - 0.53); at x 159.973, y 381.549 (114,
+        // 182, 225), 0.6510: 0.44 = 0.973 x (1 - 0.549). REBORN_PICTLOWERX reads x and x + 1 there too.
+        let (x2, x3) = if std::env::var_os("REBORN_PICTLOWERX").is_some() {
+            (xi, x1)
+        } else {
+            let x2 = Self::wrap_bryce(x1 as i64 - 1, self.w);
+            (x2, (x2 + 1) % self.w)
+        };
         let at = |xi: usize, yi: usize| self.px[yi * self.w + xi];
         let lerp = |a: [u8; 4], b: [u8; 4], f: f64| -> [u8; 4] {
             if f <= 0.0 {
@@ -146,7 +159,7 @@ impl Image {
             }
         };
         let top = lerp(at(xi, yi), at(x1, yi), fx);
-        let bot = lerp(at(xi, y1), at(x1, y1), fx);
+        let bot = lerp(at(x2, y1), at(x3, y1), fx);
         let c = lerp(top, bot, fy);
         std::array::from_fn(|k| c[k] as f32 / 255.0)
     }
@@ -196,7 +209,9 @@ impl Image {
         let (xi, yi) = (Self::wrap_bryce(x, self.w), Self::wrap_bryce(y, self.h));
         let at = |xi: usize, yi: usize| self.px[yi * self.w + xi][3] as f64;
         let a = at(xi, yi);
-        ((a - at((xi + 1) % self.w, yi)) / 255.0, (at(xi, (yi + 1) % self.h) - a) / 255.0)
+        let x1 = (xi + 1) % self.w;
+        let x2 = if std::env::var_os("REBORN_PICTLOWERX").is_some() { xi } else { Self::wrap_bryce(x1 as i64 - 1, self.w) };
+        ((a - at(x1, yi)) / 255.0, (at(x2, (yi + 1) % self.h) - a) / 255.0)
     }
 }
 
