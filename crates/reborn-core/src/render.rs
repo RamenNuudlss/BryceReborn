@@ -6,6 +6,8 @@ thread_local! {
     /// Path length and eye point carried into a flag-2 continuation ray: the child context copies
     /// ctx+0x68..0x84 (distance, eye) from its parent (0x5e3e8d..), so its haze runs from the eye.
     static HAZE_FROM: std::cell::Cell<(f32, Option<Vec3>)> = const { std::cell::Cell::new((0.0, None)) };
+    /// Set for trace_volume by its caller: the haze path before the volume's ray (length, origin).
+    static VOL_HAZE: std::cell::Cell<Option<(f32, Vec3)>> = const { std::cell::Cell::new(None) };
     /// The volume whose march produced the current continuation ray (not marched again from inside).
     static MARCHED: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
@@ -168,6 +170,19 @@ fn glow4(m: &Material) -> bool {
         return true;
     }
     m.bflags & 4 != 0 && std::env::var_os("REBORN_NOGLOW4").is_none()
+}
+
+/// Traces a volume's continuation ray with the haze path carried on from `vh` (see VOL_HAZE).
+fn with_vol_haze<R>(vh: Option<(f32, Vec3)>, from: Vec3, child_o: Vec3, f: impl FnOnce() -> R) -> R {
+    match vh.filter(|_| std::env::var_os("REBORN_VOLLOCALHAZE").is_none()) {
+        Some((len, origin)) => {
+            HAZE_FROM.with(|h| h.set((len + (child_o - from).length(), Some(origin))));
+            let r = f();
+            HAZE_FROM.with(|h| h.set((0.0, None)));
+            r
+        }
+        None => f(),
+    }
 }
 
 /// Puts a hit's own haze origin back when its shading ends (the caller set it for this hit).
@@ -641,6 +656,13 @@ impl Scene {
         if let Some(v) = &m.volume {
             // Normal along the ray: we start inside the volume (camera within a cloud).
             let inside = hit.n.dot(ray.d) > 0.0;
+            // What lies behind a volume is hazed from the eye, like a flag-2 continuation (see below), not
+            // from the volume's far side. gdb ray tree, skeletondream pixel (251, 238) (workdata/
+            // disktreep.sh): through the radial light's sphere the ground 10.9 from the eye returns
+            // (0.35196763, 0.87587053, 0.14016025) = its local colour + 0.3101 x reflection + transmission
+            // (0.3610, 0.8985, 0.1336) hazed by 2.5 %, the haze of the whole path; ours hazed it over the
+            // last 3.05 only (nothing). REBORN_VOLLOCALHAZE keeps that.
+            VOL_HAZE.with(|h| h.set(Some((hz_own.0, hz_own.1.unwrap_or(ray.o)))));
             return self.trace_volume(ray, hit.obj, hit.t, inside, v, depth, max_depth);
         }
         let mut n = hit.n;
@@ -1382,6 +1404,7 @@ impl Scene {
     #[allow(clippy::too_many_arguments)]
     fn trace_volume(&self, ray: &Ray, obj: usize, t0: f32, inside: bool, v: &crate::material::Volume, depth: u32, max_depth: u32) -> Vec3 {
         let o = &self.objects[obj];
+        let vol_haze = VOL_HAZE.with(|h| h.take());
         let (entry, exit_t) = if inside {
             (ray.o, t0)
         } else {
@@ -1400,6 +1423,7 @@ impl Scene {
             exit_t
         };
         if let (Some(ex), crate::scene::Shape::Sphere { center, radius }) = (v.exact, &o.shape) {
+            VOL_HAZE.with(|h| h.set(vol_haze));
             return self.trace_volume_exact(ray, o, entry, exit_t, v, &ex, Some((*center, *radius)), depth, max_depth);
         }
         // Other primitives march the same way with the base class's depth w = 1 (object vfunc
@@ -1407,6 +1431,7 @@ impl Scene {
         // sample). Their memory-local frame is twice our local one (Bryce's [-1, 1] primitives).
         if let (Some(ex), crate::scene::Shape::Cylinder | crate::scene::Shape::Cone) = (v.exact, &o.shape) {
             if std::env::var_os("REBORN_SPHEREVOLONLY").is_none() {
+                VOL_HAZE.with(|h| h.set(vol_haze));
                 return self.trace_volume_exact(ray, o, entry, exit_t, v, &ex, None, depth, max_depth);
             }
         }
@@ -1448,7 +1473,8 @@ impl Scene {
             }
         }
         let behind = if trans > 0.01 && depth < max_depth + 8 {
-            self.trace(&Ray { o: entry + ray.d * (exit_t + 1e-3), d: ray.d }, depth + 1, max_depth)
+            let co = entry + ray.d * (exit_t + 1e-3);
+            with_vol_haze(vol_haze, ray.o, co, || self.trace(&Ray { o: co, d: ray.d }, depth + 1, max_depth))
         } else {
             Vec3::ZERO
         };
@@ -1636,6 +1662,7 @@ impl Scene {
 
     #[allow(clippy::too_many_arguments)]
     fn trace_volume_exact(&self, ray: &Ray, o: &crate::scene::Object, entry: Vec3, exit_t: f32, v: &crate::material::Volume, ex: &crate::material::VolExact, sphere: Option<(Vec3, f32)>, depth: u32, max_depth: u32) -> Vec3 {
+        let vol_haze = VOL_HAZE.with(|h| h.take());
         let exit = entry + ray.d * exit_t;
         let (acc, a) = self.march_exact(ray, o, entry, exit_t, v, ex, sphere, depth);
         let behind = if a < 0.999 && depth < max_depth + 8 {
@@ -1643,7 +1670,8 @@ impl Scene {
                 // The continuation has already been marched through this volume up to `exit`.
                 let oi = self.objects.iter().position(|x| std::ptr::eq(x, o));
                 let was = MARCHED.with(|m| m.replace(oi));
-                let c = self.trace(&Ray { o: exit + ray.d * 1e-3, d: ray.d }, depth + 1, max_depth);
+                let co = exit + ray.d * 1e-3;
+                let c = with_vol_haze(vol_haze, ray.o, co, || self.trace(&Ray { o: co, d: ray.d }, depth + 1, max_depth));
                 MARCHED.with(|m| m.set(was));
                 c
             }

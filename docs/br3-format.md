@@ -2936,3 +2936,17 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   is right.) REBORN_NOMESHGEO keeps the smoothed side. Ours now (0.4460, 0.4155, 0.4045).
 - asteroidcloud within 1 level 91.24 % -> 99.77 %, more than 16 off 1.400 % -> 0.001 % (passes); duck
   99.54 -> 99.98, 0.143 -> 0.002 (passes); skeletondream 0.038 -> 0.019; none worse; 34/54 pass.
+
+## What lies behind a volume is hazed from the eye
+
+- The ray that continues behind a volume object (a visible light's sphere, a cloud volume) carries the
+  haze path on, like a flag-2 continuation: its hit is hazed over the whole distance from the eye, not
+  over the stretch behind the volume. gdb ray tree, skeletondream pixel (251, 238) (workdata/
+  disktreep.sh): through the radial light's sphere the ground, 10.9 from the eye and 3.05 behind the
+  sphere, returns (0.35196763, 0.87587053, 0.14016025); its local colour (0.14926, 0.80510, 0.01045)
+  + 0.3101 x reflection (0.6536, 0.2967, 0.3680) + transmission gives (0.3610, 0.8985, 0.1336), which is
+  what ours returned; hazed over 10.9 it is (0.3520, 0.8759, 0.1402). REBORN_VOLLOCALHAZE restores the
+  local haze.
+- Still open there: the sphere's own glow is 0.4293 x the light's colour in Bryce and 0.4277 in ours.
+- skeletondream within 1 level 98.65 % -> 99.83 % (passes); lightcompleted 91.34 -> 93.57; pendulum
+  97.09 -> 97.31; none worse; 35/54 pass.
