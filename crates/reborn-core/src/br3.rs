@@ -436,6 +436,8 @@ struct BrMaterial {
     spec_val_tex: Option<u32>,
     refl_val_tex: Option<u32>,
     metal_val_tex: Option<u32>,
+    /// The three slots and selector of the value channels diffusion, ambience, specularity, reflection, metallicity.
+    val_slots: [([Option<u32>; 3], u32); 5],
     /// Picture textures ("pctx" slot) driving the diffuse and ambient colours.
     diffuse_pict: Option<u32>,
     ambient_pict: Option<u32>,
@@ -560,6 +562,7 @@ fn read_material(d: &[u8]) -> Option<BrMaterial> {
         spec_val_tex: tex_ptr(MAT_VALUES + 40 * 2 - 28),
         refl_val_tex: tex_ptr(MAT_VALUES + 40 * 4 - 28),
         metal_val_tex: tex_ptr(MAT_VALUES + 40 * 6 - 28),
+        val_slots: [0usize, 1, 2, 4, 6].map(|k| slots(MAT_VALUES + 40 * k - 28)),
         diffuse_c: r.col(MAT_DIFFUSE_C),
         ambient_c: r.col(MAT_AMBIENT_C),
         specular_c: r.col(MAT_SPECULAR_C),
@@ -754,6 +757,20 @@ impl BrMaterial {
             m.spec_val = bind(self.spec_val_tex);
             m.refl_val = bind(self.refl_val_tex);
             m.metal_val = bind(self.metal_val_tex);
+            // A value channel with selector 4 mixes its slots like a colour channel: A + clamp(C)·(B − A).
+            // gdb at the tracer's material call (workdata/chanspec.sh eteggs, FILT at a cliff point): the
+            // terrain's specularity S+0x40 is 0.8012 / 0.8694 / 0.8719 where the mixer's slot values are
+            // vA 0.58775 / 0.44311 / 0.20210, vB 0.80121 / 0.86935 / 0.87192 and vC 1 (workdata/mixnear.sh);
+            // ours used slot A alone. REBORN_NOVALMIX keeps slot A.
+            if std::env::var_os("REBORN_NOVALMIX").is_none() {
+                for (k, (sl, sel)) in self.val_slots.iter().enumerate() {
+                    if sel & 0xf == 4 {
+                        if let (Some(b), Some(c)) = (bind(sl[1]), bind(sl[2])) {
+                            m.val_mix[k] = Some((b, c));
+                        }
+                    }
+                }
+            }
         }
         // A textured transparency channel is evaluated even when the material's own value is 0:
         // T = min(1, 1 − v) (sulfurplanet's cloud plane: transparency 0, flags 0x10048).

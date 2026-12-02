@@ -2711,3 +2711,16 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   0.257, 0.162). examples/hitalong (Scene::intersect along a ray; REBORN_CSGDEBUG prints each member's
   crossings) now gives (0.301570, -0.471017, -2.619904). REBORN_PLANECROSSORDER keeps the old order.
 - eteggs within 1 level 92.27 % -> 93.69 %, more than 16 off 1.996 % -> 0.998 %. No other scene moves.
+
+## Value channels with three slots (selector 4)
+
+- A value channel (diffusion, ambience, specularity, reflection, metallicity) whose block holds three
+  textures with selector 4 is mixed like a colour channel: A + clamp(C)(B - A) on the slots' values. gdb at
+  the tracer's material call (workdata/chanspec.sh, which adds S+0x30 / S+0x40 / S+0x48 to chanprobe.sh;
+  FILT="7.6433 10.199 30.1503 0.15" on eteggs's cliff): specularity S+0x40 = 0.8012, 0.8694, 0.8719 with a
+  record constant of 0, where the mixer's slots (workdata/mixnear.sh) have vA 0.58775, 0.44311, 0.20210,
+  vB 0.80121, 0.86935, 0.87192 and vC 1. Ours took slot A alone. Material::value_ch / val_mix.
+  Disk-path sample (workdata/disknorm.sh eteggs 195 83): (0.59987, 0.56622, 0.23607); ours was (0.3097,
+  0.2762, 0.1393), now (0.5997, 0.5661, 0.2360). REBORN_NOVALMIX keeps slot A.
+- eteggs within 1 level 93.69 % -> 97.07 %, more than 16 off 0.998 % -> 0.426 %; b3dboxanim marginally
+  better; none worse.

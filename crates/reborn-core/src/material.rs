@@ -342,6 +342,9 @@ pub struct Material {
     /// Texture driving the metallicity (channel 11, memory 0x2ec): its value goes to S+0xb0 as it is
     /// (0x5625fa..0x56260a). gdb on kairock: S+0xb0 = 0.4265, 0.4218, 0.4290 = that texture's value.
     pub metal_val: Option<TexRef>,
+    /// Slots B and C of the value channels (diffusion, ambience, specularity, reflection, metallicity) whose
+    /// selector is 4: the channel's value is A + clamp(C)·(B − A).
+    pub val_mix: [Option<(TexRef, TexRef)>; 5],
     /// Bryce's transparent colour: filters light passing through the surface.
     pub trans_color: Vec3,
     /// Raw refraction value (record 884, memory 0x334) used for the transmitted ray's direction; it can be
@@ -627,6 +630,10 @@ impl Material {
         {
             *space = TexSpace::for_object(&tex.mapping, m, t, lo, hi, shape);
         }
+        for (b, c) in self.val_mix.iter_mut().flatten() {
+            b.2 = TexSpace::for_object(&b.0.mapping, m, t, lo, hi, shape);
+            c.2 = TexSpace::for_object(&c.0.mapping, m, t, lo, hi, shape);
+        }
     }
 
     /// Texture-driven ambient colour, when that channel has a texture.
@@ -673,6 +680,19 @@ impl Material {
         let (pict, space) = self.val_picts[k].as_ref()?;
         let [u, v, _] = space.apply(p);
         Some(pict.image.sample_bryce(u, v)[3].clamp(0.0, 1.0))
+    }
+
+    /// Value of value channel `k` (0 diffusion, 1 ambience, 2 specularity, 3 reflection, 4 metallicity) at p,
+    /// when it has a texture: slot A's value, mixed toward slot B by slot C for selector-4 channels.
+    pub fn value_ch(&self, k: usize, p: Vec3, n: Vec3) -> Option<f32> {
+        let a = Self::value_at([&self.diff_val, &self.amb_val, &self.spec_val, &self.refl_val, &self.metal_val][k], p, n)?;
+        match &self.val_mix[k] {
+            Some((b, c)) => {
+                let ev = |t: &TexRef| { let tp = t.2.apply(p); (t.0.eval(&t.1, tp, &globals(n, tp)).0 as f32).clamp(0.0, 1.0) };
+                Some(a + ev(c) * (ev(b) - a))
+            }
+            None => Some(a),
+        }
     }
 
     /// Value of a texture-driven value channel at p.
@@ -741,6 +761,7 @@ impl Material {
             diff_val: None,
             amb_val: None,
             spec_val: None,
+            val_mix: [None, None, None, None, None],
             refl_val: None,
             metal_val: None,
             metallic: 0.0,

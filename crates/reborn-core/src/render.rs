@@ -814,15 +814,15 @@ impl Scene {
         // The light colour is lerped toward itself the same way: lc·(f + (1 − f)·X) (0x5e2bd8..0x5e2cd7,
         // X still on the FPU stack); an opaque hit leaves f = 0 (gdb: booleanwaist's shadowed floor).
         let sun_tint = if std::env::var_os("REBORN_FIXEDSHADOW").is_some() { sun_tint } else { sun_tint + (Vec3::ONE - sun_tint) * shadow_x };
-        let amb_k = Material::value_at(&m.amb_val, p, nt).or(m.pict_value(1, p)).unwrap_or(m.ambient);
-        let diff_k = Material::value_at(&m.diff_val, p, nt).or(m.pict_value(0, p)).unwrap_or(m.diffuse);
-        let spec_k = Material::value_at(&m.spec_val, p, nt).or(m.pict_value(2, p)).unwrap_or(m.specular);
+        let amb_k = m.value_ch(1, p, nt).or(m.pict_value(1, p)).unwrap_or(m.ambient);
+        let diff_k = m.value_ch(0, p, nt).or(m.pict_value(0, p)).unwrap_or(m.diffuse);
+        let spec_k = m.value_ch(2, p, nt).or(m.pict_value(2, p)).unwrap_or(m.specular);
         // A texture-driven reflection channel overwrites the specularity sample with diffusion − value
         // (0x562570..0x5625a9: v + S+0x40 is stored, then max(0, S+0x10 − v) is stored over it). gdb
         // (workdata/chanprobe.sh) on technocity's buildings (diffusion 0.7843, specularity 0.22): S+0x40 =
         // 0.7843, 0.5968, 0.5195 where the texture value is 0, 0.1875, 0.2648. REBORN_NOREFLSPEC keeps the
         // material's specularity.
-        let spec_k = match Material::value_at(&m.refl_val, p, nt) {
+        let spec_k = match m.value_ch(3, p, nt) {
             Some(v) if std::env::var_os("REBORN_NOREFLSPEC").is_none() => (diff_k - v).max(0.0),
             _ => spec_k,
         };
@@ -830,7 +830,7 @@ impl Scene {
         // power by the light colour (esp+0x10), and 0x5e313d.. multiplies the sum of that and the diffuse
         // term by colour · intensity / falloff again. REBORN_SPECLC1 keeps it once.
         let spec_lc2 = std::env::var_os("REBORN_SPECLC1").is_none();
-        let metallic = Material::value_at(&m.metal_val, p, nt).unwrap_or(m.metallic);
+        let metallic = m.value_ch(4, p, nt).unwrap_or(m.metallic);
         let ambient = self.sky.ambient * (self.sky.surface_ambient * amb_k) * m.ambient_at(p, nt).or(m.ambient_color).unwrap_or(base);
         // Calibrated on a plain sphere rendered by Bryce: diffuse = c·d·(0.93·N·L·sun + 0.096),
         // i.e. (1 - w)·N·L + w with w = 0.1 from the sky record.
@@ -966,7 +966,7 @@ impl Scene {
         // 0x562544 `fld [esi+0x2c4]; fmul st(1); fstp [edi+0x78]` (only when the constant is > 0).
         // gdb on wetdune2's ground: S+0x78 = 0.353 x our texture value at three hits. REBORN_RAWREFL
         // keeps the raw texture value.
-        let mut kr = match Material::value_at(&m.refl_val, p, nt) {
+        let mut kr = match m.value_ch(3, p, nt) {
             Some(v) if std::env::var_os("REBORN_RAWREFL").is_none() => if m.reflection > 0.0 { v * m.reflection } else { 0.0 },
             Some(v) => v,
             None => m.reflection,
