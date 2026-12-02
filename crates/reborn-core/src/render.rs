@@ -376,6 +376,9 @@ impl Scene {
         let mut col = Vec3::ONE;
         let filt = std::env::var_os("REBORN_NOSUNFILTER").is_none();
         let start = ray.o;
+        if SHADE_PROBE.load(std::sync::atomic::Ordering::Relaxed) {
+            eprintln!("  sunray from {:.6} (hit {p:.6}, side normal {n:.4})", ray.o);
+        }
         let mut fz_entry = None;
         let guard = EnteredGuard(crate::scene::ENTERED.with(|e| e.get()));
         let mut cur_in = SHADOW_IN.with(|c| c.take());

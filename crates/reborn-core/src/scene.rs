@@ -1114,13 +1114,20 @@ impl Scene {
             return if a.0 <= b.0 || std::env::var_os("REBORN_PLANECROSSORDER").is_some() { vec![a, b] } else { vec![b, a] };
         }
         let step = 1e-4 / ray.d.length().max(1e-9);
+        // Both walks start a little beyond the origin on the other side, so that a crossing within the
+        // intersection routine's own minimum distance of the origin (a shadow ray starts 1e-4 off the
+        // surface it left) is always listed, on its proper side. REBORN_CSGWALK0 starts both at the origin.
+        let lead = if std::env::var_os("REBORN_CSGWALK0").is_some() { 0.0 } else { 4.0 * step };
         let walk = |dir: Vec3| {
             let mut out: Vec<(f32, Vec3)> = Vec::new();
+            let start = ray.o - dir * lead;
             let mut acc = 0.0f32;
             for _ in 0..64 {
-                match o.intersect(&Ray { o: ray.o + dir * acc, d: dir }, f32::INFINITY) {
+                match o.intersect(&Ray { o: start + dir * acc, d: dir }, f32::INFINITY) {
                     Some((t, n)) => {
-                        out.push((acc + t, n));
+                        if acc + t - lead > 0.0 || lead == 0.0 {
+                            out.push((acc + t - lead, n));
+                        }
                         acc += t + step;
                     }
                     None => break,
@@ -1274,7 +1281,28 @@ impl Scene {
                 eprintln!("  csg {g:#x}: t {:.5} k {} owner {} n {:.3}", e.t, e.k, self.objects[e.owner].name, e.n);
             }
         }
-        pos.iter().find(|e| e.t > tmin && e.t < t_max).map(|e| Hit { t: e.t, n: e.n, obj: e.owner, front: None, geo: None })
+        pos.iter().find(|e| e.t > tmin && e.t < t_max).map(|e| {
+            // A face that is a terrain's surface carries the hit triangle's flat normal, like a plain
+            // terrain hit, so that shadow rays start on its side (hit + 1e-4 G toward the light). gdb ray
+            // tree on eteggs (workdata/disknorm.sh eteggs 258 310): the green shard (Terrain 1 cut by
+            // spheres), geometric normal (0.371542, 0.352769, -0.858784), shading (-0.014104, 0.368260,
+            // -0.929616); its sun ray starts at (-0.50054087, 1.27186547, 0.16417546), hit + 1e-4 G, and is
+            // stopped by the group's own sphere face at (-0.23303282, 1.59642115, -0.50283768). Started
+            // along the shading normal ours began on the other side of the sheet and went free.
+            // REBORN_CSGNOGEO leaves the flat normal out.
+            let mut geo = None;
+            if matches!(self.objects[e.pos].shape, Shape::Terrain(_)) && std::env::var_os("REBORN_CSGNOGEO").is_none() {
+                let o = &self.objects[e.pos];
+                TERRAIN_GEO.with(|f| f.set(None));
+                if o.intersect(&Ray { o: ray.o + ray.d * (e.t - 1e-3), d: ray.d }, 4e-3).is_some() {
+                    geo = TERRAIN_GEO.with(|f| f.get()).map(|g| match &o.xform {
+                        Some(x) => (x.to_local.transpose() * g).normalize(),
+                        None => g,
+                    });
+                }
+            }
+            Hit { t: e.t, n: e.n, obj: e.owner, front: None, geo }
+        })
     }
 
     fn intersect_csg(&self, ray: &Ray, g: u32, t_max: f32) -> Option<Hit> {

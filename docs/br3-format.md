@@ -2724,3 +2724,19 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   0.2762, 0.1393), now (0.5997, 0.5661, 0.2360). REBORN_NOVALMIX keeps slot A.
 - eteggs within 1 level 93.69 % -> 97.07 %, more than 16 off 0.998 % -> 0.426 %; b3dboxanim marginally
   better; none worse.
+
+## Shadow rays from a boolean group's terrain face
+
+- A boolean face that is a terrain's surface starts its shadow rays like a plain terrain hit, at hit +
+  1e-4 G on the light's side, G the hit triangle's flat normal. gdb ray tree on eteggs's Render to Disk
+  (workdata/disknorm.sh eteggs 258 310): the green shard (Terrain 1 cut by spheres), geometric normal
+  (0.371542, 0.352769, -0.858784), shading normal (-0.014104, 0.368260, -0.929616); the sun ray starts at
+  (-0.50054087, 1.27186547, 0.16417546) and is stopped by the group's sphere face at (-0.23303282,
+  1.59642115, -0.50283768); pixel (0.11246, 0.15613, 0.05884). Ours started along the shading normal,
+  on the other side of the sheet, went free and gave (0.4434, 0.5955, 0.1823); now (0.1125, 0.1561,
+  0.0588). Scene::intersect_csg_interval hands the flat normal on (REBORN_CSGNOGEO: not).
+- The members' crossing walks (Scene::csg_crossings) start a little before the origin on each side, so a
+  crossing within the intersection routine's minimum distance of the origin (the sheet the shadow ray
+  just left, 1.0e-4 behind) is always listed; at the exact origin it was found or missed by rounding.
+  REBORN_CSGWALK0 starts at the origin.
+- eteggs more than 16 off 0.426 % -> 0.216 %, within 1 level 97.07 % -> 97.26 %. No other scene moves.
