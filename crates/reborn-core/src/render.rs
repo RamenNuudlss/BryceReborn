@@ -803,8 +803,19 @@ impl Scene {
             _ => fallback,
         };
         let sun_n = light_side(self.sky.sun_dir, sun_n);
+        // A plane whose bumped normal turns toward a light that is on the far side of the plane (seen from
+        // below, the sun above) is lit without a shadow ray. gdb ray tree with shadow rays on sulfurplanet's
+        // Render to Disk (ALL=1 workdata/disktreep.sh sulfurplanet 444 157): the cloud plane at y = 20, hit
+        // from below at (17.78089857, 20, 56.76671262), returns (1.0343, 0.1013, 0) and spawns no shadow
+        // ray: ambient (0.714, ..) plus the full diffuse term of N·L 0.46; ours sent the ray up from 1e-4
+        // below, met the plane itself (T 0) and kept only the floor, (0.7320, 0.0557, 0).
+        // Not for boolean faces owned by a plane (eteggs's crack walls). REBORN_FARSIDESHADOW traces the
+        // ray as before.
+        let far_side = matches!(obj.shape, crate::scene::Shape::Plane { .. }) && obj.csg.is_none() && m.volume.is_none() && ndotl > 0.0 && n.dot(self.sky.sun_dir) < 0.0 && std::env::var_os("REBORN_FARSIDESHADOW").is_none();
         let (vis, sun_tint) = if ndotl <= 0.0 {
             (0.0, Vec3::ONE)
+        } else if far_side {
+            (1.0, Vec3::ONE)
         } else if std::env::var_os("REBORN_SUNTRANSMIT").is_none() || own.is_some() {
             // The sun keeps the scalar test for now: with Bryce's transmit rule it gains on some
             // scenes and loses on others (volumes on the shadow ray are not decoded yet).

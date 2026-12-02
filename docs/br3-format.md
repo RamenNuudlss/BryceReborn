@@ -2761,3 +2761,15 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   0.4996, 1.2259) against (0.7418, 0.4993, 1.1618): still open. REBORN_SHADOWINGEOM restores the
   geometric rule.
 - thelight within 1 level 90.76 % -> 91.59 %, more than 16 off 1.795 % -> 0.589 %. No other scene moves.
+
+## A plane lit from its far side through a bumped normal
+
+- A plane (not a boolean face) whose bumped normal turns toward a light that is on the other side of the
+  plane from the viewer is lit in full, without a shadow ray. gdb ray tree with shadow rays (ALL=1
+  workdata/disktreep.sh sulfurplanet 444 157): the cloud plane at y = 20 hit from below at (17.78089857,
+  20, 56.76671262) returns (1.03431, 0.10125, 0) and spawns no shadow ray; that is the ambient term plus
+  the whole diffuse term at N·L 0.46. Ours started a shadow ray 1e-4 below the plane, met the plane itself
+  (T 0) and kept only the shadow floor, (0.7320, 0.0557, 0); now (1.0343, 0.1013, 0).
+  REBORN_FARSIDESHADOW traces the ray as before.
+- sulfurplanet within 1 level 88.42 % -> 99.32 %, more than 16 off 1.712 % -> 0.264 %. No other scene
+  moves (boolean faces owned by a plane, eteggs's crack walls, are left out: with them eteggs lost 0.16).
