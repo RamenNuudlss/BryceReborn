@@ -81,6 +81,13 @@ impl ParamShape {
             }
             ParamShape::Sphere => (azim(), (p.y / p.length().max(1e-12)).clamp(-1.0, 1.0).acos() / PI),
             ParamShape::Cylinder => (azim(), (p.y + 1.0) * 0.5),
+            // The cone's base cap has no surface parameters: (u, v) = (0, 0). gdb at the picture lookup
+            // (workdata/pictprobe.sh arrangingobjectscompleted "1.5395 1.7465 1.1898 0.02"): on the
+            // umbrella's underside (the cap, normal (-0.1677, -0.9513, -0.2588)) the lookup's arguments are
+            // (0, 0), on its side (1.95138, 0.05628); the cap is the picture's corner colour, red (disk-path
+            // sample (0.1, 0, 0) in shadow), where ours carried the side's (u, 0) on and got white.
+            // REBORN_CONECAPUV keeps that.
+            ParamShape::Cone if p.y <= -1.0 + 1e-5 && std::env::var_os("REBORN_OLDCONEUV").is_none() && std::env::var_os("REBORN_CONECAPUV").is_none() => (0.0, 0.0),
             ParamShape::Cone if std::env::var_os("REBORN_OLDCONEUV").is_none() => ((p.z.atan2(p.x) / (2.0 * PI)).rem_euclid(1.0), (p.y + 1.0) * 0.5),
             ParamShape::Cone => (azim(), (p.y + 1.0) * 0.5),
             ParamShape::Cube => {

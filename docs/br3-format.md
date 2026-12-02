@@ -2848,3 +2848,14 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   0.2189). REBORN_SHADOWCUT keeps the cut-off.
 - rendertut within 1 level 94.90 % -> 97.85 % (the tube's shadow), camerascenecompleted more than 16 off
   0.229 % -> 0.082 %, camerascene, eteggs, sulfurplanet slightly better; none worse.
+
+## Cone cap: surface parameters (0, 0)
+
+- The cone's base cap has (u, v) = (0, 0) for parametric mappings. gdb at the picture lookup
+  (workdata/pictprobe.sh arrangingobjectscompleted "1.5395 1.7465 1.1898 0.02"): on the umbrella's
+  underside (the cap, normal (-0.1677, -0.9513, -0.2588)) the lookup's arguments are (0, 0), on its side
+  (1.95138, 0.05628). Disk-path sample (workdata/disknorm.sh arrangingobjectscompleted 471 143): (0.1, 0,
+  0), the picture's corner colour in shadow; ours carried the side's (u, 0) on and got (0.1, 0.1, 0.1).
+  ParamShape::uv. REBORN_CONECAPUV keeps the old parameters.
+- arrangingobjectscompleted more than 16 off 0.305 % -> 0.252 %, rendertut 0.251 -> 0.163, renderanimate
+  0.034 -> 0.023. No scene worse.
