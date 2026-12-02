@@ -2672,3 +2672,17 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   0.059429). Disk-path sample (workdata/disknorm.sh rendertut 40 300): colour (0.14403, 0.10537, 0.07733),
   shading normal (0.299189, -0.822370, -0.483935); ours now (0.1440, 0.1054, 0.0773), (0.298, -0.823,
   -0.484). rendertut within 1 level 92.34 % -> 94.83 %, more than 16 off 0.382 % -> 0.251 %.
+
+## Haze origin of rays spawned under a continuation
+
+- A straight continuation (flag-2 / flag-8 child) is hazed from the eye, but the rays its hit spawns by
+  reflection or refraction are hazed over their own length. gdb ray tree on citydesertdusklanding's Render
+  to Disk (workdata/disktree.sh citydesertdusklanding 259 312): below two continuations (pad, dome) the
+  depth-6 reflected ray from (31.041, 1.674, 18.916) returns the terrain as (0.2833, 0.1122, 0.0586) and
+  the depth-5 ray from (33.446, 1.435, 29.244) the ground as (0.1240, 0.0742, 0.0552), our values for those
+  rays traced alone ((0.2835, 0.1143, 0.0589) over 69.6, (0.1241, 0.0768, 0.0553) over 19.4); inside the
+  tree ours hazed them over 94.97 and 44.74 because the continuation's origin leaked down.
+  Scene::trace_surface now takes the origin for its own hit and clears it. REBORN_HAZEINHERIT restores
+  the leak.
+- citydesertdusklanding within 1 level 93.80 % -> 94.98 %, more than 16 off 3.534 % -> 2.270 %; b3dboxanim,
+  sulfurplanet, thelight marginally better; none worse.

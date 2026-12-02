@@ -139,6 +139,14 @@ fn glow4(m: &Material) -> bool {
     m.bflags & 4 != 0 && m.volume.is_none() && std::env::var_os("REBORN_NOGLOW4").is_none()
 }
 
+/// Puts a hit's own haze origin back when its shading ends (the caller set it for this hit).
+struct HazeRestore((f32, Option<Vec3>));
+impl Drop for HazeRestore {
+    fn drop(&mut self) {
+        HAZE_FROM.with(|h| h.set(self.0));
+    }
+}
+
 /// Restores the entered-object marker when a shadow walk ends.
 struct EnteredGuard(Option<usize>);
 impl Drop for EnteredGuard {
@@ -543,6 +551,17 @@ impl Scene {
         let m = &obj.material;
         let p = ray.o + ray.d * hit.t;
         crate::material::MAP_NORMAL.with(|c| c.set(hit.n));
+        // The haze origin handed down by a straight continuation (flag-2 / flag-8 children are hazed from
+        // the eye) belongs to this hit only: the rays this hit spawns by reflection or refraction are hazed
+        // over their own length again. gdb ray tree on citydesertdusklanding's Render to Disk
+        // (workdata/disktree.sh citydesertdusklanding 259 312): under two continuations through a pad and a
+        // dome, the depth-6 reflected ray from (31.041, 1.674, 18.916) returns the terrain as (0.2833,
+        // 0.1122, 0.0586) and the depth-5 one from (33.446, 1.435, 29.244) the ground as (0.1240, 0.0742,
+        // 0.0552): our values for those rays traced on their own, (0.2835, 0.1143, 0.0589) over 69.6 and
+        // (0.1241, 0.0768, 0.0553) over 19.4, where inside the tree we hazed them over 94.97 and 44.74.
+        // REBORN_HAZEINHERIT lets the origin leak into the children as before.
+        let hz_own = if std::env::var_os("REBORN_HAZEINHERIT").is_some() { HAZE_FROM.with(|h| h.get()) } else { HAZE_FROM.with(|h| h.replace((0.0, None))) };
+        let _hz_restore = HazeRestore(hz_own);
         if let Some(v) = &m.volume {
             // Normal along the ray: we start inside the volume (camera within a cloud).
             let inside = hit.n.dot(ray.d) > 0.0;
@@ -581,7 +600,7 @@ impl Scene {
             let child = Ray { o: p + ray.d * 1e-3, d: ray.d };
             let entered = if inside { None } else { Some(hit.obj) };
             let was = crate::scene::ENTERED.with(|e| e.replace(entered));
-            let hz = HAZE_FROM.with(|h| h.get());
+            let hz = hz_own;
             if std::env::var_os("REBORN_FLAG2LOCALHAZE").is_none() {
                 HAZE_FROM.with(|h| h.set((hz.0 + hit.t + 1e-3, Some(hz.1.unwrap_or(ray.o)))));
             }
@@ -598,7 +617,7 @@ impl Scene {
                 crate::scene::ENTERED_FUZZY.with(|e| e.borrow_mut().push(hit.obj));
             }
             let b = self.trace(&child, depth + 1, max_depth);
-            HAZE_FROM.with(|h| h.set(hz));
+            HAZE_FROM.with(|h| h.set(if std::env::var_os("REBORN_HAZEINHERIT").is_some() { hz } else { (0.0, None) }));
             let marked = if chain && !inside {
                 crate::scene::ENTERED_FUZZY.with(|e| e.borrow_mut().pop());
                 FUZZ_EXIT.with(|f| f.borrow_mut().pop()).and_then(|e| e.2)
@@ -646,10 +665,10 @@ impl Scene {
             let was = crate::scene::ENTERED.with(|e| e.replace(if inside { None } else { Some(hit.obj) }));
             // The child's haze runs from the eye, and every level hazes what it returns again: the three
             // steps above are a ≈ 0.14, 0.123, 0.1185 at 45.4, 36.3 and 36.1 from the camera.
-            let hz = HAZE_FROM.with(|h| h.get());
+            let hz = hz_own;
             HAZE_FROM.with(|h| h.set((hz.0 + hit.t + 1e-3, Some(hz.1.unwrap_or(ray.o)))));
             behind = self.trace(&child, depth + 1, max_depth);
-            HAZE_FROM.with(|h| h.set(hz));
+            HAZE_FROM.with(|h| h.set(if std::env::var_os("REBORN_HAZEINHERIT").is_some() { hz } else { (0.0, None) }));
             crate::scene::ENTERED.with(|e| e.set(was));
         }
         // Textures are evaluated with the hit's own normal: Bryce's material routine builds the bump from
@@ -677,7 +696,7 @@ impl Scene {
                 crate::scene::ENTERED.with(|e| e.set(was));
                 color += t * (0.7 + 0.3 * t0) * m.trans_color_at(p, nt);
             }
-            let (hz_off, hz_eye) = HAZE_FROM.with(|h| h.get());
+            let (hz_off, hz_eye) = hz_own;
             let out = self.sky.atmosphere(color, hz_eye.unwrap_or(ray.o), p, hit.t + hz_off);
             // A ray that started inside a volume still gets that volume's layer up to this hit (vlx: the
             // camera sits inside the beam volume around the light; grid pixel (120, 95) returns (0.5137,
@@ -1154,10 +1173,10 @@ impl Scene {
                             // (0.8953, 0.1435, 0) lerped by 0.625 toward the second. REBORN_FLAG8ONECHILD
                             // reuses the first child.
                             let was = crate::scene::ENTERED.with(|e| e.replace((!inside && std::env::var_os("REBORN_NOENTERED").is_none()).then_some(hit.obj)));
-                            let hz = HAZE_FROM.with(|h| h.get());
+                            let hz = hz_own;
                             HAZE_FROM.with(|h| h.set((hz.0 + hit.t + 1e-3, Some(hz.1.unwrap_or(ray.o)))));
                             let behind = self.trace(&Ray { o: p + ray.d * 1e-3, d: ray.d }, depth + 1, max_depth);
-                            HAZE_FROM.with(|h| h.set(hz));
+                            HAZE_FROM.with(|h| h.set(if std::env::var_os("REBORN_HAZEINHERIT").is_some() { hz } else { (0.0, None) }));
                             crate::scene::ENTERED.with(|e| e.set(was));
                             late_lerp = Some((behind, kt));
                         }
@@ -1186,7 +1205,7 @@ impl Scene {
             }
         }
         color += refl_add;
-        let (hz_off, hz_eye) = HAZE_FROM.with(|h| h.get());
+        let (hz_off, hz_eye) = hz_own;
         let out = self.sky.atmosphere(color, hz_eye.unwrap_or(ray.o), p, hit.t + hz_off);
         let out = match late_lerp {
             Some((behind, k)) => out + (behind - out) * k,
