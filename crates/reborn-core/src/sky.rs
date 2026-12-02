@@ -583,7 +583,19 @@ impl ExactDome {
             (c324, c330, c378)
         };
         let braw = if f & 4 != 0 {
-            if y >= 0.0 { hls((140.0 + 115.0 * (1.0 - y)) / 255.0, (200.0 - 60.0 * (1.0 - y)) / 255.0, 1.0) } else { hls(1.0, (140.0 + 128.0 * y) / 255.0, y + 1.0) }
+            // Darker skies at night: the dome's B is (1, 1, 1) in memory with A = (1, 1, 1) (gdb at the
+            // dome's entry, workdata/skydome.sh: materials1, sun y -0.5608, and rendertut, -0.4953), so the
+            // night branch's HLS(1, (140 + 128y)/255, y + 1) comes out white (hue exactly 1); our conversion
+            // gave (0.385, 0.150, 0.150) and B (0.69, 0.575, 0.575). On the ray (-0.7463, 0.1684, -0.6440)
+            // of materials1 Bryce's dome is (0.0269, 0.0221, 0.0221) (workdata/domestages3.sh), ours was
+            // (0.0198, 0.0125, 0.0125). REBORN_DARKNIGHTB keeps the conversion.
+            if y >= 0.0 {
+                hls((140.0 + 115.0 * (1.0 - y)) / 255.0, (200.0 - 60.0 * (1.0 - y)) / 255.0, 1.0)
+            } else if std::env::var_os("REBORN_DARKNIGHTB").is_some() {
+                hls(1.0, (140.0 + 128.0 * y) / 255.0, y + 1.0)
+            } else {
+                Vec3::ONE
+            }
         } else if f & 2 != 0 {
             if y >= 0.0 { hls((160.0 + 60.0 * (1.0 - y)) / 255.0, 0.784_313_7, 1.0) } else { hls(0.862_745_1, (200.0 + 128.0 * y) / 255.0, y + 1.0) }
         } else {

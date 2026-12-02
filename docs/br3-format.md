@@ -2602,3 +2602,16 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   REBORN_SHADOWGEOCOS keeps the geometric normal's cosine.
 - Within 1 level: camerascene 88.02 % -> 99.41 %, animatecamera 91.94 -> 99.75, animatecameracompleted
   91.96 -> 99.77, discogateway 93.00 -> 95.34; identical pixels b3dboxanim 90.8 -> 93.4. No scene worse.
+
+## Darker skies at night: the dome's B is white
+
+- gdb at the dome's entry (workdata/skydome.sh prints the set-up fields: sun +0x348, c324, c330, A +0x360,
+  B +0x36c, c378, c380, C +0x3dc, +0x3d0, c3e8, c3f0, c4c0, c418): materials1 (flags 0x36008285, sun y
+  -0.5608) and rendertut (0x3e008285, -0.4953) have A = B = (1, 1, 1), c378 13.304632 / 12.812004 as our
+  formulas give. So the night branch of flag 4, HLS(1, (140 + 128y)/255, y + 1), yields white (hue exactly
+  1), and B = (A + B)/2 = 1; ours converted it to (0.385, 0.150, 0.150). lighttut (flag 2 night, hue
+  0.863) has B (0.77073, 0.65224, 0.74982) in memory, the same as ours.
+- Dome on materials1's ray (-0.7463, 0.1684, -0.6440) (workdata/domestages3.sh): (0.0269, 0.0221, 0.0221);
+  ours was (0.0198, 0.0125, 0.0125), now the same. REBORN_DARKNIGHTB keeps the conversion.
+- Within 1 level: materials1 85.72 % -> 96.19 %, materialscompleted 82.11 -> 92.78, rendertut 80.55 ->
+  90.67. No scene worse.
