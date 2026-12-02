@@ -2686,3 +2686,15 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   the leak.
 - citydesertdusklanding within 1 level 93.80 % -> 94.98 %, more than 16 off 3.534 % -> 2.270 %; b3dboxanim,
   sulfurplanet, thelight marginally better; none worse.
+
+## Shadow rays through flag-0x2008 surfaces
+
+- A surface material with flags 0x2000 and 8 lets shadow rays through unchanged. gdb ray tree on
+  citydesertdusklanding (workdata/disktree.sh citydesertdusklanding 259 312): the sun's shadow ray from the
+  ground under a dome crosses the object with flags 0x12048 at (22.552, 2.893, 19.469) and (22.934, 3.124,
+  18.844) with T 1.0000 both times; ours stopped there. The ground sample (0.0363, 0.0440, 0.0746) was
+  (0.0263, 0.0440, 0.0163) and is now (0.0363, 0.0440, 0.0749); the pixel (0.2851, 0.1110, 0.0961) is
+  (0.2855, 0.1116, 0.0965). calypsospacebase's one flag-0x12040 object (no flag 8) keeps blocking: with it
+  let through that picture got worse (more than 16 off 0.284 % -> 3.547 %), so the rule is limited to what
+  the probe shows. render::glow4. REBORN_SHADOW2000 keeps the block.
+- citydesertdusklanding within 1 level 94.98 % -> 97.13 %, more than 16 off 2.270 % -> 0.726 %.

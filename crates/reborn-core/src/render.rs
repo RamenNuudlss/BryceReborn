@@ -136,7 +136,21 @@ fn shadow_inside_cost(m: &Material, d: Option<f32>) -> (f32, Vec3) {
 
 /// A flag-4 (glow) surface material: shadow rays pass it unchanged (sample flag 0x80, 0x5e4db0 -> 0x5e514a).
 fn glow4(m: &Material) -> bool {
-    m.bflags & 4 != 0 && m.volume.is_none() && std::env::var_os("REBORN_NOGLOW4").is_none()
+    if m.volume.is_some() {
+        return false;
+    }
+    // Surface materials with flags 0x2000 and 8 (additive, lerped: the tracer continues straight through
+    // them) let shadow rays through as well. gdb ray tree on citydesertdusklanding (workdata/disktree.sh
+    // citydesertdusklanding 259 312): the sun's shadow ray from the ground under a dome crosses the object
+    // with flags 0x12048 at (22.552, 2.893, 19.469) and (22.934, 3.124, 18.844) with T 1.0000 both times;
+    // ours stopped there (T 0) and left the ground unlit, (0.0263, 0.0440, 0.0163) against Bryce's
+    // (0.0363, 0.0440, 0.0746). Only with flag 8 as well: calypsospacebase's flag-0x12040 object still
+    // blocks (letting it through put 3.5 % of that picture more than 16 off). REBORN_SHADOW2000 keeps
+    // the block.
+    if m.bflags & 0x2008 == 0x2008 && std::env::var_os("REBORN_SHADOW2000").is_none() {
+        return true;
+    }
+    m.bflags & 4 != 0 && std::env::var_os("REBORN_NOGLOW4").is_none()
 }
 
 /// Puts a hit's own haze origin back when its shading ends (the caller set it for this hit).
