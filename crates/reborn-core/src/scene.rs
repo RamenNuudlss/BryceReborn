@@ -233,7 +233,13 @@ impl TerrainShape {
                                 continue;
                             }
                         }
-                        if t > 1e-4 && t <= tmax + 1e-3 && best.map_or(true, |(bt, _)| t < bt) {
+                        // The slack is for the box exit only: a hit beyond the caller's limit (a nearer
+                        // surface already found) must not win. At animatecamera's shoreline the terrain,
+                        // 0.0007 behind the water surface along the ray, replaced it (gdb ray tree,
+                        // workdata/disktreep.sh animatecamera 373 208: Bryce meets the water at (-0.21952590,
+                        // 0.08789062, -4.11266417) first and the terrain 0.0004 under it). REBORN_TERRSLACK
+                        // keeps the old test.
+                        if t > 1e-4 && t <= tmax + 1e-3 && (t <= t_max || std::env::var_os("REBORN_TERRSLACK").is_some()) && best.map_or(true, |(bt, _)| t < bt) {
                             let nl = if std::env::var_os("REBORN_TERRNORMOLD").is_none() {
                                 // The four corner normals of the cell, blended bilinearly at the hit's
                                 // position in the cell and normalised (0x5dec50..0x5ded46), then from the raw

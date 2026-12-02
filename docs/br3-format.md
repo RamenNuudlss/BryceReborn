@@ -2788,3 +2788,15 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   (passes), animatecamera 0.061 -> 0.054, thelight 0.589 -> 0.549; ten more scenes marginally better.
   discogateway (95.34 -> 95.31 within 1) and eteggs (97.26 -> 97.20) lose a little: kept, because the
   probe shows where Bryce's ray starts; what those two scenes then show differently is still open there.
+
+## Terrain hits beyond a nearer surface (our bug)
+
+- TerrainShape::intersect accepted a hit up to 1e-3 beyond the distance limit it was given (a slack meant
+  for the box exit), so a terrain lying just under another surface replaced it. At animatecamera's
+  shoreline Bryce meets the water at (-0.21952590, 0.08789062, -4.11266417) first and the terrain 0.0004
+  under it (workdata/disktreep.sh animatecamera 373 208: pixel (0.38577, 0.43593, 0.55260)); ours returned
+  the terrain, 0.0007 further along the ray, as the first hit ((0.4964, 0.4561, 0.3488)); now (0.3858,
+  0.4359, 0.5526). examples/hitalong shows the first hit along any ray. REBORN_TERRSLACK keeps the old test.
+- animatecamera more than 16 off 0.054 % -> 0.008 %, animatecameracompleted 0.048 -> 0.003, renderanimate
+  0.069 -> 0.034 (all pass now), arrangingobjectscompleted 0.371 -> 0.305, camerascenecompleted 0.252 ->
+  0.229, lighttut 0.124 -> 0.109; none worse; 24/54 pass.
