@@ -2586,3 +2586,19 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   REBORN_NIGHTCRAW keeps C.
 - lighttut within 1 level 91.10 % -> 99.58 %, lightcompleted 84.35 -> 91.31; identical pixels animatemat
   54.4 % -> 88.1 %, animatematcompleted 53.2 -> 86.8. No scene worse.
+
+## Shadow transmittance uses the bumped normal
+
+- The transmittance of 0x5e32f0 at a transparent hit, T(1 + c((0.98 |cos|)^0.8 - 1))(1 + c |cos|^4), takes
+  the cosine of the bumped (shading) normal: the material is evaluated at the hit, bump included. gdb ray
+  tree on animatecamera's Render to Disk (workdata/disktreep.sh animatecamera 505 300): the sun's shadow
+  ray (-0.36271226, 0.37783610, 0.85186836) from the seabed leaves the OCEAN slab (T 0.8644, ior 1.31) at
+  (0.05989347, 0.08789062, -7.27075568) with 0.41321095; the flat normal's cosine 0.3778 gives 0.4198, the
+  bumped normal's (0.0158, 0.99987, -0.00076) gives 0.414. The seabed sample (0.50274, 0.45840, 0.32981)
+  was (0.5046, 0.4601, 0.3308) and is now (0.5027, 0.4584, 0.3298); the pixel (0.33604, 0.40880, 0.53620)
+  is (0.3361, 0.4090, 0.5364).
+- The bump tilts the surface's outward normal; cube-like shapes return the normal facing the ray, so a ray
+  leaving the object it is inside turns it back first (render::shadow_cos, used by both shadow walks).
+  REBORN_SHADOWGEOCOS keeps the geometric normal's cosine.
+- Within 1 level: camerascene 88.02 % -> 99.41 %, animatecamera 91.94 -> 99.75, animatecameracompleted
+  91.96 -> 99.77, discogateway 93.00 -> 95.34; identical pixels b3dboxanim 90.8 -> 93.4. No scene worse.

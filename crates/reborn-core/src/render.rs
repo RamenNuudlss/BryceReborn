@@ -171,6 +171,22 @@ fn shadow_filter(m: &Material, f: Vec3, t: f32) -> Vec3 {
     }
 }
 
+/// The cosine a shadow ray's transmittance uses at a transparent hit: the bumped (shading) normal's, the
+/// material being evaluated at the hit like any other. gdb ray tree on animatecamera's Render to Disk
+/// (workdata/disktreep.sh animatecamera 505 300): the sun's shadow ray (-0.36271226, 0.37783610,
+/// 0.85186836) leaves the OCEAN slab (T 0.8644, ior 1.31) at (0.05989347, 0.08789062, -7.27075568) with
+/// 0.41321; the formula gives 0.4198 at the flat normal's cosine 0.3778 and 0.4141 at the bumped normal's
+/// 0.3714 (ours (0.0158, 0.99987, -0.00076)). REBORN_SHADOWGEOCOS keeps the geometric normal.
+/// `exiting`: the ray is inside the hit object (the bump tilts the surface's outward normal; cube-like
+/// shapes return the normal facing the ray).
+fn shadow_cos(m: &Material, hp: Vec3, n: Vec3, d: Vec3, exiting: bool) -> f32 {
+    if m.bump.is_none() || std::env::var_os("REBORN_SHADOWGEOCOS").is_some() {
+        return n.dot(d).abs();
+    }
+    let outward = if exiting && n.dot(d) < 0.0 { -n } else { n };
+    m.bumped_normal(hp, outward).dot(d).abs()
+}
+
 impl Scene {
     /// Bryce's shadow ray (0x5e7070 → tracer → 0x5e32f0 per transparent hit): returns the light
     /// amount T and the filter colour. Each transparent surface multiplies the colour by its
@@ -226,7 +242,7 @@ impl Scene {
                 }
                 // Flag-8 materials zero S+0xc0 / S+0xd0 (c) before the filter call: 0x5e4d61..0x5e4d98.
                 let c = if m.bflags & 8 != 0 && std::env::var_os("REBORN_NOFLAG8FILTER").is_none() { 0.0 } else { 1.0 - (-10.0 * (m.ior - 1.0).max(0.0)).exp() };
-                let cos = h.n.dot(d).abs();
+                let cos = shadow_cos(m, ray.o + ray.d * h.t, h.n, d, cur_in == Some(h.obj));
                 let mut k = m.transparency;
                 if c > 0.0 {
                     k *= 1.0 + c * ((0.98 * cos).powf(0.8) - 1.0);
@@ -386,7 +402,7 @@ impl Scene {
                     // Bryce's shadow ray reads the evaluated transparency (S+0x60), texture included.
                     let hp = ray.o + ray.d * h.t;
                     if SHADE_PROBE.load(std::sync::atomic::Ordering::Relaxed) {
-                        eprintln!("  sunray hit obj {} at {hp:.3} T {:.3} tc {:.3} flags {:#x}", h.obj, m.trans_at(hp, h.n).unwrap_or(m.transparency), m.trans_color_at(hp, h.n), m.bflags);
+                        eprintln!("  sunray hit obj {} at {hp:.3} n {:.3} T {:.3} tc {:.3} flags {:#x}", h.obj, h.n, m.trans_at(hp, h.n).unwrap_or(m.transparency), m.trans_color_at(hp, h.n), m.bflags);
                     }
                     vis *= if std::env::var_os("REBORN_SHADOWNOTEX").is_some() { m.transparency } else { m.trans_at(hp, h.n).unwrap_or(m.transparency) };
                     // The sun's shadow rays go through the same transmittance as any light's (0x5e32f0): the
@@ -397,7 +413,7 @@ impl Scene {
                     if m.volume.is_none() && std::env::var_os("REBORN_SUNPLAIN").is_none() {
                         let c = if m.bflags & 8 != 0 && std::env::var_os("REBORN_NOFLAG8FILTER").is_none() { 0.0 } else { 1.0 - (-10.0 * (m.ior - 1.0).max(0.0)).exp() };
                         if c > 0.0 {
-                            let cos = h.n.dot(ray.d).abs();
+                            let cos = shadow_cos(m, hp, h.n, ray.d, cur_in == Some(h.obj));
                             vis *= (1.0 + c * ((0.98 * cos).powf(0.8) - 1.0)) * (1.0 + c * cos.powi(4));
                         }
                     }
