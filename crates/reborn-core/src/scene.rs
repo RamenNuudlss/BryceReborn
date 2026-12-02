@@ -953,7 +953,15 @@ impl Scene {
             }
             TERRAIN_FRONT.with(|f| f.set(None));
             if let Some((t, n)) = obj.intersect(ray, t_max) {
-                let front = if matches!(obj.shape, Shape::Terrain(_)) && std::env::var_os("REBORN_SMOOTHFACING").is_none() { TERRAIN_FRONT.with(|f| f.get()) } else { None };
+                // Meshes return the smoothed normal on the viewer's side of the hit triangle (Mesh::intersect),
+                // which at a silhouette can tilt away from the ray: such a hit is still a front hit.
+                let front = if matches!(obj.shape, Shape::Terrain(_)) && std::env::var_os("REBORN_SMOOTHFACING").is_none() {
+                    TERRAIN_FRONT.with(|f| f.get())
+                } else if matches!(obj.shape, Shape::Mesh(_)) && std::env::var_os("REBORN_MESHSMOOTHFACE").is_none() {
+                    Some(true)
+                } else {
+                    None
+                };
                 let back = front.map_or(n.dot(ray.d) > 0.0, |f| !f);
                 // A ray leaving an opaque solid from inside does not see its inner faces (sulfurplanet:
                 // the camera sits inside a large sphere and Bryce shows the planet and clouds beyond it;

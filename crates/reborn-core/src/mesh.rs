@@ -127,8 +127,24 @@ impl MeshShape {
         if n == Vec3::ZERO {
             n = geo;
         }
-        // Face the ray, consistently for shading and geometric normals.
-        if n.dot(ray.d) > 0.0 {
+        // The triangle's own normal G, turned toward the ray, decides the side, and the smoothed normal is
+        // put on that side even where it then faces away from the ray by a little (silhouettes). gdb on
+        // skeletondream's Render to Disk (workdata/disknorm.sh: ctx+0x150 geometric, ctx+0x168 shading as
+        // left at return). Pixel (287, 205), hit (-0.06671177, 1.18046682, -1.20075862) on Mesh 3:
+        // geometric (0.003876, 0.515105, 0.857118), colour (0.357, 1.128, 0.607): the radial light's share
+        // is 0.618 of what the flat normal -G would get (N·L 0.925), i.e. N·L 0.572, that of the smoothed
+        // normal on G's near side, (-0.434, -0.718, -0.545), which faces away from the ray (N·d = +0.058).
+        // Ours had kept its mirror image (it faced the ray by that hair) and left the point unlit. (At
+        // return ctx+0x168 holds -G: the tracer's replacement of a shading normal that faces away, made
+        // after the light loop.) Pixel (289, 204): geometric (-0.687655, -0.623049, 0.372747), shading
+        // (0.561825, 0.785070, 0.260802) = the smoothed normal, on G's near side.
+        // REBORN_MESHSMOOTHFACE only turns the smoothed normal to face the ray, as before.
+        if geo != Vec3::ZERO && std::env::var_os("REBORN_MESHSMOOTHFACE").is_none() {
+            let g = if geo.dot(ray.d) > 0.0 { -geo } else { geo };
+            if n.dot(g) < 0.0 {
+                n = -n;
+            }
+        } else if n.dot(ray.d) > 0.0 {
             n = -n;
         }
         Some((best, n))

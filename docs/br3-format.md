@@ -2558,3 +2558,20 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   got worse (more than 16 off 0.215 % -> 0.849 %). REBORN_WEIGHTNS keeps the bumped normal's cosine.
 - watertest within 1 level 96.75 % -> 99.60 %, more than 16 off 0.215 % -> 0.016 % (passes);
   channelmarker 96.72 -> 98.69; b3dboxanim, camerascene, discogateway, duck slightly better; none worse.
+
+## Mesh shading normals at silhouettes
+
+- The hit triangle's own normal G, turned toward the ray, decides the side; the smoothed (vertex) normal is
+  put on that side and shades as it is, even where it then tilts away from the ray. gdb on skeletondream's
+  Render to Disk (workdata/disknorm.sh: per hit ctx+0x150 geometric and ctx+0x168 shading normal at return):
+  pixel (287, 205), hit (-0.06671177, 1.18046682, -1.20075862) on Mesh 3, geometric (0.003876, 0.515105,
+  0.857118), colour (0.35700, 1.12823, 0.60698): the radial light's share is that of N·L 0.572, the
+  smoothed normal (-0.434, -0.718, -0.545) on G's near side (N·d = +0.058); the flat normal would give
+  N·L 0.925. Ours had kept the mirror image, which faced the ray by that hair, and left the point unlit
+  (0.366, 0.338, 0.363); it is now (0.3570, 1.1283, 0.6070). At return ctx+0x168 holds -G there (the
+  tracer's replacement of a shading normal that faces away, after the light loop); at pixel (289, 204) it
+  holds the smoothed normal (0.561825, 0.785070, 0.260802).
+- Ported in Mesh::intersect; Scene::intersect marks mesh hits as front hits so the tilted normal is not
+  taken for an inner face. REBORN_MESHSMOOTHFACE turns the smoothed normal to face the ray as before.
+- skeletondream more than 16 off 0.187 % -> 0.046 % (within 1: 98.52 %), duck 0.304 -> 0.147,
+  asteroidcloud slightly better; no scene worse.
