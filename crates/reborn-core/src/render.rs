@@ -1311,6 +1311,22 @@ impl Scene {
                 }
             }
         }
+        // At the ray depth limit the reflection and the weighted transmission are skipped (0x5e59f6), but a
+        // flag-8 surface still lerps toward its straight continuation (0x5e674c), which is traced whatever
+        // the depth. gdb ray tree on sulfurplanet's Render to Disk (workdata/disknorm.sh sulfurplanet 21
+        // 127): the cloud plane met at depth 6 behind five fuzzy continuations has local (1.0207, 0.2408, 0)
+        // and returns (0.46686, 0.09135, -0.00129) = lerp by its T 0.6164 toward the depth-7 child (0.12215,
+        // -0.00164, -0.00209); ours stopped at the limit and returned the local colour.
+        // REBORN_NOLIMITLERP keeps that.
+        if depth >= max_depth && depth < 64 && lerp_t && kt > 0.0 && late_lerp.is_none() && fuzzy.is_none() && !pass2000 && std::env::var_os("REBORN_LERPONLY").is_none() && std::env::var_os("REBORN_FLAG8EARLY").is_none() && std::env::var_os("REBORN_NOLIMITLERP").is_none() {
+            let was = crate::scene::ENTERED.with(|e| e.replace((!inside && std::env::var_os("REBORN_NOENTERED").is_none()).then_some(hit.obj)));
+            let hz = hz_own;
+            HAZE_FROM.with(|h| h.set((hz.0 + hit.t + 1e-3, Some(hz.1.unwrap_or(ray.o)))));
+            let behind = self.trace(&Ray { o: p + ray.d * child_off(p), d: ray.d }, depth + 1, max_depth);
+            HAZE_FROM.with(|h| h.set((0.0, None)));
+            crate::scene::ENTERED.with(|e| e.set(was));
+            late_lerp = Some((behind, kt));
+        }
         color += refl_add;
         let (hz_off, hz_eye) = hz_own;
         let out = self.sky.atmosphere(color, hz_eye.unwrap_or(ray.o), p, hit.t + hz_off);

@@ -2824,3 +2824,15 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   the next surface inside it, so that surface is met. animatemat within 1 level 95.04 % -> 96.07 %, more
   than 16 off 0.831 % -> 0.241 %; animatematcompleted 96.36 -> 97.35, 0.612 -> 0.108; materialscompleted
   0.187 -> 0.113. No scene worse. REBORN_VOLSKIPALL skips the whole volume as before.
+
+## Flag-8 lerp continuation at the ray depth limit
+
+- At the depth limit (ctx+0xf0 >= 6, 0x5e59f6) reflection and weighted transmission are skipped, but a
+  flag-8 surface still lerps toward its straight continuation (0x5e674c), which is traced at depth 7 and
+  beyond. gdb ray tree on sulfurplanet's Render to Disk (workdata/disknorm.sh sulfurplanet 21 127): the
+  cloud plane met at depth 6 behind five fuzzy continuations has local (1.0207, 0.2408, 0) and returns
+  (0.46686, 0.09135, -0.00129) = lerp by T 0.6164 toward the depth-7 child (0.12215, -0.00164, -0.00209);
+  the pixel is (0.71622, 0.08804, -0.00020). Ours returned the local colour at the limit: pixel (0.8009,
+  0.1109, 0); now (0.7162, 0.0880, -0.0002). REBORN_NOLIMITLERP keeps the stop.
+- sulfurplanet within 1 level 99.32 % -> 99.84 %, more than 16 off 0.264 % -> 0.011 % (passes); thelight
+  0.549 -> 0.490. No scene worse; 27/54 pass.
