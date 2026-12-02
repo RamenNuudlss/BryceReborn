@@ -815,10 +815,26 @@ impl Scene {
         // more (0.9993); with the shading-normal side 104. Other shapes keep the shading-normal side.
         // REBORN_TERRSHADOWSIDE=n restores it for terrains.
         let terr_side = std::env::var("REBORN_TERRSHADOWSIDE").as_deref() != Ok("n");
+        // Every shape: the shadow ray starts at hit + 1e-4 G on the light's side of the geometric surface,
+        // also when the bumped normal faces a light that the surface itself faces away from. gdb ray tree
+        // with shadow rays on discorock (workdata/disknorm.sh discorock 306 192): Sphere 1 at (-1.60700343,
+        // 5.14283583, 1.97393929), geometric normal (-0.358422, 0.669752, 0.650359), shading (0.320256,
+        // 0.676205, 0.663463), G·L = -0.0015 for the lamp: its shadow ray starts at (-1.60696759,
+        // 5.14276886, 1.97387425) = hit - 1e-4 G, inside the sphere, and is stopped by the sphere 0.03 on
+        // (T 0); pixel (0.7261, 0.7054, 0.8501). Ours started on the viewer's side, grazed past and lit
+        // the point: (1.0992, 1.0868, 1.5202). REBORN_SHADOWSIDEN keeps the old side for other shapes.
+        // Meshes are surfaces, not solids, and keep the old side (flipping them made duck worse).
+        let any_side = std::env::var_os("REBORN_SHADOWSIDEN").is_none() && !matches!(obj.shape, crate::scene::Shape::Mesh(_));
         let light_side = |l: Vec3, fallback: Vec3| match hit.geo {
             Some(g) if terr_side => if g.dot(l) >= 0.0 { g } else { -g },
+            _ if any_side && fallback.dot(l) < 0.0 && fallback.dot(n).abs() > 0.999 => -fallback,
             _ => fallback,
         };
+        // A ray started on the far side of a closed object runs inside it and meets its own far face.
+        let far_start = |l: Vec3, fallback: Vec3| any_side && hit.geo.is_none() && fallback.dot(l) < 0.0 && fallback.dot(n).abs() > 0.999 && m.volume.is_none() && !matches!(obj.shape, crate::scene::Shape::Plane { .. });
+        if far_start(self.sky.sun_dir, sun_n) {
+            crate::scene::ENTERED.with(|e| e.set(Some(hit.obj)));
+        }
         let sun_n = light_side(self.sky.sun_dir, sun_n);
         // A plane whose bumped normal turns toward a light that is on the far side of the plane (seen from
         // below, the sun above) is lit without a shadow ray. gdb ray tree with shadow rays on sulfurplanet's
@@ -935,6 +951,8 @@ impl Scene {
             let _l_entered = EnteredGuard(crate::scene::ENTERED.with(|e| e.get()));
             if back_l {
                 crate::scene::ENTERED.with(|e| e.set(if inside { None } else { Some(hit.obj) }));
+            } else if far_start(ld, n) {
+                crate::scene::ENTERED.with(|e| e.set(Some(hit.obj)));
             }
             SHADOW_IN.with(|c| c.set(starts_in(back_l)));
             let old_shadow = std::env::var_os("REBORN_OLDSHADOW").is_some();

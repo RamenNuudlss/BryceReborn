@@ -2800,3 +2800,23 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
 - animatecamera more than 16 off 0.054 % -> 0.008 %, animatecameracompleted 0.048 -> 0.003, renderanimate
   0.069 -> 0.034 (all pass now), arrangingobjectscompleted 0.371 -> 0.305, camerascenecompleted 0.252 ->
   0.229, lighttut 0.124 -> 0.109; none worse; 24/54 pass.
+
+## Shadow rays start on the light's side of the geometric surface (all solids)
+
+- The shadow ray starts at hit + 1e-4 G on the light's side of the geometric normal G, also when only the
+  bumped normal faces the light. gdb ray tree with shadow rays on discorock (workdata/disknorm.sh discorock
+  306 192): Sphere 1 at (-1.60700343, 5.14283583, 1.97393929), geometric normal (-0.358422, 0.669752,
+  0.650359), shading normal (0.320256, 0.676205, 0.663463), G·L = -0.0015 for the lamp: the shadow ray
+  starts at (-1.60696759, 5.14276886, 1.97387425) = hit - 1e-4 G, inside the sphere, and is stopped by the
+  sphere itself 0.03 further (T 0); pixel (0.7261, 0.7054, 0.8501). Ours started on the viewer's side,
+  grazed past the sphere and lit the point (1.0992, 1.0868, 1.5202).
+- Ported in Scene::shade (light_side for every shape but meshes; the walk then sees the object's own far
+  wall through the entered-object marker). Meshes keep the old side: with the flat normal's side duck got
+  worse (more than 16 off 0.146 % -> 0.250 %; REBORN_MESHGEO tries it). REBORN_SHADOWSIDEN keeps the old
+  side everywhere.
+- discorock 99.83 % -> 100.00 % within 1 level, no pixel more than 16 off; booleanwaist 0.054 % -> 0.002 %
+  more than 16 off; watertest, materials1, dockworld4 and six others better; 26/54 pass.
+  animatemat (95.21 -> 95.04) and animatematcompleted (96.50 -> 96.36) lose a little: their logs sit inside
+  the fire's volume, and our shadow walk, meeting the volume first, skips through to its exit and misses
+  the log's own far wall (the old viewer-side start entered the log before the volume). Open: the walk
+  must look for surfaces inside a marched volume.

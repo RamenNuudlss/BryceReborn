@@ -985,7 +985,15 @@ impl Scene {
                     continue;
                 }
                 t_max = t;
-                let geo = front.and(TERRAIN_GEO.with(|f| f.get())).map(|g| match &obj.xform {
+                // The hit triangle's flat normal, for terrains (upper side): shadow rays start at hit + 1e-4 G
+                // on the light's side of it. Meshes keep the smoothed normal's side (with the flat normal
+                // duck got worse, more than 16 off 0.146 % -> 0.250 %; REBORN_MESHGEO tries it).
+                let geo = match &obj.shape {
+                    Shape::Terrain(_) => front.and(TERRAIN_GEO.with(|f| f.get())),
+                    Shape::Mesh(_) if std::env::var_os("REBORN_MESHGEO").is_some() => Some(crate::mesh::LAST_GEO.with(|c| c.get())).filter(|g| *g != Vec3::ZERO),
+                    _ => None,
+                }
+                .map(|g| match &obj.xform {
                     Some(x) => (x.to_local.transpose() * g).normalize(),
                     None => g,
                 });

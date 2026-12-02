@@ -9,6 +9,11 @@ pub struct Tri {
     pub uv: [i32; 3],
 }
 
+thread_local! {
+    /// The flat normal (object space, as wound) of the triangle the last Mesh::intersect returned.
+    pub(crate) static LAST_GEO: std::cell::Cell<Vec3> = const { std::cell::Cell::new(Vec3::ZERO) };
+}
+
 pub struct MeshShape {
     pub verts: Vec<Vec3>,
     pub normals: Vec<Vec3>,
@@ -147,6 +152,7 @@ impl MeshShape {
         } else if n.dot(ray.d) > 0.0 {
             n = -n;
         }
+        LAST_GEO.with(|c| c.set(geo));
         Some((best, n))
     }
 
