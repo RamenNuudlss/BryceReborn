@@ -2740,3 +2740,24 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   just left, 1.0e-4 behind) is always listed; at the exact origin it was found or missed by rounding.
   REBORN_CSGWALK0 starts at the origin.
 - eteggs more than 16 off 0.426 % -> 0.216 %, within 1 level 97.07 % -> 97.26 %. No other scene moves.
+
+## Inside a transparent solid: reflections off other objects, and the shadow ray's inside object
+
+- A ray reflected off another object while it travels inside a transparent solid stays in that solid, so
+  what it returns passes the solid's interior filter, like a reflection off the solid's own inner face.
+  gdb ray tree on thelight's Render to Disk (workdata/disktree.sh thelight 300 215): inside the glass ball
+  a ray reflects off the inner sphere at (-31.181, 39.914, 57.211); its child (0.7703, 0.0202, 0.8509) is
+  added as (0.6601, 0.0172, 0.7156): weights (0.857, 0.851, 0.841), the ball's interior colour (0.859,
+  0.867, 0.843). With it the nodes of that tree at depths 5 to 1 equal Bryce's to 3 decimals ((0.6616,
+  0.0175, 0.7174), (0.5169, 0.4193, 0.7268), (0.4439, 0.3634, 0.6128), (0.5109, 0.4620, 0.5362), (0.4388,
+  0.4109, 0.5191)). REBORN_NOMEDIUMREFL keeps the plain weight.
+- A shadow ray's inside object is the incoming ray's: for a hit seen from outside whose shadow ray goes
+  through the surface (the light is inside the object) the inside cost is not charged. gdb light loop
+  (workdata/lightpx.sh thelight 150 107), the ball's outer surface lit by the lamp at its centre: after
+  the shadow call T 1.00000, filter (1, 1, 1), I 6.4 -> 5.77255; ours had T 0.982 and filter (0.873,
+  0.880, 0.859). Rays from the ball's inner face keep the cost. (Dropping the cost for every ray that
+  ends at a light inside the solid made thelight much worse: more than 16 off 1.8 % -> 6.7 %.) The first
+  hit's highlight is then (0.209, 0, 0.651) against Bryce's (0.2054, 0, 0.6318); the pixel (0.7625,
+  0.4996, 1.2259) against (0.7418, 0.4993, 1.1618): still open. REBORN_SHADOWINGEOM restores the
+  geometric rule.
+- thelight within 1 level 90.76 % -> 91.59 %, more than 16 off 1.795 % -> 0.589 %. No other scene moves.

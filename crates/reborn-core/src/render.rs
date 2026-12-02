@@ -577,6 +577,11 @@ impl Scene {
         // 0.0552): our values for those rays traced on their own, (0.2835, 0.1143, 0.0589) over 69.6 and
         // (0.1241, 0.0768, 0.0553) over 19.4, where inside the tree we hazed them over 94.97 and 44.74.
         // REBORN_HAZEINHERIT lets the origin leak into the children as before.
+        // The transparent solid this ray travels in, if it is not the hit object itself.
+        let medium_in = crate::scene::ENTERED.with(|e| e.get()).filter(|&mo| {
+            let mm = &self.objects[mo].material;
+            mo != hit.obj && mm.volume.is_none() && !matches!(self.objects[mo].shape, crate::scene::Shape::Plane { .. })
+        });
         let hz_own = if std::env::var_os("REBORN_HAZEINHERIT").is_some() { HAZE_FROM.with(|h| h.get()) } else { HAZE_FROM.with(|h| h.replace((0.0, None))) };
         let _hz_restore = HazeRestore(hz_own);
         if let Some(v) = &m.volume {
@@ -772,7 +777,15 @@ impl Scene {
             let mm = &self.objects[mo].material;
             mo != hit.obj && mm.volume.is_none() && !matches!(self.objects[mo].shape, crate::scene::Shape::Plane { .. }) && std::env::var_os("REBORN_NOMEDIUMSHADOW").is_none()
         });
-        let starts_in = |through_surface: bool| (closed && (inside != through_surface)).then_some(hit.obj).or(medium);
+        // The inside object of a shadow ray is the incoming ray's: a hit seen from outside whose shadow ray
+        // leaves through the surface (the light is inside the object) does not count as starting inside
+        // it. gdb light loop on thelight (workdata/lightpx.sh thelight 150 107), the glass ball's outer
+        // surface lit by the lamp at its centre: after the shadow call T 1.00000 and filter (1, 1, 1), I
+        // 6.4 -> 5.77255; ours charged the inside cost, T 0.982 and filter (0.873, 0.880, 0.859). Rays from
+        // the ball's inner face keep the cost (T 0.9802, shadow_inside_cost). REBORN_SHADOWINGEOM restores
+        // the geometric rule.
+        let geom_in = std::env::var_os("REBORN_SHADOWINGEOM").is_some();
+        let starts_in = |through_surface: bool| (closed && (inside != through_surface) && (inside || geom_in)).then_some(hit.obj).or(medium);
         SHADOW_IN.with(|c| c.set(starts_in(back_sun && through)));
         // On a terrain the shadow ray leaves from the light's side of the hit triangle, P ± 1e-4·G with G
         // the triangle's own normal: sulfurplanet pixel (60, 380), origin − hit = 1.00e-4 × (0.281, −0.894,
@@ -1070,6 +1083,20 @@ impl Scene {
                 // REBORN_NOINSIDEREFL keeps the plain weight.
                 if inside && m.volume.is_none() && !matches!(obj.shape, crate::scene::Shape::Plane { .. }) && m.bflags & 0xc000 == 0 && std::env::var_os("REBORN_NOINSIDEREFL").is_none() && std::env::var_os("REBORN_NOINTERIOR").is_none() {
                     r *= m.interior;
+                }
+                // The same holds for a reflection off another object met inside a transparent solid: the
+                // reflected ray stays in that solid. gdb ray tree, thelight (workdata/disktree.sh thelight 300
+                // 215): inside the glass ball a ray reflects off the inner sphere at (-31.181, 39.914, 57.211);
+                // its child (0.7703, 0.0202, 0.8509) is added as (0.6601, 0.0172, 0.7156), weights (0.857,
+                // 0.851, 0.841) = the ball's interior colour (0.859, 0.867, 0.843) (the inner sphere's own
+                // reflection weight is 1). REBORN_NOMEDIUMREFL keeps the plain weight.
+                if !inside && std::env::var_os("REBORN_NOMEDIUMREFL").is_none() && std::env::var_os("REBORN_NOINTERIOR").is_none() {
+                    if let Some(mo) = medium_in {
+                        let mm = &self.objects[mo].material;
+                        if mm.bflags & 0xc000 == 0 {
+                            r *= mm.interior;
+                        }
+                    }
                 }
                 // The reflection colour 1 − (1 − diffuse)·metal·|V·N|^S+0xb8 (0x5e3480) applies to refracting
                 // materials too. gdb, discogateway's water (ior 1.31, metallicity driven by its texture: S+0xb0
