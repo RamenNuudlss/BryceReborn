@@ -344,6 +344,15 @@ impl Texture {
         first || (std::env::var_os("REBORN_COLOURFIRST").is_none() && self.comps.iter().any(|c| c.has_colour && c.colour.mode != 0))
     }
 
+    /// Each used component's value at `p` (after the texture-wide turbulence), for probe comparisons.
+    pub fn comp_values(&self, pm: &Perm, p: [f64; 3], g: &Globals) -> Vec<f64> {
+        let mut q = p;
+        if let Some(gt) = &self.gturb {
+            turbulence_with(&mut q, gt, pm, self.gturb_fresh);
+        }
+        self.comps[..self.ncomp].iter().map(|c| self.comp_value(c, pm, q, g)).collect()
+    }
+
     fn comp_value(&self, c: &Component, pm: &Perm, p: [f64; 3], g: &Globals) -> f64 {
         self.comp_value_q(c, pm, p, g).0
     }

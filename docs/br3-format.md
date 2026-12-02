@@ -2649,3 +2649,19 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   identical 81.8 -> 96.4, technocity 93.66 -> 97.98, arrangingobjectscompleted 97.79 -> 99.10,
   calypsospacebase 97.18 -> 98.66, camerascenecompleted 98.22 -> 99.43, animatetutor(completed) and
   editingmapcompleted 99.21 -> 99.89; 20/54 pass. No scene worse.
+
+## Mapping mode 6, cylindrical (0x5602f4..0x56058e)
+
+- With P the object-local point (memory frame, the [-1, 1] box) and the local bounding box's y range:
+  theta = atan(-P.x / P.z), plus pi when P.z < 0 (0x629688 = -pi is subtracted); for P.z == 0 it is 0 when
+  P.x < 0 and pi/2 otherwise; u = theta / 2 pi (the divisor is read through 0x63bfc8; 2 pi fits the probe);
+  v = (P.y - min.y) / (max.y - min.y) (the factor is 1 for a flat box); the texture point is (u, v, 1)
+  through rotation, frequency and offset like modes 7 and 8.
+- gdb at the component builds (workdata/bumpcomp.sh rendertut "1.4926 1.1836 -0.3922 0.01") on log 3's
+  "WavesBump" (scale 0.75, 0.51, 0.51): the two components' noise points (80.095354, 469, 211.721210) and
+  (50.884107, 345, 155.743747) are (0.23558, 0.45143, 1) through their matrices, values 0.736901 and
+  0.416187; ours with the new mapping: point (0.235574, 0.451430, 1), values 0.736897 and 0.416213, and the
+  colours at three probed points equal Bryce's slot colours (workdata/mixnear.sh). It was mapped as world
+  space before. examples/bumpat prints the texture point, component values and mapping.
+  REBORN_NOMODE6 keeps the old mapping.
+- rendertut: within 1 level 91.02 % -> 92.34 %, more than 16 off 0.879 % -> 0.382 %. No other scene moves.

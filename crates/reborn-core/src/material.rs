@@ -178,6 +178,22 @@ impl TexSpace {
             // 0x560847..0x560a19): the point is (u, v, 1)·R·diag(f) + O with no half. Mode 7: u, v are the
             // sphere-map angles of the hit normal; mode 8: two values of noise type 9 at 10 × the object-local
             // point. storm's cones use both. REBORN_NOMODE78 maps them as world space as before.
+            // Mode 6, cylindrical (0x5602f4..0x56058e): with P the object-local point and the local bounding
+            // box's y range, u = (atan(-P.x / P.z), + pi when P.z < 0) / 2 pi (P.z == 0: 0 for P.x < 0, else
+            // pi/2), v = (P.y - min.y) / (max.y - min.y) (1 / height, or 1 for a flat box), and the point is
+            // (u, v, 1) R diag(f) + O like modes 7 and 8. gdb at the component builds (workdata/bumpcomp.sh
+            // rendertut "1.4926 1.1836 -0.3922 0.01") on a log's "WavesBump" (scale 0.75, 0.51): noise points
+            // (80.095354, 469, 211.721210) and (50.884107, 345, 155.743747) = (0.23558, 1, 0.45143) through
+            // the components' matrices, and u 0.75 = 0.23558, v 0.51 = 0.45143 for our local point (-0.92,
+            // 0.7703, -0.3919): u = 0.3141, v = 0.8852. It was mapped as world space. REBORN_NOMODE6 keeps that.
+            6 if !map.picture && std::env::var_os("REBORN_NOMODE6").is_none() && std::env::var_os("REBORN_NOMODE78").is_none() => TexSpace {
+                a: glam::DMat3::from_diagonal(f) * rot,
+                b: off,
+                flat: false,
+                param: None,
+                top: None,
+                special: Some((6, glam::DMat3::from_diagonal(glam::DVec3::splat(2.0)) * m.as_dmat3().inverse(), t.as_dvec3())),
+            },
             7 | 8 if !map.picture && std::env::var_os("REBORN_NOMODE78").is_none() => TexSpace {
                 a: glam::DMat3::from_diagonal(f) * rot,
                 b: off,
@@ -215,7 +231,12 @@ impl TexSpace {
             return [u, v, 1.0];
         }
         if let Some((mode, inv, t)) = self.special {
-            let (u, v) = if mode == 7 {
+            let (u, v) = if mode == 6 {
+                use std::f64::consts::PI;
+                let l = inv * (p.as_dvec3() - t);
+                let th = if l.z == 0.0 { if l.x < 0.0 { 0.0 } else { PI / 2.0 } } else { (-l.x / l.z).atan() + if l.z < 0.0 { PI } else { 0.0 } };
+                (th / (2.0 * PI), (l.y + 1.0) * 0.5)
+            } else if mode == 7 {
                 let n = MAP_NORMAL.with(|c| c.get()).as_dvec3().normalize_or_zero();
                 // Which normal hit+0x30 is here is the decode's open point; REBORN_MODE7N=local|flip|localflip
                 // try the object-local and the reversed ones.

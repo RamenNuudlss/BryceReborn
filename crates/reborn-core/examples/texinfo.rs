@@ -4,7 +4,7 @@ fn main() {
     let a: Vec<String> = std::env::args().collect();
     let c = reborn_core::br3::Composite::parse(std::fs::read(&a[1]).unwrap()).unwrap();
     let o = c.objects().into_iter().find(|o| o.class == "C3dTexture" && o.name == a[2]).expect("texture");
-    let le = reborn_core::br3::record_endian(&o.data).unwrap_or(true);
+    let le = o.data[0] == 1;
     let rec = &o.data[..];
     let t = reborn_core::btexture::Texture::parse(rec, le).expect("parse");
     println!("ncomp {} outputs {:#x} blend {:?} ops {:?} vsel {:?} cops {:?} sel {} stored {:?} colour {:?}", t.ncomp, t.outputs, t.blend, t.ops, t.vsel, t.cops, t.sel, t.stored_colour, t.colour);

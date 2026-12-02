@@ -17,6 +17,13 @@ fn main() {
         let nb = o.material.bumped_normal(p, n);
         println!("p {p:.4} n' {nb:.5} dot {:.5} colour {:.4} ambient {:?}", nb.dot(n), o.material.color_at(p, n), o.material.ambient_at(p, n));
         println!("   refl {:?} diffval {:?} ambval {:?}", reborn_core::material::Material::value_at(&o.material.refl_val, p, n), reborn_core::material::Material::value_at(&o.material.diff_val, p, n), reborn_core::material::Material::value_at(&o.material.amb_val, p, n));
+        if let reborn_core::material::Texture::Bryce { tex, perm, space, .. } = &o.material.texture {
+            let tp = space.apply(p);
+            println!("   texture point {tp:?} component values {:?} ncomp {} blend {:?} mapping mode {}", tex.comp_values(perm, tp, &reborn_core::material::globals(n, tp)), tex.ncomp, tex.blend, tex.mapping.mode); println!("      mapping {:?}", tex.mapping);
+            for c in &tex.comps[..tex.ncomp] {
+                println!("      comp flags {:#x} ntype {} mode {} oct {} acc {} turb {} t_type {} filter {:?} colour mode {} m {:?}", c.flags, c.ntype, c.mode, c.octaves, c.acc, c.turb, c.t_type, c.filter, c.colour.mode, c.m);
+            }
+        }
         if let reborn_core::material::Texture::Picture { space, .. } = &o.material.texture {
             println!("   picture uvw {:?}", space.apply(p));
         }
