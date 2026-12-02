@@ -117,6 +117,47 @@ impl Image {
     /// up the image), truncated to the pixel, wrapped, and blended bilinearly with pixels x + 1 and
     /// y + 1 by the fractions.
     pub fn sample_bryce(&self, u: f64, v: f64) -> [f32; 4] {
+        if std::env::var_os("REBORN_PICTFLOAT").is_some() {
+            return self.sample_bryce_float(u, v);
+        }
+        // 0x5c789a..0x5c7a64 and the texel blend 0x5c76f0: x = w u and y = h - h v are truncated toward
+        // zero (ftol); the fractions x - trunc(x), y - trunc(y) are negative for negative coordinates; an
+        // index i < 0 wraps to n - (-i mod n) - 1, the neighbour is that index + 1 (wrapped); the blend of
+        // two texels returns the first when the fraction is <= 0, the second when it is >= 1, and else
+        // a + trunc((b - a) f) per byte, first along x for both rows, then along y on those bytes.
+        // gdb on materials1's ball (workdata/mixnear.sh, pictprobe.sh): at (u, v) = (1.09304, 1.48069) on
+        // the 180 x 180 picture (x 16.747, y -86.52) the colour is (155, 154, 87, 146)/255, texels (16, 93)
+        // = (153, 153, 79, 144) and (17, 93) = (156, 155, 91, 148) blended by 0.747, with no share of row
+        // 94; at (1.02244, 1.44144) it is texel (4, 100) = (168, 166, 83, 157). REBORN_PICTFLOAT restores
+        // the floating bilinear blend with Euclidean wrapping.
+        let (x, y) = (self.w as f64 * u, self.h as f64 - self.h as f64 * v);
+        let (x0, y0) = (x.trunc(), y.trunc());
+        let (fx, fy) = (x - x0, y - y0);
+        let (xi, yi) = (Self::wrap_bryce(x0 as i64, self.w), Self::wrap_bryce(y0 as i64, self.h));
+        let (x1, y1) = ((xi + 1) % self.w, (yi + 1) % self.h);
+        let at = |xi: usize, yi: usize| self.px[yi * self.w + xi];
+        let lerp = |a: [u8; 4], b: [u8; 4], f: f64| -> [u8; 4] {
+            if f <= 0.0 {
+                a
+            } else if f >= 1.0 {
+                b
+            } else {
+                std::array::from_fn(|k| (a[k] as i32 + ((b[k] as i32 - a[k] as i32) as f64 * f) as i32) as u8)
+            }
+        };
+        let top = lerp(at(xi, yi), at(x1, yi), fx);
+        let bot = lerp(at(xi, y1), at(x1, y1), fx);
+        let c = lerp(top, bot, fy);
+        std::array::from_fn(|k| c[k] as f32 / 255.0)
+    }
+
+    /// Bryce's wrap of a truncated texel index (0x5c78f1..0x5c7926): i mod n, or n - (-i mod n) - 1 below 0.
+    pub fn wrap_bryce(i: i64, n: usize) -> usize {
+        let n = n as i64;
+        (if i >= 0 { i % n } else { n - ((-i) % n) - 1 }) as usize
+    }
+
+    fn sample_bryce_float(&self, u: f64, v: f64) -> [f32; 4] {
         let x = self.w as f64 * u;
         let y = self.h as f64 - self.h as f64 * v;
         let (x0, y0) = (x.trunc(), y.trunc());
@@ -142,13 +183,20 @@ impl Image {
     pub fn bump_bryce(&self, u: f64, v: f64) -> (f64, f64) {
         let x = (self.w as f64 * u).trunc() as i64;
         let y = (self.h as f64 - self.h as f64 * v).trunc() as i64;
-        let at = |xi: i64, yi: i64| {
-            let xi = xi.rem_euclid(self.w as i64) as usize;
-            let yi = yi.rem_euclid(self.h as i64) as usize;
-            self.px[yi * self.w + xi][3] as f64
-        };
-        let a = at(x, y);
-        ((a - at(x + 1, y)) / 255.0, (at(x, y + 1) - a) / 255.0)
+        if std::env::var_os("REBORN_PICTFLOAT").is_some() {
+            let at = |xi: i64, yi: i64| {
+                let xi = xi.rem_euclid(self.w as i64) as usize;
+                let yi = yi.rem_euclid(self.h as i64) as usize;
+                self.px[yi * self.w + xi][3] as f64
+            };
+            let a = at(x, y);
+            return ((a - at(x + 1, y)) / 255.0, (at(x, y + 1) - a) / 255.0);
+        }
+        // The same wrapped texels as the lookup (pointers [esp+0x14], [esp+0x18] and ebx at 0x5c7adc).
+        let (xi, yi) = (Self::wrap_bryce(x, self.w), Self::wrap_bryce(y, self.h));
+        let at = |xi: usize, yi: usize| self.px[yi * self.w + xi][3] as f64;
+        let a = at(xi, yi);
+        ((a - at((xi + 1) % self.w, yi)) / 255.0, (at(xi, (yi + 1) % self.h) - a) / 255.0)
     }
 }
 

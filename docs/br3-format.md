@@ -2628,3 +2628,24 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   equal ours). REBORN_BUMPNEG=0 drops negative bumps as before.
 - Within 1 level: materials1 96.19 % -> 98.34 %, materialscompleted 92.78 -> 96.70, animatemat 92.08 ->
   95.21, animatematcompleted 93.64 -> 96.50; more than 16 off roughly halves in all four. No scene worse.
+
+## Picture lookup, exactly (0x5c789a..0x5c7a64, blend 0x5c76f0)
+
+- x = w u and y = h - h v are truncated toward zero (ftol), and the fractions are x - trunc(x), y - trunc(y):
+  negative for negative coordinates (v > 1 gives y < 0). A negative index i wraps to n - (-i mod n) - 1,
+  a non-negative one to i mod n; the neighbour is that index + 1, wrapped. The blend of two texels
+  (0x5c76f0) returns the first when the fraction is <= 0 (0x62c548), the second when it is >= 1
+  (0x62c550), else a + trunc((b - a) f) per byte; it runs along x for both rows and then along y on the
+  resulting bytes. So below zero there is no blending along that axis at all, and each stage truncates.
+- gdb on materials1's ball (workdata/mixnear.sh for the channel mixer's slot colour, pictprobe.sh for the
+  lookup's (u, v); examples/picttexel for the texels): at (1.09304, 1.48069) on the 180 x 180 picture the
+  slot colour is (155, 154, 87, 146)/255 = texels (16, 93) (153, 153, 79, 144) and (17, 93) (156, 155, 91,
+  148) blended by 0.747, with nothing of row 94; at (1.02244, 1.44144) it is texel (4, 100). Our float
+  blend with Euclidean wrapping took the wrong row (101) and extrapolated with the negative fraction.
+- Both pictures probed take the interpolating path (workdata/pictpath.sh: the test at 0x5c7887 is 1 for
+  materials1 and kairock). Image::sample_bryce / bump_bryce / wrap_bryce. REBORN_PICTFLOAT restores the
+  old lookup.
+- Within 1 level: earth 97.46 % -> 99.99 % (identical 70.9 -> 99.8), materials1 98.34 -> 99.87, kairock
+  identical 81.8 -> 96.4, technocity 93.66 -> 97.98, arrangingobjectscompleted 97.79 -> 99.10,
+  calypsospacebase 97.18 -> 98.66, camerascenecompleted 98.22 -> 99.43, animatetutor(completed) and
+  editingmapcompleted 99.21 -> 99.89; 20/54 pass. No scene worse.
