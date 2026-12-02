@@ -2615,3 +2615,16 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   ours was (0.0198, 0.0125, 0.0125), now the same. REBORN_DARKNIGHTB keeps the conversion.
 - Within 1 level: materials1 85.72 % -> 96.19 %, materialscompleted 82.11 -> 92.78, rendertut 80.55 ->
   90.67. No scene worse.
+
+## Negative bump heights
+
+- The material's bump value keeps its sign. gdb at the bump step 0x5617e2 on materials1's logs (bump value
+  -1.0 in the record; workdata/bumpnear.sh materials1 "2.6130 0.4010 0.3800 0.03"): amount -20.000000,
+  vectors (0.050640, -0.008004, -0.038774) and (-0.054404, -0.000078, 0.083560) at (2.598236, 0.408340,
+  0.382492) and (2.601180, 0.408928, 0.395971). Our importer clamped the value to 0 and left the logs
+  smooth; with the sign kept our vectors there are (0.050752, -0.008004, -0.038730) and (-0.054479,
+  -0.000079, 0.083393). The logs' colour texture already matched (workdata/mixnear.sh, the channel mixer
+  0x561110 filtered by hit point: slot A colours (0.4824, 0.3961, 0.3255), (0.4706, 0.3765, 0.2980), ...
+  equal ours). REBORN_BUMPNEG=0 drops negative bumps as before.
+- Within 1 level: materials1 96.19 % -> 98.34 %, materialscompleted 92.78 -> 96.70, animatemat 92.08 ->
+  95.21, animatematcompleted 93.64 -> 96.50; more than 16 off roughly halves in all four. No scene worse.

@@ -570,7 +570,8 @@ fn read_material(d: &[u8]) -> Option<BrMaterial> {
         specularity: v(2),
         transparency: v(3),
         reflection: v(4),
-        bump: v(5),
+        // The bump height keeps its sign (-1..1 in the Materials Lab); see the negative-bump note at its use.
+        bump: if std::env::var("REBORN_BUMPNEG").is_ok_and(|v| v == "0") { v(5) } else { r.f32(MAT_VALUES + 40 * 5).clamp(-4.0, 4.0) },
         metallicity: v(6),
         refraction: r.f32(MAT_REFRACT),
     })
@@ -796,7 +797,12 @@ impl BrMaterial {
         // the camera ray of pixel (374, 154) along (0.1015, 0.6992, −0.7077) from (−4.965, 3.772, −15.196),
         // i.e. off the normal (0.009, 0.324, −0.946), not the sphere's own (0.012, 0.304, −0.953).
         // REBORN_BUMPMIN=0.01 restores the old cut-off.
-        if self.bump > std::env::var("REBORN_BUMPMIN").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0) && bump_slot {
+        // A negative bump height counts too (the bumps point in): gdb at the bump step (workdata/bumpnear.sh
+        // materials1 "2.6130 0.4010 0.3800 0.03") on the logs, bump value -1: amount -20.000000 with vectors
+        // such as (0.050640, -0.008004, -0.038774). Ours left them unbumped. REBORN_BUMPNEG=0 drops them.
+        let neg_ok = std::env::var("REBORN_BUMPNEG").map_or(true, |v| v != "0");
+        let bump_min: f32 = std::env::var("REBORN_BUMPMIN").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+        if (self.bump > bump_min || (neg_ok && self.bump < 0.0)) && bump_slot {
             let tex = self.bump_tex.and_then(|p| textures.get(&p)).filter(|t| t.supported()).zip(perm).map(|(t, p)| (t.clone(), p.clone(), Default::default()));
             let k: f32 = std::env::var("REBORN_BUMPK").ok().and_then(|v| v.parse().ok()).unwrap_or(0.3);
             let exact = tex.is_some() && std::env::var_os("REBORN_OLDBUMP").is_none();
