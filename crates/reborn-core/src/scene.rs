@@ -23,6 +23,8 @@ pub struct Hit {
     pub front: Option<bool>,
     /// Terrains: the hit triangle's geometric normal in world space (upper side). None for other shapes.
     pub geo: Option<Vec3>,
+    /// Meshes: the hit triangle's flat normal as wound faces along the ray (the face is seen from behind).
+    pub back: bool,
 }
 
 thread_local! {
@@ -997,7 +999,7 @@ impl Scene {
                             }
                             if (!any_int || in_int) && !in_neg {
                                 t_max = travelled + t;
-                                best = Some(Hit { t: t_max, n, obj: i, front: None, geo: None });
+                                best = Some(Hit { t: t_max, n, obj: i, front: None, geo: None, back: false });
                                 break;
                             }
                             travelled += t + 1e-4;
@@ -1041,18 +1043,22 @@ impl Scene {
                 }
                 t_max = t;
                 // The hit triangle's flat normal, for terrains (upper side): shadow rays start at hit + 1e-4 G
-                // on the light's side of it. Meshes keep the smoothed normal's side (with the flat normal
-                // duck got worse, more than 16 off 0.146 % -> 0.250 %; REBORN_MESHGEO tries it).
+                // on the light's side of it. Meshes the same, with the triangle's flat normal: gdb, duck's
+                // Render to Disk pixel (291, 176) (workdata/disktreep.sh, ALL=1): the sun's ray starts at
+                // (2.57414176, 4.64145836, -3.64628258) = hit (2.57411490, 4.64144629, -3.64618702) + 1e-4
+                // (0.268557, 0.120702, -0.955672), the flat normal as wound, and goes free. (Tried before
+                // the back-face bump rule it made duck worse.) REBORN_NOMESHGEO keeps the smoothed side.
                 let geo = match &obj.shape {
                     Shape::Terrain(_) => front.and(TERRAIN_GEO.with(|f| f.get())),
-                    Shape::Mesh(_) if std::env::var_os("REBORN_MESHGEO").is_some() => Some(crate::mesh::LAST_GEO.with(|c| c.get())).filter(|g| *g != Vec3::ZERO),
+                    Shape::Mesh(_) if std::env::var_os("REBORN_NOMESHGEO").is_none() => Some(crate::mesh::LAST_GEO.with(|c| c.get())).filter(|g| *g != Vec3::ZERO),
                     _ => None,
                 }
                 .map(|g| match &obj.xform {
                     Some(x) => (x.to_local.transpose() * g).normalize(),
                     None => g,
                 });
-                best = Some(Hit { t, n, obj: i, front, geo });
+                let back = matches!(obj.shape, Shape::Mesh(_)) && crate::mesh::LAST_GEO.with(|c| c.get()).dot(match &obj.xform { Some(x) => x.to_local * ray.d, None => ray.d }) > 0.0;
+                best = Some(Hit { t, n, obj: i, front, geo, back });
             }
         }
         if std::env::var_os("REBORN_NOCSG").is_none() {
@@ -1084,7 +1090,7 @@ impl Scene {
             for (i, obj) in self.objects.iter().enumerate().filter(|(_, o)| o.csg.is_some_and(|(g, r)| g != 0 && r != Role::Negative)) {
                 if let Some((t, n)) = obj.intersect(ray, t_max) {
                     t_max = t;
-                    best = Some(Hit { t, n, obj: i, front: None, geo: None });
+                    best = Some(Hit { t, n, obj: i, front: None, geo: None, back: false });
                 }
             }
         }
@@ -1387,7 +1393,7 @@ impl Scene {
             // away from the viewer, and the hit is a front face of what remains, so the normal is turned
             // (terrains, open sheets, keep theirs). REBORN_CSGMEMBERN keeps the member's normal.
             let n = if self.objects[e.pos].csg.is_some_and(|(_, r)| r == Role::Negative) && !matches!(self.objects[e.pos].shape, Shape::Terrain(_) | Shape::Plane { .. }) && std::env::var_os("REBORN_CSGMEMBERN").is_none() { -e.n } else { e.n };
-            Hit { t: e.t, n, obj: e.owner, front: None, geo }
+            Hit { t: e.t, n, obj: e.owner, front: None, geo, back: false }
         })
     }
 
@@ -1418,7 +1424,7 @@ impl Scene {
             if p_in != p_out {
                 // Cut faces of negative objects face the other way.
                 let n = if self.objects[i].csg.is_some_and(|(gg, r)| (r == Role::Negative) ^ self.csg_within(gg, g).unwrap_or(false)) { -n } else { n };
-                return Some(Hit { t: th, n, obj: i, front: None, geo: None });
+                return Some(Hit { t: th, n, obj: i, front: None, geo: None, back: false });
             }
             t0 = th + eps;
         }

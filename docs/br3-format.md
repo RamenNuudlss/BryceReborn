@@ -2918,3 +2918,21 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   from below, (0.1234, 0.3954, 0.5436); now (0.3676, 0.5200, 0.5992). REBORN_PLANEREHIT restores it.
 - creatingobjectscompleted within 1 level 98.59 % -> 99.30 %, more than 16 off 0.090 % -> 0.015 %
   (passes); duck 99.41 -> 99.54; skeletondream 0.046 -> 0.038; none worse; 32/54 pass.
+
+## Mesh triangles seen from behind: bump before the turn, shadow start on the flat normal
+
+- A mesh triangle whose flat normal (as wound) points along the ray is bumped like any surface seen from
+  behind: the bump goes on the surface's own normal and the result is turned toward the viewer afterwards
+  (the light loop's negation, 0x5e2725..0x5e27d2), which mirrors the tilt. Our mesh hits already return
+  the turned smoothed normal and count as front hits, so the rule was skipped. gdb, duck's Render to Disk
+  pixel (291, 176) (workdata/disknorm.sh): geometric normal (0.268557, 0.120702, -0.955672), shading
+  normal (-0.267385, 0.586189, 0.764779), colour (0.44575641, 0.41527420, 0.40427446); ours bumped the
+  turned normal to (-0.101, -0.551, 0.828), away from the sun, colour (0.1435, 0.1398, 0.1465). Hit.back
+  carries the flag; REBORN_MESHBACKBUMP restores the old order.
+- The shadow ray from a mesh starts at hit + 1e-4 x the triangle's flat normal on the light's side, as for
+  terrains: same pixel (ALL=1), the sun's ray starts at (2.57414176, 4.64145836, -3.64628258) = hit
+  (2.57411490, 4.64144629, -3.64618702) + 1e-4 G and goes free. With the smoothed normal's side ours was
+  stopped by the neighbouring triangle. (Tried alone earlier it made duck worse; with the bump rule it
+  is right.) REBORN_NOMESHGEO keeps the smoothed side. Ours now (0.4460, 0.4155, 0.4045).
+- asteroidcloud within 1 level 91.24 % -> 99.77 %, more than 16 off 1.400 % -> 0.001 % (passes); duck
+  99.54 -> 99.98, 0.143 -> 0.002 (passes); skeletondream 0.038 -> 0.019; none worse; 34/54 pass.

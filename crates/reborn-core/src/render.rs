@@ -666,7 +666,13 @@ impl Scene {
         // turned toward the viewer afterwards (the light loop negates the shading normal ctx+0x168 when the
         // geometric one, ctx+0x150, faces away: 0x5e2725..0x5e27d2), so the tilt is mirrored compared with
         // bumping the turned normal. REBORN_BUMPFLIPFIRST bumps the turned normal as before.
-        let ns = if inside && std::env::var_os("REBORN_BUMPFLIPFIRST").is_none() { -m.bumped_normal(p, -n) } else { m.bumped_normal(p, n) };
+        // The same holds for a mesh triangle seen from behind (its hit counts as a front hit here, the
+        // smoothed normal already turned). gdb, duck's Render to Disk pixel (291, 176) (workdata/
+        // disknorm.sh): geometric normal (0.268557, 0.120702, -0.955672) along the ray, shading normal
+        // (-0.267385, 0.586189, 0.764779), lit; ours bumped the turned normal to (-0.101, -0.551, 0.828),
+        // facing away from the sun. REBORN_MESHBACKBUMP bumps the turned normal as before.
+        let back = hit.back && std::env::var_os("REBORN_MESHBACKBUMP").is_none();
+        let ns = if (inside || back) && std::env::var_os("REBORN_BUMPFLIPFIRST").is_none() { -m.bumped_normal(p, -n) } else { m.bumped_normal(p, n) };
         let mut fuzzy: Option<(f32, Vec3)> = None;
         // The flag-8 lerp toward the unweighted continuation, applied after the haze (see below).
         let mut late_lerp: Option<(Vec3, f32)> = None;
