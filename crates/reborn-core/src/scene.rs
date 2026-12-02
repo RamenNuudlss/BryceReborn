@@ -1103,7 +1103,15 @@ impl Scene {
             if ld.y.abs() < 1e-12 {
                 return Vec::new();
             }
-            return vec![((*y - lo.y) / ld.y, n), ((*y - 1.0e6 - lo.y) / ld.y, -n)];
+            // In the order along the ray, so that the first is the entry: a ray going up from below the
+            // plane (a shadow ray out of a crack) enters at the far side and leaves through the surface.
+            // gdb ray tree on eteggs's Render to Disk (workdata/disknorm.sh eteggs 400 500): the sun's
+            // shadow ray from the crack wall at (0.13997984, -0.66706653, -2.21699125) is stopped by the
+            // terrain at (0.30156967, -0.47101674, -2.61990452) (T 0), our terrain crossing at 0.4763
+            // along it; with the surface listed first whatever the direction the plane had no span there
+            // and the ray went free, lighting the wall. REBORN_PLANECROSSORDER keeps the old order.
+            let (a, b) = (((*y - lo.y) / ld.y, n), ((*y - 1.0e6 - lo.y) / ld.y, -n));
+            return if a.0 <= b.0 || std::env::var_os("REBORN_PLANECROSSORDER").is_some() { vec![a, b] } else { vec![b, a] };
         }
         let step = 1e-4 / ray.d.length().max(1e-9);
         let walk = |dir: Vec3| {
@@ -1164,6 +1172,9 @@ impl Scene {
             };
             present[r] = true;
             let hits = self.csg_crossings(i, ray);
+            if std::env::var_os("REBORN_CSGDEBUG").is_some() {
+                eprintln!("csg member {i} {} role {r} crossings {:?}", o.name, hits.iter().map(|h| h.0).collect::<Vec<_>>());
+            }
             any_pos |= r == 0 && !hits.is_empty();
             if hits.len() <= 1 {
                 continue;

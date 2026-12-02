@@ -2698,3 +2698,16 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   let through that picture got worse (more than 16 off 0.284 % -> 3.547 %), so the rule is limited to what
   the probe shows. render::glow4. REBORN_SHADOW2000 keeps the block.
 - citydesertdusklanding within 1 level 94.98 % -> 97.13 %, more than 16 off 2.270 % -> 0.726 %.
+
+## Plane crossings in boolean groups are taken in ray order
+
+- For the interval evaluation a plane lists two crossings (its surface and the far side 1e6 below). They
+  must be in the order along the ray, the first being the entry: a ray that goes up from below the plane
+  (a shadow ray out of a crack) enters at the far side and leaves through the surface. gdb ray tree on
+  eteggs's Render to Disk (workdata/disknorm.sh eteggs 400 500): the sun's shadow ray from the crack wall
+  at (0.13997984, -0.66706653, -2.21699125) is stopped by the negative terrain at (0.30156967,
+  -0.47101674, -2.61990452), T 0, colour of the wall (0.0947, 0.0765, 0.0583). Ours listed the surface
+  first whatever the direction, the plane then had no span along that ray and the wall was sunlit (0.276,
+  0.257, 0.162). examples/hitalong (Scene::intersect along a ray; REBORN_CSGDEBUG prints each member's
+  crossings) now gives (0.301570, -0.471017, -2.619904). REBORN_PLANECROSSORDER keeps the old order.
+- eteggs within 1 level 92.27 % -> 93.69 %, more than 16 off 1.996 % -> 0.998 %. No other scene moves.
