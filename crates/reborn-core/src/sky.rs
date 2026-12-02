@@ -635,8 +635,15 @@ impl ExactDome {
 
     /// The night colour C (memory +0x3dc). At night the sky set-up copies it into the sun object's
     /// light colour (0x590222..: sun +0xbb0), which then lights surfaces with intensity 287/255.
+    /// The night light's colour: the clamped night colour sky+0x3d0 = min(C, (0.374, 0.374, 0.438)), which
+    /// the set-up selects (sky+0x4a8) and copies into the sun object (0x590222; static decode in
+    /// docs/re-notes/moon.md). gdb light loop on lighttut (workdata/lightpx.sh lighttut 240 315): colour
+    /// (0.3599, 0.3599, 0.4380), I 1.1255, where C is (0.3599, 0.3599, 0.4496). REBORN_NIGHTCRAW keeps C.
     pub fn night_light(&self) -> Vec3 {
-        self.c
+        if std::env::var_os("REBORN_NIGHTCRAW").is_some() {
+            return self.c;
+        }
+        self.c.min(Vec3::new(0.374, 0.374, 0.438))
     }
 
     pub fn color(&self, d: Vec3) -> Vec3 {

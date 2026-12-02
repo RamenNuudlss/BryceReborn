@@ -2575,3 +2575,14 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   taken for an inner face. REBORN_MESHSMOOTHFACE turns the smoothed normal to face the ray as before.
 - skeletondream more than 16 off 0.187 % -> 0.046 % (within 1: 98.52 %), duck 0.304 -> 0.147,
   asteroidcloud slightly better; no scene worse.
+
+## Night light colour is the clamped one
+
+- The sun object's colour at night is sky+0x3d0 = min(C, (0.374, 0.374, 0.438)) (0x58f795..0x58f804,
+  selected at 0x58fdc1 / 0x58fe50 and copied at 0x590222; static decode in docs/re-notes/moon.md), not C
+  itself. gdb light loop on lighttut (workdata/lightpx.sh lighttut 240 315): colour (0.3599, 0.3599,
+  0.4380), I 1.1255; our C is (0.3599, 0.3599, 0.4496), which gave the ground a blue 2 levels too high
+  (sample (0.63654, 0.57522, 0.46355) against (0.6365, 0.5752, 0.4692)). ExactDome::night_light clamps.
+  REBORN_NIGHTCRAW keeps C.
+- lighttut within 1 level 91.10 % -> 99.58 %, lightcompleted 84.35 -> 91.31; identical pixels animatemat
+  54.4 % -> 88.1 %, animatematcompleted 53.2 -> 86.8. No scene worse.
