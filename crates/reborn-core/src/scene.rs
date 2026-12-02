@@ -702,6 +702,49 @@ impl Camera {
         Camera { position, target, fov_deg, fov_horizontal: false, up: None, zoom: (1.0, 1.0), pan: (0.0, 0.0), ortho: None }
     }
 
+    /// Ray through normalised screen coords, worked in doubles and rounded once at the end. Bryce's rays
+    /// are doubles; with single-precision arithmetic the small component of a near-level ray carries the
+    /// rounding of the large ones (about 3e-8 absolute), which moves a hit 1400 units out by 0.005 - more
+    /// than the grain of a fine noise texture. gdb ray tree, creatingobjectscompleted pixel (146, 241)
+    /// (workdata/disktreep.sh): direction (-0.85328898, -0.00202873, 0.52143437) meets the water at
+    /// (-1210.65081048, 0.09784955, 735.92466343); ours met it at (-1210.646, 0.098, 735.922).
+    /// REBORN_RAYF32 keeps the single-precision ray.
+    pub fn ray64(&self, sx: f64, sy: f64, aspect: f64) -> Ray {
+        use glam::DVec3;
+        if std::env::var_os("REBORN_RAYF32").is_some() {
+            return self.ray(sx as f32, sy as f32, aspect as f32);
+        }
+        let fwd = (self.target.as_dvec3() - self.position.as_dvec3()).normalize();
+        let up0 = self.up.map_or(DVec3::Y, |u| u.as_dvec3());
+        let right = up0.cross(fwd).normalize();
+        let up = fwd.cross(right);
+        let fov = (self.fov_deg as f64).to_radians();
+        let t = (fov * 0.5).tan();
+        let (mut hx, mut hy) = if self.fov_horizontal && std::env::var_os("REBORN_FOVDIAG").is_none() {
+            let hx = (fov * 0.4).tan();
+            (hx, hx / aspect)
+        } else if self.fov_horizontal {
+            let a = if std::env::var_os("REBORN_FOV43").is_some() { 4.0 / 3.0 } else { aspect };
+            let diag = (1.0 + a * a).sqrt();
+            (t * aspect / diag, t / diag)
+        } else {
+            (t * aspect, t)
+        };
+        if let Some(k) = std::env::var("REBORN_HXK").ok().and_then(|v| v.parse::<f64>().ok()) {
+            hx *= k;
+            hy *= k;
+        }
+        let (kx, ky) = pan_k();
+        let px = (sx + self.pan.0 as f64 * kx as f64) * hx * self.zoom.0 as f64;
+        let py = (sy + self.pan.1 as f64 * ky as f64) * hy * self.zoom.1 as f64;
+        if let Some(hh) = self.ortho {
+            let o = self.position.as_dvec3() + right * (sx * hh as f64 * aspect) + up * (sy * hh as f64);
+            return Ray { o: o.as_vec3(), d: fwd.as_vec3() };
+        }
+        let d = (fwd + right * px + up * py).normalize();
+        Ray { o: self.position, d: d.as_vec3() }
+    }
+
     /// Ray through normalised screen coords (sx, sy in [-1,1], y up).
     pub fn ray(&self, sx: f32, sy: f32, aspect: f32) -> Ray {
         let fwd = (self.target - self.position).normalize();
@@ -908,6 +951,14 @@ thread_local! {
     /// faces (gdb, animatetutor: rays leaving the beach-ball sphere inward hit Sphere 3 again on its far
     /// side). Rays that merely start inside a solid (a camera in a sphere) still skip its inner faces.
     pub static ENTERED: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// The infinite plane a secondary ray was spawned on, with the ray's origin: that ray cannot meet the
+    /// plane again (a line crosses a plane once; Bryce's hit point is a double lying on the plane, so the
+    /// second crossing falls below its 1e-4 minimum), but our single-precision hit point can lie 1e-7 off
+    /// it and a grazing ray then crosses it 1e-3 further on. gdb ray tree, creatingobjectscompleted pixel
+    /// (442, 265) (workdata/disktreep.sh): the ray reflected off the water at (-37.98219548, 0.09784955,
+    /// 57.69874156) with direction y +0.00042202 leaves to the sky (object 0); ours met the water again
+    /// 0.0004 on, from below. REBORN_PLANEREHIT keeps the old behaviour.
+    pub static SPAWN_PLANE: std::cell::Cell<Option<(usize, Vec3)>> = const { std::cell::Cell::new(None) };
     /// Flag-2 (fuzzy) objects the current chain of straight continuations is inside. Their counters
     /// (+0x890) stay raised while the continuation is traced (0x5e5734 / 0x5e579e), so each one's far
     /// side is met even when another object was entered in between (discogateway's overlapping spheres:
@@ -920,7 +971,11 @@ impl Scene {
         let mut best: Option<Hit> = None;
         let mut t_max = f32::INFINITY;
         let mut groups: Vec<u32> = Vec::new();
+        let spawn = SPAWN_PLANE.with(|s| s.get()).filter(|(_, o)| *o == ray.o).map(|(i, _)| i);
         for (i, obj) in self.objects.iter().enumerate() {
+            if spawn == Some(i) {
+                continue;
+            }
             // Group 0 = not grouped: the role is kept but does nothing (as in Bryce).
             if let Some((g, role)) = obj.csg.filter(|(g, _)| *g != 0) {
                 if matches!(obj.shape, Shape::Mesh(_)) {

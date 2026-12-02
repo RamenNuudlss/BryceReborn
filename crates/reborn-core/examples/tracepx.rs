@@ -14,12 +14,14 @@ fn main() {
         let o = imp.scene.camera.position;
         reborn_core::scene::Ray { o, d: (p - o).normalize() }
     } else {
-        let (w, h, x, y): (f32, f32, f32, f32) = (a[2].parse().unwrap(), a[3].parse().unwrap(), a[4].parse().unwrap(), a[5].parse().unwrap());
-        imp.scene.camera.ray((x + 0.5) / w * 2.0 - 1.0, 1.0 - (y + 0.5) / h * 2.0, w / h)
+        let (w, h, x, y): (f64, f64, f64, f64) = (a[2].parse().unwrap(), a[3].parse().unwrap(), a[4].parse().unwrap(), a[5].parse().unwrap());
+        let (u, v) = ((x + 0.5) / w, (y + 0.5) / h);
+        let (u, v) = if std::env::var_os("REBORN_UVF32").is_some() { (u as f32 as f64, v as f32 as f64) } else { (u, v) };
+        imp.scene.camera.ray64(u * 2.0 - 1.0, 1.0 - v * 2.0, w / h)
     };
     if std::env::var_os("REBORN_SHADEPROBE").is_some() {
         reborn_core::render::set_shade_probe(true);
     }
     let c = imp.scene.trace(&r, 0, reborn_core::render::bryce_max_depth());
-    println!("o {:.5} d {:.6} colour {c:.4}", r.o, r.d.normalize());
+    println!("o {:.5} d {:.9} colour {c:.4}", r.o, r.d);
 }

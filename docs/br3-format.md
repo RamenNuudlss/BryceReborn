@@ -2896,3 +2896,25 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
 - arrangingobjectscompleted more than 16 off 0.157 % -> 0.039 % (passes), camerascenecompleted
   0.082 -> 0.045 (passes), rendertut 0.144 -> 0.121, six passing scenes slightly better; none worse;
   31/54 pass.
+
+## Camera rays in doubles; a ray spawned on a flat or convex shape does not meet it again
+
+- Bryce's rays are doubles. Our camera ray was built in single precision, so the small component of a
+  near-level ray carried the rounding of the large ones (about 3e-8 absolute) and a hit 1400 units out
+  moved by 0.005 - more than the grain of a fine noise texture. gdb ray tree, creatingobjectscompleted
+  pixel (146, 241) (workdata/disktreep.sh): direction (-0.85328898, -0.00202873, 0.52143437) meets the
+  water at (-1210.65081048, 0.09784955, 735.92466343), colour (0.6497, 0.7175, 0.7291); ours met it at
+  (-1210.646, 0.098, 735.922), colour (0.5396, 0.6491, 0.7122). Camera::ray64 works the direction in
+  doubles and rounds once (first sample and the seven antialiasing samples); ours now (0.6496, 0.7174,
+  0.7293). The screen coordinate is a double too: rounded to f32 first the old colour comes back.
+  REBORN_RAYF32 restores the single-precision ray.
+- A ray reflected or transmitted at a hit on an ungrouped flat shape (plane, disk, square), or reflected
+  off the outside of an ungrouped convex one (sphere, cube, cylinder, cone), skips that object
+  (scene::SPAWN_PLANE): a line cannot meet it again, and Bryce's double hit point lies on the surface so
+  its second crossing falls under the 1e-4 minimum, but our f32 hit point can lie 1e-7 inside and a
+  grazing ray then crosses the surface again. Same scene, pixel (442, 265): the ray reflected off the
+  water slab at (-37.98219548, 0.09784955, 57.69874156) with direction y +0.00042202 goes to the sky
+  (object 0), pixel colour (0.36760402, 0.51996177, 0.59915537); ours met the slab's top again 0.0004 on
+  from below, (0.1234, 0.3954, 0.5436); now (0.3676, 0.5200, 0.5992). REBORN_PLANEREHIT restores it.
+- creatingobjectscompleted within 1 level 98.59 % -> 99.30 %, more than 16 off 0.090 % -> 0.015 %
+  (passes); duck 99.41 -> 99.54; skeletondream 0.046 -> 0.038; none worse; 32/54 pass.

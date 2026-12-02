@@ -537,6 +537,18 @@ impl Scene {
         Some((self.march_exact(ray, o, entry, exit_t, v, &ex, sphere, 0).1, adv))
     }
 
+    /// Marks `o` as the origin of a ray spawned on object `obj` that cannot meet it again (see
+    /// scene::SPAWN_PLANE): any ray off an ungrouped flat shape, and with `outward` (a ray reflected off
+    /// the outside) an ungrouped convex one. Returns the previous mark for the caller to restore.
+    fn spawn_on_plane(&self, obj: usize, o: Vec3, outward: bool) -> Option<(usize, Vec3)> {
+        use crate::scene::Shape;
+        let ob = &self.objects[obj];
+        let flat = matches!(ob.shape, Shape::Plane { .. } | Shape::Disk | Shape::Square);
+        let convex = matches!(ob.shape, Shape::Sphere { .. } | Shape::Cube { .. } | Shape::Cylinder | Shape::Cone);
+        let on = (flat || (convex && outward)) && ob.csg.is_none_or(|(g, _)| g == 0) && std::env::var_os("REBORN_PLANEREHIT").is_none();
+        crate::scene::SPAWN_PLANE.with(|s| s.replace(if on { Some((obj, o)) } else { None }))
+    }
+
     pub fn trace(&self, ray: &Ray, depth: u32, max_depth: u32) -> Vec3 {
         let c = self.trace_surface(ray, depth, max_depth);
         if depth > 0 || !self.lights.iter().any(|l| l.visible.is_some()) {
@@ -1143,7 +1155,9 @@ impl Scene {
                 // corner pixel: the refracted ray under the water lands at texture z -1.097538; ours, started
                 // 1e-3 below the surface, at -1.097856. REBORN_NORMALOFFSET keeps the old start.
                 let ro = if std::env::var_os("REBORN_NORMALOFFSET").is_some() { p + n * 1e-3 } else { p + rd * child_off(p) };
+                let was_sp = self.spawn_on_plane(hit.obj, ro, !inside && rd.dot(n) > 0.0);
                 let mut r = self.trace(&Ray { o: ro, d: rd }, depth + 1, max_depth);
+                crate::scene::SPAWN_PLANE.with(|s| s.set(was_sp));
                 // A ray reflected off the inner face stays inside the object, so what it brings back passes
                 // the interior filter like a transmitted ray's (the filter belongs to the ray's inside
                 // object, 0x5e4154..0x5e44e1, whatever spawned the ray). gdb ray tree, thelight's glass
@@ -1215,7 +1229,9 @@ impl Scene {
                     let was = crate::scene::ENTERED.with(|e| e.replace(entered));
                     let tdn = td.normalize();
                     let to = if std::env::var_os("REBORN_NORMALOFFSET").is_some() { p - n * 1e-3 } else { p + tdn * child_off(p) };
+                    let was_sp = self.spawn_on_plane(hit.obj, to, false);
                     let mut t = self.trace(&Ray { o: to, d: tdn }, depth + 1, max_depth);
+                    crate::scene::SPAWN_PLANE.with(|s| s.set(was_sp));
                     let t_raw = t;
                     crate::scene::ENTERED.with(|e| e.set(was));
                     // Light seen through the inside of the object is filtered by its interior colour
@@ -1643,11 +1659,11 @@ impl Scene {
         let off = if aa == 1 && self.sample_corner && std::env::var_os("REBORN_SAMPLECENTRE").is_none() { 0.0 } else { 0.5 };
         for sy in 0..aa {
             for sx in 0..aa {
-                let fx = x as f32 + (sx as f32 + off) / aa as f32;
-                let fy = y as f32 + (sy as f32 + off) / aa as f32;
-                let u = fx / s.width as f32 * 2.0 - 1.0;
-                let v = 1.0 - fy / s.height as f32 * 2.0;
-                let ray = self.camera.ray(u, v, aspect);
+                let fx = x as f64 + (sx as f64 + off) / aa as f64;
+                let fy = y as f64 + (sy as f64 + off) / aa as f64;
+                let u = fx / s.width as f64 * 2.0 - 1.0;
+                let v = 1.0 - fy / s.height as f64 * 2.0;
+                let ray = self.camera.ray64(u, v, aspect as f64);
                 let before = crate::btexture::STALE.with(|c| c.get());
                 let c = self.trace(&ray, 0, s.max_depth);
                 if let Some(q) = probe {
@@ -1685,9 +1701,9 @@ impl Scene {
         let inv = 1.0f32 / 255.0;
         let mut acc = [old[0] as f32 * inv, old[1] as f32 * inv, old[2] as f32 * inv];
         for i in 0..7 {
-            let fx = ((x as f64 + XO[i]) / s.width as f64) as f32;
-            let fy = ((y as f64 + YO[i]) / s.height as f64) as f32;
-            let c = self.trace(&self.camera.ray(fx * 2.0 - 1.0, 1.0 - fy * 2.0, aspect), 0, s.max_depth);
+            let fx = (x as f64 + XO[i]) / s.width as f64;
+            let fy = (y as f64 + YO[i]) / s.height as f64;
+            let c = self.trace(&self.camera.ray64(fx * 2.0 - 1.0, 1.0 - fy * 2.0, aspect as f64), 0, s.max_depth);
             for (k, v) in [c.x, c.y, c.z].into_iter().enumerate() {
                 acc[k] += if v >= 0.0 { v.min(1.0) } else { 0.0 };
             }
