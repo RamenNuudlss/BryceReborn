@@ -1007,7 +1007,17 @@ impl Scene {
                 let use_interval = match interval.as_deref() {
                     Some("off") => false,
                     Some("all") => plain,
-                    _ => plain && self.objects.iter().any(|o| matches!(o.shape, Shape::Terrain(_)) && o.csg.is_some_and(|(gg, _)| gg == g)),
+                    // Groups with a negative or an intersect member are evaluated along the ray like the
+                    // terrain ones (Bryce's all-hits evaluation); with point containment a sliver thinner
+                    // than the test step is lost. gdb ray tree with shadow rays on arrangingobjectscompleted
+                    // (workdata/disknorm.sh arrangingobjectscompleted 574 273): the sun's ray from the sand
+                    // is stopped by the umbrella at (1.78040626, 1.45736411, 2.09648726), where it enters
+                    // Cone 1 through its cap 0.0011 from the rim and leaves at once; ours found no hit.
+                    // Groups of positive members only keep the old routine (with the interval evaluation
+                    // calypsospacebase, syncrovelo and torusballet got slightly worse).
+                    // REBORN_CSGINTERVAL=terrain restores the terrain-only rule.
+                    Some("terrain") => plain && self.objects.iter().any(|o| matches!(o.shape, Shape::Terrain(_)) && o.csg.is_some_and(|(gg, _)| gg == g)),
+                    _ => plain && self.objects.iter().any(|o| o.csg.is_some_and(|(gg, r)| gg == g && (matches!(o.shape, Shape::Terrain(_)) || r != Role::Positive))),
                 };
                 let h = if use_interval { self.intersect_csg_interval(ray, g, t_max) } else { self.intersect_csg(ray, g, t_max) };
                 if let Some(h) = h {
@@ -1139,7 +1149,10 @@ impl Scene {
             for _ in 0..64 {
                 match o.intersect(&Ray { o: start + dir * acc, d: dir }, f32::INFINITY) {
                     Some((t, n)) => {
-                        if acc + t - lead > 0.0 || lead == 0.0 {
+                        // A crossing at the origin itself (a ray that starts on the member's surface) is
+                        // taken by both walks within a small band and merged below, so that rounding can
+                        // neither drop nor double it.
+                        if acc + t - lead > -0.25 * step || lead == 0.0 {
                             out.push((acc + t - lead, n));
                         }
                         acc += t + step;
@@ -1315,7 +1328,11 @@ impl Scene {
                     });
                 }
             }
-            Hit { t: e.t, n: e.n, obj: e.owner, front: None, geo }
+            // A closed negative member's face is seen from inside that member: its outward normal points
+            // away from the viewer, and the hit is a front face of what remains, so the normal is turned
+            // (terrains, open sheets, keep theirs). REBORN_CSGMEMBERN keeps the member's normal.
+            let n = if self.objects[e.pos].csg.is_some_and(|(_, r)| r == Role::Negative) && !matches!(self.objects[e.pos].shape, Shape::Terrain(_) | Shape::Plane { .. }) && std::env::var_os("REBORN_CSGMEMBERN").is_none() { -e.n } else { e.n };
+            Hit { t: e.t, n, obj: e.owner, front: None, geo }
         })
     }
 

@@ -2859,3 +2859,24 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   ParamShape::uv. REBORN_CONECAPUV keeps the old parameters.
 - arrangingobjectscompleted more than 16 off 0.305 % -> 0.252 %, rendertut 0.251 -> 0.163, renderanimate
   0.034 -> 0.023. No scene worse.
+
+## Interval evaluation for every group with a negative or intersect member
+
+- Groups with a negative or an intersect member are now evaluated along the ray (Scene::
+  intersect_csg_interval, Bryce's all-hits evaluation), not only those with a terrain: point containment
+  loses slivers thinner than its test step. gdb ray tree with shadow rays on arrangingobjectscompleted
+  (workdata/disknorm.sh arrangingobjectscompleted 574 273): the sun's ray from the sand is stopped by the
+  umbrella at (1.78040626, 1.45736411, 2.09648726) (T 0), where it enters Cone 1 through the cap 0.0011
+  from the rim and leaves at once; the old routine found no hit there (REBORN_CSGDEBUG shows the
+  crossings: Cone 2 at 0.27934 and 0.28357, Cone 1 at 0.28823).
+- Two things the wider use needed: a closed negative member's cut face gets its normal turned toward the
+  viewer's side (terrains and planes keep theirs; REBORN_CSGMEMBERN: not), and a crossing at the ray's own
+  origin (a reflected ray starting on a cut wall) is taken by both crossing walks within a small band and
+  merged, so rounding can neither drop nor double it (vlx: inside its drilled sphere a dropped crossing
+  flipped the parity of one cylinder and the reflected ray flew through a wall).
+- Groups of positive members only keep the old routine: with the interval evaluation calypsospacebase,
+  syncrovelo and torusballet got slightly worse (their unions of transparent members; open).
+  REBORN_CSGINTERVAL=terrain restores the terrain-only rule, =all widens it to every group.
+- vlx within 1 level 98.34 % -> 99.94 %, no pixel more than 16 off (passes); channelmarker 98.73 -> 99.08,
+  0.175 % -> 0.023 % (passes); arrangingobjectscompleted 0.252 -> 0.157; rendertut 0.163 -> 0.144; none
+  worse; 29/54 pass. vlx renders about three times slower (14 members walked per ray).
