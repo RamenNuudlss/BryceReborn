@@ -797,8 +797,15 @@ impl ExactDome {
         }
         // Ground fog and haze along the ray (0x594620, called by the dome's tail 0x5940ff with
         // t = scale / (2·d.y)).
+        // An exactly level ray (the antialiasing sample at the top edge of the horizon row when the camera
+        // is level: d.y = 0) has t = |scale / (2 d.y)| without bound and takes the full haze; it was left
+        // unhazed, a dark sample in every pixel of that row (bouncingbal and pendulum row 240: reference
+        // (252, 254, 254), ours (222, 225, 242); the other seven samples equal Bryce's centre sample
+        // (0.99255, 0.99990, 1.0), workdata/disktreep.sh bouncingbal 100 240). REBORN_LEVELRAYRAW keeps it.
         if d.y != 0.0 {
             col = self.along(col, oy, d, (self.scale / (2.0 * d.y)).abs());
+        } else if std::env::var_os("REBORN_LEVELRAYRAW").is_none() {
+            col = self.along(col, oy, Vec3::new(d.x, 1e-12, d.z), (self.scale / 2e-12).abs());
         }
         col
     }

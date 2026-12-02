@@ -2529,3 +2529,15 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   media. REBORN_NOMEDIUMSHADOW turns it off.
 - Full resolution, within 1 level: creatingobjectscompleted 75.31 % -> 98.58 %, renderanimate 94.09 ->
   99.64, lighttut 87.13 -> 91.10, lightcompleted 80.46 -> 84.35, and small gains in six more; none worse.
+
+## Exactly level sky rays take the full haze
+
+- The dome's tail hazes a sky ray over t = |scale / (2 d.y)|. With a level camera the antialiasing sample
+  at the top edge of the horizon row has d.y = 0 exactly; our code skipped the haze for it and returned the
+  raw dome colour (bouncingbal: (0.065, 0.070, 0.605) among seven samples near (0.99, 1.0, 1.0)), which
+  darkened every pixel of that row: reference (252, 254, 254), ours (222, 225, 242). The centre sample of
+  that row equals Bryce's (workdata/disktreep.sh bouncingbal 100 240: (0.99255002, 0.99989748, 1.0)), and
+  the reference value is what eight near-white samples give. Sky::color_full now hazes the level ray over
+  an unbounded distance. REBORN_LEVELRAYRAW restores the old sample.
+- bouncingbal: more than 16 off 0.208 % -> 0.000 % (passes, 99.96 % within 1); pendulum 0.237 -> 0.029;
+  duck 0.376 -> 0.305; wetdune2 0.016 -> 0.004. No scene worse; 14/54 pass.
