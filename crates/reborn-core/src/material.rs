@@ -920,6 +920,18 @@ impl Material {
                         Vec3::new(-m.z, 0.0, m.x) * g.x + Vec3::new(-m.x, -1.0, -m.z) * g.y
                     }
                     Some((8, ..)) => Vec3::X * g.x + Vec3::Z * g.y,
+                    // Mode 6 (0x560489..0x56058e): U = the local vector (-P.z, P.x, 0) and V = the local y
+                    // axis, each multiplied by the object's matrix as a row vector (so its transpose) and
+                    // normalised. gdb on rendertut's log 3 at (1.492610, 1.183577, -0.392202) (workdata/
+                    // bumpcomp.sh): component vector (0.141780, -0.025826, 0.242142), material vector
+                    // (0.013732, 0.155513, 0.059451) = U g.x + V g.y to 5e-7 with our matrix.
+                    Some((6, inv, t)) => {
+                        let l = inv * (p.as_dvec3() - t);
+                        let wt = inv.inverse().transpose();
+                        let u = (wt * glam::DVec3::new(-l.z, l.x, 0.0)).normalize_or_zero().as_vec3();
+                        let v = (wt * glam::DVec3::Y).normalize_or_zero().as_vec3();
+                        u * g.x + v * g.y
+                    }
                     _ => g,
                 }
             };

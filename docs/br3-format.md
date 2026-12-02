@@ -2665,3 +2665,10 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   space before. examples/bumpat prints the texture point, component values and mapping.
   REBORN_NOMODE6 keeps the old mapping.
 - rendertut: within 1 level 91.02 % -> 92.34 %, more than 16 off 0.879 % -> 0.382 %. No other scene moves.
+- Bump with mode 6 (0x560489..0x56058e): the texture's (g.x, g.y) becomes U g.x + V g.y with U the local
+  vector (-P.z, P.x, 0) and V the local y axis, each multiplied by the object's matrix as a row vector (its
+  transpose) and normalised. gdb on log 3 at (1.492610, 1.183577, -0.392202): component vector (0.141780,
+  -0.025826, 0.242142), material vector (0.013732, 0.155513, 0.059451); ours now (0.013722, 0.155459,
+  0.059429). Disk-path sample (workdata/disknorm.sh rendertut 40 300): colour (0.14403, 0.10537, 0.07733),
+  shading normal (0.299189, -0.822370, -0.483935); ours now (0.1440, 0.1054, 0.0773), (0.298, -0.823,
+  -0.484). rendertut within 1 level 92.34 % -> 94.83 %, more than 16 off 0.382 % -> 0.251 %.
