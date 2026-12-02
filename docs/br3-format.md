@@ -2541,3 +2541,20 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   an unbounded distance. REBORN_LEVELRAYRAW restores the old sample.
 - bouncingbal: more than 16 off 0.208 % -> 0.000 % (passes, 99.96 % within 1); pendulum 0.237 -> 0.029;
   duck 0.376 -> 0.305; wetdune2 0.016 -> 0.004. No scene worse; 14/54 pass.
+
+## Reflection / transmission weights when the bumped normal faces away
+
+- Where the bumped normal faces away from the viewer ((-d)·N < 0), the weights of 0x5e3480 / 0x5e3630
+  (T(1 + c((0.98 |cos|)^0.8 - 1)) and R + T - that) take the geometric normal's cosine, the shading normal
+  having been replaced by G. gdb ray tree on watertest's far water (workdata/disktreep.sh watertest 115
+  200): N·d = +0.097, reflected ray (0.96856446, 0.01548132, -0.24828052) = the camera ray mirrored in
+  (0, 1, 0), parent colour after the reflection (0.91320, 0.73431, 0.48483) from a child (1.00009, 0.78900,
+  0.51964): weight 0.9129, the formula's value at |cos| 0.01548; ours used 0.097 and got 0.805.
+- Individual antialiasing samples of the disk path (workdata/diskaa.sh, breakpoint at the tracer's return
+  0x42879c in the disk renderer, which multiplies the sample by ctx+0xd8 = (1, 1, 1) and clamps it): of
+  seven samples of one pixel five equalled ours to 4 decimals and two (bumped normal facing away) did not:
+  (0.912713, 0.709576, 0.529893) against (0.8500, 0.6631, 0.5092); now (0.9128, 0.7096, 0.5299).
+- The condition is the facing test, not "the reflection dips below the surface": with the latter watertest
+  got worse (more than 16 off 0.215 % -> 0.849 %). REBORN_WEIGHTNS keeps the bumped normal's cosine.
+- watertest within 1 level 96.75 % -> 99.60 %, more than 16 off 0.215 % -> 0.016 % (passes);
+  channelmarker 96.72 -> 98.69; b3dboxanim, camerascene, discogateway, duck slightly better; none worse.

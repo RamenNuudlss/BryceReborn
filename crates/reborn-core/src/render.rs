@@ -937,10 +937,21 @@ impl Scene {
             // c = 1 − e^(−10·(ior − 1)) and p = (0.98·|cos|)^0.8, transmission T·(1 + c·(p − 1)),
             // and reflection gains what transmission lost: R + T − that.
             let c = 1.0 - (-10.0 * (m.ior - 1.0).max(0.0)).exp();
-            let cos = ray.d.dot(ns).abs();
-            let tm = kt * (1.0 + c * ((0.98 * cos).powf(0.8) - 1.0));
-            kr = if m.fresnel { m.min_reflect } else { kr } + kt - tm;
-            kt = tm;
+            // Where the bumped normal faces away from the viewer ((-d)·N < 0) both weights take the geometric
+            // normal's cosine: the tracer has replaced the shading normal by then (ctx+0x168 = G, see the
+            // reflection below). gdb ray tree, watertest's far water (workdata/disktreep.sh watertest 115
+            // 200): N·d = +0.097, Bryce reflects about (0, 1, 0) (ray (0.96856446, 0.01548132, -0.24828052),
+            // the mirrored camera ray) with weight 0.9129 = R + T - T(1 + c((0.98 x 0.01548)^0.8 - 1)); with
+            // the bumped normal's cosine ours had 0.805; the pixel (0.92316, 0.74362, 0.50431) is now
+            // (0.9232, 0.7436, 0.5043), and an antialiasing sample (workdata/diskaa.sh) (0.912713, 0.709576,
+            // 0.529893) is (0.9128, 0.7096, 0.5299). A reflection that merely dips below the surface with a
+            // normal still facing the viewer keeps the bumped cosine (taking G there made watertest worse:
+            // more than 16 off 0.215 % -> 0.849 %). REBORN_WEIGHTNS keeps the bumped normal's cosine.
+            let swap = std::env::var_os("REBORN_BUMPREFL").is_none() && std::env::var_os("REBORN_WEIGHTNS").is_none() && (-ray.d).dot(ns) < 0.0;
+            let (n_r, n_t) = if swap { (n, n) } else { (ns, ns) };
+            let tm_of = |nn: Vec3| kt * (1.0 + c * ((0.98 * ray.d.dot(nn).abs()).powf(0.8) - 1.0));
+            kr = if m.fresnel { m.min_reflect } else { kr } + kt - tm_of(n_r);
+            kt = tm_of(n_t);
         } else if m.fresnel {
             let f = schlick((-ray.d).dot(ns).clamp(0.0, 1.0), m.ior);
             let f = m.min_reflect + (1.0 - m.min_reflect) * f;
