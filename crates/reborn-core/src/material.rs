@@ -502,6 +502,13 @@ pub struct Volume {
     pub color: Vec3,
     pub density_tex: Option<TexRef>,
     pub color_tex: Option<TexRef>,
+    /// Weight of `color_tex` over the plain `color` (1 = the texture alone): a texture that arrives with
+    /// a later key of the colour track fades in with the key fraction. gdb, pendulum's bob at 1.4 s
+    /// between keys at 0 (plain) and 1.53 s (texture), fraction 0.915 (workdata/volcol.sh): march sample
+    /// at (-0.6792, 1.0320, -0.4194) has colour (0.2411, 0.2792, 0.3219) = 0.085 x the plain colour
+    /// (0.0506, 0.1184, 0.7899) + 0.915 x the texture's (66, 75, 71) / 255; three more samples agree to
+    /// 0.001. REBORN_KEYTEXFULL keeps the texture alone.
+    pub color_fade: f32,
     /// Bryce's own volume march (0x5e7ce0), when the inputs are known.
     pub exact: Option<VolExact>,
 }

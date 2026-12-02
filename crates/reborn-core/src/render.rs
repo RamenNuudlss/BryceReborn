@@ -6,6 +6,8 @@ thread_local! {
     /// Path length and eye point carried into a flag-2 continuation ray: the child context copies
     /// ctx+0x68..0x84 (distance, eye) from its parent (0x5e3e8d..), so its haze runs from the eye.
     static HAZE_FROM: std::cell::Cell<(f32, Option<Vec3>)> = const { std::cell::Cell::new((0.0, None)) };
+    /// Set by trace_volume for trace_volume_exact: where the march ends when an object stands inside the volume.
+    static MARCH_END: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
     /// Set for trace_volume by its caller: the haze path before the volume's ray (length, origin).
     static VOL_HAZE: std::cell::Cell<Option<(f32, Vec3)>> = const { std::cell::Cell::new(None) };
     /// The volume whose march produced the current continuation ray (not marched again from inside).
@@ -1414,14 +1416,28 @@ impl Scene {
         // The march ends at the first object inside the volume (Bryce's march takes P1 = the hit point
         // when the ray has a hit object, ctx+0x88/+0x138): stop just short of it so the continuation
         // ray behind the volume shades that object. REBORN_VOLTHROUGH keeps marching to the exit.
+        // The march itself runs up to that object's hit point, not 2e-3 short of it: the density of a
+        // flame rises steeply there. gdb, materialscompleted (workdata/disktreep.sh pixel (498, 256),
+        // volcol.sh): the ray enters the fire ball at (2.62754517, 0.46114871, 0.53883149) and meets log 3
+        // at (2.40751073, 0.45405730, 0.51205263), result (0.3055, 0.2376, 0.0406); the samples around the
+        // log's hit have densities 0.03 .. 0.16 within 0.003 of each other. Ours stopped 0.002 short and
+        // gave opacity 0.350, (0.2001, 0.1612, 0.0523); to the hit point 0.494, (0.3041, 0.2369, 0.0407).
+        // REBORN_VOLSHORT keeps the short march.
+        let mut march_end = None;
         let exit_t = if std::env::var_os("REBORN_VOLTHROUGH").is_none() {
             match self.intersect(&Ray { o: entry + ray.d * 1e-3, d: ray.d }) {
-                Some(h) if h.obj != obj && h.t + 1e-3 < exit_t => (h.t + 1e-3 - 2e-3).max(0.0),
+                Some(h) if h.obj != obj && h.t + 1e-3 < exit_t => {
+                    // Light beams (0x5e9f20) keep the short march: with the long one lightcompleted got
+                    // slightly worse (within 1 level 93.63 % -> 93.35 %); their end sample is not probed yet.
+                    march_end = Some(h.t + 1e-3).filter(|_| std::env::var_os("REBORN_VOLSHORT").is_none() && !v.exact.is_some_and(|e| e.beam));
+                    (h.t + 1e-3 - 2e-3).max(0.0)
+                }
                 _ => exit_t,
             }
         } else {
             exit_t
         };
+        MARCH_END.with(|m| m.set(march_end));
         if let (Some(ex), crate::scene::Shape::Sphere { center, radius }) = (v.exact, &o.shape) {
             VOL_HAZE.with(|h| h.set(vol_haze));
             return self.trace_volume_exact(ray, o, entry, exit_t, v, &ex, Some((*center, *radius)), depth, max_depth);
@@ -1582,7 +1598,8 @@ impl Scene {
             let base_col = || match v.color_tex.as_ref() {
                 Some((tex, perm, space)) => {
                     let (_, c) = { let tp = space.apply(p); tex.eval(perm, tp, &vol_globals(tp)) };
-                    glam::DVec3::new(c[2] as f64, c[1] as f64, c[0] as f64) / 255.0
+                    let t = glam::DVec3::new(c[2] as f64, c[1] as f64, c[0] as f64) / 255.0;
+                    v.color.as_dvec3().lerp(t, v.color_fade as f64)
                 }
                 None => v.color.as_dvec3(),
             };
@@ -1655,7 +1672,7 @@ impl Scene {
             t += cur;
         }
         if std::env::var_os("REBORN_VOLDEBUG").is_some() {
-            eprintln!("volx l0 {l0:?} l1 {l1:?} dist {dist:.3} step {step:.5} A {a_sum:.3} acc {acc:?} thr {:?}", ex);
+            eprintln!("volx l0 {l0:?} l1 {l1:?} dist {dist:.3} step {step:.5} A {a_sum:.3} acc {acc:?} thr {:?} plain {:?}", ex, v.color);
         }
         (acc.min(glam::DVec3::ONE).as_vec3(), a_sum.min(1.0) as f32)
     }
@@ -1664,7 +1681,7 @@ impl Scene {
     fn trace_volume_exact(&self, ray: &Ray, o: &crate::scene::Object, entry: Vec3, exit_t: f32, v: &crate::material::Volume, ex: &crate::material::VolExact, sphere: Option<(Vec3, f32)>, depth: u32, max_depth: u32) -> Vec3 {
         let vol_haze = VOL_HAZE.with(|h| h.take());
         let exit = entry + ray.d * exit_t;
-        let (acc, a) = self.march_exact(ray, o, entry, exit_t, v, ex, sphere, depth);
+        let (acc, a) = self.march_exact(ray, o, entry, MARCH_END.with(|m| m.take()).unwrap_or(exit_t), v, ex, sphere, depth);
         let behind = if a < 0.999 && depth < max_depth + 8 {
             {
                 // The continuation has already been marched through this volume up to `exit`.

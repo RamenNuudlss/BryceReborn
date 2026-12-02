@@ -2973,3 +2973,26 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   (0.25244972, 0.33449721, 0.43456680), ours before (0.2967, 0.3788, 0.5060), now (0.2525, 0.3345, 0.4346).
 - lighttut more than 16 off 0.108 % -> 0.007 % (passes); lightcompleted 0.096 -> 0.028; materialscompleted
   0.113 -> 0.093; rendertut 0.121 -> 0.110; none worse; 36/54 pass.
+
+## A key's texture fades in with the key fraction; volume march runs to the hit point
+
+- A channel texture that arrives with a later key of the colour track (see REBORN_KEYTEXHOLD) is mixed
+  with the channel's plain colour by the key fraction: colour = (1 - f) x plain + f x texture, plain being
+  the track's interpolated colour. gdb, pendulum's bob (a 0x100 volume) at 1.4 s between keys at 0
+  (plain) and 1.53 s (texture Starflowers), f 0.915 (workdata/volcol.sh): march samples
+  (-0.6792, 1.0320, -0.4194) -> (0.2411, 0.2792, 0.3219) and (-0.6871, 1.0817, -0.4494) ->
+  (0.2483, 0.2577, 0.2609); with the plain colour (0.0506, 0.1184, 0.7899) and our texture bytes
+  (66, 75, 71) and (68, 69, 54) the rule gives (0.24114, 0.27919, 0.32189) and (0.24831, 0.25766,
+  0.26088). Ported for the volume colour (Volume::color_fade); REBORN_KEYTEXFULL: texture alone.
+  A surface's diffuse channel presumably fades the same way; no scene shows it, not ported.
+- A 0x100 volume's march runs up to the hit point of an object standing inside it (the continuation
+  ray still starts just short of that object). gdb, materialscompleted pixel (498, 256)
+  (workdata/disktreep.sh): the ray enters the fire ball at (2.62754517, 0.46114871, 0.53883149), meets
+  log 3 at (2.40751073, 0.45405730, 0.51205263), result (0.3055, 0.2376, 0.0406); volcol.sh shows the
+  samples at the log with densities 0.03 .. 0.16 within 0.003 of each other. Ours stopped 0.002 short:
+  opacity 0.350, (0.2001, 0.1612, 0.0523); to the hit point 0.494, (0.3041, 0.2369, 0.0407).
+  REBORN_VOLSHORT keeps the short march. Light beams (0x5e9f20) keep it too: with the long march
+  lightcompleted got slightly worse (within 1 level 93.63 % -> 93.35 %); their end sample is unprobed.
+- pendulum within 1 level 97.31 % -> 99.98 % (passes); materialscompleted 98.56 -> 99.53 (passes);
+  animatematcompleted 97.35 -> 99.42 (passes); animatemat 96.06 -> 97.15, more than 16 off 0.237 % ->
+  0.021 %; rendertut 98.25 -> 99.32; none worse; 39/54 pass.

@@ -426,6 +426,8 @@ struct BrMaterial {
     vol_c: Vec3,
     /// Runtime pointer of a procedural texture driving the diffuse colour ("brtx" block).
     diffuse_tex: Option<u32>,
+    /// Key fraction with which a diffuse texture set by a later track key has faded in (see Volume::color_fade).
+    diffuse_fade: Option<f32>,
     /// Diffuse channel: its three texture slots and selector word.
     diffuse_slots: ([Option<u32>; 3], u32),
     ambient_slots: ([Option<u32>; 3], u32),
@@ -554,6 +556,7 @@ fn read_material(d: &[u8]) -> Option<BrMaterial> {
         trans_col_pict: pict_ptr(MAT_TRANS_C - 28),
         val_picts: [pict_ptr(MAT_VALUES - 28), pict_ptr(MAT_VALUES + 40 - 28), pict_ptr(MAT_VALUES + 80 - 28), pict_ptr(MAT_VALUES + 160 - 28)],
         diffuse_tex: tex_ptr(MAT_DIFFUSE_C - 28),
+        diffuse_fade: d.get(MAT_DIFFUSE_C - 28..MAT_DIFFUSE_C + 28).and_then(|b| KEYTEX_FADE.with(|m| m.borrow().get(b).copied())),
         diffuse_slots: slots(MAT_DIFFUSE_C - 28),
         ambient_slots: slots(MAT_AMBIENT_C - 28),
         bump_slots: slots(MAT_VALUES + 40 * 5 - 28),
@@ -799,6 +802,7 @@ impl BrMaterial {
                 color: if std::env::var_os("REBORN_VOLCOL872").is_some() && self.vol_c.length() > 0.01 { self.vol_c } else { self.diffuse_c },
                 density_tex: bind(self.density_tex),
                 color_tex: bind(self.diffuse_tex).filter(|t: &crate::material::TexRef| t.0.colour_known()),
+                color_fade: self.diffuse_fade.filter(|_| std::env::var_os("REBORN_KEYTEXFULL").is_none()).unwrap_or(1.0),
                 exact: (self.base_density.is_finite() && self.vol_fuzz.is_finite() && self.vol_quality.is_finite() && std::env::var_os("REBORN_OLDVOL").is_none()).then(|| crate::material::VolExact {
                     threshold: self.base_density,
                     fuzz: self.vol_fuzz,
@@ -1152,10 +1156,19 @@ fn track_value_mode<'a>(d: &'a [u8], kind: Lerp, force: Option<&str>) -> Option<
             let tagged = |v: &[u8]| v.len() >= 28 && (&v[..4] == b"brtx" || &v[..4] == b"xtrb");
             if at == 28 && !tagged(v1) && tagged(v2) && out.len() >= 28 && std::env::var_os("REBORN_KEYTEXHOLD").is_none() {
                 out[..28].copy_from_slice(&v2[..28]);
+                KEYTEX_F.with(|c| c.set(Some(f as f32)));
             }
         }
     }
     Some((std::borrow::Cow::Owned(out), le))
+}
+
+thread_local! {
+    /// Set by track_value_mode when it carried a later key's texture slot over: the key fraction.
+    static KEYTEX_F: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
+    /// Channel blocks (56 bytes, as written into a material record) whose texture slot came from a later
+    /// key, with the key fraction.
+    static KEYTEX_FADE: std::cell::RefCell<HashMap<Vec<u8>, f32>> = std::cell::RefCell::new(HashMap::new());
 }
 
 /// Key-0 value bytes of a track and the track's byte order (true = little-endian).
@@ -1450,8 +1463,10 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
             // REBORN_SCALAREASE keeps the eased curve for them.
             let scalar = !matches!(kind, Kind::V3) && std::env::var_os("REBORN_SCALAREASE").is_none();
             let force = (t.class == "SunL_eSunVctr" || scalar).then_some("linear");
+            KEYTEX_F.with(|c| c.set(None));
             let Some((v, tle)) = track_value_mode(&t.data, lerp, force) else { continue };
             let v: &[u8] = &v;
+            let keytex = KEYTEX_F.with(|c| c.take());
             match kind {
                 Kind::D if v.len() >= 8 => put_f64(d, off, get_f64(v, 0, tle), le),
                 Kind::V3 if v.len() >= 24 => (0..3).for_each(|i| put_f64(d, off + 8 * i, get_f64(v, 8 * i, tle), le)),
@@ -1460,6 +1475,9 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
                 Kind::Blk(len, n) if v.len() >= len => {
                     if tle == le && off + len <= d.len() {
                         d[off..off + len].copy_from_slice(&v[..len]);
+                        if let (Some(f), 56) = (keytex, len) {
+                            KEYTEX_FADE.with(|m| m.borrow_mut().insert(d[off..off + len].to_vec(), f));
+                        }
                     } else {
                         (0..n).for_each(|i| put_f32(d, off + 28 + 4 * i, get_f32(v, 28 + 4 * i, tle), le));
                     }
