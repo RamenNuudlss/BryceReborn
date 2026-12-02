@@ -2820,3 +2820,7 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   the fire's volume, and our shadow walk, meeting the volume first, skips through to its exit and misses
   the log's own far wall (the old viewer-side start entered the log before the volume). Open: the walk
   must look for surfaces inside a marched volume.
+- Closed right after: the shadow walks (render::volume_skip) advance past a marched volume only as far as
+  the next surface inside it, so that surface is met. animatemat within 1 level 95.04 % -> 96.07 %, more
+  than 16 off 0.831 % -> 0.241 %; animatematcompleted 96.36 -> 97.35, 0.612 -> 0.108; materialscompleted
+  0.187 -> 0.113. No scene worse. REBORN_VOLSKIPALL skips the whole volume as before.

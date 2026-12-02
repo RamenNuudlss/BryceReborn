@@ -256,6 +256,7 @@ impl Scene {
                     if t <= 1e-4 {
                         return (0.0, Vec3::ZERO);
                     }
+                    let adv = self.volume_skip(&ray, &h, adv);
                     travelled += adv;
                     ray.o = ray.o + ray.d * adv;
                     reached = true;
@@ -412,6 +413,7 @@ impl Scene {
                 if vis < 0.01 {
                     return (0.0, Vec3::ZERO);
                 }
+                let adv = self.volume_skip(&ray, hit.as_ref().unwrap(), adv);
                 ray.o = ray.o + ray.d * adv;
                 continue;
             }
@@ -482,6 +484,21 @@ impl Scene {
             }
         }
         (vis, col)
+    }
+
+    /// How far a shadow ray may advance past a marched volume it met at `h`: to the volume's far side
+    /// (`adv`), or only to just before a surface that lies inside the volume, so that the walk meets it next
+    /// (animatemat's logs inside the fire: a shadow ray that starts inside a log meets the fire's volume
+    /// before the log's own far wall). REBORN_VOLSKIPALL always skips the whole volume.
+    fn volume_skip(&self, ray: &Ray, h: &crate::scene::Hit, adv: f32) -> f32 {
+        if std::env::var_os("REBORN_VOLSKIPALL").is_some() || adv <= h.t + 2e-3 {
+            return adv;
+        }
+        let from = h.t + 1e-3;
+        match self.intersect(&Ray { o: ray.o + ray.d * from, d: ray.d }) {
+            Some(h2) if self.objects[h2.obj].material.volume.is_none() && from + h2.t < adv - 1e-3 => (from + h2.t - 1e-3).max(from),
+            _ => adv,
+        }
     }
 
     /// Opacity of an exactly marched, non-beam volume along a shadow ray that meets it at `h`, and how far
