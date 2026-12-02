@@ -2950,3 +2950,26 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
 - Still open there: the sphere's own glow is 0.4293 x the light's colour in Bryce and 0.4277 in ours.
 - skeletondream within 1 level 98.65 % -> 99.83 % (passes); lightcompleted 91.34 -> 93.57; pendulum
   97.09 -> 97.31; none worse; 35/54 pass.
+
+## Near-tied hits ordered in doubles; inner faces culled for camera rays only
+
+- Bryce's tracer works in doubles and tells apart surfaces 1e-7 apart. lighttut's lantern: the glass
+  Cylinder 2's top cap is at y 3.4069822966 and the roof Cone 1's base at 3.4069824158 (record doubles:
+  origin 3.3112791716 + 0.5 x 0.19140625, origin 3.4548339783 - 0.5 x 0.095703125; gdb ray tree,
+  Render to Disk pixel (557, 129), workdata/disknorm.sh, shows hits at y 3.40698230 on the cylinder and
+  3.40698241 on the cone). A ray inside the glass leaves through the cap, and the cone's base 1e-7 on is
+  under the 1e-4 minimum. In single precision the two heights are the same number and ours met the
+  cone's base first. Xform::hi keeps the placement in the record's doubles (object chain and group chain,
+  where the single-precision placement is just their rounding), and two hits closer than 4e-6 of their
+  distance are ordered by the distances worked from it (Object::t64). REBORN_XFORM32: not.
+  (Using the double placements for every primitive hit instead moved hit points by rounding noise and
+  made four scenes slightly worse while the rays themselves are single precision; not kept.)
+- The rule that a ray inside an opaque solid does not see its inner faces holds for rays from the camera
+  only (sulfurplanet, kairock). Same tree: the depth-6 ray from the cap at (-1.95663354, 3.40698230,
+  3.65354459), already above the cone's base, hits the cone's inside at (-1.95599924, 3.42948355,
+  3.67907497), geometric normal (0.092944, 0.916811, 0.388355) along the ray, colour 0.0494.
+  REBORN_CULLALL culls for every ray as before.
+- Bryce's ray (4.86134200, 0.23046533, -1.38476976) -> (-0.75880009, 0.35487038, 0.54615880): Bryce
+  (0.25244972, 0.33449721, 0.43456680), ours before (0.2967, 0.3788, 0.5060), now (0.2525, 0.3345, 0.4346).
+- lighttut more than 16 off 0.108 % -> 0.007 % (passes); lightcompleted 0.096 -> 0.028; materialscompleted
+  0.113 -> 0.093; rendertut 0.121 -> 0.110; none worse; 36/54 pass.

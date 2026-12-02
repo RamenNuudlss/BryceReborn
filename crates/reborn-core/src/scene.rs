@@ -338,6 +338,13 @@ pub enum Shape {
 pub struct Xform {
     pub to_local: Mat3,
     pub origin: Vec3,
+    /// The same placement in doubles (to_local, origin), when the importer could keep the record's
+    /// doubles: Bryce's tracer works in doubles and tells apart surfaces 1e-7 apart. gdb ray tree,
+    /// lighttut's lantern, Render to Disk pixel (557, 129) (workdata/disknorm.sh): the ray inside the
+    /// glass Cylinder 2 leaves through its top cap at y 3.40698230 and passes Cone 1's base, at
+    /// y 3.40698241 in the shadow rays' hits, within the 1e-4 minimum; in single precision ours met the
+    /// cone's base first and stopped there. REBORN_XFORM32 ignores it.
+    pub hi: Option<(glam::DMat3, glam::DVec3)>,
 }
 
 impl Xform {
@@ -346,7 +353,7 @@ impl Xform {
         if m.determinant().abs() < 1e-12 {
             return None;
         }
-        Some(Xform { to_local: m.inverse(), origin: t })
+        Some(Xform { to_local: m.inverse(), origin: t, hi: None })
     }
 }
 
@@ -393,6 +400,14 @@ impl Object {
         }
     }
 
+    /// The ray's hit distance worked from the double-precision placement (Xform::hi), where there is one
+    /// and the shape has a double solver: used to order two hits that single precision cannot tell apart.
+    pub fn t64(&self, ray: &Ray) -> Option<f64> {
+        let (tl, org) = self.xform.as_ref()?.hi.filter(|_| !xform32())?;
+        let (o, d) = (tl * (ray.o.as_dvec3() - org), tl * ray.d.as_dvec3());
+        self.intersect_local64(o, d, f64::INFINITY)?.map(|(t, _)| t)
+    }
+
     pub fn intersect(&self, ray: &Ray, t_max: f32) -> Option<(f32, Vec3)> {
         match &self.xform {
             None => self.intersect_local(ray, t_max),
@@ -403,6 +418,78 @@ impl Object {
                 Some((t, (x.to_local.transpose() * n).normalize()))
             }
         }
+    }
+
+    /// The primitives solved from a local ray in doubles (see Xform::hi); None for the shapes that have
+    /// no such solver here (torus, terrain, mesh).
+    #[allow(clippy::option_option)]
+    fn intersect_local64(&self, o: glam::DVec3, d: glam::DVec3, t_max: f64) -> Option<Option<(f64, glam::DVec3)>> {
+        use glam::DVec3;
+        Some(match &self.shape {
+            Shape::Sphere { center, radius } => (|| {
+                let oc = o - center.as_dvec3();
+                let r = *radius as f64;
+                let a = d.length_squared();
+                let b = oc.dot(d);
+                let c = oc.length_squared() - r * r;
+                let disc = b * b - a * c;
+                if disc < 0.0 {
+                    return None;
+                }
+                let sq = disc.sqrt();
+                let mut t = (-b - sq) / a;
+                if t < 1e-4 {
+                    t = (-b + sq) / a;
+                }
+                if t < 1e-4 || t > t_max {
+                    return None;
+                }
+                Some((t, (oc + d * t) / r))
+            })(),
+            Shape::Plane { y } => {
+                let t = (*y as f64 - o.y) / d.y;
+                if d.y.abs() < 1e-8 || t < 1e-4 || t > t_max { None } else { Some((t, DVec3::Y)) }
+            }
+            Shape::Cube { min, max } => (|| {
+                let inv = d.recip();
+                let t0 = (min.as_dvec3() - o) * inv;
+                let t1 = (max.as_dvec3() - o) * inv;
+                let tn = t0.min(t1);
+                let tf = t0.max(t1);
+                let t_near = tn.max_element();
+                let t_far = tf.min_element();
+                if t_near > t_far || t_far < 1e-4 {
+                    return None;
+                }
+                let (t, tv) = if t_near > 1e-4 { (t_near, tn) } else { (t_far, tf) };
+                if t > t_max {
+                    return None;
+                }
+                let n = if tv.x == t {
+                    DVec3::new(-d.x.signum(), 0.0, 0.0)
+                } else if tv.y == t {
+                    DVec3::new(0.0, -d.y.signum(), 0.0)
+                } else {
+                    DVec3::new(0.0, 0.0, -d.z.signum())
+                };
+                Some((t, n))
+            })(),
+            Shape::Cylinder => cyl_cone64(o, d, t_max, false),
+            Shape::Cone => cyl_cone64(o, d, t_max, true),
+            Shape::Disk | Shape::Square => (|| {
+                if d.y.abs() < 1e-9 {
+                    return None;
+                }
+                let t = -o.y / d.y;
+                if t <= 1e-4 || t > t_max {
+                    return None;
+                }
+                let q = o + d * t;
+                let inside = if matches!(self.shape, Shape::Disk) { q.x * q.x + q.z * q.z <= 0.25 } else { q.x.abs() <= 0.5 && q.z.abs() <= 0.5 };
+                inside.then(|| (t, DVec3::new(0.0, -d.y.signum(), 0.0)))
+            })(),
+            _ => return None,
+        })
     }
 
     fn intersect_local(&self, ray: &Ray, t_max: f32) -> Option<(f32, Vec3)> {
@@ -562,9 +649,17 @@ fn cyl_cone(ray: &Ray, t_max: f32, cone: bool) -> Option<(f32, Vec3)> {
     if f32_shapes() {
         return cyl_cone_f32(ray, t_max, cone);
     }
+    cyl_cone64(ray.o.as_dvec3(), ray.d.as_dvec3(), t_max as f64, cone).map(|(t, n)| (t as f32, n.as_vec3()))
+}
+
+/// REBORN_XFORM32: ignore the double-precision placements.
+fn xform32() -> bool {
+    static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *F.get_or_init(|| std::env::var_os("REBORN_XFORM32").is_some())
+}
+
+fn cyl_cone64(o: glam::DVec3, d: glam::DVec3, t_max: f64, cone: bool) -> Option<(f64, glam::DVec3)> {
     use glam::DVec3;
-    let (o, d) = (ray.o.as_dvec3(), ray.d.as_dvec3());
-    let t_max = t_max as f64;
     let mut best: Option<(f64, DVec3)> = None;
     let mut consider = |t: f64, n: DVec3| {
         if t > 1e-4 && t < t_max && best.map_or(true, |(b, _)| t < b) {
@@ -612,7 +707,7 @@ fn cyl_cone(ray: &Ray, t_max: f32, cone: bool) -> Option<(f32, Vec3)> {
             }
         }
     }
-    best.map(|(t, n)| (t as f32, n.as_vec3()))
+    best
 }
 
 /// Single-precision version of `cyl_cone` (REBORN_F32SHAPES).
@@ -1015,7 +1110,23 @@ impl Scene {
                 continue;
             }
             TERRAIN_FRONT.with(|f| f.set(None));
-            if let Some((t, n)) = obj.intersect(ray, t_max) {
+            // Two hits closer together than single precision can tell (4e-6 of the distance) are ordered by
+            // their distances worked from the double placements (see Xform::hi): Bryce's doubles do tell
+            // them apart. REBORN_XFORM32 keeps the single-precision order.
+            let slack = if t_max.is_finite() && !xform32() { t_max * 4e-6 } else { 0.0 };
+            if let Some((t, n)) = obj.intersect(ray, t_max + slack) {
+                if let Some(b) = best.as_ref().filter(|b| slack > 0.0 && (t - b.t).abs() <= slack) {
+                    let bo = &self.objects[b.obj];
+                    let first = match (obj.t64(ray), bo.t64(ray).filter(|_| bo.csg.is_none_or(|(g, _)| g == 0))) {
+                        (Some(a), Some(c)) => a < c,
+                        _ => t < b.t,
+                    };
+                    if !first {
+                        continue;
+                    }
+                } else if t > t_max {
+                    continue;
+                }
                 // Meshes return the smoothed normal on the viewer's side of the hit triangle (Mesh::intersect),
                 // which at a silhouette can tilt away from the ray: such a hit is still a front hit.
                 let front = if matches!(obj.shape, Shape::Terrain(_)) && std::env::var_os("REBORN_SMOOTHFACING").is_none() {
@@ -1029,7 +1140,14 @@ impl Scene {
                 // A ray leaving an opaque solid from inside does not see its inner faces (sulfurplanet:
                 // the camera sits inside a large sphere and Bryce shows the planet and clouds beyond it;
                 // kairock: inside a cube). REBORN_SEEINNER restores the faces.
+                // Only a ray from the camera: a secondary ray that finds itself inside an opaque solid meets
+                // its inner faces. gdb ray tree, lighttut's lantern, Render to Disk pixel (557, 129)
+                // (workdata/disknorm.sh): the depth-6 ray leaving the glass cylinder's top cap at
+                // (-1.95663354, 3.40698230, 3.65354459), already above Cone 1's base, hits the cone at
+                // (-1.95599924, 3.42948355, 3.67907497), geometric normal (0.092944, 0.916811, 0.388355)
+                // along the ray, colour 0.0494. REBORN_CULLALL culls for every ray as before.
                 if std::env::var_os("REBORN_SEEINNER").is_none() && back && obj.material.volume.is_none() && obj.material.transparency < 0.5
+                    && (ray.o == self.camera.position || std::env::var_os("REBORN_CULLALL").is_some())
                     && ENTERED.with(|e| e.get()) != Some(i)
                     && !ENTERED_FUZZY.with(|e| e.borrow().contains(&i))
                     // A terrain is a surface, not a solid: its faces stop a ray from either side. gdb ray

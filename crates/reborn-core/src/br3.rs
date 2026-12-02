@@ -255,6 +255,12 @@ impl<'a> Rec<'a> {
     pub fn mat3(&self, o: usize) -> Mat3 {
         Mat3::from_cols(self.vec3(o), self.vec3(o + 24), self.vec3(o + 48))
     }
+    pub fn dvec3(&self, o: usize) -> glam::DVec3 {
+        glam::DVec3::new(self.f64(o), self.f64(o + 8), self.f64(o + 16))
+    }
+    pub fn dmat3(&self, o: usize) -> glam::DMat3 {
+        glam::DMat3::from_cols(self.dvec3(o), self.dvec3(o + 24), self.dvec3(o + 48))
+    }
     /// Object-to-world: world = A * local + t.
     pub fn placement(&self) -> (Mat3, Vec3) {
         let (m1, t1, m2, t2) = (self.mat3(0x11c), self.vec3(0x164), self.mat3(0x17c), self.vec3(0x1c4));
@@ -2214,7 +2220,17 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                         }
                     }
                 };
-                let Some(x) = Xform::from_world(m, t) else { continue };
+                let Some(mut x) = Xform::from_world(m, t) else { continue };
+                // The record's doubles, where the placement above is just their rounding (a primitive
+                // outside any group, off any path): see Xform::hi.
+                if !matches!(c, "C3dHeightField" | "C3dTriMeshType2") {
+                    let k = std::env::var("REBORN_PRIMK").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(2.0);
+                    let (m1, t1, m2, t2) = (r.dmat3(0x11c), r.dvec3(0x164), r.dmat3(0x17c), r.dvec3(0x1c4));
+                    let (md, td) = groups.to_world64(o.ptr, m2 * m1 * k, m2 * t1 + t2);
+                    if md.as_mat3().abs_diff_eq(m, 1e-5) && td.as_vec3().abs_diff_eq(t, 1e-5) && md.determinant().abs() > 1e-12 {
+                        x.hi = Some((md.inverse(), td));
+                    }
+                }
                 let (blo, bhi) = match &shape {
                     Shape::Mesh(ms) => ms.bounds(),
                     Shape::Torus { ring, tube } => (Vec3::new(-ring - tube, -tube, -ring - tube), Vec3::new(ring + tube, *tube, ring + tube)),
@@ -2955,6 +2971,8 @@ fn trimesh(r: &Rec) -> Option<crate::mesh::MeshShape> {
 struct Groups {
     parent: HashMap<u32, u32>,
     xform: HashMap<u32, (glam::Mat3, Vec3)>,
+    /// The same placements in the records' doubles (see Xform::hi).
+    xform64: HashMap<u32, (glam::DMat3, glam::DVec3)>,
 }
 
 impl Groups {
@@ -2963,6 +2981,18 @@ impl Groups {
         for _ in 0..64 {
             let Some(&g) = self.parent.get(&p) else { break };
             if let Some(&(gm, gt)) = self.xform.get(&g) {
+                m = gm * m;
+                t = gm * t + gt;
+            }
+            p = g;
+        }
+        (m, t)
+    }
+    fn to_world64(&self, ptr: u32, mut m: glam::DMat3, mut t: glam::DVec3) -> (glam::DMat3, glam::DVec3) {
+        let mut p = ptr;
+        for _ in 0..64 {
+            let Some(&g) = self.parent.get(&p) else { break };
+            if let Some(&(gm, gt)) = self.xform64.get(&g) {
                 m = gm * m;
                 t = gm * t + gt;
             }
@@ -3227,6 +3257,7 @@ fn object_list(d: &[u8]) -> Vec<u32> {
 fn group_parents(raw: &[RawObject]) -> Groups {
     let mut parent = HashMap::new();
     let mut xform = HashMap::new();
+    let mut xform64 = HashMap::new();
     for o in raw {
         match o.class.as_str() {
             // A group's member list shares the group's runtime pointer.
@@ -3256,13 +3287,19 @@ fn group_parents(raw: &[RawObject]) -> Groups {
                     r.placement()
                 };
                 if m.is_finite() && t.is_finite() && m.determinant().abs() > 1e-12 {
+                    xform64.insert(o.ptr, if PLACED.contains(&c) && std::env::var_os("REBORN_OLDLINKPARENT").is_none() {
+                        (r.dmat3(0x17c), r.dvec3(0x1c4))
+                    } else {
+                        let (m1, t1, m2, t2) = (r.dmat3(0x11c), r.dvec3(0x164), r.dmat3(0x17c), r.dvec3(0x1c4));
+                        (m2 * m1, m2 * t1 + t2)
+                    });
                     xform.insert(o.ptr, (m, t));
                 }
             }
             _ => {}
         }
     }
-    Groups { parent, xform }
+    Groups { parent, xform, xform64 }
 }
 
 /// Inverse of `quat_rows`: the (x, y, z, w) whose rotation rows give `g`.

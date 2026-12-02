@@ -5,5 +5,13 @@ fn main() {
     for (i, o) in imp.scene.objects.iter().enumerate() {
         let s = format!("{:?}", std::mem::discriminant(&o.shape));
         println!("{i} {:20} {:12} T {:.3} bflags {:#x} volume {} csg {:?}", o.name, s, o.material.transparency, o.material.bflags, o.material.volume.is_some(), o.csg);
+        if std::env::var_os("REBORN_SHOWHI").is_some() {
+            if let Some(x) = &o.xform {
+                match x.hi {
+                    Some((tl, org)) => { let m = tl.inverse(); println!("   hi origin {:.10?} y-axis {:.10?} top {:.10} bottom {:.10}", org.to_array(), m.y_axis.to_array(), org.y + 0.5 * m.y_axis.y, org.y - 0.5 * m.y_axis.y) }
+                    None => println!("   no hi; origin {:?}", x.origin),
+                }
+            }
+        }
     }
 }
