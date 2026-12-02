@@ -2773,3 +2773,18 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   REBORN_FARSIDESHADOW traces the ray as before.
 - sulfurplanet within 1 level 88.42 % -> 99.32 %, more than 16 off 1.712 % -> 0.264 %. No other scene
   moves (boolean faces owned by a plane, eteggs's crack walls, are left out: with them eteggs lost 0.16).
+
+## Secondary rays start at the hit point
+
+- Reflected, transmitted and continuation rays start at the hit itself (minimum distance 1e-4), not 1e-3
+  along. gdb ray tree on animatecamera's Render to Disk (workdata/disktreep.sh animatecamera 437 155), a
+  shoreline pixel: the refracted ray from the water surface at (2.19345038, 0.08789062, -2.90414158) meets
+  the terrain at (2.19394697, 0.08714472, -2.90358988), 0.00105 further, colour (0.45988, 0.41588,
+  0.29826), pixel (0.44006, 0.47805, 0.60970). Ours started 1e-3 along the ray, the terrain then lay
+  inside the intersection minimum, and the ray went on to the seabed: (0.3916, 0.4132, 0.5449); now
+  (0.4401, 0.4781, 0.6097). render::child_off (zero, growing with the coordinates where f32 cannot hold
+  the hit that closely). REBORN_CHILDOFF=1e-3 restores the old start.
+- camerascene more than 16 off 0.144 % -> 0.033 % (passes), animatecameracompleted 0.055 -> 0.048
+  (passes), animatecamera 0.061 -> 0.054, thelight 0.589 -> 0.549; ten more scenes marginally better.
+  discogateway (95.34 -> 95.31 within 1) and eteggs (97.26 -> 97.20) lose a little: kept, because the
+  probe shows where Bryce's ray starts; what those two scenes then show differently is still open there.

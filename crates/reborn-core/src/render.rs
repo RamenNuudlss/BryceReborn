@@ -98,6 +98,23 @@ fn shadow_start(p: Vec3, n: Vec3, d: Vec3) -> Vec3 {
     }
 }
 
+/// How far along its direction a secondary ray starts from the hit point. Bryce's child rays start at the
+/// hit itself with a minimum distance of 1e-4 (the tracer's child context copies ctx+0x138), so a surface
+/// 1e-3 further on is still met. gdb ray tree on animatecamera's Render to Disk (workdata/disktreep.sh
+/// animatecamera 437 155): at the shoreline the refracted ray from the water surface (2.19345038,
+/// 0.08789062, -2.90414158) meets the terrain at (2.19394697, 0.08714472, -2.90358988), 0.00105 on, colour
+/// (0.4599, 0.4159, 0.2983); ours started 1e-3 along, missed it by the intersection minimum and went on to
+/// the seabed, (0.2066, 0.2754, 0.1495). Zero here (our intersections have the same 1e-4 minimum), with a
+/// start that grows with the coordinates where single precision cannot hold the hit point that closely.
+/// REBORN_CHILDOFF=<distance> sets a fixed start (1e-3 was the old one).
+fn child_off(p: Vec3) -> f32 {
+    if let Some(v) = std::env::var("REBORN_CHILDOFF").ok().and_then(|v| v.parse::<f32>().ok()) {
+        return v;
+    }
+    let e = p.abs().max_element() * 2e-6;
+    if e > 5e-5 { e } else { 0.0 }
+}
+
 thread_local! {
     /// Open flag-2 entry hits on the current ray chain: object, ray direction, exit point once marked.
     static FUZZ_EXIT: std::cell::RefCell<Vec<(usize, Vec3, Option<Vec3>)>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -619,7 +636,7 @@ impl Scene {
         // The ray depth limit (0x5e59f6) is tested after this section, so continuations are not bounded
         // by it (gdb: discogateway's camera ray goes through flag-2 spheres to depth 8); 64 is a safety cap.
         if m.bflags & 2 != 0 && m.bflags & 0x100 == 0 && depth < 64 && std::env::var_os("REBORN_NOFLAG2").is_none() {
-            let child = Ray { o: p + ray.d * 1e-3, d: ray.d };
+            let child = Ray { o: p + ray.d * child_off(p), d: ray.d };
             let entered = if inside { None } else { Some(hit.obj) };
             let was = crate::scene::ENTERED.with(|e| e.replace(entered));
             let hz = hz_own;
@@ -683,7 +700,7 @@ impl Scene {
         let pass2000 = m.bflags & 0x2000 != 0 && m.volume.is_none() && fuzzy.is_none() && depth < 64 && std::env::var_os("REBORN_NOPASS2000").is_none()
             && (m.bflags & 4 == 0 || std::env::var_os("REBORN_PASS2000GLOW").is_some() || std::env::var_os("REBORN_NOGLOW4").is_some());
         if pass2000 {
-            let child = Ray { o: p + ray.d * 1e-3, d: ray.d };
+            let child = Ray { o: p + ray.d * child_off(p), d: ray.d };
             let was = crate::scene::ENTERED.with(|e| e.replace(if inside { None } else { Some(hit.obj) }));
             // The child's haze runs from the eye, and every level hazes what it returns again: the three
             // steps above are a ≈ 0.14, 0.123, 0.1185 at 45.4, 36.3 and 36.1 from the camera.
@@ -712,7 +729,7 @@ impl Scene {
             let t0 = m.trans_at(p, nt).unwrap_or(m.transparency);
             let mut color = self.sky.ambient * (self.sky.surface_ambient * 0.3 * (1.0 - t0)) * base;
             if depth < max_depth {
-                let child = Ray { o: p + ray.d * 1e-3, d: ray.d };
+                let child = Ray { o: p + ray.d * child_off(p), d: ray.d };
                 let was = crate::scene::ENTERED.with(|e| e.replace((!inside).then_some(hit.obj)));
                 let t = self.trace(&child, depth + 1, max_depth);
                 crate::scene::ENTERED.with(|e| e.set(was));
@@ -1082,7 +1099,7 @@ impl Scene {
                 // tmin 1e-4): a start moved along the normal shifts the ray sideways. gdb, b3dboxanim's
                 // corner pixel: the refracted ray under the water lands at texture z -1.097538; ours, started
                 // 1e-3 below the surface, at -1.097856. REBORN_NORMALOFFSET keeps the old start.
-                let ro = if std::env::var_os("REBORN_NORMALOFFSET").is_some() { p + n * 1e-3 } else { p + rd * 1e-3 };
+                let ro = if std::env::var_os("REBORN_NORMALOFFSET").is_some() { p + n * 1e-3 } else { p + rd * child_off(p) };
                 let mut r = self.trace(&Ray { o: ro, d: rd }, depth + 1, max_depth);
                 // A ray reflected off the inner face stays inside the object, so what it brings back passes
                 // the interior filter like a transmitted ray's (the filter belongs to the ray's inside
@@ -1154,7 +1171,7 @@ impl Scene {
                     let entered = (!inside && std::env::var_os("REBORN_NOENTERED").is_none()).then_some(hit.obj);
                     let was = crate::scene::ENTERED.with(|e| e.replace(entered));
                     let tdn = td.normalize();
-                    let to = if std::env::var_os("REBORN_NORMALOFFSET").is_some() { p - n * 1e-3 } else { p + tdn * 1e-3 };
+                    let to = if std::env::var_os("REBORN_NORMALOFFSET").is_some() { p - n * 1e-3 } else { p + tdn * child_off(p) };
                     let mut t = self.trace(&Ray { o: to, d: tdn }, depth + 1, max_depth);
                     let t_raw = t;
                     crate::scene::ENTERED.with(|e| e.set(was));
@@ -1230,7 +1247,7 @@ impl Scene {
                             let was = crate::scene::ENTERED.with(|e| e.replace((!inside && std::env::var_os("REBORN_NOENTERED").is_none()).then_some(hit.obj)));
                             let hz = hz_own;
                             HAZE_FROM.with(|h| h.set((hz.0 + hit.t + 1e-3, Some(hz.1.unwrap_or(ray.o)))));
-                            let behind = self.trace(&Ray { o: p + ray.d * 1e-3, d: ray.d }, depth + 1, max_depth);
+                            let behind = self.trace(&Ray { o: p + ray.d * child_off(p), d: ray.d }, depth + 1, max_depth);
                             HAZE_FROM.with(|h| h.set(if std::env::var_os("REBORN_HAZEINHERIT").is_some() { hz } else { (0.0, None) }));
                             crate::scene::ENTERED.with(|e| e.set(was));
                             late_lerp = Some((behind, kt));
