@@ -1529,6 +1529,21 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
                     }
                 }
             }
+            // The origin offset (record 0x164) follows its own track, Obj_eOrigin. gdb, torusballet's Render
+            // to Disk (workdata/diskmat.sh, pixel (273, 102)): Torus 2's matrix in memory has the origin
+            // (-2.8989570, 4.8278793, 2.0795568); with the offset of the track's key in force, (5.203584796,
+            // 0.449386466, 6.903093192), parent · (L · offset + position) gives (-2.8989536, 4.8278760,
+            // 2.0795656); with the record's stale (5.187661034, 0.445919441, 6.889195153) ours was 0.011
+            // away, (-2.8977294, 4.8189378, 2.0735872), and every ray through the small torus with it.
+            // REBORN_NOORIGINTRACK keeps the record's offset.
+            if o.class != "C3dBaseCamera" && std::env::var_os("REBORN_NOORIGINTRACK").is_none() {
+                if let Some((p, ple)) = get("Obj_eOrigin", 3) {
+                    if p.len() >= 24 {
+                        (0..3).for_each(|i| put_f64(d, 0x164 + 8 * i, get_f64(&p, 8 * i, ple), le));
+                        applied += 1;
+                    }
+                }
+            }
             if o.class == "C3dBaseCamera" && std::env::var_os("REBORN_NOCAMORIENT").is_none() {
                 if let Some((a, ale)) = get("Cam_eCraOrient", 3) {
                     if a.len() >= 24 {
@@ -2180,6 +2195,13 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                     let k = std::env::var("REBORN_PRIMK").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(2.0);
                     (m2 * m1 * k, m2 * t1 + t2)
                 };
+                if std::env::var_os("REBORN_DUMPREC").is_some() {
+                    eprintln!("rec {} {c} ptr {:#x} parent {:?}
+   m1 {:?}
+   t1 {:?}
+   m2 {:?}
+   t2 {:?}", o.name, o.ptr, groups.parent.get(&o.ptr), r.dmat3(0x11c).to_cols_array(), r.dvec3(0x164).to_array(), r.dmat3(0x17c).to_cols_array(), r.dvec3(0x1c4).to_array());
+                }
                 // Grouped objects are stored relative to their enclosing groups.
                 let (mg, mut tg) = groups.to_world(o.ptr, m, t);
                 // An object linked to a path sits on the path at its PathT parameter: Bryce's

@@ -3215,3 +3215,19 @@ disklight.sh with ALL=1, shadowlist.sh); the pixel is (0.68050110, 0.16752766, 0
 - torusballet within 1 level 90.13 % -> 97.23 %, identical 78.4 % -> 93.3 %; citydesertdusklanding
   identical 79.3 % -> 88.3 %; thelight 84.4 -> 88.7; eteggs within 1 level 97.49 -> 97.96; syncrovelo
   97.67 -> 98.21; animatecamera identical 95.9 -> 99.2; none worse; 45/54 pass.
+
+## The origin offset follows the Obj_eOrigin track
+
+- An object's origin offset (record 0x164, the t1 of world = m2·(m1·x + t1) + t2) is animated by its own
+  track, Obj_eOrigin, and the record's copy can be stale. gdb, torusballet's Render to Disk
+  (workdata/diskmat.sh, pixels (273, 102) and (440, 300)): in memory Torus 1 is rows (0.8124930, 0,
+  -0.0638765), (-0.0489322, -0.5238716, -0.6224060), (-0.0410590, 0.6243265, -0.5222601), origin
+  (-0.1611144, 2.6300000, 0.0063235), as ours; Torus 2 (linked to Torus 1) has our rows and the origin
+  (-2.8989570, 4.8278793, 2.0795568), where ours was (-2.8977294, 4.8189378, 2.0735872). Torus 2's
+  Obj_eOrigin key in force is (5.203584796, 0.449386466, 6.903093192), its record holds (5.187661034,
+  0.445919441, 6.889195153); parent · (L · offset + position) with the key gives (-2.8989536, 4.8278760,
+  2.0795656). Applied for every placed object (not cameras); REBORN_NOORIGINTRACK keeps the record.
+  examples/shapeof prints matrices with REBORN_SHOWMAT; REBORN_DUMPREC prints the placement records.
+- workdata/treecmp.sh scene px py prints Bryce's ray tree for a disk-render pixel beside ours.
+- torusballet within 1 level 97.23 % -> 99.66 %, identical 93.3 % -> 99.0 %, more than 16 off 0.158 % ->
+  0.073 %; no other scene changes; 45/54 pass.
