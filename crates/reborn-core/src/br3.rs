@@ -915,6 +915,12 @@ fn orient_slerp(d: &[u8]) -> Option<[f64; 4]> {
     let a = q(k)?;
     if std::env::var_os("REBORN_ORIENTDEBUG").is_some() {
         eprintln!("orient: {} keys k {k} f {f:.5} len {}", keys.len(), d.len());
+        if std::env::var_os("REBORN_ORIENTHEX").is_some() {
+            for (i, c) in d.chunks(4).enumerate() {
+                let w = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+                eprintln!("    +{:3}: {w:08x} f32 {:<14e} f64here {:e}", i * 4, f32::from_bits(w), if i * 4 + 8 <= d.len() { f64::from_le_bytes(d[i * 4..i * 4 + 8].try_into().unwrap()) } else { 0.0 });
+            }
+        }
         for i in 0..keys.len() {
             let (v, le) = keys[i];
             eprintln!("   key {i}: {:?} spin {:?}", q(i), (v.len() >= 36).then(|| get_f32(v, 32, le)));
@@ -1047,6 +1053,38 @@ fn track_bracket_tcb(d: &[u8]) -> Option<(Vec<(&[u8], bool)>, usize, f64, Vec<[f
         tcb.push([0.0; 3]);
         times.push(if k == 0 { 0.0 } else { f64at(at - 44) });
     }
+    // After the last key's value comes the track's time map (the same block as an Obj_ePathT track's, read
+    // by 0x5cefc0: count at +8, 28-byte (x, y, word) points from +44): t' = map((t - t0) / length) x length
+    // + t0, and the keys are bracketed at t'. gdb, syncrovelo (workdata/diskmat.sh syncrovelo 300 30: the
+    // hit group's matrix, object +0x388): rows (0.4476453, 0.8941538, 0.0101290) (-0.8941488, 0.4474514,
+    // 0.0168870) (0.0105674, -0.0166162, 0.9998061). Its Obj_eOrient track has keys at 0 and 13.090825
+    // (spin 2) and the map (0, 0) (0.208455, 0.076028) (0.763200, 0.873671) (1, 1); the document's time
+    // is 13. The slerp at the linear fraction 0.993062 is 0.045 off those rows; the fraction that
+    // reproduces them to 3e-6 is 0.997548, and the map gives 0.9975476 at 0.993062.
+    // REBORN_NOTIMEMAP brackets at t itself.
+    let t = (|| {
+        if std::env::var_os("REBORN_NOTIMEMAP").is_some() || times.len() < 2 || times.len() != n {
+            return None;
+        }
+        let m = 192 + (n - 1) * stride + vlen;
+        if m + 44 > d.len() {
+            return None;
+        }
+        let cnt = u32at(m + 8) as usize;
+        if !(2..=1024).contains(&cnt) || m + 44 + 28 * cnt > d.len() {
+            return None;
+        }
+        let f32at = |o: usize| f32::from_bits(u32at(o)) as f64;
+        let pts: Vec<(f64, f64, u32)> = (0..cnt).map(|j| (f32at(m + 44 + 28 * j), f32at(m + 48 + 28 * j), u32at(m + 52 + 28 * j))).collect();
+        let sane = pts.iter().all(|p| p.0.is_finite() && p.1.is_finite() && (-1e-6..=1.0 + 1e-6).contains(&p.0) && p.2 <= 0xff) && pts.windows(2).all(|w| w[1].0 >= w[0].0) && pts[0].0 == 0.0 && pts[cnt - 1].0 == 1.0;
+        // The default map, the diagonal, is the identity.
+        if !sane || (cnt == 2 && pts[0].1 == 0.0 && pts[1].1 == 1.0) {
+            return None;
+        }
+        let (t0, t1) = (times[0], times[n - 1]);
+        (t1 > t0 && t > t0 && t < t1).then(|| time_map(&pts, (t - t0) / (t1 - t0)) * (t1 - t0) + t0)
+    })()
+    .unwrap_or(t);
     let k = times.iter().rposition(|&kt| kt <= t + 1e-6).unwrap_or(0);
     // Several blocks that all sit at time 0 are not a time sequence: the first one holds the value. gdb at
     // the bump step 0x5617e2 on channelmarker's water (Mat_eBump with four 40-byte blocks, all at time 0:

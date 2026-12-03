@@ -3334,3 +3334,24 @@ disklight.sh with ALL=1, shadowlist.sh); the pixel is (0.68050110, 0.16752766, 0
   from the smoothed normal.
 - eteggs within 1 level 98.05 % -> 99.37 %, more than 16 off 0.166 % -> 0.025 % (passes); no scene
   worse. 49/54 pass; mean identical 98.54 %, within 1 level 99.65 %, more than 16 off 0.064 %.
+
+## Every keyed track has a time map
+
+- After the last key's value each keyed track carries the time map already known from Obj_ePathT (count
+  at +8, 28-byte (x f32, y f32, word) points from +44; evaluation br3::time_map, Bryce's 0x51bf70): the
+  keys are bracketed at t' = map((t - t0) / length) x length + t0. The default map, (0, 0) (1, 1), is the
+  identity, which is why two-point tracks were right without it.
+- gdb, syncrovelo (workdata/diskmat.sh, which now also prints the hit member's matrix, MEMBERMAT, from
+  ctx+0x8c): the blob group's matrix (object +0x388) has the rows (0.4476453, 0.8941538, 0.0101290)
+  (-0.8941488, 0.4474514, 0.0168870) (0.0105674, -0.0166162, 0.9998061); Sphere 1's, (0.6799732,
+  1.3582197, 0.0153859) (-1.3583003, 0.6798731, 0.0123974) (0.0027292, -0.0125501, 0.9872665), origin
+  (-0.0774993, 7.5882208, -0.8305158). The group's Obj_eOrient track has keys at 0 and 13.090825 (spin
+  2) and the map (0, 0) (0.208455, 0.076028) (0.763200, 0.873671) (1, 1); the document's time is 13. The
+  slerp (0x514c90) at the linear fraction 0.993062 is 0.045 off the rows; the fraction that reproduces
+  them to 3e-6 is 0.997548; the map at 0.993062 gives 0.9975476. Ours now places Sphere 1 with the rows
+  (0.6799737, 1.3582194, 0.0153862) .. and origin (-0.0774993, 7.5882206, -0.8305158).
+- REBORN_NOTIMEMAP brackets at t itself. REBORN_ORIENTDEBUG with REBORN_ORIENTHEX dumps an orientation
+  track's words.
+- syncrovelo identical 97.55 % -> 99.97 %, within 1 level 98.21 -> 99.99, none more than 16 off (passes).
+  No other scene moves. 50/54 pass; mean identical 98.58 %, within 1 level 99.68 %, more than 16 off
+  0.059 %.
