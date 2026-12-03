@@ -605,7 +605,17 @@ pub fn turbulence_with(p: &mut [f64; 3], c: &Component, pm: &Perm, fresh: bool) 
             }
             b = [b[1], b[2], b[0]];
         }
+        // The spiral accumulators (5, 6) walk their octaves on a copy: the next axis starts from the
+        // buffer as this one found it, where the halving accumulators leave it halved. Bryce's evaluator
+        // on a memory dump (workdata/texnoise.py, lunarspacetracking's paintedlayers10 at the origin,
+        // texture-wide turbulence of type 26 with accumulator 5): each of the three axes calls the noise at
+        // (0, 0, 0), (276.25, 476.45, 339.95), (399.362671, 812.251709, 560.917480); ours went on from
+        // the first axis' last point, (812.25, 560.92, 399.36). REBORN_SPIRALINPLACE keeps that.
+        let saved = b;
         p[axis] += accumulate(pm, c.t_type, &mut b, c.t_mode, c.t_oct, c.t_acc).unwrap_or(0.0) * c.turb;
+        if matches!(c.t_acc, 5 | 6) && std::env::var_os("REBORN_SPIRALINPLACE").is_none() {
+            b = saved;
+        }
     }
 }
 

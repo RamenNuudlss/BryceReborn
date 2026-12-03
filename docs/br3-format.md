@@ -3031,3 +3031,26 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   (march samples near a segment, on-screen path).
 - animatemat within 1 level 97.15 % -> 99.81 % (passes), identical 93.2 % -> 98.6 %; animatematcompleted,
   materialscompleted, rendertut, asteroidcloud identical 93 % -> 97..99 %; none worse; 41/54 pass.
+
+## Turbulence: the spiral accumulators leave the point buffer alone
+
+- In the turbulence routine 0x5a5830 the next axis starts from the buffer as the previous axis'
+  accumulator left it. The halving accumulators (0, 1, 2) halve it in place; the spiral ones (5, 6) walk
+  their octaves on a copy, so every axis starts from the same turned point (rotated). Bryce's evaluator
+  run on a memory dump with its noise calls logged (workdata/texnoise.py; lunarspacetracking's
+  paintedlayers10 at the origin, texture-wide turbulence of noise type 26 with accumulator 5): each of
+  the three axes calls the noise at (0, 0, 0), (276.25, 476.45, 339.95), (399.362671, 812.251709,
+  560.917480); ours continued from the first axis' last point, (812.25, 560.92, 399.36). After the fix
+  the two components' values at the origin are 0.58790 and 0.47785 (Bryce 0.58786, 0.47784; before
+  0.8848, 0.8995), and workdata/texall.py's value error for the texture falls from 0.533 to 0.0005
+  (the rest is the routine's single-precision buffer: 476.450012 for 476.45).
+  REBORN_SPIRALINPLACE restores the old walk.
+- New tools: workdata/texnoise.py (noise calls of an emulated texture evaluation), workdata/noiseat.py
+  (one noise routine at given points), workdata/globnear.sh (texture point and the three per-hit globals
+  at hits with a given normal), workdata/th_tmp.sh (per-component values at points); texat.py takes the
+  globals from G358 / G388 / G500; REBORN_GLOBALS and REBORN_NOISEDEBUG on our side; texval prints the
+  component values with REBORN_TEXCOMPS.
+- texall.py over the other failing scenes (technocity, storm, calypsospacebase, eteggs, syncrovelo,
+  citydesertdusklanding): all textures agree to 6e-5 except LowSmog2 at one of eight random points (a
+  threshold case; three chosen points agree exactly).
+- lunarspacetracking within 1 level 98.63 % -> 100.00 %, identical 99.99 % (passes); none worse; 42/54.

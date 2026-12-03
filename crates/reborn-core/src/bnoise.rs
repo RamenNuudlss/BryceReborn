@@ -444,6 +444,11 @@ pub fn supported(t: u32) -> bool {
 
 /// Evaluate Bryce noise type `t` at (x, y, z) with dimension mode 0 (1D), 1 (2D) or 2 (3D).
 pub fn noise(pm: &Perm, t: u32, x: f64, y: f64, z: f64, mode: i32) -> f64 {
+    // Debug: REBORN_NOISEDEBUG lists every noise call (to compare with workdata/texnoise.py).
+    static DBG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *DBG.get_or_init(|| std::env::var_os("REBORN_NOISEDEBUG").is_some()) {
+        eprintln!("noise{t} mode {mode} p {x:.6} {y:.6} {z:.6}");
+    }
     match t {
         1 => {
             let s = |v: f64| 1.0 - v.sin();

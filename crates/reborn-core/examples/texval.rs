@@ -9,5 +9,8 @@ fn main() {
     for p in n.chunks(3) {
         let (val, c) = tex.eval(&perm, [p[0], p[1], p[2]], &reborn_core::btexture::Globals::default());
         println!("{:.6} {:?}", val, c);
+        if std::env::var_os("REBORN_TEXCOMPS").is_some() {
+            eprintln!("   comps {:?}", tex.comp_values(&perm, [p[0], p[1], p[2]], &reborn_core::btexture::Globals::default()));
+        }
     }
 }

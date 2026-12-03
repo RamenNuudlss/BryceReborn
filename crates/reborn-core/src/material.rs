@@ -542,6 +542,10 @@ pub type TexRef = (Arc<crate::btexture::Texture>, Arc<crate::bnoise::Perm>, TexS
 /// (hit+0x30) and the point after the material's mapping (0x55f440). REBORN_OLDGLOBALS keeps the
 /// old g500 = 0, g388 = |n.y|.
 pub fn globals(n: Vec3, tp: [f64; 3]) -> crate::btexture::Globals {
+    // Debug: REBORN_GLOBALS="g358,g388,g500" fixes the three values (to compare with tools' emulation).
+    if let Some(v) = std::env::var("REBORN_GLOBALS").ok().map(|v| v.split(',').filter_map(|x| x.parse::<f64>().ok()).collect::<Vec<_>>()).filter(|v| v.len() == 3) {
+        return crate::btexture::Globals { g358: v[0], g388: v[1], g500: v[2] };
+    }
     if std::env::var_os("REBORN_OLDGLOBALS").is_some() {
         return crate::btexture::Globals { g358: (1.0 - n.y.abs() as f64).clamp(0.0, 1.0), g500: 0.0, g388: n.y.abs() as f64 };
     }
