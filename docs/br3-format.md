@@ -3097,3 +3097,16 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   texture calls: name, texture point, normal, globals).
 - technocity within 1 level 98.03 % -> 99.86 %, more than 16 off 0.269 % -> 0.021 % (passes); wetdune2
   99.65 -> 99.80; none worse; 44/54 pass.
+
+## Open: citydesertdusklanding's square light and the sun's shadow rays
+
+- gdb ray tree, Render to Disk pixel (130, 268) (workdata/disknorm.sh): the sun's shadow ray from the
+  ground under a dome at (27.00330957, 0.03135, 28.50121848) is stopped (T 0) at (32.18957532,
+  3.16062876, 20.03031775), which in ours is "Square Light 5" (material flags 0x12048), a face with
+  normal (0, -1, 0); the ground's colour is (0.0398, 0.2055, 0.0314). Ours lets the ray through (the
+  flag-0x2008 rule from pixel (259, 312), where Bryce's ray crossed the same object at (22.552, 2.893,
+  19.469) and (22.934, 3.124, 18.844) with T 1 both times) and adds the sun: (0.0597, 0.2055, 0.1830).
+  The two crossings with T 1 are at different heights and the stop is at y 3.1606, so the light's body
+  is probably a pyramid whose slanted sides pass shadow rays and whose flat cap stops them; ours builds
+  it as a box. Not ported: the square light's real shape is not decoded. About 1300 pixels (the dark
+  strips along both domes' near rims).
