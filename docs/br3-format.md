@@ -3355,3 +3355,47 @@ disklight.sh with ALL=1, shadowlist.sh); the pixel is (0.68050110, 0.16752766, 0
 - syncrovelo identical 97.55 % -> 99.97 %, within 1 level 98.21 -> 99.99, none more than 16 off (passes).
   No other scene moves. 50/54 pass; mean identical 98.58 %, within 1 level 99.68 %, more than 16 off
   0.059 %.
+
+## The shifted-point state a Render to Disk starts with comes from the nano preview
+
+- When Bryce's own on-screen render after loading is done, it redraws the nano preview, and that render
+  is the last to write the texture evaluator's shared shifted points (0x6374b8 / 0x6374d0 / 0x6374e8).
+  The nano preview (driver 0x5eb900, recursion 0x5ed4a0, decoded statically in
+  docs/re-notes/nano-preview.md with the model workdata/notes/finalstage/nano_preview_reference.py) is
+  the adaptive renderer's scheme: 4 x 4 cells in raster order, corners TL TR BR BL traced where the
+  pixel has no value yet (corners beyond the last row / column every time), test 0x5d9920 with 20,
+  split TL TR BR BL or fill by interpolation; pixel centres; its render context has ray depth limit 3.
+- gdb, b3dboxanim (new probes workdata/nanowrites.sh, nanoprev.sh, nanowait.sh, nlsum.sh, diskseed.sh):
+  1104 preview rays at load (no 0x5a5970 call), the on-screen render (71556 calls), then 4229 preview
+  rays on a lattice of 80 x 60 pixel centres over the main view's field (first at (-0.9935, 0.7424) of
+  the half-width-1 image plane, 0.1006 per 4 pixels, corners out to column 80 and row 60). The last
+  0x5a5970 call, at preview ray 4226, has the base point (2.596440245, -0.038087599, -1.192570584); the
+  Render to Disk then starts with (2.600557245, -0.034304592, -1.188485413) (2.599512973, -0.033182458,
+  -1.188483760) (2.599603586, -0.034662608, -1.187667851).
+- Ported: Scene::adaptive_walk (the cell walk, also used for the on-screen render of files with render
+  flag 0x4000) and Scene::stale_seed, which now takes the 80 x (80 h / w) preview's last write first.
+  Ours gives (2.6005573, -0.0343046, -1.1884853) (2.5995130, -0.0331825, -1.1884837) (2.5996036,
+  -0.0346626, -1.1876678). The preview height for other aspects is inferred. REBORN_NONANOSEED skips
+  the preview, REBORN_NOADAPTSEED the adaptive on-screen walk; REBORN_STALESEED="nine numbers" forces a
+  state and REBORN_STALEFIND="x y z" lists the on-screen writers nearest a point (diagnostics).
+- b3dboxanim (its far mountain's bump reads that state): within 1 level 97.57 % -> 99.93 %, more than 16
+  off 0.314 % -> 0.005 % (passes).
+
+## Shadow rays and surface materials with flag 0x2000
+
+- 0x5e4e7b `test ah,0x20` .. 0x5e4eac: a shadow ray that meets a surface whose material has flag 0x2000
+  passes it unchanged (-> 0x5e514a) unless the object's inside parity (vfunc +0x168) is 1 and the ray's
+  parent (ctx+0xc8) is not a shadow ray: the first surface met by the shadow ray of a point that lies
+  inside the object is treated like any other surface (its transparency). Flag 8 does not enter (the
+  earlier "0x2000 and 8" rule was a fit to one pixel).
+- gdb ray trees on citydesertdusklanding: pixel (259, 312), the sun's ray crosses the pad (Square Light
+  5, flags 0x12048) at (22.552, 2.893, 19.469) and (22.934, 3.124, 18.844) with T 1; pixel (130, 268),
+  ground seen through the dome's glass (a member of the pad's group): the ray from (27.00330957,
+  0.03135, 28.50121848) is stopped (T 0) at the pad's top, (32.18957532, 3.16062876, 20.03031775),
+  which is where ours meets the pad too; so the square light's body is the box we build, and the open
+  "pyramid" guess of the earlier section is withdrawn.
+- Ported as Scene::shadow_passes (inside: the walk started with ENTERED in the hit object or its
+  boolean group). REBORN_SHADOW2008 restores the old rule, REBORN_SHADOW2000 blocks always.
+- citydesertdusklanding within 1 level 97.54 % -> 98.17 %, more than 16 off 0.724 % -> 0.382 %;
+  calypsospacebase (flag 0x12040) unchanged; no scene worse. 51/54 pass; mean identical 98.65 %, within
+  1 level 99.74 %, more than 16 off 0.047 %.

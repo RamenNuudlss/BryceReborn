@@ -205,10 +205,38 @@ fn glow4(m: &Material) -> bool {
     // (0.0363, 0.0440, 0.0746). Only with flag 8 as well: calypsospacebase's flag-0x12040 object still
     // blocks (letting it through put 3.5 % of that picture more than 16 off). REBORN_SHADOW2000 keeps
     // the block.
-    if m.bflags & 0x2008 == 0x2008 && std::env::var_os("REBORN_SHADOW2000").is_none() {
+    if m.bflags & 0x2008 == 0x2008 && std::env::var_os("REBORN_SHADOW2000").is_none() && std::env::var_os("REBORN_SHADOW2008").is_some() {
         return true;
     }
     m.bflags & 4 != 0 && std::env::var_os("REBORN_NOGLOW4").is_none()
+}
+
+impl Scene {
+    /// Whether a shadow ray passes the surface of object `obj` unchanged: glow materials (glow4), and
+    /// surface materials with flag 0x2000. 0x5e4e7b `test ah,0x20` .. 0x5e4eac: with the flag, the ray
+    /// passes (-> 0x5e514a) unless the object's inside parity (vfunc +0x168) is 1 and the ray's parent
+    /// (ctx+0xc8) is not itself a shadow ray, that is unless this is the first surface the shadow ray of
+    /// a point inside the object meets; then the hit is treated like any other (its transparency).
+    /// gdb ray trees on citydesertdusklanding: pixel (259, 312), the sun's ray from the ground crosses the
+    /// pad (flags 0x12048) at (22.552, 2.893, 19.469) and (22.934, 3.124, 18.844) with T 1 both times;
+    /// pixel (130, 268) (workdata/disknorm.sh), ground seen through the dome's glass, a member of the
+    /// pad's group: the ray from (27.00330957, 0.03135, 28.50121848) is stopped (T 0) at the pad's top,
+    /// (32.18957532, 3.16062876, 20.03031775), ground (0.0398, 0.2055, 0.0314); ours let it pass: (0.0597,
+    /// 0.2055, 0.1830). `first`: no surface met yet on this walk; `entered`: the object the shaded ray is
+    /// inside (ENTERED at the walk's start), the parity being the top-level object's (the boolean group).
+    /// REBORN_SHADOW2008 restores the old rule (flags 0x2000 and 8 together always pass);
+    /// REBORN_SHADOW2000 blocks always.
+    fn shadow_passes(&self, obj: usize, first: bool, entered: Option<usize>) -> bool {
+        let m = &self.objects[obj].material;
+        if glow4(m) {
+            return true;
+        }
+        if m.volume.is_some() || m.bflags & 0x2000 == 0 || std::env::var_os("REBORN_SHADOW2000").is_some() || std::env::var_os("REBORN_SHADOW2008").is_some() {
+            return false;
+        }
+        let inside = entered.is_some_and(|e| e == obj || self.objects[e].csg.is_some_and(|(g, _)| self.objects[obj].csg.is_some_and(|(g2, _)| g == g2)));
+        !(first && inside)
+    }
 }
 
 /// Traces a volume's continuation ray with the haze path carried on from `vh` (see VOL_HAZE).
@@ -302,12 +330,14 @@ impl Scene {
         let guard = EnteredGuard(crate::scene::ENTERED.with(|e| e.get()));
         let mut cur_in = SHADOW_IN.with(|c| c.take());
         let mut reached = true;
+        let mut met = 0u32;
         for _ in 0..shadow_walk_max() {
             let Some(h) = self.intersect(&ray) else { break };
             if travelled + h.t >= max_t {
                 break;
             }
             reached = false;
+            met += 1;
             // A marched volume dims a light's shadow ray by its march's opacity, as it does the sun's
             // (pendulum's bob, a 0x100 volume, throws a shadow from each of the two radial lights in the
             // reference). REBORN_LIGHTVOLT lets such rays through as before.
@@ -334,7 +364,7 @@ impl Scene {
                 continue;
             }
             let m = &self.objects[h.obj].material;
-            let vol = (m.volume.is_some() && std::env::var_os("REBORN_VOLSHADOW").is_none()) || glow4(m);
+            let vol = (m.volume.is_some() && std::env::var_os("REBORN_VOLSHADOW").is_none()) || self.shadow_passes(h.obj, met == 1, guard.0);
             if !vol {
                 if m.transparency <= 0.0 {
                     // An opaque hit ends the shadow ray; the filter gathered so far stays (Bryce's
@@ -461,8 +491,10 @@ impl Scene {
         let mut fz_entry = None;
         let guard = EnteredGuard(crate::scene::ENTERED.with(|e| e.get()));
         let mut cur_in = SHADOW_IN.with(|c| c.take());
+        let mut met = 0u32;
         for _ in 0..shadow_walk_max() {
             let hit = self.intersect(&ray);
+            met += 1;
             // A volume on the way dims the sun by what its march lets through, not by the material's
             // transparency. gdb: the shadow ray through animatemat's fire ball (flags 0x10140, T 0) comes back
             // with T 1.0000 (workdata/raytree.sh: in at (2.384, 0.447, 0.664), out at (2.321, 0.733, 0.389)),
@@ -487,7 +519,7 @@ impl Scene {
                     }
                     return (vis, col);
                 }
-                Some(h) if Some(h.obj) == own || glow4(&self.objects[h.obj].material) => {
+                Some(h) if Some(h.obj) == own || self.shadow_passes(h.obj, met == 1, guard.0) => {
                     ray.o = ray.o + ray.d * (h.t + 1e-3);
                 }
                 Some(h) if self.objects[h.obj].material.volume.is_some() && self.objects[h.obj].material.bflags & 0x2080 != 0 => {
@@ -1970,6 +2002,116 @@ impl Scene {
             .collect()
     }
 
+    /// Bryce's adaptive on-screen renderer (0x5d6f10 / 0x5d7980 / 0x5d7790 / 0x5d76f0, see stale_seed):
+    /// the picture's bytes and the shifted-point state its last writing sample left.
+    fn adaptive_walk(&self, s: &RenderSettings, centre: bool) -> (Vec<u8>, Option<[[f64; 3]; 3]>) {
+        use crate::btexture::STALE;
+        struct A<'a> {
+            sc: &'a Scene,
+            s: &'a RenderSettings,
+            centre: bool,
+            w: usize,
+            h: usize,
+            pix: Vec<[u8; 4]>,
+            last: Option<[[f64; 3]; 3]>,
+        }
+        fn differs(p: &[[u8; 4]; 4]) -> bool {
+            let d = |a: [u8; 4], b: [u8; 4]| (0..3).any(|k| (a[k] as i32 - b[k] as i32).abs() > 20);
+            d(p[0], p[2]) || d(p[0], p[1]) || d(p[0], p[3]) || d(p[1], p[3]) || !(p[0][3] == p[2][3] && p[2][3] == p[1][3] && p[1][3] == p[3][3])
+        }
+        fn lerp(a: [u8; 4], b: [u8; 4], out: &mut [u8; 4], t: i32) {
+            if t <= 0 {
+                *out = a;
+            } else if t >= 0xff {
+                *out = b;
+            } else {
+                for i in 0..3 {
+                    out[i] = ((a[i] as i32 + (((b[i] as i32 - a[i] as i32) * t) >> 8)) & 0xff) as u8;
+                }
+            }
+        }
+        impl A<'_> {
+            fn fill(&mut self, x0: usize, y0: usize, size: usize, c: &[[u8; 4]; 4]) {
+                let nx = (x0 + size).min(self.w) - x0;
+                let ny = (y0 + size).min(self.h) - y0;
+                let (mut top, mut bot, mut out) = ([0u8; 4], [0u8; 4], c[0]);
+                for i in 0..nx {
+                    let tx = ((i << 8) / nx) as i32;
+                    lerp(c[0], c[1], &mut top, tx);
+                    lerp(c[3], c[2], &mut bot, tx);
+                    for j in 0..ny {
+                        if self.pix[(y0 + j) * self.w + x0 + i][3] != 0 {
+                            continue;
+                        }
+                        lerp(top, bot, &mut out, ((j << 8) / ny) as i32);
+                        self.pix[(y0 + j) * self.w + x0 + i] = out;
+                    }
+                }
+            }
+            fn cell(&mut self, x: usize, y: usize, size: usize) {
+                let (w, h) = (self.w, self.h);
+                let pts = [(x, y), (x + size, y), (x + size, y + size), (x, y + size)];
+                let mut c = [[0u8; 4]; 4];
+                for (k, &(px, py)) in pts.iter().enumerate() {
+                    let inside = px <= w - 1 && py <= h - 1;
+                    let p = if inside { self.pix[py * w + px] } else { [0; 4] };
+                    if p[3] != 0 {
+                        c[k] = p;
+                        if size == 1 {
+                            return;
+                        }
+                        continue;
+                    }
+                    STALE.with(|st| st.set(None));
+                    let rgb = if self.centre {
+                        // The nano preview's sample: always the pixel centre (0x5ed110, offset 0.5).
+                        let (u, v) = ((px as f64 + 0.5) / w as f64 * 2.0 - 1.0, 1.0 - (py as f64 + 0.5) / h as f64 * 2.0);
+                        let c = self.sc.trace(&self.sc.camera.ray64(u, v, w as f64 / h as f64), 0, self.s.max_depth);
+                        [(soft(c.x) * 255.0) as u8, (soft(c.y) * 255.0) as u8, (soft(c.z) * 255.0) as u8]
+                    } else {
+                        self.sc.render_pixel(self.s, px, py, &None)
+                    };
+                    if let Some(st) = STALE.with(|st| st.get()) {
+                        self.last = Some(st);
+                    }
+                    let p = [rgb[0], rgb[1], rgb[2], 0x80];
+                    if inside {
+                        self.pix[py * w + px] = p;
+                    }
+                    if size == 1 {
+                        return;
+                    }
+                    c[k] = p;
+                }
+                if !differs(&c) {
+                    self.fill(x, y, size, &c);
+                    return;
+                }
+                let hh = size >> 1;
+                self.cell(x, y, hh);
+                let (right, below) = (x + hh <= w - 1, y + hh <= h - 1);
+                if right {
+                    self.cell(x + hh, y, hh);
+                    if !below {
+                        return;
+                    }
+                    self.cell(x + hh, y + hh, hh);
+                }
+                if below {
+                    self.cell(x, y + hh, hh);
+                }
+            }
+        }
+        let (w, h) = (s.width, s.height);
+        let mut a = A { sc: self, s, centre, w, h, pix: vec![[0; 4]; w * h], last: None };
+        for y in (0..h).step_by(4) {
+            for x in (0..w).step_by(4) {
+                a.cell(x, y, 4);
+            }
+        }
+        (a.pix.iter().flat_map(|p| [p[0], p[1], p[2]]).collect(), a.last)
+    }
+
     /// The shifted-point state (btexture::STALE) a Render to Disk starts with: what the on-screen render
     /// Bryce makes by itself after loading the file left there. gdb (workdata/nanolog.sh, b3dboxanim): after
     /// the load come 1104 preview rays (no writes), then the on-screen render at the file's saved size
@@ -1982,9 +2124,70 @@ impl Scene {
     fn stale_seed(&self) -> [[f64; 3]; 3] {
         use crate::btexture::STALE;
         let zero = [[0.0; 3]; 3];
+        // Diagnostic: REBORN_STALESEED="nine numbers" forces the state (as read with workdata/diskseed.sh).
+        if let Some(v) = std::env::var("REBORN_STALESEED").ok().map(|v| v.split_whitespace().filter_map(|t| t.parse::<f64>().ok()).collect::<Vec<_>>()).filter(|v| v.len() == 9) {
+            return [[v[0], v[1], v[2]], [v[3], v[4], v[5]], [v[6], v[7], v[8]]];
+        }
         let over = std::env::var("REBORN_SCREENSIZE").ok().and_then(|v| v.split_once(',').and_then(|(a, b)| Some((a.parse::<usize>().ok()?, b.parse::<usize>().ok()?, 0x23bfu32))));
         let Some((w, h, flags)) = over.or(self.screen_render).filter(|r| r.0 >= 2 && r.1 >= 2) else { return zero };
+        // When the on-screen render is done Bryce redraws the nano preview, and that is the last thing to
+        // write the state: the same recursive 4 x 4 cell walk (0x5eb900 / 0x5ed4a0, decoded in
+        // docs/re-notes/nano-preview.md), pixel centres, ray depth limit 3 (its render context is built
+        // with 0x5d83d0(1, 1, 3, ..)). gdb, b3dboxanim (workdata/nanoprev.sh: tracer calls from 0x5ed714 and
+        // every 0x5a5970 call): 1104 preview rays at load (no writes), the on-screen render (71556
+        // writes), then 4229 preview rays whose directions lie on a lattice of 80 x 60 pixel centres over
+        // the main view's field (first ray at (-0.9935, 0.7424) of the half-width-1 image plane, 0.1006
+        // per 4 pixels, corners out to column 80 / row 60); the last write, at its ray 4226 of 4229, has
+        // the base point (2.596440245, -0.038087599, -1.192570584), and the Render to Disk that follows
+        // starts with the state (workdata/diskseed.sh) (2.600557245, -0.034304592, -1.188485413)
+        // (2.599512973, -0.033182458, -1.188483760) (2.599603586, -0.034662608, -1.187667851). The height
+        // for other aspects (80 x h / w, rounded) is inferred. REBORN_NONANOSEED skips this.
+        if std::env::var_os("REBORN_NONANOSEED").is_none() {
+            let nh = ((80.0 * h as f64 / w as f64).round() as usize).max(4);
+            let (_, last) = self.adaptive_walk(&RenderSettings { width: 80, height: nh, aa: 1, max_depth: 3 }, true);
+            if let Some(st) = last {
+                if std::env::var_os("REBORN_STALEDEBUG").is_some() {
+                    eprintln!("shifted-point seed from the 80x{nh} nano preview: {st:?}");
+                }
+                return st;
+            }
+        }
         let s = RenderSettings { width: w, height: h, aa: 1, max_depth: bryce_max_depth() };
+        // Files with render flag 0x4000 are drawn on screen by the adaptive renderer (0x5d6f10,
+        // docs/re-notes/adaptive-renderer.md; model workdata/notes/finalstage/adaptive_reference.py): 4 x 4
+        // cells in raster order, each making sure its four corners are traced (corners beyond the image's
+        // last row / column too, at their real position, every time a cell needs them), then either
+        // filled by interpolation or split (TL, TR, BR, BL). gdb, b3dboxanim (workdata/nanowrites.sh: every
+        // 0x5a5970 call of the render Bryce makes after loading): the last calls have the base points
+        // (2.673603726, -0.038087599, -1.009409594) (2.673034402, .., -1.117504536) (2.635131131, ..,
+        // -1.155763695) twice, (2.596440245, -0.038087599, -1.192570584), cell corners met again and again,
+        // and the Render to Disk that follows starts with the state (workdata/diskseed.sh) (2.600557245,
+        // -0.034304592, -1.188485413) (2.599512973, -0.033182458, -1.188483760) (2.599603586, -0.034662608,
+        // -1.187667851): the last corner of the last cell, below and right of the image. With that state
+        // forced (REBORN_STALESEED) b3dboxanim's far mountain is Bryce's: within 1 level 97.57 % -> 99.93 %.
+        // REBORN_NOADAPTSEED treats these files like the others (every pixel traced).
+        if flags & 0x4000 != 0 && std::env::var_os("REBORN_NOADAPTSEED").is_none() {
+            let (pix, last) = self.adaptive_walk(&s, false);
+            if flags & 0x2000 != 0 {
+                let found = (0..h - 1).into_par_iter().rev().find_map_first(|y| {
+                    Self::aa_flagged(&pix, w, y, 20).into_iter().rev().find_map(|(x, old)| {
+                        STALE.with(|c| c.set(None));
+                        self.aa_pixel(&s, x, y, old);
+                        STALE.with(|c| c.get())
+                    })
+                });
+                if let Some(st) = found {
+                    if std::env::var_os("REBORN_STALEDEBUG").is_some() {
+                        eprintln!("shifted-point seed from the {w}x{h} adaptive on-screen render's sweep: {st:?}");
+                    }
+                    return st;
+                }
+            }
+            if std::env::var_os("REBORN_STALEDEBUG").is_some() {
+                eprintln!("shifted-point seed from the {w}x{h} adaptive on-screen render: {last:?}");
+            }
+            return last.unwrap_or(zero);
+        }
         let mut buf = vec![0u8; w * h * 3];
         let wrote: Vec<Vec<(usize, [[f64; 3]; 3])>> = buf
             .par_chunks_mut(w * 3)
@@ -2003,6 +2206,29 @@ impl Scene {
             })
             .collect();
         let debug = std::env::var_os("REBORN_STALEDEBUG").is_some();
+        if let Some(target) = std::env::var("REBORN_STALEFIND").ok().map(|v| v.split_whitespace().filter_map(|t| t.parse::<f64>().ok()).collect::<Vec<_>>()).filter(|v| v.len() == 3) {
+            let dist = |st: &[[f64; 3]; 3]| (0..3).map(|i| (st[0][i] - target[i]).powi(2)).sum::<f64>().sqrt();
+            let mut near: Vec<(f64, usize, usize, &str)> = Vec::new();
+            for (y, row) in wrote.iter().enumerate() {
+                for (x, st) in row {
+                    near.push((dist(st), *x, y, "centre"));
+                }
+            }
+            let mut aa: Vec<(f64, usize, usize, &str)> = Vec::new();
+            for y in 0..h - 1 {
+                for (x, old) in Self::aa_flagged(&buf, w, y, 20) {
+                    STALE.with(|c| c.set(None));
+                    self.aa_pixel(&s, x, y, old);
+                    if let Some(st) = STALE.with(|c| c.get()) {
+                        aa.push((dist(&st), x, y, "sweep"));
+                    }
+                }
+            }
+            eprintln!("last sweep writers: {:?}", aa.iter().rev().take(6).collect::<Vec<_>>());
+            near.extend(aa);
+            near.sort_by(|a, b| a.0.total_cmp(&b.0));
+            eprintln!("nearest writers to {target:?}: {:?}", &near[..near.len().min(8)]);
+        }
         if flags & 0x2000 != 0 {
             let found = (0..h - 1).into_par_iter().rev().find_map_first(|y| {
                 Self::aa_flagged(&buf, w, y, 20).into_iter().rev().find_map(|(x, old)| {
