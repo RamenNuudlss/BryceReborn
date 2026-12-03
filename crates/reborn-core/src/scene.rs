@@ -641,6 +641,36 @@ fn torus(ray: &Ray, t_max: f32, rr: f64, r: f64) -> Option<(f32, Vec3)> {
             let n = DVec3::new(4.0 * p.x * k, 4.0 * p.y * (k + 2.0 * rr * rr), 4.0 * p.z * k).normalize();
             return Some((t as f32, n.as_vec3()));
         }
+        // A chord shorter than the step (a ray grazing the tube) has the same sign at both ends: look for a
+        // dip between them and, when it goes below zero, for the crossing before it. gdb, torusballet pixel
+        // (399, 477) (workdata/disklight.sh, ALL=1): the lamp's shadow ray from the floor at (4.292304,
+        // 0.001077, -2.872598) crosses Torus 1's rim at (2.318907, 4.134351, -1.481227) and (2.257467,
+        // 4.263037, -1.437908), 0.149 apart, and comes back with T 0.009835; ours stepped over the chord and
+        // lit the floor. REBORN_TORUSNOGRAZE keeps the plain walk.
+        if fa > 0.0 && fb > 0.0 && std::env::var_os("REBORN_TORUSNOGRAZE").is_none() {
+            let fm = f(0.5 * (a + nb));
+            if fm < fa.min(fb) {
+                // Ternary search for the minimum of f on [a, nb].
+                let (mut lo, mut hi) = (a, nb);
+                for _ in 0..48 {
+                    let (m1, m2) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+                    if f(m1) < f(m2) { hi = m2 } else { lo = m1 }
+                }
+                let tm = 0.5 * (lo + hi);
+                if f(tm) < 0.0 {
+                    let (mut lo, mut hi) = (a, tm);
+                    for _ in 0..60 {
+                        let m = 0.5 * (lo + hi);
+                        if f(m) > 0.0 { lo = m } else { hi = m }
+                    }
+                    let t = 0.5 * (lo + hi);
+                    let p = o + d * t;
+                    let k = p.length_squared() - rr * rr - r * r;
+                    let n = DVec3::new(4.0 * p.x * k, 4.0 * p.y * (k + 2.0 * rr * rr), 4.0 * p.z * k).normalize();
+                    return Some((t as f32, n.as_vec3()));
+                }
+            }
+        }
         a = nb;
         fa = fb;
     }

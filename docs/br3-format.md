@@ -3231,3 +3231,16 @@ disklight.sh with ALL=1, shadowlist.sh); the pixel is (0.68050110, 0.16752766, 0
 - workdata/treecmp.sh scene px py prints Bryce's ray tree for a disk-render pixel beside ours.
 - torusballet within 1 level 97.23 % -> 99.66 %, identical 93.3 % -> 99.0 %, more than 16 off 0.158 % ->
   0.073 %; no other scene changes; 45/54 pass.
+
+## Torus: grazing chords (our solver)
+
+- Our torus intersection walks the ray looking for a sign change of the implicit function and stepped
+  over chords shorter than its step. gdb, torusballet pixel (399, 477) (workdata/treecmp.sh: the whole
+  tree agrees to 4 digits except the first hit; disklight.sh with ALL=1): the lamp's shadow ray from the
+  floor at (4.292304, 0.001077, -2.872598), direction (-0.412252, 0.863460, 0.290664), crosses Torus 1's
+  rim at (2.318907, 4.134351, -1.481227) and (2.257467, 4.263037, -1.437908), 0.149 apart, T 0.009835;
+  the floor is (0.2447, 0.0752, 0.0277). Ours missed the chord: (0.6697, 0.3802, 0.0291). The walk now
+  looks for a dip between two positive samples and, when it goes below zero, for the crossing before it;
+  ours is (0.2447, 0.0752, 0.0277). REBORN_TORUSNOGRAZE keeps the plain walk.
+- torusballet more than 16 off 0.073 % -> 0.010 %, within 1 level 99.94 % (passes); rendertut 0.043 ->
+  0.023; camerascenecompleted 0.041 -> 0.011; eteggs 0.186 -> 0.167; none worse; 46/54 pass.
