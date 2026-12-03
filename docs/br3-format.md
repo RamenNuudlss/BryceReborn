@@ -3300,3 +3300,37 @@ disklight.sh with ALL=1, shadowlist.sh); the pixel is (0.68050110, 0.16752766, 0
   discogateway 98.11 -> 99.30, creatingobjectscompleted identical 98.33 -> 99.20; channelmarker,
   renderanimate, technocity, thelight, wetdune2 slightly better; no scene worse. 48/54 pass; mean
   identical 98.51 %, within 1 level 99.62 %, more than 16 off 0.067 %.
+
+## Terrain facets: reflection test, boolean crossings in one pass, the face's side; shadow walk of 100
+
+- The "reflected ray goes below the surface" test (0x5e5d47, R.G < 0 -> mirror in G) uses the hit facet's
+  own normal where the hit has one (terrains). gdb ray tree, eteggs' Render to Disk pixel (211, 334)
+  (workdata/treecmp.sh): leaving the glass terrain at (-0.61867312, 0.64289898, 2.13297089) along
+  (0.22057776, -0.28149385, 0.93386651), Bryce's reflected ray is (-0.17516147, -0.95809316, -0.22666264),
+  the mirror in the facet normal (0.2826, 0.4832, 0.8288); ours mirrored in the smoothed normal (0.108,
+  -0.797, -0.594) to (0.287, -0.770, 0.570), behind the facet. REBORN_REFLSMOOTHG tests against the
+  smoothed normal.
+- Shadow rays continue through transparent surfaces while their depth is under 100 (0x5e50fc `mov eax,
+  [esi+0xf0]; cmp eax,0x64` .. 0x5e5144 `jae`). gdb (workdata/disklight.sh with ALL=1, eteggs pixel (61,
+  479)): the sun's ray from the sand crosses the glass terrain at depths 0..8 and at depth 9 meets an
+  opaque object at (-2.77028, 0.54600, -2.38315): T 0, pixel (0.5384, 0.4813, 0.3712). Ours walked 8
+  surfaces and kept the filter colour, (0.6007, 0.5375, 0.3961); now (0.5384, 0.4813, 0.3712).
+  REBORN_SHADOWWALK=8 restores the short walk.
+- A terrain that is a boolean member lists all its crossings of the line in one pass (Terrain::all_hits,
+  Bryce's 0x5543d0), not by a stepping walk that needs 2e-4 between two crossings. New probe
+  workdata/diskcsg.sh prints the terrain's hit list after 0x5543d0 (this+0x908, count +0x920, t at +0 of
+  each 0xf0-byte hit). eteggs pixel (232, 334): the sun's ray from (0.300710, 0.001077, 4.157199) along
+  (0.339243, 0.411588, -0.845878) crosses Terrain 1 at 1.393502 1.658769 1.923322 1.982028 1.982118
+  2.040297 2.090177 2.096615 2.154330 (nine: inside from 2.154 on) and is stopped by the group's sphere
+  face at t 2.4545; ours listed eight (1.98203 once) and let it pass. Pixel (354, 279): 8.678144
+  8.762957 8.762976 8.765049; ours now 8.678143 8.762957 8.762975 8.765048 (crossings nearer than 5e-7
+  (1 + t) are one, the shared-edge case). REBORN_CSGTERRWALK keeps the stepping walk.
+- A boolean face that is a terrain's surface takes its side (front / back) from the crossing's own
+  triangle, as the tracer does from ctx+0x150. gdb (workdata/disknorm.sh eteggs 530 621): crack wall at
+  (-0.78380760, -0.12858997, -5.19677157), geometric normal (-0.818827, -0.289966, 0.495421), facing the
+  ray, shading normal at return (-0.904027, -0.250651, 0.346278), no shadow ray, pixel (0.0353, 0.0249,
+  0.0239); ours decided from the smoothed normal and lit the wall. (That pixel itself still differs:
+  our crossing's triangle there has the normal (0.786, 0.295, -0.544); open.) REBORN_CSGNOFRONT: side
+  from the smoothed normal.
+- eteggs within 1 level 98.05 % -> 99.37 %, more than 16 off 0.166 % -> 0.025 % (passes); no scene
+  worse. 49/54 pass; mean identical 98.54 %, within 1 level 99.65 %, more than 16 off 0.064 %.

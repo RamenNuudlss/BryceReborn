@@ -128,6 +128,9 @@ impl TerrainShape {
         let g = grid_scale(n);
         let q = (p - self.min) / self.size;
         let (fx, fz) = (q.x * g, q.z * g);
+        if std::env::var_os("REBORN_TERRDEBUG").is_some() {
+            eprintln!("terrain contains: q {q:.4} fx {fx:.2} fz {fz:.2} of {s} flipped {flipped} h {:?}", (0.0..=s).contains(&fx).then(|| self.field.get((fx as usize).min(n - 1), (fz.max(0.0) as usize).min(n - 1))));
+        }
         if !(0.0..=s).contains(&fx) || !(0.0..=s).contains(&fz) || q.y < 0.0 || (flipped && q.y > 1.0) {
             return false;
         }
@@ -145,6 +148,23 @@ impl TerrainShape {
     /// Intersect a world ray: walk the grid cells the ray crosses (2D DDA) and
     /// test the two triangles in each.
     fn intersect(&self, ray: &Ray, t_max: f32) -> Option<(f32, Vec3)> {
+        self.intersect_impl(ray, t_max, None)
+    }
+
+    /// Every crossing of the ray's whole line with the surface, sorted by t (negative t included): Bryce's
+    /// all-hits routine for a terrain as a boolean member (0x5543d0: the line clipped to the box, every
+    /// triangle crossing collected, a hit whose t equals the previous one's skipped, sorted).
+    pub fn all_hits(&self, ray: &Ray) -> Vec<(f32, Vec3, Vec3)> {
+        let mut v = Vec::new();
+        self.intersect_impl(ray, f32::INFINITY, Some(&mut v));
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // A crossing through an edge two triangles share is one crossing (equal t in Bryce's doubles); two
+        // real crossings can lie 1.9e-5 apart (eteggs pixel (354, 279): 8.762957 and 8.762976, both listed).
+        v.dedup_by(|b, a| (b.0 - a.0).abs() <= 5e-7 * (1.0 + a.0.abs()));
+        v
+    }
+
+    fn intersect_impl(&self, ray: &Ray, t_max: f32, mut all: Option<&mut Vec<(f32, Vec3, Vec3)>>) -> Option<(f32, Vec3)> {
         let n = self.field.res;
         let s = (n - 1) as f32;
         let g = grid_scale(n);
@@ -157,7 +177,7 @@ impl TerrainShape {
         let inv = d.recip();
         let t0 = (Vec3::ZERO - o) * inv;
         let t1 = (hi - o) * inv;
-        let tmin = t0.min(t1).max_element().max(1e-4);
+        let tmin = if all.is_some() { t0.min(t1).max_element() } else { t0.min(t1).max_element().max(1e-4) };
         let tmax = t0.max(t1).min_element().min(t_max);
         if tmin > tmax {
             return None;
@@ -241,7 +261,8 @@ impl TerrainShape {
                         // workdata/disktreep.sh animatecamera 373 208: Bryce meets the water at (-0.21952590,
                         // 0.08789062, -4.11266417) first and the terrain 0.0004 under it). REBORN_TERRSLACK
                         // keeps the old test.
-                        if t > 1e-4 && t <= tmax + 1e-3 && (t <= t_max || std::env::var_os("REBORN_TERRSLACK").is_some()) && best.map_or(true, |(bt, _)| t < bt) {
+                        let take = if all.is_some() { t >= tmin - 1e-3 && t <= tmax + 1e-3 } else { t > 1e-4 && t <= tmax + 1e-3 && (t <= t_max || std::env::var_os("REBORN_TERRSLACK").is_some()) && best.map_or(true, |(bt, _)| t < bt) };
+                        if take {
                             let nl = if std::env::var_os("REBORN_TERRNORMOLD").is_none() {
                                 // The four corner normals of the cell, blended bilinearly at the hit's
                                 // position in the cell and normalised (0x5dec50..0x5ded46), then from the raw
@@ -258,11 +279,15 @@ impl TerrainShape {
                             // Local normal -> world (inverse-transpose of the box scale).
                             let nw = Vec3::new(nl.x / self.size.x, nl.y / self.size.y, nl.z / self.size.z)
                                 .normalize();
-                            best = Some((t, nw));
                             let mut geo = (b - a).cross(c - a);
                             if geo.y < 0.0 {
                                 geo = -geo;
                             }
+                            if let Some(v) = all.as_deref_mut() {
+                                v.push((t, nw, (geo * scale).normalize()));
+                                continue;
+                            }
+                            best = Some((t, nw));
                             TERRAIN_FRONT.with(|f| f.set(Some(geo.dot(d) < 0.0)));
                             TERRAIN_GEO.with(|f| f.set(Some((geo * scale).normalize())));
                         }
@@ -1134,6 +1159,9 @@ thread_local! {
     /// (442, 265) (workdata/disktreep.sh): the ray reflected off the water at (-37.98219548, 0.09784955,
     /// 57.69874156) with direction y +0.00042202 leaves to the sky (object 0); ours met the water again
     /// 0.0004 on, from below. REBORN_PLANEREHIT keeps the old behaviour.
+    /// The flat normals (world, upper side) of the terrain crossings csg_crossings listed for the group
+    /// being evaluated: member, t, normal.
+    static CSG_GEO: std::cell::RefCell<Vec<(usize, f32, Vec3)>> = const { std::cell::RefCell::new(Vec::new()) };
     pub static SPAWN_PLANE: std::cell::Cell<Option<(usize, Vec3)>> = const { std::cell::Cell::new(None) };
     /// The origin of the last camera ray built on this thread (see Camera::ray64 / eye).
     static LAST_EYE: std::cell::Cell<Option<Vec3>> = const { std::cell::Cell::new(None) };
@@ -1432,6 +1460,26 @@ impl Scene {
             let (a, b) = (((*y - lo.y) / ld.y, n), ((*y - 1.0e6 - lo.y) / ld.y, -n));
             return if a.0 <= b.0 || std::env::var_os("REBORN_PLANECROSSORDER").is_some() { vec![a, b] } else { vec![b, a] };
         }
+        // A terrain lists all its crossings in one pass: the stepping walk below needs 2e-4 between two
+        // crossings and lost one of a close pair. gdb, eteggs' Render to Disk pixel (232, 334)
+        // (workdata/diskcsg.sh: the terrain's hit list after 0x5543d0): the sun's ray from the sand under
+        // the glass terrain, from (0.300710, 0.001077, 4.157199) along (0.339243, 0.411588, -0.845878),
+        // crosses Terrain 1 nine times: 1.393502 1.658769 1.923322 1.982028 1.982118 2.040297 2.090177
+        // 2.096615 2.154330, so it is inside from 2.154 on and is stopped by the group's sphere face at
+        // (1.13338798, 1.01132799, 2.08097318), t 2.4545 (T 0, sand (0.5449, 0.4922, 0.3838)). Ours listed
+        // eight (1.9820285 once), had the ray outside there and let it pass: (0.6772, 0.6117, 0.4367).
+        // REBORN_CSGTERRWALK keeps the stepping walk.
+        if let (Shape::Terrain(t), true) = (&o.shape, std::env::var_os("REBORN_CSGTERRWALK").is_none()) {
+            let hits: Vec<(f32, Vec3, Vec3)> = match &o.xform {
+                Some(x) => {
+                    let tt = x.to_local.transpose();
+                    t.all_hits(&Ray { o: x.to_local * (ray.o - x.origin), d: x.to_local * ray.d }).into_iter().map(|(t, n, g)| (t, (tt * n).normalize(), (tt * g).normalize())).collect()
+                }
+                None => t.all_hits(ray),
+            };
+            CSG_GEO.with(|c| c.borrow_mut().extend(hits.iter().map(|h| (i, h.0, h.2))));
+            return hits.into_iter().map(|(t, n, _)| (t, n)).collect();
+        }
         let step = 1e-4 / ray.d.length().max(1e-9);
         // Both walks start a little beyond the origin on the other side, so that a crossing within the
         // intersection routine's own minimum distance of the origin (a shadow ray starts 1e-4 off the
@@ -1475,6 +1523,7 @@ impl Scene {
     /// -2.048), reported with the plane as material owner. Used for groups with a terrain member;
     /// REBORN_CSGINTERVAL=all|off widens or disables it.
     fn intersect_csg_interval(&self, ray: &Ray, g: u32, t_max: f32) -> Option<Hit> {
+        CSG_GEO.with(|c| c.borrow_mut().clear());
         #[derive(Clone, Copy)]
         struct E {
             t: f32,
@@ -1613,7 +1662,21 @@ impl Scene {
             // along the shading normal ours began on the other side of the sheet and went free.
             // REBORN_CSGNOGEO leaves the flat normal out.
             let mut geo = None;
-            if matches!(self.objects[e.pos].shape, Shape::Terrain(_)) && std::env::var_os("REBORN_CSGNOGEO").is_none() {
+            // The crossing's own triangle, where the terrain listed its crossings in one pass, and with it
+            // the face's side: Bryce's tracer takes front or back from the geometric normal (ctx+0x150).
+            // gdb, eteggs' Render to Disk pixel (530, 621) (workdata/disknorm.sh): the crack wall (Terrain
+            // 2, negative) at (-0.78380760, -0.12858997, -5.19677157), ray (0.57850875, -0.54196226,
+            // 0.60959374): geometric normal (-0.818827, -0.289966, 0.495421), facing the ray (-0.0145), the
+            // shading normal at return (-0.904027, -0.250651, 0.346278); no shadow ray is cast (the sun is
+            // behind it) and the pixel is (0.0353, 0.0249, 0.0239). Ours took the side from the smoothed
+            // normal (-0.786, -0.295, 0.544), 0.037 away from the ray, turned it, bumped it to (0.904,
+            // 0.251, -0.347) and lit the wall: (0.1096, 0.0862, 0.0673). REBORN_CSGNOFRONT: side from the
+            // smoothed normal.
+            let exact = CSG_GEO.with(|c| c.borrow().iter().find(|g| g.0 == e.pos && g.1 == e.t).map(|g| g.2));
+            let front = exact.filter(|_| std::env::var_os("REBORN_CSGNOFRONT").is_none() && std::env::var_os("REBORN_CSGNOGEO").is_none()).map(|g| g.dot(ray.d) < 0.0);
+            if exact.is_some() && std::env::var_os("REBORN_CSGNOGEO").is_none() {
+                geo = exact;
+            } else if matches!(self.objects[e.pos].shape, Shape::Terrain(_)) && std::env::var_os("REBORN_CSGNOGEO").is_none() {
                 let o = &self.objects[e.pos];
                 TERRAIN_GEO.with(|f| f.set(None));
                 if o.intersect(&Ray { o: ray.o + ray.d * (e.t - 1e-3), d: ray.d }, 4e-3).is_some() {
@@ -1627,7 +1690,7 @@ impl Scene {
             // away from the viewer, and the hit is a front face of what remains, so the normal is turned
             // (terrains, open sheets, keep theirs). REBORN_CSGMEMBERN keeps the member's normal.
             let n = if self.objects[e.pos].csg.is_some_and(|(_, r)| r == Role::Negative) && !matches!(self.objects[e.pos].shape, Shape::Terrain(_) | Shape::Plane { .. }) && std::env::var_os("REBORN_CSGMEMBERN").is_none() { -e.n } else { e.n };
-            Hit { t: e.t, n, obj: e.owner, front: None, geo, back: false }
+            Hit { t: e.t, n, obj: e.owner, front, geo, back: false }
         })
     }
 

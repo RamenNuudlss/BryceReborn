@@ -302,7 +302,7 @@ impl Scene {
         let guard = EnteredGuard(crate::scene::ENTERED.with(|e| e.get()));
         let mut cur_in = SHADOW_IN.with(|c| c.take());
         let mut reached = true;
-        for _ in 0..8 {
+        for _ in 0..shadow_walk_max() {
             let Some(h) = self.intersect(&ray) else { break };
             if travelled + h.t >= max_t {
                 break;
@@ -384,7 +384,7 @@ impl Scene {
     fn light_blocked(&self, o: Vec3, d: Vec3, max_t: f32) -> bool {
         let mut ray = Ray { o, d };
         let mut travelled = 0.0;
-        for _ in 0..8 {
+        for _ in 0..shadow_walk_max() {
             let Some(h) = self.intersect(&ray) else { return false };
             if travelled + h.t >= max_t {
                 return false;
@@ -461,7 +461,7 @@ impl Scene {
         let mut fz_entry = None;
         let guard = EnteredGuard(crate::scene::ENTERED.with(|e| e.get()));
         let mut cur_in = SHADOW_IN.with(|c| c.take());
-        for _ in 0..8 {
+        for _ in 0..shadow_walk_max() {
             let hit = self.intersect(&ray);
             // A volume on the way dims the sun by what its march lets through, not by the material's
             // transparency. gdb: the shadow ray through animatemat's fire ball (flags 0x10140, T 0) comes back
@@ -530,6 +530,9 @@ impl Scene {
                     // and the sand there is (0.38989, 0.34795, 0.21886), the shadow floor times the
                     // yellow filter; ours stopped under 0.01 with a black filter: (0.3219, 0.2872, 0.2075).
                     // REBORN_SHADOWCUT keeps the cut-off.
+                    if SHADE_PROBE.load(std::sync::atomic::Ordering::Relaxed) {
+                        eprintln!("    sun T so far {vis:.6}");
+                    }
                     if vis <= 0.0 || (vis < 0.01 && std::env::var_os("REBORN_SHADOWCUT").is_some()) {
                         return (0.0, Vec3::ZERO);
                     }
@@ -1269,7 +1272,15 @@ impl Scene {
                 // recomputed; needs render flag 0x10). gdb ray tree, creatingobjectscompleted's water at a
                 // grazing angle: Bryce's reflected ray goes up to the sky where ours went under the
                 // surface. REBORN_BUMPREFL keeps the bumped normal.
-                let below = reflect(ray.d, ns).dot(n) < 0.0 && std::env::var_os("REBORN_BUMPREFL").is_none();
+                // G is the hit facet's own normal where the hit has one (terrains, meshes: hit.n is the
+                // smoothed normal). gdb ray tree, eteggs' Render to Disk pixel (211, 334) (workdata/
+                // treecmp.sh): leaving the glass terrain at (-0.61867312, 0.64289898, 2.13297089) along
+                // (0.22057776, -0.28149385, 0.93386651), Bryce's reflected ray is (-0.17516147, -0.95809316,
+                // -0.22666264), the mirror in (0.2826, 0.4832, 0.8288) = the facet normal (ours: 0.2826,
+                // 0.4831, 0.8287); ours mirrored in the smoothed normal (0.108, -0.797, -0.594) to (0.287,
+                // -0.770, 0.570), which lies behind the facet. REBORN_REFLSMOOTHG tests against the smoothed one.
+                let g = hit.geo.filter(|_| std::env::var_os("REBORN_REFLSMOOTHG").is_none()).map_or(n, |g| if g.dot(ray.d) > 0.0 { -g } else { g });
+                let below = reflect(ray.d, ns).dot(g) < 0.0 && std::env::var_os("REBORN_BUMPREFL").is_none();
                 // A bumped normal that faces away from the viewer is replaced by the geometric one after the
                 // light loop (ctx+0x168 = -G at the hit's return), so the reflected ray is the plain mirror
                 // ray. gdb, technocity's Render to Disk pixel (18, 111) (workdata/disknorm.sh): at a window
@@ -1280,7 +1291,7 @@ impl Scene {
                 // and the ray reflected off that went sideways, (0.0614, 0.0412, 0.0265).
                 // REBORN_AWAYREFL keeps the away-facing normal.
                 let away = ns.dot(ray.d) > 0.0 && std::env::var_os("REBORN_AWAYREFL").is_none();
-                let rn = if below || away { n } else { ns };
+                let rn = if below { g } else if away { n } else { ns };
                 let rd = reflect(ray.d, rn).normalize();
                 // In the lane the mirror direction is worked in doubles, from the double normal when the
                 // normal used is the geometric one.
@@ -2176,4 +2187,16 @@ fn soft(v: f32) -> f32 {
         return v.min(1.0);
     }
     if v < 0.8 { v } else { (0.8 + 0.2 * (1.0 - (-(v - 0.8) / 0.2).exp())).min(1.0) }
+}
+
+/// How many surfaces a shadow ray may cross. Bryce's shadow rays continue through transparent surfaces
+/// while their depth is under 100 (0x5e50fc `mov eax,[esi+0xf0]; cmp eax,0x64` .. 0x5e5144 `jae`). gdb,
+/// eteggs' Render to Disk pixel (61, 479) (workdata/disklight.sh with ALL=1): the sun's ray from the sand at
+/// (-3.219424, 0.001077, -1.263241) crosses the glass terrain at depths 0..8 and at depth 9 meets an opaque
+/// object at (-2.77028, 0.54600, -2.38315): T 0, pixel (0.5384, 0.4813, 0.3712). Ours walked 8 surfaces,
+/// never met the opaque one and kept the shadow's filter colour: (0.6007, 0.5375, 0.3961); walking on gives
+/// (0.5384, 0.4813, 0.3712). REBORN_SHADOWWALK=8 restores the short walk.
+fn shadow_walk_max() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| std::env::var("REBORN_SHADOWWALK").ok().and_then(|v| v.parse().ok()).unwrap_or(100))
 }

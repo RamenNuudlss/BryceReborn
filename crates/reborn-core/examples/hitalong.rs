@@ -9,6 +9,11 @@ fn main() {
         None => println!("no hit"),
     }
     for (i, o) in imp.scene.objects.iter().enumerate() {
+        if let Some((t, n)) = o.intersect(&ray, f32::INFINITY) {
+            println!("  alone {i} {} t {t:.5} at {:.5} n {n:.3} contains(start) {}", o.name, ray.o + ray.d * t, o.contains(ray.o));
+        }
+    }
+    for (i, o) in imp.scene.objects.iter().enumerate() {
         if let Some((g, r)) = o.csg {
             println!("  member {i} {} group {g} role {:?}", o.name, r as u8);
         }
