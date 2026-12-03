@@ -3054,3 +3054,19 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   citydesertdusklanding): all textures agree to 6e-5 except LowSmog2 at one of eight random points (a
   threshold case; three chosen points agree exactly).
 - lunarspacetracking within 1 level 98.63 % -> 100.00 %, identical 99.99 % (passes); none worse; 42/54.
+
+## Atmosphere off: the sky's fog path is the dome's, scale / (2·d.y)
+
+- With the atmosphere off the flat background still passes the haze/fog routine 0x594620, called from
+  the dome's tail (return 0x594104) with the same path length as a full dome, t = scale / (2·d.y), not
+  with an endless one. gdb, calypsospacebase's Render to Disk pixel (362, 190), every ray and haze call
+  of its first sample (workdata/diskhaze.sh): the ray reflected off a tower at (-8.85263, 1.79247,
+  29.16891), direction (0.85815, 0.34277, -0.38222), arrives with t = 14.245011 = 9.765625 / (2 x
+  0.34277) and colour (0.01569, 0.12549, 0.23137), and leaves as (0.04220, 0.13907, 0.23787): the fog
+  (height 3.5, density 0.02) takes 0.0325 of it. Ours passed 1e5, which for a ray starting under the
+  fog's top is all fog, (0.7137, 0.4548, 0.3772); now (0.04220, 0.13907, 0.23787). Camera rays start
+  above the fog here, so only reflections showed it. REBORN_OFFDOMEHAZE=<distance> sets a fixed path.
+- New probe: workdata/diskhaze.sh (rays and haze calls of one disk-render pixel: context, t, the
+  context's haze distance +0x68 and origin +0x70, colour before).
+- calypsospacebase within 1 level 98.70 % -> 99.76 %, more than 16 off 0.279 % -> 0.007 % (passes);
+  none worse; 43/54 pass.

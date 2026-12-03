@@ -536,6 +536,9 @@ impl ExactDome {
                 if self.fog_density < 0.1 {
                     dd *= self.fog_density * 10.0;
                 }
+                if std::env::var_os("REBORN_FOGDEBUG").is_some() {
+                    eprintln!("FOG t {t} dy {dy} oy {oy} H {} density {} h0 {h0} h1 {h1} dd {dd} e {e} colour {:?}", self.fog_height, self.fog_density, self.fog_color);
+                }
                 if dd > 0.0 {
                     let fc = if f & 0x200000 != 0 && tint { self.sun_tint(self.fog_color, d) } else { self.fog_color };
                     col = col.lerp(fc, (dd / e).min(1.0));
@@ -921,9 +924,18 @@ impl Sky {
             // (35, 56, 74), (66, 82, 92); this gives (11, 37, 62), (16, 41, 65), (25, 48, 69), (36, 56, 74), (66,
             // 82, 92), the flat background colour (4, 32, 59) everywhere. REBORN_OFFDOMEFLAT keeps it flat.
             if b.mode == SkyMode::AtmosphereOff && std::env::var_os("REBORN_OFFDOMEFLAT").is_none() && std::env::var_os("REBORN_FITHAZEOFF").is_none() {
-                let dist = std::env::var("REBORN_OFFDOMEHAZE").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0e5);
                 let sun = if self.night > 0.0 { -self.sun_dir } else { self.sun_dir };
                 let ex = ExactDome::new(b, sun, self.haze_color, self.sun_rec_a, self.sun_rec_b, (self.fog_height, self.fog_density_raw, self.fog_color));
+                // The path length is the dome tail's own, scale / (2·d.y) (0x5940ff), not an endless one: the
+                // ground fog of a ray that starts under the fog's top and climbs out of it is then a few
+                // per cent, not all of it. gdb, calypsospacebase's Render to Disk pixel (362, 190)
+                // (workdata/diskhaze.sh): the ray reflected off a tower at (-8.85263, 1.79247, 29.16891),
+                // direction (0.85815, 0.34277, -0.38222), reaches 0x594620 from the dome (return 0x594104)
+                // with t = 14.245011 = 9.765625 / (2 x 0.34277), colour (0.01569, 0.12549, 0.23137) ->
+                // (0.04220, 0.13907, 0.23787): fog fraction 0.0325 (H 3.5, density 0.02). With an endless
+                // path ours returned the fog's colour, (0.7137, 0.4548, 0.3772). REBORN_OFFDOMEHAZE=<distance>
+                // sets a fixed path (1e5 was the old one).
+                let dist = std::env::var("REBORN_OFFDOMEHAZE").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(if dir.y != 0.0 { (ex.scale / (2.0 * dir.y)).abs() } else { 1.0e12 });
                 c = ex.along(c, origin.y, dir, dist);
             }
             // Sun disc (about 2.2° radius in reference renders) with a soft halo.
