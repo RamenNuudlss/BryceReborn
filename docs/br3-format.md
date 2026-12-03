@@ -3244,3 +3244,23 @@ disklight.sh with ALL=1, shadowlist.sh); the pixel is (0.68050110, 0.16752766, 0
   ours is (0.2447, 0.0752, 0.0277). REBORN_TORUSNOGRAZE keeps the plain walk.
 - torusballet more than 16 off 0.073 % -> 0.010 %, within 1 level 99.94 % (passes); rendertut 0.043 ->
   0.023; camerascenecompleted 0.041 -> 0.011; eteggs 0.186 -> 0.167; none worse; 46/54 pass.
+
+## A backlit transparent surface scales a lamp's light by its transparency
+
+- As for the sun (0x5e2adc: I x S+0x60), a local light behind a transparent surface (N·L < 0) reaches it
+  with its intensity times the surface's transparency. gdb light loop, thelight's Render to Disk pixel
+  (361, 235) (workdata/disklight.sh; workdata/treecmp.sh shows the rest of the tree agreeing to 4
+  digits): the glass ball's outer surface at (-31.648280, 40.065958, 58.283089), lamp inside (N·L =
+  -0.954): after the shadow call (T 1) the intensity is 5.772549 = 6.4 x 0.90196; the highlight is
+  0.99608 x 5.772549 / 1.453639 x 0.032058 red (x 0.855526, powers 0.044123, 0, 0.210056 for the exponent
+  colour (0.9216, 0.5294, 0.9608)). Pixel: Bryce (0.4997, 0.3963, 0.8825), ours before (0.5135, 0.3963,
+  0.9348), now (0.4997, 0.3963, 0.8825). The lightning mesh (T 0.6441) at (-31.164216, 39.720333,
+  57.862718): 6.4 -> 4.122034. REBORN_LAMPBACKFULL keeps the full intensity.
+- Open in thelight: the lightning mesh's diffuse colour at the material call is the texture's colour
+  (CityLitsC22; Bryce's evaluator on a memory dump agrees with ours, (57, 42, 18) at the hit's texture
+  point) plus about (31, 22, 9.5)/255 at the two points read (workdata/chanspec.sh: (97, 71, 31) and
+  (99, 72, 31) where ours has (66, 49, 21) and (68, 50, 22)); where that comes from is not found. Our
+  mesh texture point is also 0.0004 off Bryce's ((0.000481, -0.037536, -0.036649) against (0.000210,
+  -0.037438, -0.037050)).
+- thelight within 1 level 92.61 % -> 95.72 %, more than 16 off 0.482 % -> 0.367 %; channelmarker
+  identical 81.8 % -> 87.3 %; none worse; 46/54 pass.

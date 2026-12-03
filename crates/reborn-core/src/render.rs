@@ -1126,6 +1126,14 @@ impl Scene {
             // object and the sun, i.e. 1 − shadow intensity). REBORN_NOSHADOWLERP keeps blocked lights dark.
             let x = if std::env::var_os("REBORN_NOSHADOWLERP").is_some() { 0.0 } else { shadow_x };
             let tr = tr + (1.0 - tr) * x;
+            // A backlit transparent surface scales a lamp's light by its transparency too (0x5e2adc: I x
+            // S+0x60), as the sun's. gdb light loop, thelight's Render to Disk pixel (361, 235)
+            // (workdata/disklight.sh): the glass ball's outer surface at (-31.648280, 40.065958,
+            // 58.283089), lamp inside (N·L = -0.954): I 6.4 -> 5.772549 = x 0.90196 after a shadow call
+            // with T 1; highlight 0.99608 x 5.772549 / 1.453639 x 0.032058. Ours kept 6.4: local red 0.141
+            // against 0.127, pixel (0.5135, 0.3963, 0.9348) against Bryce's (0.4997, 0.3963, 0.8825).
+            // REBORN_LAMPBACKFULL keeps the full intensity.
+            let tr = if transp && nl_raw < 0.0 && std::env::var_os("REBORN_LAMPBACKFULL").is_none() { tr * m.trans_at(p, nt).unwrap_or(m.transparency) } else { tr };
             let blocked = tr <= 0.0;
             let beam = l.beam_at(p, -ld) * tr;
             if beam <= 0.0 {
