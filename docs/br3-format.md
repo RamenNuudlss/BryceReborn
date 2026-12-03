@@ -3150,3 +3150,18 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   count is worse, on the three probed pixels above; the lantern's remaining error is the glow picked up
   by rays reflected inside it (pixel (549, 134): Bryce's glass reflection returns (0.1940, 0.2279,
   0.4248) from the sky through the cone, open). No other scene changes; 44/54 pass.
+
+## The altitude mix's scene top excludes the beam stand-in; the stand-in is longer
+
+- The scene bounding box that selector-2 mixes divide by takes a cone light's own cone, not our long
+  stand-in for the lit cone. gdb at the material call on lightcompleted's dunes (workdata/chanspec.sh):
+  at (-3.29354, 1.05553, 0.03315), (-3.30089, 1.05714, 0.06516), (-3.29729, 1.05634, 0.04915) the
+  ambient colour is (0.8488, 0.7629, 0.5644), (0.8289, 0.7401, 0.5340), (0.8234, 0.7339, 0.5309) = A +
+  0.057 (B - A) with our A and B (the diffuse colours there agree exactly), so (y / 4.42)^2. With the
+  stand-in in the box our top was 144 and the ambient colour A alone, 3 % brighter dunes. Ours now
+  (0.82339, 0.73386, 0.53093) at the third point. REBORN_BEAMTOP keeps the stand-in's top.
+- The stand-in is 128x the light's cone (it was 64x), so that the march's own limit of 200 local units is
+  reached before the cone ends: lightcompleted pixel (549, 134), the ray reflected off the lantern glass
+  down the beam takes 511 samples (workdata/diskvol.sh, vsamples.sh). REBORN_BEAMLEN=<factor>.
+- lightcompleted within 1 level 96.96 % -> 99.61 %, identical 73.1 % -> 85.9 % (passes); none worse;
+  45/54 pass.

@@ -2471,7 +2471,13 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                                 // scaled 64× about its apex; `unit` keeps the march in Bryce's local units.
                                 // REBORN_SHORTBEAM keeps the object's own cone.
                                 let x = if o.class == "C3dConeLight" && std::env::var_os("REBORN_SHORTBEAM").is_none() {
-                                    let sc = 64.0f32;
+                                    // Long enough for the march's own limit of 200 local units from the ray's
+                                    // start (0x62ca88; opacity fades from 100 on): gdb, lightcompleted pixel
+                                    // (549, 134) (workdata/diskvol.sh, vsamples.sh): the ray reflected off the
+                                    // lantern glass down the beam takes 511 samples, to 74.8 from its start.
+                                    // At 64x the cone ended 128 units from the apex and ours stopped at 133.
+                                    // REBORN_BEAMLEN=<factor> (64 was the old one).
+                                    let sc = std::env::var("REBORN_BEAMLEN").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(128.0);
                                     let apex_w = centre + mwk * Vec3::new(0.0, 0.5, 0.0);
                                     let big = mwk * sc;
                                     if let Some(v) = mat.volume.as_mut().and_then(|v| v.exact.as_mut()) {
@@ -2923,8 +2929,23 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                 (None, Shape::Cube { max, .. }) => max.y,
                 (None, _) => continue,
                 (Some(x), shape) => {
+                    // A cone light's lit volume counts with the light's own cone, not our long stand-in for
+                    // the cone continued past its base. gdb at the material call on lightcompleted's dunes
+                    // (workdata/chanspec.sh, FILT near (-3.29, 1.05, 0.05)): the ambient colour is A + w (B -
+                    // A) with w = 0.057 at three points of height 1.056 (A, B the two textures' colours there,
+                    // equal to ours), i.e. (y / 4.42)^2; with the stand-in in the box ours had a top of 144
+                    // and w = 0.00005. REBORN_BEAMTOP keeps the stand-in's top.
+                    let unit = o.material.volume.as_ref().and_then(|v| v.exact).filter(|e| e.beam && e.unit > 1.0 && std::env::var_os("REBORN_BEAMTOP").is_none()).map(|e| e.unit);
+                    let (mw, origin) = match unit {
+                        Some(u) => {
+                            let big = x.to_local.inverse();
+                            let small = big * (1.0 / u);
+                            (small, x.origin + big * Vec3::new(0.0, 0.5, 0.0) - small * Vec3::new(0.0, 0.5, 0.0))
+                        }
+                        None => (x.to_local.inverse(), x.origin),
+                    };
                     // Support of the local shape along the world's up: g = row y of the world matrix.
-                    let g = x.to_local.inverse().row(1);
+                    let g = mw.row(1);
                     let s = match shape {
                         Shape::Sphere { center, radius } => g.dot(*center) + radius * g.length(),
                         Shape::Cube { min, max } => (g * *min).max(g * *max).element_sum(),
@@ -2932,7 +2953,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                         Shape::Cone => (0.5 * g.y).max(-0.5 * g.y + 0.5 * g.x.hypot(g.z)),
                         _ => 0.5 * (g.x.abs() + g.y.abs() + g.z.abs()),
                     };
-                    x.origin.y + s
+                    origin.y + s
                 }
             };
             top = top.max(t);
