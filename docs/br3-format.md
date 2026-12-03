@@ -3110,3 +3110,18 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   is probably a pyramid whose slanted sides pass shadow rays and whose flat cap stops them; ours builds
   it as a box. Not ported: the square light's real shape is not decoded. About 1300 pixels (the dark
   strips along both domes' near rims).
+
+## A continuation that reaches the sky is a ray from its haze origin
+
+- The haze origin (ctx+0x70) carried through flag-2 / flag-8 / volume continuations is also what the
+  dome's haze and ground fog take as the ray's start (the fog reads its height, ctx+0x78), not the
+  continuation's own origin. gdb, b3dboxanim's Render to Disk pixel (235, 329) (workdata/diskhaze.sh,
+  disknorm.sh): the ray reflected off the water at (0.24465, -0.05680, -4.32611), direction (-0.829035,
+  0.274829, 0.487001), enters the cloud sphere at (-26.228306, 8.719093, 11.224936), leaves it at
+  (-43.320161, 14.385115, 21.265231), and the depth-3 continuation's dome call has +0x70 = (0.24465,
+  -0.05680, -4.32611), +0x68 = 52.54882 and returns (0.77861053, 0.92951155, 1.0). Our sky from the water
+  point: (0.77861, 0.92951, 1.00000); from the sphere's far side (what we used): (0.45717, 0.70533,
+  0.98172). Pixel: Bryce (0.49304855, 0.63011122, 0.66394538), ours before (0.3468, 0.5312, 0.6569), now
+  (0.4931, 0.6302, 0.6640). REBORN_SKYOWNORIGIN keeps the continuation's own origin.
+- b3dboxanim more than 16 off 0.811 % -> 0.322 %, within 1 level 96.45 % -> 97.47 % (what is left is the
+  far mountain's stale-point bump); citydesertdusklanding 97.12 -> 97.28; none worse; 44/54 pass.

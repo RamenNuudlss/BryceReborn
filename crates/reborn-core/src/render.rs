@@ -633,7 +633,17 @@ impl Scene {
 
     fn trace_surface(&self, ray: &Ray, depth: u32, max_depth: u32) -> Vec3 {
         let Some(hit) = self.intersect(ray) else {
-            return self.sky.background(ray.o, ray.d);
+            // A straight continuation that reaches the sky is a ray from its haze origin (ctx+0x70, carried
+            // through flag-2 / flag-8 / volume hits): the dome's ground fog takes that point's height, not
+            // the continuation's own start. gdb, b3dboxanim's Render to Disk pixel (235, 329)
+            // (workdata/diskhaze.sh): the ray reflected off the water at (0.24465, -0.05680, -4.32611)
+            // crosses the cloud sphere and its depth-3 continuation from (-43.320161, 14.385115,
+            // 21.265231) calls the dome's haze with +0x70 = (0.24465, -0.05680, -4.32611), +0x68 = 52.54882,
+            // and returns (0.77861053, 0.92951155, 1.0); our sky from the water point is (0.77861, 0.92951,
+            // 1.00000), from the sphere's far side (0.45717, 0.70533, 0.98172). The origin lies on the same
+            // line, so everything else the sky reads is unchanged. REBORN_SKYOWNORIGIN keeps the ray's own.
+            let o = HAZE_FROM.with(|h| h.get()).1.filter(|_| std::env::var_os("REBORN_SKYOWNORIGIN").is_none()).unwrap_or(ray.o);
+            return self.sky.background(o, ray.d);
         };
         let obj = &self.objects[hit.obj];
         let m = &obj.material;
