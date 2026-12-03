@@ -8,6 +8,8 @@ thread_local! {
     static HAZE_FROM: std::cell::Cell<(f32, Option<Vec3>)> = const { std::cell::Cell::new((0.0, None)) };
     /// Set by trace_volume for trace_volume_exact: where the march ends when an object stands inside the volume.
     static MARCH_END: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
+    /// Set by trace_volume for trace_volume_exact: an object stands inside the volume on this ray.
+    static INNER_OBJ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Set for trace_volume by its caller: the haze path before the volume's ray (length, origin).
     static VOL_HAZE: std::cell::Cell<Option<(f32, Vec3)>> = const { std::cell::Cell::new(None) };
     /// The volume whose march produced the current continuation ray (not marched again from inside).
@@ -1445,9 +1447,11 @@ impl Scene {
         // gave opacity 0.350, (0.2001, 0.1612, 0.0523); to the hit point 0.494, (0.3041, 0.2369, 0.0407).
         // REBORN_VOLSHORT keeps the short march.
         let mut march_end = None;
+        let mut inner_obj = false;
         let exit_t = if std::env::var_os("REBORN_VOLTHROUGH").is_none() {
             match self.intersect(&Ray { o: entry + ray.d * 1e-3, d: ray.d }) {
                 Some(h) if h.obj != obj && h.t + 1e-3 < exit_t => {
+                    inner_obj = true;
                     // Light beams (0x5e9f20) keep the short march: with the long one lightcompleted got
                     // slightly worse (within 1 level 93.63 % -> 93.35 %); their end sample is not probed yet.
                     march_end = Some(h.t + 1e-3).filter(|_| std::env::var_os("REBORN_VOLSHORT").is_none() && !v.exact.is_some_and(|e| e.beam));
@@ -1459,6 +1463,7 @@ impl Scene {
             exit_t
         };
         MARCH_END.with(|m| m.set(march_end));
+        INNER_OBJ.with(|m| m.set(inner_obj));
         if let (Some(ex), crate::scene::Shape::Sphere { center, radius }) = (v.exact, &o.shape) {
             VOL_HAZE.with(|h| h.set(vol_haze));
             return self.trace_volume_exact(ray, o, entry, exit_t, v, &ex, Some((*center, *radius)), depth, max_depth);
@@ -1723,14 +1728,25 @@ impl Scene {
         // -0.12144781) on a depth-2 ray and comes back with the sky's colour (0.0913, 0.0896, 0.1110)
         // untouched; ours, marched with the depth-1 step, picked up flame. REBORN_VOLDEPTH0: the old depth.
         let md = if entry != ray.o && std::env::var_os("REBORN_VOLDEPTH0").is_none() { depth + 1 } else { depth };
-        let (acc, a) = self.march_exact(ray, o, entry, MARCH_END.with(|m| m.take()).unwrap_or(exit_t), v, ex, sphere, md);
+        let march_end = MARCH_END.with(|m| m.take());
+        let inner_obj = INNER_OBJ.with(|m| m.replace(false));
+        let (acc, a) = self.march_exact(ray, o, entry, march_end.unwrap_or(exit_t), v, ex, sphere, md);
         let behind = if a < 0.999 && depth < max_depth + 8 {
             {
                 // The continuation has already been marched through this volume up to `exit`.
                 let oi = self.objects.iter().position(|x| std::ptr::eq(x, o));
                 let was = MARCHED.with(|m| m.replace(oi));
                 let co = exit + ray.d * 1e-3;
-                let c = with_vol_haze(vol_haze, ray.o, co, || self.trace(&Ray { o: co, d: ray.d }, depth + 1, max_depth));
+                // The ray beyond a volume entered from outside is two levels below the one that met it (the
+                // ray inside is one). gdb ray tree, lightcompleted pixel (553, 138) (workdata/disktreep.sh):
+                // inside the lantern a depth-4 ray meets the beam cone at (-2.04416401, 3.36611356,
+                // 3.55528231), the depth-5 ray crosses it to (-1.97215576, 3.33271885, 3.54217642), the
+                // depth-6 one goes on to the glass at (-1.84231307, 3.27250270, 3.51854434), and the
+                // depth-7 hit there returns black (no children at the limit). Ours counted one level for the
+                // crossing and reflected once more, out to the lit sand. REBORN_VOLDEPTH0 keeps one level.
+                // (An object standing inside the volume is met by the inside ray itself: one level.)
+                let dn = if entry != ray.o && !inner_obj && std::env::var_os("REBORN_VOLDEPTH0").is_none() { depth + 2 } else { depth + 1 };
+                let c = with_vol_haze(vol_haze, ray.o, co, || self.trace(&Ray { o: co, d: ray.d }, dn, max_depth));
                 MARCHED.with(|m| m.set(was));
                 c
             }

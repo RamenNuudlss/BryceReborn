@@ -3125,3 +3125,28 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   (0.4931, 0.6302, 0.6640). REBORN_SKYOWNORIGIN keeps the continuation's own origin.
 - b3dboxanim more than 16 off 0.811 % -> 0.322 %, within 1 level 96.45 % -> 97.47 % (what is left is the
   far mountain's stale-point bump); citydesertdusklanding 97.12 -> 97.28; none worse; 44/54 pass.
+
+## A beam light has one volume; a volume crossing is two ray levels
+
+- A cone or sphere light whose material is a beam (flags 0x400 without 0x100) and whose flag word has
+  0x200 (body in the scene) is one volume, the lit one built with the light (for a cone light the cone
+  continued past its base), not that plus a second "body" volume inside it. gdb, lightcompleted's Render
+  to Disk pixel (430, 97) (workdata/disktreep.sh, diskvol.sh): the camera ray enters the spotlight's cone
+  at (-0.64875370, 2.96758292, 1.27326318) and leaves at (-2.63471010, 3.95409867, 2.23127513); one
+  depth-1 march covers it, 29 samples 0.0833 apart; result (0.11017831, 0.11984365, 0.21580875). Ours
+  marched the outer 1.75, stopped at the body's base and marched the rest one level deeper at twice the
+  step: (0.1071, 0.1154, 0.2036); now (0.1102, 0.1199, 0.2158). REBORN_BEAMBODY keeps the second object.
+- The ray beyond a volume entered from outside is two levels below the ray that met it (surface hit d,
+  inside ray d + 1, beyond d + 2); an object standing inside the volume is met by the inside ray itself
+  (d + 1). Same scene, pixel (553, 138): inside the lantern the depth-4 ray meets the cone at
+  (-2.04416401, 3.36611356, 3.55528231), depth 5 crosses it, depth 6 goes on to the glass at
+  (-1.84231307, 3.27250270, 3.51854434) and the depth-7 hit there returns black; pixel (0.10647862,
+  0.10911171, 0.13726105), ours now (0.1065, 0.1091, 0.1373). Pixel (551, 128): the camera ray meets the
+  cone first and the depth-1 inside ray meets the lantern glass; (0.19746703, 0.22748268, 0.28999653),
+  ours (0.1977, 0.2278, 0.2909). REBORN_VOLDEPTH0 keeps one level.
+- lightcompleted within 1 level 94.59 % -> 96.96 %; more than 16 off 0.028 % -> 0.037 % (85 -> 115
+  pixels, all in the lantern, where the base was already 10..15 levels too dark and is now 15..25: e.g.
+  (549, 134) reference (44, 76, 128), before (32, 65, 118), now (29, 60, 106)). Kept although that
+  count is worse, on the three probed pixels above; the lantern's remaining error is the glow picked up
+  by rays reflected inside it (pixel (549, 134): Bryce's glass reflection returns (0.1940, 0.2279,
+  0.4248) from the sky through the cone, open). No other scene changes; 44/54 pass.

@@ -1706,6 +1706,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
     // enters the group's object at (33.614, 2.946, 31.584), the pad's z face (centre z 25.22 + 6.37), and
     // leaves at (33.775, 2.893, 31.521) through its underside (centre y 3.02 − 0.135): a box of the record's
     // rows, like C3dCube. REBORN_NOLIGHTBODY drops them as before.
+    let mut body_ptrs = std::collections::HashSet::new();
     if std::env::var_os("REBORN_NOLIGHTBODY").is_none() {
         for o in raw.iter_mut().filter(|o| o.class == "C3dCubeLight" && o.data.len() >= 0x1dc) {
             if let Some(le) = record_endian(&o.data) {
@@ -1734,6 +1735,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
             };
             if let Some(le) = record_endian(&o.data) {
                 if (Rec { d: &o.data, le }).u32(0x110) & 0x200 != 0 {
+                    body_ptrs.insert(o.ptr);
                     bodies.push(RawObject { class: class.to_string(), name: o.name.clone(), id: o.id, ptr: o.ptr, data: o.data.clone() });
                 }
             }
@@ -2294,6 +2296,20 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                                 hi = hi.max(p);
                             }
                         }
+                    }
+                }
+                // A light whose material is a beam (0x400 without 0x100) has its lit volume built with the
+                // light itself, below (for a cone light the cone continued past its base); its body is that
+                // one volume, not a second one inside it. gdb, lightcompleted's Render to Disk pixel (430, 97)
+                // (workdata/disktreep.sh, diskvol.sh): the camera ray enters the spotlight's cone at
+                // (-0.64875370, 2.96758292, 1.27326318), leaves at (-2.63471010, 3.95409867, 2.23127513),
+                // and one depth-1 march covers it, 29 samples 0.0833 apart, result (0.1102, 0.1198, 0.2158).
+                // With the body as a second object ours marched 1.75 of it, stopped at the body's base and
+                // marched the rest one ray level deeper at twice the step: (0.1071, 0.1154, 0.2036).
+                // REBORN_BEAMBODY keeps the second object.
+                if PLACED.contains(&c) && body_ptrs.contains(&o.ptr) && std::env::var_os("REBORN_BEAMBODY").is_none() && std::env::var_os("REBORN_NOLIGHTBEAMS").is_none() {
+                    if material_for(o.id).is_some_and(|bm| bm.flags & 0x400 != 0 && bm.flags & 0x100 == 0) {
+                        continue;
                     }
                 }
                 let material = match material_for(o.id) {
