@@ -3420,3 +3420,23 @@ disklight.sh with ALL=1, shadowlist.sh); the pixel is (0.68050110, 0.16752766, 0
   solid as the current medium when leaving: thelight within 1 level 95.75 -> 95.73, not proven, off).
 - citydesertdusklanding within 1 level 98.17 % -> 99.25 %, more than 16 off 0.382 % -> 0.041 % (passes);
   no scene worse. 52/54 pass; mean identical 98.66 %, within 1 level 99.76 %, more than 16 off 0.041 %.
+
+## Open: thelight, light paths inside the glass ball (opt-in pieces)
+
+- Refraction ratio from a per-ray media list (render::MEDIA: a transmitted or straight-continuation child
+  that enters X pushes X, one that leaves X removes it; seeded with the objects holding the camera),
+  REBORN_MEDIA. gdb ray tree, thelight pixel (250, 329) (workdata/treecmp.sh): the camera ray crosses the
+  lightning mesh (ior 1.01), bending to (0.49983399, -0.04725755, -0.86483103), and goes on unbent into
+  and out of the glass ball (ior 1.01); a ray reflected inside the ball leaves it at (-31.73897632,
+  40.36697082, 58.14068405) unbent, (-0.29404561, -0.19721060, 0.93522466): still in the mesh's medium.
+  With the list those nodes are Bryce's, but thelight as a whole goes 95.75 -> 95.73 % within 1 level, so
+  it stays opt-in.
+- The same pixel shows two more differences not yet understood: (1) the lamp's shadow ray from the ball's
+  inner face at (-31.738976, 40.366971, 58.140684) (reached by a ray reflected twice inside) comes back
+  with T 1 and filter (1, 1, 1), while from (-31.297985, 40.662735, 56.738091) (reached by one reflection)
+  it carries the ball's interior colour once (filter (0.812, 0.867, 0.825) after two mesh crossings, T
+  0.41482278 = 0.64406693^2); (2) at (-31.297985, ..) Bryce adds the reflected child without the interior
+  filter (node (1.3775, 0.6823, 1.3891) = local (0.1178, 0, 0.2228) + 0.343317 x (2.7446, 1.1182, 2.6491) +
+  (0.880445, 0.825393, 0.700577) x sky (0.3605, 0.3615, 0.3667)). A rule "no inside cost when a lamp ray
+  reaches the lamp with something behind it" (REBORN_LAMPREACHFREE) fits (1) but takes thelight to 79.9 %.
+  Diagnostics added: tracepx's REBORN_PROBEALL prints transmit[d] lines (eta, normals, directions).

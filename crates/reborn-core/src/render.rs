@@ -18,6 +18,10 @@ thread_local! {
     /// floor (local threshold 0.005 on the weight alone): (1.0788, 0.3504, 0.0121).
     /// REBORN_NOWEIGHTCUT keeps the local threshold.
     static RAY_W: std::cell::Cell<Vec3> = const { std::cell::Cell::new(Vec3::ONE) };
+    /// The media the ray travels in, innermost last (Bryce's per-ray inside list): a transmitted or
+    /// straight-continuation child of a hit that enters object X has X pushed, one that leaves X has it
+    /// removed. Used for the refraction ratio n(innermost before) / n(innermost after).
+    static MEDIA: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
     /// Set by trace_volume for trace_volume_exact: where the march ends when an object stands inside the volume.
     static MARCH_END: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
     /// Set by trace_volume for trace_volume_exact: an object stands inside the volume on this ray.
@@ -263,6 +267,32 @@ impl Scene {
     }
 }
 
+/// Pushes (entering) or removes (leaving) `obj` on the MEDIA list for a child ray; restores it on drop.
+struct MediaGuard(Option<Vec<usize>>);
+impl MediaGuard {
+    fn new(obj: usize, inside: bool) -> Self {
+        MediaGuard(Some(MEDIA.with(|m| {
+            let mut m = m.borrow_mut();
+            let old = m.clone();
+            if inside {
+                if let Some(i) = m.iter().rposition(|&o| o == obj) {
+                    m.remove(i);
+                }
+            } else {
+                m.push(obj);
+            }
+            old
+        })))
+    }
+}
+impl Drop for MediaGuard {
+    fn drop(&mut self) {
+        if let Some(old) = self.0.take() {
+            MEDIA.with(|m| *m.borrow_mut() = old);
+        }
+    }
+}
+
 /// Puts a straight continuation of a lane hit (same direction, started `off` along) into the precision lane.
 fn lane_straight(h64: Option<(usize, f32, glam::DVec3, glam::DVec3, glam::DVec3)>, child: &Ray, off: f32) {
     if let Some(h) = h64 {
@@ -411,7 +441,11 @@ impl Scene {
             ray.o = ray.o + ray.d * (h.t + 1e-3);
             reached = true;
         }
-        if let (true, Some(x)) = (reached, cur_in) {
+        // Diagnostic, not Bryce's rule (thelight within 1 level 95.7 -> 79.9): REBORN_LAMPREACHFREE lets a lamp's
+        // shadow ray that reaches the lamp with something behind it skip the inside cost (seen once in gdb,
+        // thelight pixel (250, 329), the ball's inner face at (-31.738976, 40.366971, 58.140684): T 1, filter 1).
+        let reach_free = reached && std::env::var_os("REBORN_LAMPREACHFREE").is_some() && self.intersect(&ray).is_some();
+        if let (true, Some(x), false) = (reached, cur_in, reach_free) {
             let (dim, f) = shadow_inside_cost(&self.objects[x].material, None);
             t *= dim;
             col *= f;
@@ -667,6 +701,15 @@ impl Scene {
     pub fn trace(&self, ray: &Ray, depth: u32, max_depth: u32) -> Vec3 {
         if depth == 0 {
             RAY_W.with(|w| w.set(Vec3::ONE));
+            // Seeded with the objects that hold the ray's origin (Bryce's 0x5eb150 at the start of a render).
+            let seed: Vec<usize> = self
+                .objects
+                .iter()
+                .enumerate()
+                .filter(|(_, o)| o.material.transparency > 0.0 && o.material.volume.is_none() && !matches!(o.shape, crate::scene::Shape::Plane { .. } | crate::scene::Shape::Terrain(_) | crate::scene::Shape::Mesh(_)) && o.contains(ray.o))
+                .map(|(i, _)| i)
+                .collect();
+            MEDIA.with(|m| *m.borrow_mut() = seed);
         }
         let c = self.trace_surface(ray, depth, max_depth);
         if depth > 0 || !self.lights.iter().any(|l| l.visible.is_some()) {
@@ -821,6 +864,7 @@ impl Scene {
             lane_straight(h64, &child, child_off(p));
             let entered = if inside { None } else { Some(hit.obj) };
             let was = crate::scene::ENTERED.with(|e| e.replace(entered));
+            let _media = MediaGuard::new(hit.obj, inside);
             let hz = hz_own;
             if std::env::var_os("REBORN_FLAG2LOCALHAZE").is_none() {
                 HAZE_FROM.with(|h| h.set((hz.0 + hit.t + 1e-3, Some(hz.1.unwrap_or(ray.o)))));
@@ -884,6 +928,7 @@ impl Scene {
         if pass2000 {
             let child = Ray { o: p + ray.d * child_off(p), d: ray.d };
             let was = crate::scene::ENTERED.with(|e| e.replace(if inside { None } else { Some(hit.obj) }));
+            let _media = MediaGuard::new(hit.obj, inside);
             // The child's haze runs from the eye, and every level hazes what it returns again: the three
             // steps above are a ≈ 0.14, 0.123, 0.1185 at 45.4, 36.3 and 36.1 from the camera.
             let hz = hz_own;
@@ -913,6 +958,7 @@ impl Scene {
             if depth < max_depth {
                 let child = Ray { o: p + ray.d * child_off(p), d: ray.d };
                 let was = crate::scene::ENTERED.with(|e| e.replace((!inside).then_some(hit.obj)));
+                let _media = MediaGuard::new(hit.obj, inside);
                 let t = self.trace(&child, depth + 1, max_depth);
                 crate::scene::ENTERED.with(|e| e.set(was));
                 color += t * (0.7 + 0.3 * t0) * m.trans_color_at(p, nt);
@@ -1436,6 +1482,36 @@ impl Scene {
                     m.ior_raw
                 } else if !inside && std::env::var_os("REBORN_ENTERAIR").is_some() {
                     1.0 / m.ior_raw
+                } else if std::env::var_os("REBORN_MEDIA").is_some() {
+                    // From the innermost medium the ray is in to the one it is in after this surface
+                    // (MEDIA). gdb ray tree, thelight pixel (250, 329) (workdata/treecmp.sh): the camera ray
+                    // crosses the lightning mesh (ior 1.01) at (-31.10440220, 39.61312278, 58.35775158),
+                    // bending to (0.49983399, -0.04725755, -0.86483103), and goes on unbent into the glass
+                    // ball (ior 1.01) and out of it again at (-30.35478143, 39.54224877, 57.06073033), and a
+                    // ray reflected inside the ball leaves it at (-31.73897632, 40.36697082, 58.14068405)
+                    // unbent, (-0.29404561, -0.19721060, 0.93522466): it is still in the mesh's medium.
+                    // Ours bent it by 1.01 to (-0.2882, -0.2034, 0.9357). Opt-in (REBORN_MEDIA): it makes those nodes
+                    // Bryce's, but thelight as a whole moves 95.75 -> 95.73 % within 1 level while its inner
+                    // reflections and shadow rays inside the ball are not yet Bryce's (open).
+                    let n_of = |o: usize| self.objects[o].material.ior_raw;
+                    MEDIA.with(|md| {
+                        let md = md.borrow();
+                        let top = md.last().copied();
+                        if inside {
+                            match md.iter().rposition(|&o| o == hit.obj) {
+                                Some(i) => {
+                                    let after = md[..i].iter().chain(md[i + 1..].iter()).last().copied();
+                                    top.map_or(m.ior_raw, n_of) / after.map_or(1.0, n_of)
+                                }
+                                None => match top {
+                                    Some(t) => n_of(t) / n_of(t),
+                                    None => m.ior_raw / self.enclosing_ior(hit.obj, p + ray.d * 1e-3),
+                                },
+                            }
+                        } else {
+                            top.map_or(1.0, n_of) / m.ior_raw
+                        }
+                    })
                 } else if inside {
                     // Leaving: from the medium the ray entered by (another object's surface when it got in
                     // through that one: a flag-0x2000 pad's continuation inside the dome's group), into the
@@ -1470,11 +1546,15 @@ impl Scene {
                 // from the viewer (0x5e6016..0x5e60ef, render flag 0x20).
                 let nt = if (-ray.d).dot(ns) < 0.0 && std::env::var_os("REBORN_BUMPREFL").is_none() { n } else { ns };
                 let td = (if eta == 1.0 || !eta.is_finite() { None } else { refract(ray.d, nt, eta).filter(|v| v.is_finite()) }).or_else(|| (eta == 1.0 || std::env::var_os("REBORN_TIRSKIP").is_none()).then_some(ray.d));
+                if SHADE_PROBE.load(std::sync::atomic::Ordering::Relaxed) && std::env::var_os("REBORN_PROBEALL").is_some() {
+                    eprintln!("  transmit[d{depth}]: inside {inside} eta {eta} nt {nt:.5} n {n:.5} in {:.6} out {td:?} medium_in {medium_in:?}", ray.d);
+                }
                 if let Some(td) = td {
                     // A ray transmitted into an object sees that object's inner faces (it is on Bryce's
                     // inside list); leaving it, it does not. REBORN_NOENTERED keeps the old culling.
                     let entered = (!inside && std::env::var_os("REBORN_NOENTERED").is_none()).then_some(hit.obj);
                     let was = crate::scene::ENTERED.with(|e| e.replace(entered));
+                    let _media = MediaGuard::new(hit.obj, inside);
                     let tdn = td.normalize();
                     let to = if std::env::var_os("REBORN_NORMALOFFSET").is_some() { p - n * 1e-3 } else { p + tdn * child_off(p) };
                     let was_sp = self.spawn_on_plane(hit.obj, to, false);
@@ -1562,6 +1642,7 @@ impl Scene {
                             // (0.8953, 0.1435, 0) lerped by 0.625 toward the second. REBORN_FLAG8ONECHILD
                             // reuses the first child.
                             let was = crate::scene::ENTERED.with(|e| e.replace((!inside && std::env::var_os("REBORN_NOENTERED").is_none()).then_some(hit.obj)));
+                            let _media = MediaGuard::new(hit.obj, inside);
                             let hz = hz_own;
                             HAZE_FROM.with(|h| h.set((hz.0 + hit.t + 1e-3, Some(hz.1.unwrap_or(ray.o)))));
                             let behind = self.trace(&Ray { o: p + ray.d * child_off(p), d: ray.d }, depth + 1, max_depth);
@@ -1602,6 +1683,7 @@ impl Scene {
         // REBORN_NOLIMITLERP keeps that.
         if depth >= max_depth && depth < 64 && lerp_t && kt > 0.0 && late_lerp.is_none() && fuzzy.is_none() && !pass2000 && std::env::var_os("REBORN_LERPONLY").is_none() && std::env::var_os("REBORN_FLAG8EARLY").is_none() && std::env::var_os("REBORN_NOLIMITLERP").is_none() {
             let was = crate::scene::ENTERED.with(|e| e.replace((!inside && std::env::var_os("REBORN_NOENTERED").is_none()).then_some(hit.obj)));
+            let _media = MediaGuard::new(hit.obj, inside);
             let hz = hz_own;
             HAZE_FROM.with(|h| h.set((hz.0 + hit.t + 1e-3, Some(hz.1.unwrap_or(ray.o)))));
             let behind = self.trace(&Ray { o: p + ray.d * child_off(p), d: ray.d }, depth + 1, max_depth);
