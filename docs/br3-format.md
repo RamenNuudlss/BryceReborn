@@ -2996,3 +2996,17 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
 - pendulum within 1 level 97.31 % -> 99.98 % (passes); materialscompleted 98.56 -> 99.53 (passes);
   animatematcompleted 97.35 -> 99.42 (passes); animatemat 96.06 -> 97.15, more than 16 off 0.237 % ->
   0.021 %; rendertut 98.25 -> 99.32; none worse; 39/54 pass.
+
+## A volume entered from outside is marched one ray level deeper
+
+- Bryce's hit on a volume's surface only spawns the straight child; the march belongs to that child's
+  shading (the ray inside the volume), so its depth is one more than the ray that met the volume, and
+  rays deeper than 1 take steps multiplied by their depth (0x5e868b). gdb ray tree, rendertut pixel
+  (442, 401) (workdata/disktreep.sh): the ray reflected off the tube (depth 1, direction (-0.94060168,
+  0.29681240, 0.16483589)) crosses the fire ball from (1.55276716, 1.36566490, -0.19095431) to
+  (1.15614281, 1.49082205, -0.12144781) on a depth-2 ray and returns the sky's (0.0913, 0.0896, 0.1110)
+  untouched; the pixel is (0.06309088, 0.05870376, 0.06174632). Ours marched with the depth-1 step,
+  picked up flame and gave (0.1505, 0.1283, 0.0467); now (0.0634, 0.0590, 0.0620).
+  REBORN_VOLDEPTH0 restores the old depth. (A ray that starts inside the volume keeps its own depth.)
+- rendertut more than 16 off 0.072 % -> 0.043 % (passes); lightcompleted within 1 level 93.63 % ->
+  93.92 %; none worse; 40/54 pass.

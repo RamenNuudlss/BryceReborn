@@ -1681,7 +1681,15 @@ impl Scene {
     fn trace_volume_exact(&self, ray: &Ray, o: &crate::scene::Object, entry: Vec3, exit_t: f32, v: &crate::material::Volume, ex: &crate::material::VolExact, sphere: Option<(Vec3, f32)>, depth: u32, max_depth: u32) -> Vec3 {
         let vol_haze = VOL_HAZE.with(|h| h.take());
         let exit = entry + ray.d * exit_t;
-        let (acc, a) = self.march_exact(ray, o, entry, MARCH_END.with(|m| m.take()).unwrap_or(exit_t), v, ex, sphere, depth);
+        // A volume entered from outside is marched on the ray inside it, one level deeper than the ray that
+        // met it (Bryce's entry hit only spawns the straight child, whose own shading marches up to its
+        // hit), and rays deeper than 1 take proportionally longer steps (see march_exact). gdb ray tree,
+        // rendertut pixel (442, 401) (workdata/disktreep.sh): the ray reflected off the tube (depth 1)
+        // crosses the fire ball from (1.55276716, 1.36566490, -0.19095431) to (1.15614281, 1.49082205,
+        // -0.12144781) on a depth-2 ray and comes back with the sky's colour (0.0913, 0.0896, 0.1110)
+        // untouched; ours, marched with the depth-1 step, picked up flame. REBORN_VOLDEPTH0: the old depth.
+        let md = if entry != ray.o && std::env::var_os("REBORN_VOLDEPTH0").is_none() { depth + 1 } else { depth };
+        let (acc, a) = self.march_exact(ray, o, entry, MARCH_END.with(|m| m.take()).unwrap_or(exit_t), v, ex, sphere, md);
         let behind = if a < 0.999 && depth < max_depth + 8 {
             {
                 // The continuation has already been marched through this volume up to `exit`.
