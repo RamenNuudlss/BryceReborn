@@ -6,6 +6,18 @@ thread_local! {
     /// Path length and eye point carried into a flag-2 continuation ray: the child context copies
     /// ctx+0x68..0x84 (distance, eye) from its parent (0x5e3e8d..), so its haze runs from the eye.
     static HAZE_FROM: std::cell::Cell<(f32, Option<Vec3>)> = const { std::cell::Cell::new((0.0, None)) };
+    /// The accumulated weight of the ray being traced (product of the reflection / transmission weights
+    /// that led to it; white for a camera ray). Bryce spawns a reflected or a transmitted ray only while
+    /// the mean of this times the child's own weight is above 0.001 (0x5e5ecb..0x5e5ee3 and
+    /// 0x5e6480..0x5e6498: sum of the three channels x 0.333333 [0x62c9f8] compared with 0.001 [0x62ca10]).
+    /// gdb ray tree with weights, torusballet pixel (440, 300) (workdata/diskw.sh): the floor hit at
+    /// (-1.46601450, 0.00097656, 1.44120298) on a depth-5 ray reached through weights (0.7454, 0.4443,
+    /// 0.4823) x 0.2507 x 0.1042 x 0.2222 x (0.8935, 0.5326, 0.5782) has no reflected child (x 0.3137:
+    /// mean 0.00072) and returns (1.0679, 0.3400, 0.0026); another depth-5 hit, reached through 0.7754 and
+    /// (0.7282, 0.4341, 0.4712) instead, spawns its depth-6 child (mean 0.0044). Ours reflected at the
+    /// floor (local threshold 0.005 on the weight alone): (1.0788, 0.3504, 0.0121).
+    /// REBORN_NOWEIGHTCUT keeps the local threshold.
+    static RAY_W: std::cell::Cell<Vec3> = const { std::cell::Cell::new(Vec3::ONE) };
     /// Set by trace_volume for trace_volume_exact: where the march ends when an object stands inside the volume.
     static MARCH_END: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
     /// Set by trace_volume for trace_volume_exact: an object stands inside the volume on this ray.
@@ -155,6 +167,29 @@ fn shadow_inside_cost(m: &Material, d: Option<f32>) -> (f32, Vec3) {
         1.0
     };
     (dim, f)
+}
+
+/// The object a shadow ray is inside after crossing `obj`'s surface. Bryce keeps count per object (the
+/// inside list, counter at object +0x890) and does not look at the geometry: a crossing of the object the
+/// ray is in leaves it, any other crossing enters, so a ray that starts inside a solid it was not known to
+/// be in "enters" it where it really leaves and pays the inside cost when it then meets nothing. gdb,
+/// torusballet pixel (440, 300) (workdata/disklight.sh, shadowlist.sh): the camera ray's hit on the outside
+/// of a glass torus at (2.976622, 1.995509, -0.147233), lamp behind the glass: the shadow ray starts 1e-4
+/// inside, leaves the torus (two rays in the tree) and returns T 0.203214; our exit crossing alone gives
+/// 0.574, times e^(-2 (ior - 1)) = 0.37 and the cloud factor it is Bryce's. The same at (1.185089,
+/// 0.154792, 1.210724): 0.470644 against our 1.33. (thelight's ball lit from its centre, no crossing at
+/// all, pays nothing: T 1.) REBORN_SHADOWGEOMIN decides by containment as before.
+fn shadow_inside_after(cur: Option<usize>, obj: usize, closed: bool, contains: impl FnOnce() -> bool) -> Option<usize> {
+    if std::env::var_os("REBORN_SHADOWGEOMIN").is_some() {
+        return (closed && contains()).then_some(obj);
+    }
+    if cur == Some(obj) {
+        None
+    } else if closed {
+        Some(obj)
+    } else {
+        cur
+    }
 }
 
 /// A flag-4 (glow) surface material: shadow rays pass it unchanged (sample flag 0x80, 0x5e4db0 -> 0x5e514a).
@@ -325,7 +360,7 @@ impl Scene {
                     t *= dim;
                     col *= f;
                 }
-                cur_in = (!matches!(self.objects[h.obj].shape, crate::scene::Shape::Plane { .. }) && self.objects[h.obj].contains(ray.o + ray.d * (h.t + 2e-3))).then_some(h.obj);
+                cur_in = shadow_inside_after(cur_in, h.obj, !matches!(self.objects[h.obj].shape, crate::scene::Shape::Plane { .. }), || self.objects[h.obj].contains(ray.o + ray.d * (h.t + 2e-3)));
                 if t <= 1e-4 {
                     return (0.0, Vec3::ZERO);
                 }
@@ -510,7 +545,7 @@ impl Scene {
                                 col *= f;
                             }
                         }
-                        cur_in = (!matches!(self.objects[h.obj].shape, crate::scene::Shape::Plane { .. }) && self.objects[h.obj].contains(ray.o + ray.d * (h.t + 2e-3))).then_some(h.obj);
+                        cur_in = shadow_inside_after(cur_in, h.obj, !matches!(self.objects[h.obj].shape, crate::scene::Shape::Plane { .. }), || self.objects[h.obj].contains(ray.o + ray.d * (h.t + 2e-3)));
                         shadow_mark(&h, ray.d, guard.0);
                     }
                     ray.o = ray.o + ray.d * (h.t + 1e-3);
@@ -563,6 +598,14 @@ impl Scene {
         Some((self.march_exact(ray, o, entry, exit_t, v, &ex, sphere, 0).1, adv))
     }
 
+    /// Absorption of a ray over its stretch inside the solid with material `m` (up to its first hit).
+    fn absorb(&self, m: &Material, child: &Ray) -> f32 {
+        if std::env::var_os("REBORN_NOABSORB").is_some() {
+            return 1.0;
+        }
+        shadow_inside_cost(m, self.intersect(child).map(|h| h.t)).0
+    }
+
     /// Marks `o` as the origin of a ray spawned on object `obj` that cannot meet it again (see
     /// scene::SPAWN_PLANE): any ray off an ungrouped flat shape, and with `outward` (a ray reflected off
     /// the outside) an ungrouped convex one. Returns the previous mark for the caller to restore.
@@ -576,6 +619,9 @@ impl Scene {
     }
 
     pub fn trace(&self, ray: &Ray, depth: u32, max_depth: u32) -> Vec3 {
+        if depth == 0 {
+            RAY_W.with(|w| w.set(Vec3::ONE));
+        }
         let c = self.trace_surface(ray, depth, max_depth);
         if depth > 0 || !self.lights.iter().any(|l| l.visible.is_some()) {
             return c;
@@ -892,7 +938,16 @@ impl Scene {
         // the ball's inner face keep the cost (T 0.9802, shadow_inside_cost). REBORN_SHADOWINGEOM restores
         // the geometric rule.
         let geom_in = std::env::var_os("REBORN_SHADOWINGEOM").is_some();
-        let starts_in = |through_surface: bool| (closed && (inside != through_surface) && (inside || geom_in)).then_some(hit.obj).or(medium);
+        // ... also when their shadow ray leaves through the surface: gdb light loop with shadow rays,
+        // torusballet's Render to Disk pixel (440, 300) (workdata/disklight.sh, shadowlist.sh): at the exit
+        // hits of rays inside the glass tori, (1.549904, 2.199723, 1.098460), (0.050600, 1.514855,
+        // 1.868251), (0.643973, 1.672115, 1.479490), the lamp's ray starts 1e-4 outside the surface, meets
+        // nothing and comes back with T 0.330382, 0.342026, 0.341203 (direction y 0.9657, 0.9715, 0.9787),
+        // the sun's with 0.0561, 0.0552, 0.0560 (y 0.1587): the cloud factor (0.92 x y on the floor
+        // nearby) times 0.37 = e^(-2 (ior - 1)), the cost of a ray that started inside. Ours charged
+        // nothing there (lamp T 0.969). REBORN_SHADOWOUTFREE keeps those rays free.
+        let out_free = std::env::var_os("REBORN_SHADOWOUTFREE").is_some();
+        let starts_in = |through_surface: bool| (closed && ((inside && !out_free) || ((inside != through_surface) && (inside || geom_in)))).then_some(hit.obj).or(medium);
         SHADOW_IN.with(|c| c.set(starts_in(back_sun && through)));
         // On a terrain the shadow ray leaves from the light's side of the hit triangle, P ± 1e-4·G with G
         // the triangle's own normal: sulfurplanet pixel (60, 380), origin − hit = 1.00e-4 × (0.281, −0.894,
@@ -1195,8 +1250,12 @@ impl Scene {
         let (local, spec) = if inside && transp && std::env::var_os("REBORN_INSIDENOLOCAL").is_some() { (Vec3::ZERO, Vec3::ZERO) } else { (local, spec) };
         let mut color = local * kl + spec + behind;
         let mut refl_add = Vec3::ZERO;
+        let w_in = RAY_W.with(|w| w.get());
+        let wcut = std::env::var_os("REBORN_NOWEIGHTCUT").is_none();
+        let heavy = |w: Vec3| (w.x + w.y + w.z) * 0.333333 > 0.001;
         if depth < max_depth {
-            if kr > 0.005 {
+            let w_refl = w_in * kr * if m.fresnel && std::env::var_os("REBORN_FRESNELNOTINT").is_some() { Vec3::ONE } else { Vec3::ONE.lerp(base, metallic) };
+            if if wcut { kr > 0.0 && heavy(w_refl) } else { kr > 0.005 } {
                 // The reflection uses the shading normal, but if that sends the ray below the geometric
                 // surface the geometric normal replaces it (0x5e5d47 `R·G < 0` -> ctx+0x168 = G, R
                 // recomputed; needs render flag 0x10). gdb ray tree, creatingobjectscompleted's water at a
@@ -1232,7 +1291,9 @@ impl Scene {
                 if let Some((p64, rd64)) = lane {
                     crate::scene::RAY64.with(|r| r.set(Some((ro, rd, p64 + rd64 * child_off(p) as f64, rd64))));
                 }
+                RAY_W.with(|w| w.set(w_refl));
                 let mut r = self.trace(&Ray { o: ro, d: rd }, depth + 1, max_depth);
+                RAY_W.with(|w| w.set(w_in));
                 crate::scene::SPAWN_PLANE.with(|s| s.set(was_sp));
                 // A ray reflected off the inner face stays inside the object, so what it brings back passes
                 // the interior filter like a transmitted ray's (the filter belongs to the ray's inside
@@ -1243,7 +1304,14 @@ impl Scene {
                 // 39.440, 57.027), again (0.2887, 0.2912, 0.2833); the outer hit's reflection has 0.3364.
                 // REBORN_NOINSIDEREFL keeps the plain weight.
                 if inside && m.volume.is_none() && !matches!(obj.shape, crate::scene::Shape::Plane { .. }) && m.bflags & 0xc000 == 0 && std::env::var_os("REBORN_NOINSIDEREFL").is_none() && std::env::var_os("REBORN_NOINTERIOR").is_none() {
-                    r *= m.interior;
+                    // ... and the absorption over the stretch it travelled inside: x max(1 - u 0.02 d, 1 - u),
+                    // u = 1 - e^(-2 (ior - 1)) (0x5e43ea..0x5e44df, the pair shadow rays pay too). gdb ray
+                    // tree, torusballet pixel (440, 300) (workdata/disknorm.sh, diskw.sh), glass of ior 1.52:
+                    // the inner hit at (0.05059980, 1.51485484, 1.86825104) adds its reflected child
+                    // (1.33843958, 0.30337059, 0.07824461), 1.9314 long, as (0.28995353, 0.06572098,
+                    // 0.01695083) = 0.222184 x 0.97503; the one at (1.32811680, 0.21106575, 1.14753882) its
+                    // child, 1.9627 long, with 0.104235 x 0.97463. REBORN_NOABSORB leaves it out.
+                    r *= m.interior * self.absorb(m, &Ray { o: ro, d: rd });
                 }
                 // The same holds for a reflection off another object met inside a transparent solid: the
                 // reflected ray stays in that solid. gdb ray tree, thelight (workdata/disktree.sh thelight 300
@@ -1255,7 +1323,7 @@ impl Scene {
                     if let Some(mo) = medium_in {
                         let mm = &self.objects[mo].material;
                         if mm.bflags & 0xc000 == 0 {
-                            r *= mm.interior;
+                            r *= mm.interior * self.absorb(mm, &Ray { o: ro, d: rd });
                         }
                     }
                 }
@@ -1272,7 +1340,23 @@ impl Scene {
                     color += r * kr * tint;
                 }
             }
-            if kt > 0.005 {
+            // The transmitted ray's weight: T x the tint the transmission is added with below.
+            let w_trans = {
+                let tc = if m.trans_col_is_diffuse { base } else { m.trans_color_at(p, ns) };
+                let tint = if lerp_t {
+                    tc
+                } else if weighted && std::env::var_os("REBORN_SCHLICK").is_none() {
+                    let x = -4.32808512266689 * (m.ior - 1.0).max(0.0);
+                    tc * Vec3::ONE.lerp(base, 1.0 - x.exp2())
+                } else {
+                    tc
+                };
+                w_in * kt * tint
+            };
+            if SHADE_PROBE.load(std::sync::atomic::Ordering::Relaxed) && std::env::var_os("REBORN_PROBEALL").is_some() {
+                eprintln!("  weights[d{depth}]: in {w_in:.6} refl {w_refl:.6} trans {w_trans:.6} kr {kr:.4} kt {kt:.4}");
+            }
+            if if wcut { kt > 0.0 && heavy(w_trans) } else { kt > 0.005 } {
                 // Bryce's transmitted direction (0x5e5ffc..0x5e625d -> 0x5e6f40): ratio = n(current medium) /
                 // n(entered medium), each the material's raw memory 0x334 (1 with material flag 4, 1 outside
                 // any object); no bend with S flag 8 or ratio 1; k = 1 − ratio²(1 − cos²) < 0 keeps the
@@ -1310,7 +1394,9 @@ impl Scene {
                         let d64 = if tdn == ray.d { h.4 } else { tdn.as_dvec3().normalize() };
                         crate::scene::RAY64.with(|r| r.set(Some((to, tdn, h.2 + d64 * child_off(p) as f64, d64))));
                     }
+                    RAY_W.with(|w| w.set(w_trans));
                     let mut t = self.trace(&Ray { o: to, d: tdn }, depth + 1, max_depth);
+                    RAY_W.with(|w| w.set(w_in));
                     crate::scene::SPAWN_PLANE.with(|s| s.set(was_sp));
                     let t_raw = t;
                     crate::scene::ENTERED.with(|e| e.set(was));
@@ -1350,7 +1436,11 @@ impl Scene {
                                 }
                             }
                         }
-                        t *= f;
+                        // The absorption over the transmitted ray's stretch inside (see the reflection above):
+                        // same tree, the outer hit at (1.18508906, 0.15479250, 1.21072369) adds its child
+                        // (0.03930096, 0.02457963, 0.02515689), 1.6336 long, weights (0.977624, 0.582741,
+                        // 0.632580), as (0.03761016, 0.01402106, 0.01557768): x 0.97887.
+                        t *= f * self.absorb(m, &Ray { o: to, d: tdn });
                     }
                     if lerp_t && std::env::var_os("REBORN_LERPONLY").is_none() {
                         // Flag-8 materials get both steps: the weighted transmission of every transparent

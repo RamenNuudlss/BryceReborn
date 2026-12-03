@@ -3182,3 +3182,36 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
 - scene::RAY64 / HIT64 carry a ray's doubles (camera ray, mirror and straight children) to primitives
   with a double placement; REBORN_LANE64 switches it on. It needs the tracked objects' matrices in
   doubles (tracking target centres included) before it can help storm; not done.
+
+## Glass: ray weight cut-off, absorption inside solids, shadow rays' inside state by crossings
+
+All from one ray tree, torusballet's Render to Disk pixel (440, 300) (workdata/disknorm.sh, diskw.sh,
+disklight.sh with ALL=1, shadowlist.sh); the pixel is (0.68050110, 0.16752766, 0.10186758) in Bryce, was
+(0.7102, 0.1712, 0.1045) in ours and is now (0.6805, 0.1675, 0.1019).
+
+- Weight cut-off. A reflected or transmitted ray is spawned only while the mean over the three channels
+  of (accumulated weight of the parent ray x the child's weight) is above 0.001 (0x5e5ecb..0x5e5ee3 and
+  0x6480..0x5e6498: sum x 0.333333 [0x62c9f8] compared with 0.001 [0x62ca10]); ctx+0xd8 holds a ray's own
+  weight (workdata/diskw.sh prints it). The floor hit at (-1.46601450, 0.00097656, 1.44120298), reached
+  through weights (0.7454, 0.4443, 0.4823) x 0.2507 x 0.1042 x 0.2222 x (0.8935, 0.5326, 0.5782), has no
+  reflected child (x 0.3137 -> mean 0.00072) and returns (1.0679, 0.3400, 0.0026); ours reflected there
+  (local threshold 0.005 on the weight alone). render::RAY_W; REBORN_NOWEIGHTCUT.
+- Absorption. What a ray brings back over a stretch d inside a refracting solid is multiplied by max(1 -
+  u 0.02 d, 1 - u), u = 1 - e^(-2 (ior - 1)) (0x5e43ea..0x5e44df), besides the interior colour: reflected
+  children of inner hits come back with 0.222184 x 0.97503 (d 1.9314) and 0.104235 x 0.97463 (d 1.9627),
+  the transmitted child of the outer hit at (1.18508906, 0.15479250, 1.21072369) with its weights x
+  0.97887 (d 1.6336); all three give u = 0.6463 (ior 1.52). Scene::absorb; REBORN_NOABSORB.
+- Shadow rays. (a) A hit seen from inside a solid sends its shadow ray as a ray inside that solid even
+  when the ray starts on the outer side of the surface: at the exit hits (1.549904, 2.199723, 1.098460),
+  (0.050600, 1.514855, 1.868251), (0.643973, 1.672115, 1.479490) the lamp's ray meets nothing and returns
+  T 0.330382, 0.342026, 0.341203 = direction y x cloud factor x 0.37 (= 1 - u), the sun's 0.0561, 0.0552,
+  0.0560. REBORN_SHADOWOUTFREE. (b) Whether a crossing enters or leaves is counted, not measured: a
+  shadow ray that starts inside a solid it is not known to be in "enters" it where it leaves and pays 1 -
+  u when it then meets nothing: hit on the outside at (2.976622, 1.995509, -0.147233), lamp behind the
+  glass, T 0.203214 (our exit crossing alone 0.574); at (1.185089, 0.154792, 1.210724) 0.470644 (ours
+  1.33). thelight's ball lit from its centre (no crossing) still pays nothing. REBORN_SHADOWGEOMIN.
+- Also in that log: lamp shadow rays that reach the sky get the cloud factor (1 - k) x direction y, as the
+  sun's (floor: 0.796772 at y 0.865; a point of the second torus with k = 0: T = y = 0.744309).
+- torusballet within 1 level 90.13 % -> 97.23 %, identical 78.4 % -> 93.3 %; citydesertdusklanding
+  identical 79.3 % -> 88.3 %; thelight 84.4 -> 88.7; eteggs within 1 level 97.49 -> 97.96; syncrovelo
+  97.67 -> 98.21; animatecamera identical 95.9 -> 99.2; none worse; 45/54 pass.
