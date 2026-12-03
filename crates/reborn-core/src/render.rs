@@ -1162,6 +1162,7 @@ impl Scene {
                 _ => eprintln!("  texture: other"),
             }
             eprintln!("  shade[d{depth} p {p:.3} o {:.3} dir {:.3}]: base {base:.3}", ray.o, ray.d);
+            eprintln!("  shade: fill {fill:.4} lit_spec {lit_spec:.4} spec_c {spec_c:.4} spec_k {spec_k:.4} metallic {metallic:.4}");
             eprintln!("  shade: base {base:.3} diff_k {diff_k:.3} amb_k {amb_k:.3} ambient {ambient:.3} diffuse {diffuse:.3} lit {lit:.3} spec {spec:.3} local {local:.3} kl {kl} kr {kr} kt {kt} ndotl {ndotl:.3} shadow {shadow:.3} n {ns:.3} trans_c {:.3} interior {:.3} ior {} bflags {:#x}", m.trans_color, m.interior, m.ior, m.bflags);
         }
         // A ray inside a transparent object adds no surface shading where it leaves it: only what it
@@ -1179,7 +1180,17 @@ impl Scene {
                 // grazing angle: Bryce's reflected ray goes up to the sky where ours went under the
                 // surface. REBORN_BUMPREFL keeps the bumped normal.
                 let below = reflect(ray.d, ns).dot(n) < 0.0 && std::env::var_os("REBORN_BUMPREFL").is_none();
-                let rd = reflect(ray.d, if below { n } else { ns }).normalize();
+                // A bumped normal that faces away from the viewer is replaced by the geometric one after the
+                // light loop (ctx+0x168 = -G at the hit's return), so the reflected ray is the plain mirror
+                // ray. gdb, technocity's Render to Disk pixel (18, 111) (workdata/disknorm.sh): at a window
+                // edge of cube 37, hit (0.50833424, 0.85834951, -0.98019531), geometric normal (0, 0, 1),
+                // shading normal at return (0, 0, -1), reflected ray (-0.28429149, -0.17660469, -0.94233175)
+                // = the incoming one mirrored in z, pixel (0.4206, 0.2399, 0.2202); our bump there (vector
+                // (-0.2027, 0, 0.4488) x 8.63 on the inward normal) turned the normal to (-0.52, 0, 0.854)
+                // and the ray reflected off that went sideways, (0.0614, 0.0412, 0.0265).
+                // REBORN_AWAYREFL keeps the away-facing normal.
+                let away = ns.dot(ray.d) > 0.0 && std::env::var_os("REBORN_AWAYREFL").is_none();
+                let rd = reflect(ray.d, if below || away { n } else { ns }).normalize();
                 // Secondary rays start at the hit point itself (the tracer's child context copies ctx+0x138,
                 // tmin 1e-4): a start moved along the normal shifts the ray sideways. gdb, b3dboxanim's
                 // corner pixel: the refracted ray under the water lands at texture z -1.097538; ours, started

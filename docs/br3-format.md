@@ -3070,3 +3070,30 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   context's haze distance +0x68 and origin +0x70, colour before).
 - calypsospacebase within 1 level 98.70 % -> 99.76 %, more than 16 off 0.279 % -> 0.007 % (passes);
   none worse; 43/54 pass.
+
+## Specular colour channel is mixed; an away-facing bumped normal gives a plain mirror ray
+
+- The specular colour channel (record block 384, S+0x30) with three texture slots and selector 4 or 2 is
+  mixed like the diffuse and ambient channels (A + clamp(value of C)·(B - A), or by altitude). We took
+  it for the diffuse colour whenever its first slot was the diffuse texture. gdb, technocity's pipe:
+  at the material call (workdata/chanspec.sh, FILT near (2.87, 0.099, 0.42)) diffuse (0.8980, 0.8157,
+  0.7255), specular colour (0.1961, 0.2667, 0.2784), value 0.4; in the light loop of Render to Disk
+  pixel (396, 189) (workdata/disklight.sh: x 0.994970, power 0.777130, distance term 2.581731,
+  intensity 3.372549, light colour (1, 0.49827, 0.10851)) the highlight is 0.059732 red, 0.040089 green.
+  Bryce's pixel (0.58476400, 0.35539517, 0.28064623); ours before (0.8371, 0.4050, 0.2826), now
+  (0.5848, 0.3554, 0.2806). Material::spec_mix; REBORN_NOSPECMIX keeps the first slot alone.
+- The light loop's accumulation, read from 0x5e2ed3..0x5e319c: per light, sum += light colour x I x F x
+  (diffuse term + specular colour x specular value x x^(255(1-e)) x light colour), F = 1/d' or 1/d'^2
+  (light flag 0x80000000), d' the stack value 0x5e3136 divides by (distance + 1 here).
+- A bumped shading normal that faces away from the viewer is replaced by the geometric normal after the
+  light loop (ctx+0x168 = -G at the hit's return), so the reflected ray is the plain mirror ray. gdb,
+  technocity pixel (18, 111) (workdata/disknorm.sh, disktex.sh): window edge of cube 37 at (0.50833424,
+  0.85834951, -0.98019531), geometric normal (0, 0, 1), shading normal at return (0, 0, -1), reflected
+  ray (-0.28429149, -0.17660469, -0.94233175), pixel (0.4206, 0.2399, 0.2202). Our bump there (vector
+  (-0.2027, 0, 0.4488) x 8.63 on the inward normal; the bump itself agrees with workdata/bumpcomp.sh at
+  the two neighbouring points Bryce sampled) turned the normal to (-0.52, 0, 0.854) and the ray went
+  sideways: (0.0614, 0.0412, 0.0265); now (0.4206, 0.2399, 0.2202). REBORN_AWAYREFL keeps the old ray.
+- New probes: workdata/disklight.sh (light loop of one disk-render pixel), workdata/disktex.sh (its
+  texture calls: name, texture point, normal, globals).
+- technocity within 1 level 98.03 % -> 99.86 %, more than 16 off 0.269 % -> 0.021 % (passes); wetdune2
+  99.65 -> 99.80; none worse; 44/54 pass.

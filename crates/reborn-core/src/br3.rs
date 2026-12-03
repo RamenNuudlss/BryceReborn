@@ -431,6 +431,8 @@ struct BrMaterial {
     /// Diffuse channel: its three texture slots and selector word.
     diffuse_slots: ([Option<u32>; 3], u32),
     ambient_slots: ([Option<u32>; 3], u32),
+    /// Specular colour channel: its three texture slots and selector word.
+    spec_slots: ([Option<u32>; 3], u32),
     bump_slots: ([Option<u32>; 3], u32),
     /// Texture driving the bump channel.
     bump_tex: Option<u32>,
@@ -559,6 +561,7 @@ fn read_material(d: &[u8]) -> Option<BrMaterial> {
         diffuse_fade: d.get(MAT_DIFFUSE_C - 28..MAT_DIFFUSE_C + 28).and_then(|b| KEYTEX_FADE.with(|m| m.borrow().get(b).copied())),
         diffuse_slots: slots(MAT_DIFFUSE_C - 28),
         ambient_slots: slots(MAT_AMBIENT_C - 28),
+        spec_slots: slots(MAT_SPECULAR_C - 28),
         bump_slots: slots(MAT_VALUES + 40 * 5 - 28),
         bump_tex: tex_ptr(MAT_VALUES + 40 * 5 - 28),
         ambient_tex: tex_ptr(MAT_AMBIENT_C - 28),
@@ -739,6 +742,30 @@ impl BrMaterial {
             m.spec_col_tex = bind(self.spec_col_tex).filter(|t: &crate::material::TexRef| t.0.colour_known());
             if std::env::var_os("REBORN_NOPICT").is_none() {
                 m.spec_col_pict = self.spec_col_pict.and_then(|p| picts.get(&p)).map(|p| (p.clone(), Default::default()));
+            }
+            // Three slots with a mixing selector: the channel is mixed like the diffuse and ambient ones
+            // (see Material::spec_mix). REBORN_NOSPECMIX keeps the first slot alone.
+            let (ssl, ssel) = self.spec_slots;
+            let ssrc = |k: usize| -> Option<crate::material::MixSrc> {
+                let p = ssl[k]?;
+                let perm = perm?;
+                if let Some(t) = textures.get(&p).filter(|t| t.supported()) {
+                    return Some(crate::material::MixSrc::Proc((t.clone(), perm.clone(), crate::material::TexSpace::default())));
+                }
+                picts.get(&p).map(|pc| crate::material::MixSrc::Pict(pc.clone(), crate::material::TexSpace::default()))
+            };
+            if std::env::var_os("REBORN_NOSPECMIX").is_none() {
+                m.spec_mix = match ssel & 0xf {
+                    4 => match (ssrc(0), ssrc(1), ssrc(2)) {
+                        (Some(a), Some(b), Some(c)) => Some(crate::material::ChanMix::Value(a, b, c)),
+                        _ => None,
+                    },
+                    2 if std::env::var_os("REBORN_SEL2B").is_none() => ssrc(0).zip(ssrc(1)).map(|(a, b)| crate::material::ChanMix::Alt(a, b, 0.0)),
+                    _ => None,
+                };
+                if m.spec_mix.is_some() {
+                    m.spec_col_is_diffuse = false;
+                }
             }
         }
         m.ambient_tex = bind(self.ambient_tex).filter(|t: &crate::material::TexRef| t.0.colour_known() && std::env::var_os("REBORN_NOAMBTEX").is_none());

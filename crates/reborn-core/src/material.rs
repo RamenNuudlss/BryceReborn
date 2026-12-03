@@ -376,6 +376,12 @@ pub struct Material {
     pub alt_mix: Option<(MixSrc, MixSrc, f32)>,
     /// Ambient colour channel mixed the same way (selector 4: by C's value; 2: by altitude).
     pub amb_mix: Option<ChanMix>,
+    /// Specular colour channel (S+0x30) mixed the same way. gdb at the material call, technocity's pipe
+    /// (workdata/chanspec.sh, FILT near (2.87, 0.099, 0.42)): diffuse (0.8980, 0.8157, 0.7255), specular
+    /// colour (0.1961, 0.2667, 0.2784), value 0.4; its specular colour block has three texture slots with
+    /// selector 4 whose first is the diffuse channel's texture, and the light loop's highlight
+    /// (workdata/disklight.sh, pixel (396, 189)) is 0.059732 = 0.1961 x 0.4 x 0.77713 x 0.98 red.
+    pub spec_mix: Option<ChanMix>,
 }
 
 /// A colour channel built by Bryce's mixer (0x561110) from two or three slots.
@@ -561,6 +567,9 @@ impl Material {
         if let Some(ChanMix::Alt(_, _, t)) = &mut self.amb_mix {
             *t = top;
         }
+        if let Some(ChanMix::Alt(_, _, t)) = &mut self.spec_mix {
+            *t = top;
+        }
         if let Some(Bump { mix: Some(ChanMix::Alt(_, _, t)), .. }) = &mut self.bump {
             *t = top;
         }
@@ -620,6 +629,9 @@ impl Material {
         if let Some(mx) = &mut self.amb_mix {
             mx.place(m, t, lo, hi, shape);
         }
+        if let Some(mx) = &mut self.spec_mix {
+            mx.place(m, t, lo, hi, shape);
+        }
         if let Some((a, b, top)) = &mut self.alt_mix {
             a.place(m, t, lo, hi, shape);
             b.place(m, t, lo, hi, shape);
@@ -671,6 +683,9 @@ impl Material {
 
     /// Specular colour at p (S+0x30): the channel's texture or picture colour, else the constant.
     pub fn spec_color_at(&self, p: Vec3, n: Vec3) -> Vec3 {
+        if let Some(mx) = &self.spec_mix {
+            return mx.eval(p, n);
+        }
         if let Some((pict, space)) = &self.spec_col_pict {
             let [u, v, _] = space.apply(p);
             let c = pict.image.sample_bryce(u, v);
@@ -772,6 +787,7 @@ impl Material {
             colour_mix: None,
             alt_mix: None,
             amb_mix: None,
+            spec_mix: None,
             volume: None,
             trans_color: Vec3::ONE,
             ior_raw: 1.0,
@@ -861,7 +877,10 @@ impl Material {
             // Bryce's channel mixer (0x561110), selector 4: A + clamp(value of C)·(B − A).
             let (_, ca) = a.eval(p, n);
             let (_, cb) = b.eval(p, n);
-            let (wv, _) = w.eval(p, n);
+            let (wv, cw) = w.eval(p, n);
+            if std::env::var_os("REBORN_MIXDEBUG").is_some() {
+                eprintln!("colourmix A {ca:.4} B {cb:.4} C value {wv:.5} colour {cw:.4} values A {:.5} B {:.5}", a.eval(p, n).0, b.eval(p, n).0);
+            }
             return ca.lerp(cb, wv.clamp(0.0, 1.0));
         }
         if let Some((a, b, top)) = &self.alt_mix {
