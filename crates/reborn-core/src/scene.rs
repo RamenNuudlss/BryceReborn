@@ -831,11 +831,30 @@ pub struct Camera {
     pub pan: (f32, f32),
     /// Orthographic view (Bryce's top/front/side views): half the image height in world units.
     pub ortho: Option<f32>,
+    /// The camera in the record's doubles (position, forward, up, field of view in radians, zoom, pan),
+    /// when the importer could keep them: see `ray64`.
+    pub hi: Option<CameraHi>,
+}
+
+/// A camera's pose in doubles.
+#[derive(Clone, Copy, Debug)]
+pub struct CameraHi {
+    pub pos: glam::DVec3,
+    pub fwd: glam::DVec3,
+    pub up: glam::DVec3,
+    pub fov: f64,
+    pub zoom: (f64, f64),
+    pub pan: (f64, f64),
 }
 
 impl Camera {
     pub fn look(position: Vec3, target: Vec3, fov_deg: f32) -> Self {
-        Camera { position, target, fov_deg, fov_horizontal: false, up: None, zoom: (1.0, 1.0), pan: (0.0, 0.0), ortho: None }
+        Camera { position, target, fov_deg, fov_horizontal: false, up: None, zoom: (1.0, 1.0), pan: (0.0, 0.0), ortho: None, hi: None }
+    }
+
+    /// The origin of this camera's rays: the double-precision position rounded once, else `position`.
+    pub fn eye(&self) -> Vec3 {
+        LAST_EYE.with(|e| e.get()).unwrap_or(self.position)
     }
 
     /// Ray through normalised screen coords, worked in doubles and rounded once at the end. Bryce's rays
@@ -850,11 +869,21 @@ impl Camera {
         if std::env::var_os("REBORN_RAYF32").is_some() {
             return self.ray(sx as f32, sy as f32, aspect as f32);
         }
-        let fwd = (self.target.as_dvec3() - self.position.as_dvec3()).normalize();
-        let up0 = self.up.map_or(DVec3::Y, |u| u.as_dvec3());
+        // The camera itself in the record's doubles where we have them: its position, axes and field of
+        // view rounded to f32 move a ray by 1e-7, and a fine noise far away turns that into another colour.
+        // gdb, discogateway's Render to Disk pixel (434, 320) (workdata/treecmp.sh, diskaa3.sh): Bryce's
+        // centre ray is (0.16610403, -0.10993779, 0.97996078) from (-5.07574724, 3.61785846, -16.48794284)
+        // and returns (0.077256, 0.350600, 0.348457); ours traced along exactly that ray agrees, (0.0773,
+        // 0.3506, 0.3484), but our own centre ray was (0.166103929, -0.109937795, 0.979960799) and returned
+        // (0.0317, 0.1236, 0.1484). REBORN_CAMF32 keeps the single-precision camera.
+        let hi = self.hi.filter(|_| std::env::var_os("REBORN_CAMF32").is_none());
+        let pos64 = hi.map_or(self.position.as_dvec3(), |h| h.pos);
+        let fwd = hi.map_or_else(|| (self.target.as_dvec3() - self.position.as_dvec3()).normalize(), |h| h.fwd);
+        let up0 = hi.map_or_else(|| self.up.map_or(DVec3::Y, |u| u.as_dvec3()), |h| h.up);
         let right = up0.cross(fwd).normalize();
         let up = fwd.cross(right);
-        let fov = (self.fov_deg as f64).to_radians();
+        let fov = hi.map_or((self.fov_deg as f64).to_radians(), |h| h.fov);
+        let (zoom, pan) = hi.map_or(((self.zoom.0 as f64, self.zoom.1 as f64), (self.pan.0 as f64, self.pan.1 as f64)), |h| (h.zoom, h.pan));
         let t = (fov * 0.5).tan();
         let (mut hx, mut hy) = if self.fov_horizontal && std::env::var_os("REBORN_FOVDIAG").is_none() {
             let hx = (fov * 0.4).tan();
@@ -871,15 +900,24 @@ impl Camera {
             hy *= k;
         }
         let (kx, ky) = pan_k();
-        let px = (sx + self.pan.0 as f64 * kx as f64) * hx * self.zoom.0 as f64;
-        let py = (sy + self.pan.1 as f64 * ky as f64) * hy * self.zoom.1 as f64;
+        let px = (sx + pan.0 * kx as f64) * hx * zoom.0;
+        let py = (sy + pan.1 * ky as f64) * hy * zoom.1;
         if let Some(hh) = self.ortho {
             let o = self.position.as_dvec3() + right * (sx * hh as f64 * aspect) + up * (sy * hh as f64);
             return Ray { o: o.as_vec3(), d: fwd.as_vec3() };
         }
         let d = (fwd + right * px + up * py).normalize();
-        let ray = Ray { o: self.position, d: d.as_vec3() };
-        RAY64.with(|r| r.set(Some((ray.o, ray.d, self.position.as_dvec3(), d))));
+        // Bryce's camera rays start 5e-6 / hy behind the camera's position along its axis (hy the image
+        // plane's half height at distance 1). Ray origins from gdb ray trees against the records' positions
+        // (REBORN_CAMDEBUG): discogateway (-5.07574724, 3.61785846, -16.48794284) for (-5.0757470946,
+        // 3.6178584631, -16.4879278700), axis (0.0099236, 0, 0.9999508): 1.4971e-5 back; storm 1.4976e-5;
+        // creatingobjectscompleted 1.4976e-5 (all 60 degrees at 4:3, hy 0.33392); thelight (fov 1.02387)
+        // 1.536e-5 (hy 0.32570); technocity (640 x 384, hy 0.26714) 1.871e-5: each 5.000e-6 / hy.
+        // REBORN_EYEATPOS starts the rays at the position itself.
+        let o64 = if std::env::var_os("REBORN_EYEATPOS").is_some() { pos64 } else { pos64 - fwd * (5e-6 / hy) };
+        let ray = Ray { o: o64.as_vec3(), d: d.as_vec3() };
+        LAST_EYE.with(|e| e.set(Some(ray.o)));
+        RAY64.with(|r| r.set(Some((ray.o, ray.d, o64, d))));
         ray
     }
 
@@ -1097,6 +1135,8 @@ thread_local! {
     /// 57.69874156) with direction y +0.00042202 leaves to the sky (object 0); ours met the water again
     /// 0.0004 on, from below. REBORN_PLANEREHIT keeps the old behaviour.
     pub static SPAWN_PLANE: std::cell::Cell<Option<(usize, Vec3)>> = const { std::cell::Cell::new(None) };
+    /// The origin of the last camera ray built on this thread (see Camera::ray64 / eye).
+    static LAST_EYE: std::cell::Cell<Option<Vec3>> = const { std::cell::Cell::new(None) };
     /// Double-precision lane: the doubles behind a traced ray, keyed by its f32 origin and direction.
     /// Bryce's ray contexts are doubles; ours are f32, and a mirror bounce off a small primitive turns an
     /// f32 hit point into a normal error of 1e-5 that the next bounces multiply. gdb, storm's Render to
@@ -1219,7 +1259,7 @@ impl Scene {
                 // (-1.95599924, 3.42948355, 3.67907497), geometric normal (0.092944, 0.916811, 0.388355)
                 // along the ray, colour 0.0494. REBORN_CULLALL culls for every ray as before.
                 if std::env::var_os("REBORN_SEEINNER").is_none() && back && obj.material.volume.is_none() && obj.material.transparency < 0.5
-                    && (ray.o == self.camera.position || std::env::var_os("REBORN_CULLALL").is_some())
+                    && (ray.o == self.camera.eye() || std::env::var_os("REBORN_CULLALL").is_some())
                     && ENTERED.with(|e| e.get()) != Some(i)
                     && !ENTERED_FUZZY.with(|e| e.borrow().contains(&i))
                     // A terrain is a surface, not a solid: its faces stop a ray from either side. gdb ray

@@ -897,6 +897,8 @@ struct BrCamera {
     fov: f32,
     zoom: (f32, f32),
     pan: (f32, f32),
+    /// The same in the record's doubles (see scene::CameraHi).
+    hi: Option<crate::scene::CameraHi>,
 }
 
 /// Rotation matrix (row-vector convention rows) from a quaternion (x, y, z, w).
@@ -1901,11 +1903,17 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                     fov: r.f64(0x2d4) as f32,
                     zoom: (r.f64(0x2fc) as f32, r.f64(0x304) as f32),
                     pan: (r.f64(0x2ec) as f32, r.f64(0x2f4) as f32),
+                    hi: std::env::var_os("REBORN_CAMM1").is_none().then(|| {
+                        let (m1, t1, m2, t2) = (r.dmat3(0x11c), r.dvec3(0x164), r.dmat3(0x17c), r.dvec3(0x1c4));
+                        let _ = m1;
+                        crate::scene::CameraHi { pos: m2 * t1 + t2, fwd: m2.z_axis.normalize(), up: m2.y_axis.normalize(), fov: r.f64(0x2d4), zoom: (r.f64(0x2fc), r.f64(0x304)), pan: (r.f64(0x2ec), r.f64(0x2f4)) }
+                    }),
                 };
                 // The live perspective camera's flag word (0x10c) bit 29 is set when the document
                 // was saved in camera view and clear in Director's view (decoded against the view
                 // icon Bryce shows on opening each sample scene).
                 if std::env::var_os("REBORN_CAMDEBUG").is_some() {
+                    eprintln!("camrec64 {} t1 {:?} t2 {:?} m1 {:?} m2 {:?} f2d4 {} extra {:?}", o.name, r.dvec3(0x164).to_array(), r.dvec3(0x1c4).to_array(), r.dmat3(0x11c).to_cols_array(), r.dmat3(0x17c).to_cols_array(), r.f64(0x2d4), (0..12).map(|i| r.f64(0x1dc + 8 * i)).collect::<Vec<_>>());
                     let b = [o.data[0x10c], o.data[0x10d], o.data[0x10e], o.data[0x10f]];
                     eprintln!("camrec {} flags {:08x} at {:.2} up {:.4} fwd {:.4} m1 {:.4?} m2 {:.4?}", o.name, if r.le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }, cam.pos, cam.up, cam.fwd, r.mat3(0x11c), r.mat3(0x17c));
                 }
@@ -2765,6 +2773,20 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                 zoom,
                 pan,
                 ortho: None,
+                // Only where the pose above is just the rounding of the record's doubles (no link, path
+                // or tracking moved the camera) and none of the framing overrides is in force.
+                hi: c.hi.map(|mut h| {
+                    // Zoom and pan as validated above; the record's doubles where they are the same numbers.
+                    if (h.zoom.0 as f32, h.zoom.1 as f32) != zoom { h.zoom = (zoom.0 as f64, zoom.1 as f64); }
+                    if (h.pan.0 as f32, h.pan.1 as f32) != pan { h.pan = (pan.0 as f64, pan.1 as f64); }
+                    if std::env::var_os("REBORN_CAMDEBUG").is_some() {
+                        eprintln!("camhi pos {:?} vs {:?} fwd {:?} vs {:?} up {:?} vs {:?} fov {} zoom {:?} pan {:?}", h.pos, c.pos, h.fwd, c.fwd, h.up, c.up, h.fov, h.zoom, h.pan);
+                    }
+                    h
+                }).filter(|h| {
+                    h.pos.as_vec3().abs_diff_eq(c.pos, 1e-5 * (1.0 + c.pos.length())) && h.fwd.as_vec3().abs_diff_eq(c.fwd, 1e-5) && h.up.as_vec3().abs_diff_eq(c.up, 1e-5)
+                        && ["REBORN_CAMFLIP", "REBORN_FOVK", "REBORN_FOVV", "REBORN_ZOOMPOW", "REBORN_PANZOOM"].iter().all(|k| std::env::var_os(k).is_none())
+                }),
             }
         }
         _ => {

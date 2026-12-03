@@ -1712,7 +1712,7 @@ impl Scene {
         // A ray from the camera that starts inside the volume marches from the camera itself: with the
         // offset there too vlx (camera inside the beam volume), exact before at 99.94 % within 1 level,
         // fell to 99.42 %.
-        let from_camera = entry == ray.o && ray.o == self.camera.position;
+        let from_camera = entry == ray.o && ray.o == self.camera.eye();
         let entry = if exit_t * ray.d.length() > 1e-4 && !from_camera && std::env::var_os("REBORN_VOLSTART0").is_none() { entry + ray.d.normalize() * 1e-4 } else { entry };
         let to_unit = |p: Vec3| {
             let l = match &o.xform {

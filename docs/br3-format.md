@@ -3264,3 +3264,27 @@ disklight.sh with ALL=1, shadowlist.sh); the pixel is (0.68050110, 0.16752766, 0
   -0.037438, -0.037050)).
 - thelight within 1 level 92.61 % -> 95.72 %, more than 16 off 0.482 % -> 0.367 %; channelmarker
   identical 81.8 % -> 87.3 %; none worse; 46/54 pass.
+
+## The camera in doubles; camera rays start 5e-6 / hy behind the camera
+
+- The camera's position, axes, field of view, zoom and pan are kept in the record's doubles
+  (scene::CameraHi, used by Camera::ray64 where no link, path or tracking moved the camera): rounded to
+  f32 they moved a ray by 1e-7, which a fine noise far away turns into another colour.
+- Bryce's camera rays do not start at the camera's position but 5e-6 / hy behind it along its axis, hy =
+  tan(0.4 fov) / aspect the image plane's half height at distance 1. Ray origins from gdb ray trees
+  against the records (REBORN_CAMDEBUG prints them): discogateway (-5.07574724, 3.61785846,
+  -16.48794284) for the position (-5.0757470946, 3.6178584631, -16.4879278700), axis (0.0099236, 0,
+  0.9999508): 1.4971e-5 back; storm (-1.13235958, 5.26333231, -6.59626404) for (-1.1323493468,
+  5.2633238510, -6.5962709682): 1.4976e-5; torusballet / creatingobjectscompleted (9.99998540, 3,
+  -9.99998540) for (9.9999748102, 3, -9.9999748102): 1.4976e-5 (all 60 degrees at 4:3, hy 0.33392);
+  thelight (fov 1.02387, hy 0.32570) 1.536e-5; technocity (640 x 384, hy 0.26714) 1.871e-5. Each is
+  5.000e-6 / hy. REBORN_EYEATPOS starts the rays at the position; REBORN_CAMF32 keeps the f32 camera.
+- Check: discogateway's Render to Disk pixel (434, 320) (workdata/treecmp.sh, diskaa3.sh): Bryce's centre
+  ray (0.16610403, -0.10993779, 0.97996078) returns (0.077256, 0.350600, 0.348457); ours had the ray
+  (0.166103929, -0.109937795, 0.979960799) from the unshifted position and returned (0.0317, 0.1236,
+  0.1484); now (0.0773, 0.3506, 0.3484).
+- Mean identical pixels over the 54 scenes 97.28 % -> 98.28 %. discogateway within 1 level 95.48 % ->
+  98.11 %, more than 16 off 0.113 % -> 0.036 %; storm 94.43 -> 96.94; channelmarker 99.08 -> 99.93;
+  kairock, lavalake, watertest, wetdune2, sulfurplanet, lighttut, materials1 identical 96..98 % ->
+  99.5..99.9 %. vlx (camera inside its beam volume) 99.96 -> 99.90, the only scene that loses; kept, the
+  origin being measured. 46/54 pass.
