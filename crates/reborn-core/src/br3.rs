@@ -994,11 +994,19 @@ enum Lerp {
 
 /// The keys of a track around the evaluation time: every key's (value, le), the key at or before
 /// the time, and the fraction (0..1) towards the next key.
+/// A keyed track at the evaluation time: its keys, the bracketing key and fraction (see track_bracket_fle).
 fn track_bracket_tcb(d: &[u8]) -> Option<(Vec<(&[u8], bool)>, usize, f64, Vec<[f64; 3]>)> {
+    match track_bracket_fle(d, false)? {
+        Some(r) => Some(r),
+        None => Some((vec![track_key0(d)?], 0, 0.0, vec![[0.0; 3]])),
+    }
+}
+
+fn track_bracket_fle(d: &[u8], fle_flip: bool) -> Option<Option<(Vec<(&[u8], bool)>, usize, f64, Vec<[f64; 3]>)>> {
     let t = f64::from_bits(EVAL_TIME.load(std::sync::atomic::Ordering::Relaxed));
     let first = track_key0(d)?;
     if d.len() < 240 || track_nkeys(d) < 2 {
-        return Some((vec![first], 0, 0.0, vec![[0.0; 3]]));
+        return Some(Some((vec![first], 0, 0.0, vec![[0.0; 3]])));
     }
     let le = first.1;
     let u32at = |o: usize| {
@@ -1006,7 +1014,8 @@ fn track_bracket_tcb(d: &[u8]) -> Option<(Vec<(&[u8], bool)>, usize, f64, Vec<[f
         if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
     };
     let n = u32at(8) as usize;
-    let f64at = |o: usize| get_f64(d, o, le);
+    let fle = le != fle_flip;
+    let f64at = |o: usize| get_f64(d, o, fle);
     // The value length: the first spacing at which every later key carries its interpolation word
     // (2) after a non-decreasing time. Searching only for a later key with time > 0
     // (REBORN_TRACKMARK) misread tracks whose second key also sits at time 0 (watertest's sun).
@@ -1028,7 +1037,7 @@ fn track_bracket_tcb(d: &[u8]) -> Option<(Vec<(&[u8], bool)>, usize, f64, Vec<[f
     let valid = |vlen: usize| valid_w(vlen, &[2]);
     let vlen = if std::env::var_os("REBORN_TRACKMARK").is_some() {
         let Some(mark) = (196..d.len().saturating_sub(4)).step_by(4).find(|&p| u32at(p) == 2 && f64at(p - 8) > 0.0) else {
-            return Some((vec![first], 0, 0.0, vec![[0.0; 3]]));
+            return None;
         };
         mark - 8 - 192
     } else {
@@ -1037,7 +1046,7 @@ fn track_bracket_tcb(d: &[u8]) -> Option<(Vec<(&[u8], bool)>, usize, f64, Vec<[f
         match (196..d.len().saturating_sub(4)).step_by(4).find(|&p| u32at(p) == 2 && f64at(p - 8) >= 0.0 && valid(p - 8 - 192)) {
             Some(mark) => mark - 8 - 192,
             None if valid_w(first.0.len(), &[0, 2]) => first.0.len(),
-            None => return Some((vec![first], 0, 0.0, vec![[0.0; 3]])),
+            None => return None,
         }
     };
     let stride = vlen + 44;
@@ -1049,7 +1058,7 @@ fn track_bracket_tcb(d: &[u8]) -> Option<(Vec<(&[u8], bool)>, usize, f64, Vec<[f
         if at + vlen > d.len() {
             break;
         }
-        keys.push((&d[at..at + vlen], le));
+        keys.push((&d[at..at + vlen], fle));
         tcb.push([0.0; 3]);
         times.push(if k == 0 { 0.0 } else { f64at(at - 44) });
     }
@@ -1099,7 +1108,7 @@ fn track_bracket_tcb(d: &[u8]) -> Option<(Vec<(&[u8], bool)>, usize, f64, Vec<[f
         Some(&t1) if t1 > times[k] + 1e-9 && t > times[k] => ((t - times[k]) / (t1 - times[k])).clamp(0.0, 1.0),
         _ => 0.0,
     };
-    Some((keys, k, f, tcb))
+    Some(Some((keys, k, f, tcb)))
 }
 
 /// A track's value at the evaluation time. Between keys Bryce moves smoothly through them: a
@@ -1284,6 +1293,18 @@ fn track_key0(d: &[u8]) -> Option<(&[u8], bool)> {
         let vlen = (body / n as i64) as usize;
         return d.get(192..192 + vlen).map(|v| (v, le));
     }
+    // Tracks whose length does not split into equal keys because a time map follows the last key
+    // (statue's camera Cam_eFOV: 3 keys 52 apart, 600 bytes): key 0's first double, the key layout being
+    // found by track_bracket_fle.
+    // REBORN_NOTRACKTAIL keeps them unread.
+    if std::env::var_os("REBORN_NOTRACKTAIL").is_none() && d.len() >= 200 {
+        let b = [d[8], d[9], d[10], d[11]];
+        for le in [true, false] {
+            if (2..100_000).contains(&if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }) {
+                return Some((&d[192..200], le));
+            }
+        }
+    }
     None
 }
 
@@ -1446,6 +1467,12 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
         if o.class == "C3dBaseCamera" && std::env::var_os("REBORN_CAMDEBUG").is_some() {
             for t in &tracks {
                 eprintln!("camtrack {} {} keys {} len {}", o.name, t.class, track_nkeys(&t.data), t.data.len());
+                if std::env::var("REBORN_CAMTRACKHEX").ok().as_deref() == Some(t.class.as_str()) {
+                    for (i, c) in t.data.chunks(8).enumerate() {
+                        let w = |k: usize| c.get(k * 4..k * 4 + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+                        eprintln!("    +{:3}: {:08x?} {:08x?} f64 {:e}", i * 8, w(0), w(1), if c.len() == 8 { f64::from_le_bytes(c.try_into().unwrap()) } else { 0.0 });
+                    }
+                }
             }
         }
         // Exception: files whose camera carries a Cam_eBank track keep their single keys in step
@@ -3046,7 +3073,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
             }
         }
     }
-    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, csg_sub }, notes, sources, sky_save, anim, doc_size: comp.doc_size() })
+    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub }, notes, sources, sky_save, anim, doc_size: comp.doc_size() })
 }
 
 /// Terrain record: 900-byte header then an N×N grid of 16-bit heights.

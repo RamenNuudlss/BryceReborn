@@ -1140,6 +1140,9 @@ pub struct Scene {
     /// The document renders its one sample per pixel through the pixel's corner (x, y) instead of the
     /// centre (Composite::sample_word 1: Bryce's sample mode 0).
     pub sample_corner: bool,
+    /// The document's sample mode is 5 (Composite::sample_word 2): a 4 x 4 grid jittered by rand() (see
+    /// render::Scene::render_pixel).
+    pub jitter_grid: bool,
     /// Boolean groups that are themselves members of a boolean group: (sub-group, parent group, role).
     /// The sub-group's solid takes part in the parent's like a primitive (citydesertdusklanding: the
     /// building groups inside each dome group are swallowed by the dome's union).

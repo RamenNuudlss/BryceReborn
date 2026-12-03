@@ -3440,3 +3440,25 @@ disklight.sh with ALL=1, shadowlist.sh); the pixel is (0.68050110, 0.16752766, 0
   (0.880445, 0.825393, 0.700577) x sky (0.3605, 0.3615, 0.3667)). A rule "no inside cost when a lamp ray
   reaches the lamp with something behind it" (REBORN_LAMPREACHFREE) fits (1) but takes thelight to 79.9 %.
   Diagnostics added: tracepx's REBORN_PROBEALL prints transmit[d] lines (eta, normals, directions).
+
+## Sample mode 5: a 4 x 4 grid jittered by msvcrt rand(); tracks with a time-map tail
+
+- Document sample word 2 (statue) is the render context's sample mode 5 (0x5d8dfe..0x5d8eb8): 16 samples,
+  m = 4, sample i at dx = (i % 4 + 0.5) / 4 + (-0.125 + 0.25 r1 / 32767) / 4, dy = (i / 4 + 0.5) / 4 + (-0.125
+  + 0.25 r2 / 32767) / 4, r1 then r2 from rand() ([0x63cba4], msvcrt: s = s * 214013 + 2531011, out = (s >>
+  16) & 0x7fff); each sample clamped to 0..1 in f32, summed, times 255 / 16, truncated (0x5d546c..0x5d54bb).
+- gdb (new probes workdata/diskrand.sh, diskcam16.sh): the x-jitter draws of statue's first five pixels,
+  9347 32679 1743 .. 32088, are every other output of the generator from the state 0x2483bac0 (72 of 72);
+  that state is 1382400 = 240 x 180 x 16 x 2 calls from seed 1: the on-screen render Bryce makes at the
+  file's saved size (240 x 180, same sample mode) right after loading; nothing else draws. Pixel (24, 0)'s
+  offsets (dy 0.150989372, dx 0.141757523), (0.115782456, 0.378344638) .. equal ours. Ported as
+  Scene::jitter_pixel (Scene::jitter_grid from Composite::sample_word() == 2): pixel (x, y) starts after
+  (screen w x h + y W + x) x 32 calls. REBORN_NOJITTERGRID traces the centre once as before.
+- The same probe's camera rays at those offsets, (-0.890235812, -0.440725865, -0.115069157) at pixel 24 and
+  (-0.693437848, -0.443750098, 0.567652888) at pixel 600, are ours with the field of view 1.0471975 (the
+  perspective camera's Cam_eFOV track at t = 10, its last key) to 2e-7; the record holds 1.046152, which
+  made the picture 0.11 % too narrow. The track (big-endian, 3 keys 52 bytes apart) has a time map after its
+  last key, so its length does not split into equal keys and track_key0 gave up; it now falls back to key
+  0's first double and lets the key-layout search find the stride (REBORN_NOTRACKTAIL: unread as before).
+- statue within 1 level 95.34 % -> 98.63 %, more than 16 off 1.542 % -> 0.010 %; no other scene moves.
+  mean identical 98.79 %, within 1 level 99.82 %, more than 16 off 0.012 %; 52/54 pass.

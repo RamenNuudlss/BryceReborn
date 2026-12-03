@@ -2047,6 +2047,11 @@ impl Scene {
     fn render_pixel(&self, s: &RenderSettings, x: usize, y: usize, probe: &Option<Vec<usize>>) -> [u8; 3] {
         let aspect = s.width as f32 / s.height as f32;
         let aa = s.aa.max(1);
+        if aa == 1 && self.jitter_grid && std::env::var_os("REBORN_NOJITTERGRID").is_none() {
+            if let Some((sw, sh, _)) = self.screen_render {
+                return self.jitter_pixel(s, x, y, (sw * sh) as u64);
+            }
+        }
         let mut acc = Vec3::ZERO;
         // Sample mode 0 (document sample word 1): the pixel's one sample goes through its corner (x, y).
         // gdb on watertest's Render to Disk (workdata/disktree.sh watertest 86 219): first ray of that
@@ -2084,6 +2089,67 @@ impl Scene {
         // (0x5ebe21.., 0x5ed827..). REBORN_ROUNDPX keeps rounding.
         let half = if std::env::var_os("REBORN_ROUNDPX").is_some() { 0.5 } else { 0.0 };
         [(c.x * 255.0 + half) as u8, (c.y * 255.0 + half) as u8, (c.z * 255.0 + half) as u8]
+    }
+
+    /// Sample mode 5 (document sample word 2): 16 samples on a 4 x 4 grid, each jittered by two rand() calls
+    /// (0x5d8dfe..0x5d8eb8: with m = 4, i the sample, dx = (i % m + 0.5) / m + (-0.125 + 0.25 r1 / 32767) / m,
+    /// dy likewise with i / m and r2, r1 drawn first; constants 0x62c760 1, 0x62c780 -0.5, 0x62c778 1/32767,
+    /// 0x62c788 -0.25, 0x62c790 -0.125); each sample clamped to 0..1 in f32, summed in f32, times 255 / 16
+    /// (0x5d546c..0x5d54bb), truncated. rand() is msvcrt's (via [0x63cba4]): s = s * 214013 + 2531011,
+    /// out = (s >> 16) & 0x7fff, from seed 1. gdb, statue's Render to Disk (workdata/diskrand.sh statue 0
+    /// 0): the first x-jitter draws of pixels (0..4, 0) are 9347 32679 1743 21486 .. 1001 1289 .., every
+    /// other output of the generator from the state 0x2483bac0 (72 of 72 matched), the state the generator
+    /// reaches from 1 after 1382400 = 240 x 180 x 16 x 2 calls: the on-screen render Bryce makes at the
+    /// file's saved size (240 x 180) right after loading uses the same mode; nothing else draws (the nano
+    /// preview does not). So pixel (x, y) of the W-wide picture starts after (screen w x h + y W + x) x 32
+    /// calls. REBORN_NOJITTERGRID traces the pixel centre once, as before.
+    fn jitter_pixel(&self, s: &RenderSettings, x: usize, y: usize, screen_px: u64) -> [u8; 3] {
+        const A: u32 = 214013;
+        const C: u32 = 2531011;
+        // The generator's state after k calls from seed 1: the affine map raised to k by squaring.
+        let jump = |mut k: u64| -> u32 {
+            let (mut ma, mut mc) = (A, C);
+            let (mut ra, mut rc) = (1u32, 0u32);
+            while k > 0 {
+                if k & 1 == 1 {
+                    ra = ra.wrapping_mul(ma);
+                    rc = rc.wrapping_mul(ma).wrapping_add(mc);
+                }
+                mc = mc.wrapping_mul(ma).wrapping_add(mc);
+                ma = ma.wrapping_mul(ma);
+                k >>= 1;
+            }
+            1u32.wrapping_mul(ra).wrapping_add(rc)
+        };
+        let mut st = jump((screen_px + (y * s.width + x) as u64) * 32);
+        let mut rand = || {
+            st = st.wrapping_mul(A).wrapping_add(C);
+            ((st >> 16) & 0x7fff) as f64
+        };
+        let (w, h) = (s.width as f64, s.height as f64);
+        let aspect = w / h;
+        let step = 1.0 / 4.0;
+        let mut out = [0f32; 3];
+        for i in 0..16u32 {
+            let (col, row) = ((i % 4) as f64, (i / 4) as f64);
+            let jx = -0.125 - rand() * (1.0 / 32767.0) * -0.25;
+            let jy = -0.125 - rand() * (1.0 / 32767.0) * -0.25;
+            let dx = (col - -0.5) * step + jx * step;
+            let dy = (row - -0.5) * step + jy * step;
+            let u = (dx + x as f64) / w * 2.0 - 1.0;
+            let v = 1.0 - (dy + y as f64) / h * 2.0;
+            let ray = self.camera.ray64(u, v, aspect);
+            let c = self.trace(&ray, 0, s.max_depth);
+            if std::env::var("REBORN_JITTERDEBUG").ok().is_some_and(|v| v == format!("{x},{y}")) {
+                eprintln!("jitter {x},{y} sample {i}: dx {dx:.6} dy {dy:.6} dir {:.8} colour {c:.5}", ray.d);
+            }
+            for (k, ch) in [c.x, c.y, c.z].into_iter().enumerate() {
+                let ch = if ch >= 0.0 { ch.min(1.0) } else { 0.0 };
+                out[k] += ch;
+            }
+        }
+        let k = 255.0f64 / 16.0;
+        out.map(|o| ((k * o as f64) as f32) as u8)
     }
 
     /// Bryce's antialiasing of one pixel (0x5d62b0, docs/re-notes/final-stage.md): seven more samples at
