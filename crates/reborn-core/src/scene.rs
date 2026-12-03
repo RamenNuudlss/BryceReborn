@@ -1146,12 +1146,9 @@ thread_local! {
     /// (-0.93507644, -0.35421470, -0.01280608) against our (-0.935136, -0.354051, -0.013002), enough to
     /// move the sky colour it returns by 0.3 %. The camera ray and the rays spawned from a hit found in
     /// this lane carry their doubles here; primitives with a double placement (Xform::hi) are then
-    /// solved from them. Opt-in (REBORN_LANE64): storm's cones are placed by tracking, whose matrices we
-    /// only have in single precision, so the lane ends at the first cone; with it storm goes 94.43 % ->
-    /// 94.55 % within 1 level and discogateway 95.48 -> 95.36, both noise. The sample checked (storm pixel
-    /// (260, 195), antialiasing sample along (0.75434893, -0.51113086, -0.41195016): Bryce (0.9653, 0.9901,
-    /// 1.1992), ours (0.7851, 0.8019, 0.9664), and (0.7333, 0.7232, 0.9361) with the direction rounded to
-    /// f32) shows the scene needs Bryce's doubles end to end.
+    /// solved from them. REBORN_NOLANE64 switches the lane off. With the f32 camera the lane was noise
+    /// (storm 94.43 % -> 94.55 % within 1 level); with the camera in doubles and its measured ray origin
+    /// (Camera::ray64) storm goes 96.94 % -> 99.64 %, discogateway 98.11 -> 99.30, no scene worse.
     pub static RAY64: std::cell::Cell<Option<(Vec3, Vec3, glam::DVec3, glam::DVec3)>> = const { std::cell::Cell::new(None) };
     /// Set by Object::intersect when it solved in the lane: distance and world normal in doubles.
     static LAST64: std::cell::Cell<Option<(f64, glam::DVec3)>> = const { std::cell::Cell::new(None) };
@@ -1167,7 +1164,7 @@ thread_local! {
 /// The doubles behind `ray` when it is in the precision lane (see RAY64).
 pub fn ray64_of(ray: &Ray) -> Option<(glam::DVec3, glam::DVec3)> {
     static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *OFF.get_or_init(|| std::env::var_os("REBORN_LANE64").is_none()) {
+    if *OFF.get_or_init(|| std::env::var_os("REBORN_NOLANE64").is_some()) {
         return None;
     }
     RAY64.with(|r| r.get()).filter(|(o, d, _, _)| *o == ray.o && *d == ray.d).map(|(_, _, o, d)| (o, d))

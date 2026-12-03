@@ -3288,3 +3288,15 @@ disklight.sh with ALL=1, shadowlist.sh); the pixel is (0.68050110, 0.16752766, 0
   kairock, lavalake, watertest, wetdune2, sulfurplanet, lighttut, materials1 identical 96..98 % ->
   99.5..99.9 %. vlx (camera inside its beam volume) 99.96 -> 99.90, the only scene that loses; kept, the
   origin being measured. 46/54 pass.
+
+## The double-precision ray lane is on
+
+- The lane (scene::RAY64 / HIT64: the camera ray and the rays spawned from a hit found in it carry their
+  doubles; primitives with a double placement are solved from them) was opt-in while the camera was f32
+  and its rays started at the record's position: then it only moved noise. With the camera in doubles
+  and the measured ray origin (previous section) it is what Bryce's double ray contexts do, and it is
+  now the default; REBORN_NOLANE64 switches it off.
+- Full A/B over the 54 scenes: storm within 1 level 96.94 % -> 99.64 % (identical 90.33 -> 98.22),
+  discogateway 98.11 -> 99.30, creatingobjectscompleted identical 98.33 -> 99.20; channelmarker,
+  renderanimate, technocity, thelight, wetdune2 slightly better; no scene worse. 48/54 pass; mean
+  identical 98.51 %, within 1 level 99.62 %, more than 16 off 0.067 %.
