@@ -8,6 +8,11 @@ fn main() {
         Some(h) => println!("hit t {:.6} at {:.6} n {:.4} obj {} {} front {:?}", h.t, ray.o + ray.d * h.t, h.n, h.obj, imp.scene.objects[h.obj].name, h.front),
         None => println!("no hit"),
     }
+    if let Some(h) = imp.scene.intersect(&ray) {
+        let m = &imp.scene.objects[h.obj].material;
+        if let Some((_, _, sp)) = m.amb_val.as_ref() { println!("  amb texture point {:?}", sp.apply(ray.o + ray.d * h.t)); }
+        println!("  material: ambient {} diffuse {} transparency {} ambient_color {:?} bflags {:#x} amb_val {} amb_pict {} amb_at {:?}; sky ambient {:?} surface_ambient {}", m.ambient, m.diffuse, m.transparency, m.ambient_color, m.bflags, m.amb_val.is_some(), m.val_picts[1].is_some(), m.value_ch(1, ray.o + ray.d * h.t, h.n), imp.scene.sky.ambient, imp.scene.sky.surface_ambient);
+    }
     for (i, o) in imp.scene.objects.iter().enumerate() {
         if let Some((t, n)) = o.intersect(&ray, f32::INFINITY) {
             println!("  alone {i} {} t {t:.5} at {:.5} n {n:.3} contains(start) {}", o.name, ray.o + ray.d * t, o.contains(ray.o));

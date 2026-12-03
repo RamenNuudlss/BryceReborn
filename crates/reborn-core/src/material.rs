@@ -80,6 +80,17 @@ impl ParamShape {
                 ((p.z.atan2(p.x) / (2.0 * PI)).rem_euclid(1.0), 1.0 - (p.y / p.length().max(1e-12)).clamp(-1.0, 1.0).acos() / PI)
             }
             ParamShape::Sphere => (azim(), (p.y / p.length().max(1e-12)).clamp(-1.0, 1.0).acos() / PI),
+            // Its caps have no surface parameters either, (u, v) = (0, 0), as the cone's base. gdb texture
+            // calls (workdata/disktex.sh citydesertdusklanding 244 276): Cylinder 14's end cap, hit at
+            // (21.157227, 0.339921, 25.535685) with normal (1, 0, 0), is looked up at (0, 0) where ours had
+            // (0.1204, 0) from the azimuth of a point near the axis, and its ambience channel there gave 1
+            // instead of Bryce's 0 (that node 0.0737 0.2365 0.1827 in Bryce, ours one ambient colour more).
+            // REBORN_CYLCAPUV keeps the azimuth on the caps.
+            ParamShape::Cylinder if p.y.abs() >= 1.0 - 1e-5 && std::env::var_os("REBORN_CYLCAPUV").is_none() => (0.0, 0.0),
+            // The side's u is the cone's, atan2(z, x) / 2 pi wrapped (the same texture calls: Cylinder 14 at
+            // (20.998562, 0.431144, 25.683636), normal (0, -0.450725, 0.892663), is looked up at (0.574417,
+            // 0.039666); ours had (0.175583, 0.039665), 0.75 minus that). REBORN_OLDCYLUV keeps the old azimuth.
+            ParamShape::Cylinder if std::env::var_os("REBORN_OLDCYLUV").is_none() => ((p.z.atan2(p.x) / (2.0 * PI)).rem_euclid(1.0), (p.y + 1.0) * 0.5),
             ParamShape::Cylinder => (azim(), (p.y + 1.0) * 0.5),
             // The cone's base cap has no surface parameters: (u, v) = (0, 0). gdb at the picture lookup
             // (workdata/pictprobe.sh arrangingobjectscompleted "1.5395 1.7465 1.1898 0.02"): on the

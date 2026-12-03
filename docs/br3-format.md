@@ -3399,3 +3399,24 @@ disklight.sh with ALL=1, shadowlist.sh); the pixel is (0.68050110, 0.16752766, 0
 - citydesertdusklanding within 1 level 97.54 % -> 98.17 %, more than 16 off 0.724 % -> 0.382 %;
   calypsospacebase (flag 0x12040) unchanged; no scene worse. 51/54 pass; mean identical 98.65 %, within
   1 level 99.74 %, more than 16 off 0.047 %.
+
+## Cylinder surface parameters; the refraction ratio inside other media
+
+- A cylinder's parametric (u, v): its caps have none, (0, 0), like the cone's base, and the side's u is
+  atan2(z, x) / 2 pi wrapped (the cone's), not the old azimuth. gdb texture calls (workdata/disktex.sh
+  citydesertdusklanding 244 276), Cylinder 14 (picture "TechnoStruct" on its ambience channel): the end
+  cap hit (21.157227, 0.339921, 25.535685), normal (1, 0, 0), is looked up at (0, 0) (ours (0.1204, 0));
+  side hits at (0.574417, 0.039666), (0.749712, 0.079753), (0.925006, 0.199173), (0.100301, 0.318592),
+  which ours now gives to 6 decimals (before: 0.75 minus those u). REBORN_CYLCAPUV, REBORN_OLDCYLUV.
+- The transmitted direction's ratio (0x5e5ffc..) is n(current medium) / n(next medium). Entering an
+  object from inside another transparent solid takes that solid's index: gdb ray tree, pixel (282,
+  268): a ray reflected inside the dome (ior 1.02) crosses the tube (ior 1.02) at (17.35209917,
+  1.14066124, 25.11242845) and (17.21597414, 0.93300627, 24.82071399) unbent, (-0.35534645,
+  -0.54207119, -0.76150359). Leaving, the current medium is the surface the ray got in by when that was
+  a flag-0x2000 continuation (pixel (264, 300): the pad's continuation leaves the dome at (17.21056654,
+  1.18595275, 27.82870311) unbent, (0.65672617, -0.45333202, -0.60266145)), and the next medium is the
+  transparent solid holding the point (Scene::enclosing_ior), else air. Switches: REBORN_ENTERAIR,
+  REBORN_LEAVEAIR, REBORN_AIRMEDIUM (both), REBORN_LEAVENOENCL, REBORN_LEAVEANYMEDIUM (any entered
+  solid as the current medium when leaving: thelight within 1 level 95.75 -> 95.73, not proven, off).
+- citydesertdusklanding within 1 level 98.17 % -> 99.25 %, more than 16 off 0.382 % -> 0.041 % (passes);
+  no scene worse. 52/54 pass; mean identical 98.66 %, within 1 level 99.76 %, more than 16 off 0.041 %.

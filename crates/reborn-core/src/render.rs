@@ -252,6 +252,17 @@ fn with_vol_haze<R>(vh: Option<(f32, Vec3)>, from: Vec3, child_o: Vec3, f: impl 
     }
 }
 
+impl Scene {
+    /// The refraction index of the transparent closed solid (other than `skip`) that contains `p`, 1 when none.
+    fn enclosing_ior(&self, skip: usize, p: Vec3) -> f32 {
+        self.objects
+            .iter()
+            .enumerate()
+            .find(|(i, o)| *i != skip && o.material.transparency > 0.0 && o.material.volume.is_none() && !matches!(o.shape, crate::scene::Shape::Plane { .. } | crate::scene::Shape::Terrain(_) | crate::scene::Shape::Mesh(_)) && o.contains(p))
+            .map_or(1.0, |(_, o)| o.material.ior_raw)
+    }
+}
+
 /// Puts a straight continuation of a lane hit (same direction, started `off` along) into the precision lane.
 fn lane_straight(h64: Option<(usize, f32, glam::DVec3, glam::DVec3, glam::DVec3)>, child: &Ray, off: f32) {
     if let Some(h) = h64 {
@@ -1419,10 +1430,36 @@ impl Scene {
                     if inside { m.ior } else { 1.0 / m.ior }
                 } else if m.bflags & 8 != 0 {
                     1.0
-                } else if inside {
+                } else if std::env::var_os("REBORN_AIRMEDIUM").is_some() {
+                    if inside { m.ior_raw } else { 1.0 / m.ior_raw }
+                } else if inside && std::env::var_os("REBORN_LEAVEAIR").is_some() {
                     m.ior_raw
-                } else {
+                } else if !inside && std::env::var_os("REBORN_ENTERAIR").is_some() {
                     1.0 / m.ior_raw
+                } else if inside {
+                    // Leaving: from the medium the ray entered by (another object's surface when it got in
+                    // through that one: a flag-0x2000 pad's continuation inside the dome's group), into the
+                    // transparent solid that holds the point, if any. gdb ray tree, citydesertdusklanding
+                    // pixel (264, 300): the pad's continuation from (14.34992279, 3.16062876, 30.45384550)
+                    // leaves the dome (ior 1.02) at (17.21056654, 1.18595275, 27.82870311) and goes on
+                    // unbent, (0.65672617, -0.45333202, -0.60266145): the pad's index (1) over air. Only an
+                    // entry through such a continuation surface is taken as the current medium here; a ray
+                    // that entered another transparent solid keeps the hit object's index (REBORN_LEAVEANYMEDIUM
+                    // takes any: thelight within 1 level 95.75 -> 95.73, unproven). REBORN_LEAVEAIR: the hit
+                    // object's index over air; REBORN_ENTERAIR: air over the hit object's on entering;
+                    // REBORN_LEAVENOENCL: air outside whatever holds the point.
+                    let cur = medium_in.filter(|&mo| std::env::var_os("REBORN_LEAVEANYMEDIUM").is_some() || self.objects[mo].material.bflags & 0x2000 != 0).map_or(m.ior_raw, |mo| self.objects[mo].material.ior_raw);
+                    let next = if std::env::var_os("REBORN_LEAVENOENCL").is_some() { 1.0 } else { self.enclosing_ior(hit.obj, p + ray.d * 1e-3) };
+                    cur / next
+                } else {
+                    // Entering from inside another transparent solid: that solid's index over this one's.
+                    // gdb ray tree, citydesertdusklanding pixel (282, 268) (workdata/treecmp.sh): a ray
+                    // reflected inside the dome (Sphere 20, ior 1.02) meets the tube (Cylinder 14, ior 1.02)
+                    // at (17.35209917, 1.14066124, 25.11242845) and at (17.21597414, 0.93300627,
+                    // 24.82071399) going (-0.35534645, -0.54207119, -0.76150359) on both sides: ratio 1, no
+                    // bend; ours bent it by 1 / 1.02 to (-0.348, -0.584, -0.733) and missed the floor point
+                    // behind. REBORN_AIRMEDIUM takes the outside as air.
+                    medium_in.map_or(1.0, |mo| self.objects[mo].material.ior_raw) / m.ior_raw
                 };
                 // Total internal reflection: Bryce still traces the transmitted ray, straight on in the
                 // incoming direction (gdb ray tree, syncrovelo's glass at pixel (330, 10): the ray
