@@ -189,6 +189,13 @@ fn with_vol_haze<R>(vh: Option<(f32, Vec3)>, from: Vec3, child_o: Vec3, f: impl 
     }
 }
 
+/// Puts a straight continuation of a lane hit (same direction, started `off` along) into the precision lane.
+fn lane_straight(h64: Option<(usize, f32, glam::DVec3, glam::DVec3, glam::DVec3)>, child: &Ray, off: f32) {
+    if let Some(h) = h64 {
+        crate::scene::RAY64.with(|r| r.set(Some((child.o, child.d, h.2 + h.4 * off as f64, h.4))));
+    }
+}
+
 /// Puts a hit's own haze origin back when its shading ends (the caller set it for this hit).
 struct HazeRestore((f32, Option<Vec3>));
 impl Drop for HazeRestore {
@@ -649,7 +656,10 @@ impl Scene {
         };
         let obj = &self.objects[hit.obj];
         let m = &obj.material;
-        let p = ray.o + ray.d * hit.t;
+        // The hit in the precision lane (scene::RAY64), when the ray is in it and a primitive with a double
+        // placement was met: hit point, normal and direction in doubles.
+        let h64 = crate::scene::HIT64.with(|h| h.take()).filter(|h| h.0 == hit.obj && h.1 == hit.t);
+        let p = h64.map_or(ray.o + ray.d * hit.t, |h| h.2.as_vec3());
         crate::material::MAP_NORMAL.with(|c| c.set(hit.n));
         // The haze origin handed down by a straight continuation (flag-2 / flag-8 children are hazed from
         // the eye) belongs to this hit only: the rays this hit spawns by reflection or refraction are hazed
@@ -716,6 +726,7 @@ impl Scene {
         // by it (gdb: discogateway's camera ray goes through flag-2 spheres to depth 8); 64 is a safety cap.
         if m.bflags & 2 != 0 && m.bflags & 0x100 == 0 && depth < 64 && std::env::var_os("REBORN_NOFLAG2").is_none() {
             let child = Ray { o: p + ray.d * child_off(p), d: ray.d };
+            lane_straight(h64, &child, child_off(p));
             let entered = if inside { None } else { Some(hit.obj) };
             let was = crate::scene::ENTERED.with(|e| e.replace(entered));
             let hz = hz_own;
@@ -1202,13 +1213,25 @@ impl Scene {
                 // and the ray reflected off that went sideways, (0.0614, 0.0412, 0.0265).
                 // REBORN_AWAYREFL keeps the away-facing normal.
                 let away = ns.dot(ray.d) > 0.0 && std::env::var_os("REBORN_AWAYREFL").is_none();
-                let rd = reflect(ray.d, if below || away { n } else { ns }).normalize();
+                let rn = if below || away { n } else { ns };
+                let rd = reflect(ray.d, rn).normalize();
+                // In the lane the mirror direction is worked in doubles, from the double normal when the
+                // normal used is the geometric one.
+                let lane = h64.map(|h| {
+                    let g = if h.3.as_vec3().dot(n) < 0.0 { -h.3 } else { h.3 };
+                    let nn = if (g.as_vec3() - rn).length() < 1e-4 { g } else { rn.as_dvec3().normalize() };
+                    (h.2, (h.4 - nn * (2.0 * h.4.dot(nn))).normalize())
+                });
+                let rd = lane.map_or(rd, |l| l.1.as_vec3());
                 // Secondary rays start at the hit point itself (the tracer's child context copies ctx+0x138,
                 // tmin 1e-4): a start moved along the normal shifts the ray sideways. gdb, b3dboxanim's
                 // corner pixel: the refracted ray under the water lands at texture z -1.097538; ours, started
                 // 1e-3 below the surface, at -1.097856. REBORN_NORMALOFFSET keeps the old start.
                 let ro = if std::env::var_os("REBORN_NORMALOFFSET").is_some() { p + n * 1e-3 } else { p + rd * child_off(p) };
                 let was_sp = self.spawn_on_plane(hit.obj, ro, !inside && rd.dot(n) > 0.0);
+                if let Some((p64, rd64)) = lane {
+                    crate::scene::RAY64.with(|r| r.set(Some((ro, rd, p64 + rd64 * child_off(p) as f64, rd64))));
+                }
                 let mut r = self.trace(&Ray { o: ro, d: rd }, depth + 1, max_depth);
                 crate::scene::SPAWN_PLANE.with(|s| s.set(was_sp));
                 // A ray reflected off the inner face stays inside the object, so what it brings back passes
@@ -1283,6 +1306,10 @@ impl Scene {
                     let tdn = td.normalize();
                     let to = if std::env::var_os("REBORN_NORMALOFFSET").is_some() { p - n * 1e-3 } else { p + tdn * child_off(p) };
                     let was_sp = self.spawn_on_plane(hit.obj, to, false);
+                    if let Some(h) = h64 {
+                        let d64 = if tdn == ray.d { h.4 } else { tdn.as_dvec3().normalize() };
+                        crate::scene::RAY64.with(|r| r.set(Some((to, tdn, h.2 + d64 * child_off(p) as f64, d64))));
+                    }
                     let mut t = self.trace(&Ray { o: to, d: tdn }, depth + 1, max_depth);
                     crate::scene::SPAWN_PLANE.with(|s| s.set(was_sp));
                     let t_raw = t;

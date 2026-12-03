@@ -3165,3 +3165,20 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   down the beam takes 511 samples (workdata/diskvol.sh, vsamples.sh). REBORN_BEAMLEN=<factor>.
 - lightcompleted within 1 level 96.96 % -> 99.61 %, identical 73.1 % -> 85.9 % (passes); none worse;
   45/54 pass.
+
+## Storm: antialiasing samples and chaotic mirror paths (open); the double-precision lane (opt-in)
+
+- storm's remaining errors are single pixels between exact neighbours. Its pixels take their first sample
+  through the centre and the seven antialiasing samples as elsewhere; workdata/diskaa.sh lists Bryce's
+  antialiasing samples. Pixel (260, 195): reference red 170, ours 164; seven of the eight samples agree
+  with Bryce's to 0.002, the one along (0.75434893, -0.51113086, -0.41195016) is (0.9653, 0.9901,
+  1.1992) in Bryce, (0.7851, 0.8019, 0.9664) in ours for that exact direction and (0.7333, 0.7232,
+  0.9361) for the same direction rounded to f32: the path mirrors off three cones up to 9.6 apart and a
+  change of 1e-7 in the direction changes its colour by 5 %.
+- Pixel (330, 265) (workdata/diskmat.sh, disknorm.sh): cone 150's matrix in memory, rows (0.0992107,
+  0.0011248, 0), (0.0000148, -0.0013084, 0.3968660), (0.0022496, -0.1984202, -0.0006542), origin
+  (4.5777327, 0.2327510, -10.5271877), is half ours row for row (the 2-unit primitive), the hit point
+  agrees, Bryce's normal is (-0.860301, -0.484380, 0.158927), ours (-0.86031, -0.48437, 0.15893).
+- scene::RAY64 / HIT64 carry a ray's doubles (camera ray, mirror and straight children) to primitives
+  with a double placement; REBORN_LANE64 switches it on. It needs the tracked objects' matrices in
+  doubles (tracking target centres included) before it can help storm; not done.

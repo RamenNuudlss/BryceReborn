@@ -404,7 +404,8 @@ impl Object {
     /// and the shape has a double solver: used to order two hits that single precision cannot tell apart.
     pub fn t64(&self, ray: &Ray) -> Option<f64> {
         let (tl, org) = self.xform.as_ref()?.hi.filter(|_| !xform32())?;
-        let (o, d) = (tl * (ray.o.as_dvec3() - org), tl * ray.d.as_dvec3());
+        let (ro, rd) = ray64_of(ray).unwrap_or((ray.o.as_dvec3(), ray.d.as_dvec3()));
+        let (o, d) = (tl * (ro - org), tl * rd);
         self.intersect_local64(o, d, f64::INFINITY)?.map(|(t, _)| t)
     }
 
@@ -412,6 +413,14 @@ impl Object {
         match &self.xform {
             None => self.intersect_local(ray, t_max),
             Some(x) => {
+                if let (Some((tl, org)), Some((ro, rd))) = (x.hi.filter(|_| !xform32()), ray64_of(ray)) {
+                    if let Some(r) = self.intersect_local64(tl * (ro - org), tl * rd, t_max as f64) {
+                        let (t, n) = r?;
+                        let nw = (tl.transpose() * n).normalize();
+                        LAST64.with(|l| l.set(Some((t, nw))));
+                        return Some((t as f32, nw.as_vec3()));
+                    }
+                }
                 // Ray parameter t is preserved because the direction is not renormalised.
                 let local = Ray { o: x.to_local * (ray.o - x.origin), d: x.to_local * ray.d };
                 let (t, n) = self.intersect_local(&local, t_max)?;
@@ -839,7 +848,9 @@ impl Camera {
             return Ray { o: o.as_vec3(), d: fwd.as_vec3() };
         }
         let d = (fwd + right * px + up * py).normalize();
-        Ray { o: self.position, d: d.as_vec3() }
+        let ray = Ray { o: self.position, d: d.as_vec3() };
+        RAY64.with(|r| r.set(Some((ray.o, ray.d, self.position.as_dvec3(), d))));
+        ray
     }
 
     /// Ray through normalised screen coords (sx, sy in [-1,1], y up).
@@ -1056,6 +1067,26 @@ thread_local! {
     /// 57.69874156) with direction y +0.00042202 leaves to the sky (object 0); ours met the water again
     /// 0.0004 on, from below. REBORN_PLANEREHIT keeps the old behaviour.
     pub static SPAWN_PLANE: std::cell::Cell<Option<(usize, Vec3)>> = const { std::cell::Cell::new(None) };
+    /// Double-precision lane: the doubles behind a traced ray, keyed by its f32 origin and direction.
+    /// Bryce's ray contexts are doubles; ours are f32, and a mirror bounce off a small primitive turns an
+    /// f32 hit point into a normal error of 1e-5 that the next bounces multiply. gdb, storm's Render to
+    /// Disk pixel (330, 265) (workdata/disknorm.sh, diskmat.sh): cone 150's matrix and the first hit
+    /// (4.53991852, 0.14758961, -10.59066582) agree with ours, its normal is (-0.860301, -0.484380,
+    /// 0.158927) against our (-0.86031, -0.48437, 0.15893), and three bounces later the reflected ray is
+    /// (-0.93507644, -0.35421470, -0.01280608) against our (-0.935136, -0.354051, -0.013002), enough to
+    /// move the sky colour it returns by 0.3 %. The camera ray and the rays spawned from a hit found in
+    /// this lane carry their doubles here; primitives with a double placement (Xform::hi) are then
+    /// solved from them. Opt-in (REBORN_LANE64): storm's cones are placed by tracking, whose matrices we
+    /// only have in single precision, so the lane ends at the first cone; with it storm goes 94.43 % ->
+    /// 94.55 % within 1 level and discogateway 95.48 -> 95.36, both noise. The sample checked (storm pixel
+    /// (260, 195), antialiasing sample along (0.75434893, -0.51113086, -0.41195016): Bryce (0.9653, 0.9901,
+    /// 1.1992), ours (0.7851, 0.8019, 0.9664), and (0.7333, 0.7232, 0.9361) with the direction rounded to
+    /// f32) shows the scene needs Bryce's doubles end to end.
+    pub static RAY64: std::cell::Cell<Option<(Vec3, Vec3, glam::DVec3, glam::DVec3)>> = const { std::cell::Cell::new(None) };
+    /// Set by Object::intersect when it solved in the lane: distance and world normal in doubles.
+    static LAST64: std::cell::Cell<Option<(f64, glam::DVec3)>> = const { std::cell::Cell::new(None) };
+    /// The last Scene::intersect's hit in the lane: object, f32 distance, hit point, normal, ray direction.
+    pub static HIT64: std::cell::Cell<Option<(usize, f32, glam::DVec3, glam::DVec3, glam::DVec3)>> = const { std::cell::Cell::new(None) };
     /// Flag-2 (fuzzy) objects the current chain of straight continuations is inside. Their counters
     /// (+0x890) stay raised while the continuation is traced (0x5e5734 / 0x5e579e), so each one's far
     /// side is met even when another object was entered in between (discogateway's overlapping spheres:
@@ -1063,9 +1094,19 @@ thread_local! {
     pub static ENTERED_FUZZY: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// The doubles behind `ray` when it is in the precision lane (see RAY64).
+pub fn ray64_of(ray: &Ray) -> Option<(glam::DVec3, glam::DVec3)> {
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *OFF.get_or_init(|| std::env::var_os("REBORN_LANE64").is_none()) {
+        return None;
+    }
+    RAY64.with(|r| r.get()).filter(|(o, d, _, _)| *o == ray.o && *d == ray.d).map(|(_, _, o, d)| (o, d))
+}
+
 impl Scene {
     pub fn intersect(&self, ray: &Ray) -> Option<Hit> {
         let mut best: Option<Hit> = None;
+        let mut best64: Option<(usize, f64, glam::DVec3)> = None;
         let mut t_max = f32::INFINITY;
         let mut groups: Vec<u32> = Vec::new();
         let spawn = SPAWN_PLANE.with(|s| s.get()).filter(|(_, o)| *o == ray.o).map(|(i, _)| i);
@@ -1114,6 +1155,7 @@ impl Scene {
             // their distances worked from the double placements (see Xform::hi): Bryce's doubles do tell
             // them apart. REBORN_XFORM32 keeps the single-precision order.
             let slack = if t_max.is_finite() && !xform32() { t_max * 4e-6 } else { 0.0 };
+            LAST64.with(|l| l.set(None));
             if let Some((t, n)) = obj.intersect(ray, t_max + slack) {
                 if let Some(b) = best.as_ref().filter(|b| slack > 0.0 && (t - b.t).abs() <= slack) {
                     let bo = &self.objects[b.obj];
@@ -1177,6 +1219,7 @@ impl Scene {
                 });
                 let back = matches!(obj.shape, Shape::Mesh(_)) && crate::mesh::LAST_GEO.with(|c| c.get()).dot(match &obj.xform { Some(x) => x.to_local * ray.d, None => ray.d }) > 0.0;
                 best = Some(Hit { t, n, obj: i, front, geo, back });
+                best64 = LAST64.with(|l| l.get()).map(|(t64, n64)| (i, t64, n64));
             }
         }
         if std::env::var_os("REBORN_NOCSG").is_none() {
@@ -1212,6 +1255,12 @@ impl Scene {
                 }
             }
         }
+        HIT64.with(|h| {
+            h.set(match (&best, best64) {
+                (Some(b), Some((i, t64, n64))) if b.obj == i && b.t == t64 as f32 => ray64_of(ray).map(|(o, d)| (i, b.t, o + d * t64, n64, d)),
+                _ => None,
+            })
+        });
         best
     }
 

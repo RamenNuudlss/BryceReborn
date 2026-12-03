@@ -5,6 +5,12 @@ fn main() {
     for (i, o) in imp.scene.objects.iter().enumerate() {
         let s = format!("{:?}", std::mem::discriminant(&o.shape));
         println!("{i} {:20} {:12} T {:.3} bflags {:#x} volume {} csg {:?}", o.name, s, o.material.transparency, o.material.bflags, o.material.volume.is_some(), o.csg);
+        if std::env::var_os("REBORN_SHOWMAT").is_some() {
+            if let Some(x) = &o.xform {
+                let m = x.to_local.inverse();
+                println!("   mat x {:.7?} y {:.7?} z {:.7?} origin {:.7?}", m.x_axis.to_array(), m.y_axis.to_array(), m.z_axis.to_array(), x.origin.to_array());
+            }
+        }
         if std::env::var_os("REBORN_SHOWHI").is_some() {
             if let Some(x) = &o.xform {
                 match x.hi {
