@@ -3010,3 +3010,24 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   REBORN_VOLDEPTH0 restores the old depth. (A ray that starts inside the volume keeps its own depth.)
 - rendertut more than 16 off 0.072 % -> 0.043 % (passes); lightcompleted within 1 level 93.63 % ->
   93.92 %; none worse; 40/54 pass.
+
+## The volume march starts 1e-4 along the ray
+
+- The march's first point is P0 = o + d·t_entry of the ray inside the volume, and t_entry is the
+  tracer's 1e-4 minimum: the first sample of a ray that entered a sphere lies just under its surface
+  and has a little density instead of none. gdb, animatemat's Render to Disk pixel (240, 335), every
+  ray and march sample of its first sample (workdata/diskvol.sh): the sun's shadow ray enters the fire
+  ball at (2.569885, 0.444542, 0.617598), direction (-0.155716, 0.712193, -0.684496); samples
+  (2.569869, 0.444614, 0.617529) density 0.013128, (2.556589, 0.505354, 0.559151) 0.205335, three with
+  0, the last at the exit (2.507806, 0.728471, 0.344711); the ray's transmittance is 0.16659237
+  = (1 - 0.013128)^7.374 x (1 - 0.205335)^7.374 (20 x step 0.36869). Ours started on the surface
+  (density 0) and had 0.181; pixel Bryce (0.44940984, 0.40610975, 0.31325921), ours before
+  (0.4528, 0.4092, 0.3161), now (0.4494, 0.4061, 0.3132). REBORN_VOLSTART0 restores the old start.
+- A camera ray that starts inside the volume marches from the camera itself: with the offset there too,
+  vlx (camera inside its beam volume, exact before) fell from 99.94 % to 99.42 % within 1 level; without
+  it 99.96 %. The beam marches of child rays take the offset like the others (lightcompleted identical
+  pixels 58.5 % -> 72.6 %).
+- New probes: workdata/diskvol.sh (rays and march samples of one disk-render pixel), workdata/volline.sh
+  (march samples near a segment, on-screen path).
+- animatemat within 1 level 97.15 % -> 99.81 % (passes), identical 93.2 % -> 98.6 %; animatematcompleted,
+  materialscompleted, rendertut, asteroidcloud identical 93 % -> 97..99 %; none worse; 41/54 pass.

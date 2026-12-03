@@ -1550,6 +1550,19 @@ impl Scene {
     #[allow(clippy::too_many_arguments)]
     fn march_exact(&self, ray: &Ray, o: &crate::scene::Object, entry: Vec3, exit_t: f32, v: &crate::material::Volume, ex: &crate::material::VolExact, sphere: Option<(Vec3, f32)>, depth: u32) -> (Vec3, f32) {
         let exit = entry + ray.d * exit_t;
+        // The march's first point is 1e-4 along the ray from its origin (P0 = o + d·t_entry, the tracer's
+        // minimum distance), so the first sample of a ray that entered a sphere lies just under the surface
+        // and has a little density. gdb, animatemat's Render to Disk pixel (240, 335) (workdata/diskvol.sh):
+        // the sun's shadow ray enters the fire ball at (2.569885, 0.444542, 0.617598), direction (-0.155716,
+        // 0.712193, -0.684496); samples (2.569869, 0.444614, 0.617529) density 0.013128, (2.556589,
+        // 0.505354, 0.559151) 0.205335, then 0 up to the exit (2.507806, 0.728471, 0.344711);
+        // transmittance 0.16659237 = (1 - 0.013128)^7.374 (1 - 0.205335)^7.374. Ours started on the
+        // surface (density 0) and gave 0.181. REBORN_VOLSTART0 keeps that.
+        // A ray from the camera that starts inside the volume marches from the camera itself: with the
+        // offset there too vlx (camera inside the beam volume), exact before at 99.94 % within 1 level,
+        // fell to 99.42 %.
+        let from_camera = entry == ray.o && ray.o == self.camera.position;
+        let entry = if exit_t * ray.d.length() > 1e-4 && !from_camera && std::env::var_os("REBORN_VOLSTART0").is_none() { entry + ray.d.normalize() * 1e-4 } else { entry };
         let to_unit = |p: Vec3| {
             let l = match &o.xform {
                 Some(x) => x.to_local * (p - x.origin),
