@@ -291,6 +291,12 @@ pub struct Import {
     /// The rendered camera is not the director and tracks an object (Linking > Track): Bryce
     /// greys its camera controls (Bryce 3D.exe 0x409410).
     pub camera_tracks: bool,
+    /// Sky & Fog palette colour chips: picker element name -> colours (0..1) filling it in equal
+    /// parts. Mapped by matching a real-Bryce capture of oldcanyon (every colour distinct) and
+    /// earth's st-tab-sky.png: shadow = ambient (424), fog (464), haze (444), cloud height (392),
+    /// cloud cover = sky colour (280), sun = the sun light's colour (644); in custom sky mode the
+    /// sky mode chip is the sun light's 848, then 368, then the horizon (380).
+    pub sky_chips: Vec<(&'static str, Vec<[f32; 3]>)>,
     /// Animation settings: duration, frames per second, current time, range start, range end.
     pub anim: Option<[f32; 5]>,
     /// Document resolution (width, height) from Document Setup.
@@ -1935,6 +1941,11 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
     // The sun's object flags (record 0x110 = memory +0x87c): the light loop 0x5e2780.. uses a light
     // only when they have 0x100.
     let mut sun_on: Option<bool> = None;
+    // Sky & Fog palette colour chips (see Import::sky_chips): sky record colours, sky mode, and
+    // the sun light's colour (644) and second colour (848).
+    let mut chips: Vec<(&'static str, Vec<[f32; 3]>)> = Vec::new();
+    let mut chip_custom: Option<([f32; 3], [f32; 3])> = None;
+    let mut chip_sun: Option<([f32; 3], [f32; 3])> = None;
 
     // Materials, by block id: an object's material is the next material record after it.
     let materials: Vec<(u32, &RawObject)> =
@@ -2010,6 +2021,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                     if std::env::var_os("REBORN_CAMDEBUG").is_some() { eprintln!("sun record vector {:.3?} colour {:.3?}", v, r.col(SUN_COLOR)); }
                 }
                 sun_on = Some(r.u32(0x110) & 0x100 != 0);
+                chip_sun = Some((r.col(SUN_COLOR).to_array(), r.col(SUN_HALO).to_array()));
                 let c = r.col(SUN_COLOR);
                 if unit(c) {
                     // Sun intensity (sun object +0xbc0) = 287/255 (0x62a9f0, set at 0x5901e0 in the sky
@@ -2028,6 +2040,12 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                 let r = Rec { d: &o.data, le: best_endian(&o.data, sky_score) };
                 if sky_score(&r) >= 10 {
                     have_sky = true;
+                    let c = |o: usize| r.col(o).to_array();
+                    chips = vec![("shadow intensity picker", vec![c(SKY_AMBIENT)]), ("fog height & intensity picker", vec![c(SKY_FOG_COLOR)]), ("haze intensity picker", vec![c(SKY_HAZE_COLOR)]), ("cloud height picker", vec![c(392)]), ("cloud cover picker", vec![c(SKY_COLOR)])];
+                    if r.u32(SKY_FLAGS) & 0xf == 9 {
+                        chip_custom = Some((c(368), c(SKY_HORIZON)));
+                    }
+                    sky.flags = r.u32(SKY_FLAGS);
                     sky.haze_color = r.col(SKY_HAZE_COLOR);
                     sky.fog_color = r.col(SKY_FOG_COLOR);
                     sky.fog_height = r.f64(SKY_FOG_HEIGHT) as f32;
@@ -2047,7 +2065,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                     let haze = r.f64(SKY_HAZE) as f32;
                     sky.haze_density = haze; // scaled by scene size below
                     sky.raw = Some(crate::sky::SkyRaw {
-                        haze: haze as f64,
+                        haze: r.f64(SKY_HAZE),
                         fog: r.f64(SKY_FOG),
                         fog_height: r.f64(SKY_FOG_HEIGHT),
                         cover: r.f64(SKY_COVER),
@@ -2827,6 +2845,13 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
     }
     // Camera view with a camera that tracks an object (Bryce 3D.exe 0x409410 greys the camera
     // controls then: the camera's track target at +0x870 is set).
+    if let Some((sun, second)) = chip_sun {
+        chips.push(("sun picker", vec![sun]));
+        if let Some((mid, horizon)) = chip_custom {
+            chips.push(("sky mode picker", vec![second, mid, horizon]));
+        }
+    }
+    let sky_chips = chips;
     let camera_tracks = !in_director && cams.get(pick).or(cams.first()).is_some_and(|c| track_links.iter().any(|(a, _)| *a == c.ptr));
     let camera = match cams.get(pick).or(cams.first()) {
         Some(c) if c.pos.is_finite() && c.fwd.is_finite() => {
@@ -3086,7 +3111,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
             }
         }
     }
-    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks })
+    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, sky_chips })
 }
 
 /// Terrain record: 900-byte header then an N×N grid of 16-bit heights.

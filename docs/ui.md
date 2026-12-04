@@ -115,10 +115,27 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
 
 ## Sky & Fog palette (skyfogpalette.dat)
 
-* Each control is a 48×36 thumbnail whose state image follows its value:
-  * shadow, haze, cloud height and cloud cover: 21 states, value/5
-  * fog: 6 × 12 states, index = intensity·11/100 · 6 + height·5/100
+* Each control is a 48×36 thumbnail whose state image follows its value (`Sky::thumb_states`, from Bryce 3D.exe 0x4496da..0x44987f and 0x447840..0x447b59; `REBORN_OLDSKYSTATES` restores the earlier guess):
+  * Scene load turns the record into integer values:
+    * cloud height = round(100·(level·1024 − 5000)·6.25e-6)
+    * cloud cover = round(40·cover)
+    * shadow = round(100·(1 − record 416))
+    * haze = trunc(20·haze), at least 1 when haze > 0
+    * fog = round(100·fog)
+    * fog height = trunc(100·√(0.2·height))
+    * Without sky flag 0x80, haze, fog and fog height are 0.
+  * shadow, haze, cloud height and cloud cover have 21 states: 0 for value 0, else trunc(v·20·0.01f + 1), at most 20. The f32 constant matters: 20·20·0.01f + 1 truncates to 4.
+  * fog has 6 × 12 states ("fog A, B"), index A + 6B: A = trunc(fog·0.06f + 1) (0 for fog 0, at most 5), B = trunc(height·0.12f) (at most 11).
   * sky mode: soft / darker / custom / atmosphere off
+  * Checked: all five thumbnails match real Bryce captures of oldcanyon and earth.
+* Colour chips under the thumbnails fill each picker element's rect (`REBORN_NOSKYCHIPS` turns them off). Bytes are trunc(255·colour), as Bryce's `_ftol` gives:
+  * shadow: ambient 424
+  * fog: 464
+  * haze: 444
+  * cloud height: 392
+  * cloud cover: 280
+  * sun: the sun light's colour (C3dSunLight 644)
+  * sky mode with custom sky (flags & 0xF = 9): three parts, sun light 848, sky 368, horizon 380
 * Dragging right or up raises a value (0.5 per pixel). The fog control uses x for intensity and y for height. The sun control turns the sun about the vertical axis (x) and the horizontal axis (y).
 * Palette values map to sky record fields (file units):
   * haze = record 456 × 10

@@ -219,6 +219,8 @@ struct Workspace {
     hover: Option<(usize, usize)>,
     /// State image per element name in the top palette (Sky & Fog thumbnails follow the values).
     states: std::collections::HashMap<String, usize>,
+    /// Sky & Fog colour chips: picker element -> colours filling it in equal parts (Import::sky_chips).
+    chips: Vec<(String, Vec<[u8; 3]>)>,
     /// docwindow.dat: the view area's paper tile and the document's chiclets.
     docwin: Option<UiFile>,
     /// Animation duration and current time shown by the time guide.
@@ -244,7 +246,7 @@ impl Workspace {
         let tabs = ["editpalette.dat", "skyfogpalette.dat"].iter().filter_map(|f| UiFile::load(&data.join(f)).ok()).collect();
         let menus = reborn_core::ui::load_menus(&data.join("menus.dat")).unwrap_or_default();
         let docwin = UiFile::load(&data.join("docwindow.dat")).ok();
-        let mut ws = Workspace { palettes, menus, menubar: false, open_menu: None, menu_hover: None, tabs, doc: None, nano: None, status: Vec::new(), hover: None, states: Default::default(), docwin, guide_time: (0.0, 0.0), guide_scale: 100.0, fonts: Default::default() };
+        let mut ws = Workspace { palettes, menus, menubar: false, open_menu: None, menu_hover: None, tabs, doc: None, nano: None, status: Vec::new(), hover: None, states: Default::default(), chips: Vec::new(), docwin, guide_time: (0.0, 0.0), guide_scale: 100.0, fonts: Default::default() };
         for n in ["helvetica", "helvetica bold"] {
             if let Some(f) = reborn_core::font::OutlineFont::load(&data.join("system.dat"), n) {
                 ws.fonts.insert(n.to_string(), f);
@@ -469,6 +471,27 @@ impl Workspace {
                         if let Some(img) = p.ui.element_image(e, st) {
                             let r = p.rect(ei);
                             reborn_core::ui::blit_k(&mut px, ws_w(), ws_h(), img, p.x + r.left, p.y + r.top, 256, e.blend().1);
+                        }
+                    }
+                }
+            }
+            // Sky & Fog colour chips: each picker's rect filled opaque, split into equal parts
+            // (the custom sky mode chip shows three colours, 16 px each, in the real Bryce).
+            for (name, cols) in &self.chips {
+                let Some(ei) = p.ui.elements.iter().position(|e| &e.name == name) else { continue };
+                let r = p.rect(ei);
+                let (w, n) = (r.width().max(0), cols.len().max(1) as i32);
+                for (k, c) in cols.iter().enumerate() {
+                    let (x0, x1) = (r.left + w * k as i32 / n, r.left + w * (k as i32 + 1) / n);
+                    for y in r.top..r.bottom {
+                        for x in x0..x1 {
+                            let (sx, sy) = (p.x + x, p.y + y);
+                            if sx >= 0 && sy >= 0 && (sx as usize) < ws_w() && (sy as usize) < ws_h() {
+                                let d = &mut px[sy as usize * ws_w() + sx as usize];
+                                d[0] = c[0];
+                                d[1] = c[1];
+                                d[2] = c[2];
+                            }
                         }
                     }
                 }
@@ -790,6 +813,12 @@ impl App {
                 self.links = (0..imp.scene.objects.len()).map(Some).collect();
                 self.groups = vec![0; imp.scene.objects.len()];
                 self.camera_tracks = imp.camera_tracks;
+                // Chip bytes as Bryce 3D.exe 0x449916.. makes them: _ftol(value * 255.0).
+                self.ws.chips = if std::env::var_os("REBORN_NOSKYCHIPS").is_some() {
+                    Vec::new()
+                } else {
+                    imp.sky_chips.iter().map(|(n, cs)| (n.to_string(), cs.iter().map(|c| c.map(|v| (v as f64 * 255.0).clamp(0.0, 255.0) as u8)).collect())).collect()
+                };
                 self.also.clear();
                 self.sky_save = imp.sky_save;
                 self.orig_sky = imp.scene.sky.raw;
@@ -1092,12 +1121,22 @@ impl App {
     fn sync_sky_states(&mut self) {
         let Some(scene) = &self.scene_data else { return };
         let sky = &scene.sky;
-        let st = &mut self.ws.states;
-        for n in ["shadow intensity", "haze intensity", "cloud cover", "cloud height"] {
-            st.insert(n.to_string(), (sky.ui(n) / 5.0).round() as usize);
+        if std::env::var_os("REBORN_OLDSKYSTATES").is_some() {
+            let st = &mut self.ws.states;
+            for n in ["shadow intensity", "haze intensity", "cloud cover", "cloud height"] {
+                st.insert(n.to_string(), (sky.ui(n) / 5.0).round() as usize);
+            }
+            let (i, h) = (sky.ui("fog intensity"), sky.ui("fog height"));
+            st.insert("fog height & intensity".into(), ((i / 100.0 * 11.0).round() as usize) * 6 + (h / 100.0 * 5.0).round() as usize);
+        } else {
+            // Bryce 3D.exe's own formulas (Sky::thumb_states); the state counts come from the ixim lists.
+            let (pals, tabs) = (&self.ws.palettes, &self.ws.tabs);
+            let count = |n: &str| pals.iter().map(|p| &p.ui).chain(tabs.iter()).flat_map(|u| u.elements.iter()).find(|e| e.name == n && !e.states.is_empty()).map_or(21, |e| e.states.len());
+            for (n, s) in sky.thumb_states(count) {
+                self.ws.states.insert(n.to_string(), s);
+            }
         }
-        let (i, h) = (sky.ui("fog intensity"), sky.ui("fog height"));
-        st.insert("fog height & intensity".into(), ((i / 100.0 * 11.0).round() as usize) * 6 + (h / 100.0 * 5.0).round() as usize);
+        let st = &mut self.ws.states;
         if let Some(d) = &sky.bryce {
             let m = match d.mode {
                 reborn_core::sky::SkyMode::Soft => 0,

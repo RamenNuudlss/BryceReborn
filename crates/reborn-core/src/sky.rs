@@ -54,6 +54,9 @@ pub struct Sky {
     pub night: f32,
     /// The Sky & Fog palette's values as stored in the scene's sky record, for editing.
     pub raw: Option<SkyRaw>,
+    /// Sky record flags (268). Bit 0x80 turns haze and fog on: Bryce zeroes their palette values
+    /// without it (0x44971f).
+    pub flags: u32,
 }
 
 /// Sky record values behind the Sky & Fog palette (file units) and the scene scale the importer
@@ -106,6 +109,53 @@ impl Sky {
             _ => 0.0,
         }
         .clamp(0.0, 100.0)
+    }
+
+    /// The Sky & Fog thumbnails' state indices, as Bryce 3D.exe picks them. `count` gives an
+    /// element's number of state images.
+    ///
+    /// Scene load (0x4496da..0x44987f) turns the sky record into integer palette values (memory
+    /// offsets +0x168.. are file offsets 272, 320, 416, 456, 476, 484):
+    /// - cloud height = round(100·(level·1024 − 5000)·6.25e-6)
+    /// - cloud cover = round(100·0.4·cover)
+    /// - shadow = round(100·(1 − rec416))
+    /// - with flag 0x80: haze = trunc(20·haze), at least 1 if haze > 0; fog = round(100·fog);
+    ///   fog height = trunc(100·sqrt(0.2·fog_height)); all three are 0 without the flag.
+    ///
+    /// 0x447840..0x447b59 then picks each state: 0 for value 0, else trunc(v·(n−1)·0.01f + 1),
+    /// clamped to n−1. Fog uses A = trunc(fog·0.06f + 1) (0 for fog 0, at most 5) and
+    /// B = trunc(height·0.12f) (at most 11), state A + 6B. The x87 code multiplies by the f32
+    /// constants, so 0.01 is 0.0099999998 and 20·20·0.01 lands just under 4 + 1.
+    pub fn thumb_states(&self, count: impl Fn(&str) -> usize) -> Vec<(&'static str, usize)> {
+        const C01: f64 = 0.01f32 as f64;
+        let Some(r) = self.raw else { return Vec::new() };
+        let on = self.flags & 0x80 != 0;
+        let round = |x: f64| (x + 0.5) as i64;
+        let shadow = round(100.0 * (1.0 - self.diffuse_floor as f64));
+        let height = round(100.0 * ((r.level * 1024.0 - 5000.0) * 6.25e-6));
+        let cover = round(100.0 * (0.4 * r.cover));
+        let haze = if on {
+            let h = (r.haze * 0.2 * 100.0) as i64;
+            if h == 0 && r.haze > 0.0 { 1 } else { h }
+        } else {
+            0
+        };
+        let (fog, fog_h) = if on { (round(r.fog * 100.0), ((0.2 * r.fog_height).max(0.0).sqrt() * 100.0) as i64) } else { (0, 0) };
+        let pick = |v: i64, n: usize| -> usize {
+            let top = n.saturating_sub(1);
+            let s = if v == 0 { 0 } else { ((v as f64 * top as f64 * C01 + 1.0) as i64).max(0) as usize };
+            s.min(top)
+        };
+        let a = if fog == 0 { 0 } else { ((fog as f64 * (0.06f32 as f64) + 1.0) as i64).clamp(0, 5) };
+        let b = ((fog_h as f64 * (0.12f32 as f64)) as i64).clamp(0, 11);
+        let fog_n = count("fog height & intensity").saturating_sub(1);
+        vec![
+            ("shadow intensity", pick(shadow, count("shadow intensity"))),
+            ("fog height & intensity", ((a + 6 * b) as usize).min(fog_n)),
+            ("haze intensity", pick(haze, count("haze intensity"))),
+            ("cloud height", pick(height, count("cloud height"))),
+            ("cloud cover", pick(cover, count("cloud cover"))),
+        ]
     }
 
     /// Set a palette control (0..100) and re-derive the render values the way the importer does.
@@ -859,6 +909,7 @@ impl Default for Sky {
             fog_color: Vec3::new(0.85, 0.87, 0.9),
             shadow_intensity: 0.85,
             raw: None,
+            flags: 0x80,
             diffuse_floor: 0.0,
             exact_fill: false,
             fill_c392: Vec3::ZERO,
