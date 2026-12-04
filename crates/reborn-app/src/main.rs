@@ -632,7 +632,7 @@ impl App {
         } else {
             scene
         };
-        let nrgb = nsrc.render(&RenderSettings { width: 80, height: 60, aa: 1, max_depth: 2 });
+        let nrgb = nsrc.nano_preview(80.0 / 60.0);
         self.ws.nano = Some(Image { w: 80, h: 60, px: nrgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect() });
         // The wireframe fills the document; a render is the render resolution, centred.
         let (num, den) = RENDER_RES[self.render_res.min(RENDER_RES.len() - 1)];

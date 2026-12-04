@@ -2308,11 +2308,24 @@ impl Scene {
     /// Bryce's adaptive on-screen renderer (0x5d6f10 / 0x5d7980 / 0x5d7790 / 0x5d76f0, see stale_seed):
     /// the picture's bytes and the shifted-point state its last writing sample left.
     fn adaptive_walk(&self, s: &RenderSettings, centre: bool) -> (Vec<u8>, Option<[[f64; 3]; 3]>) {
+        self.adaptive_walk_aspect(s, centre, s.width as f64 / s.height as f64)
+    }
+
+    /// The control palette's nano preview: 80 x 60 pixels over the whole view of a document of
+    /// aspect `aspect` (width / height), by the preview's own walk (docs/re-notes/nano-preview.md).
+    /// Capture of the original with calypsospacebase (an 800 x 460 document): the preview box is
+    /// filled, top to bottom, with the whole view squeezed into 80 x 60.
+    pub fn nano_preview(&self, aspect: f64) -> Vec<u8> {
+        self.adaptive_walk_aspect(&RenderSettings { width: 80, height: 60, aa: 1, max_depth: 3 }, true, aspect).0
+    }
+
+    fn adaptive_walk_aspect(&self, s: &RenderSettings, centre: bool, aspect: f64) -> (Vec<u8>, Option<[[f64; 3]; 3]>) {
         use crate::btexture::STALE;
         struct A<'a> {
             sc: &'a Scene,
             s: &'a RenderSettings,
             centre: bool,
+            aspect: f64,
             w: usize,
             h: usize,
             pix: Vec<[u8; 4]>,
@@ -2369,7 +2382,7 @@ impl Scene {
                     let rgb = if self.centre {
                         // The nano preview's sample: always the pixel centre (0x5ed110, offset 0.5).
                         let (u, v) = ((px as f64 + 0.5) / w as f64 * 2.0 - 1.0, 1.0 - (py as f64 + 0.5) / h as f64 * 2.0);
-                        let c = self.sc.trace(&self.sc.camera.ray64(u, v, w as f64 / h as f64), 0, self.s.max_depth);
+                        let c = self.sc.trace(&self.sc.camera.ray64(u, v, self.aspect), 0, self.s.max_depth);
                         [(soft(c.x) * 255.0) as u8, (soft(c.y) * 255.0) as u8, (soft(c.z) * 255.0) as u8]
                     } else {
                         self.sc.render_pixel(self.s, px, py, &None)
@@ -2406,7 +2419,7 @@ impl Scene {
             }
         }
         let (w, h) = (s.width, s.height);
-        let mut a = A { sc: self, s, centre, w, h, pix: vec![[0; 4]; w * h], last: None };
+        let mut a = A { sc: self, s, centre, aspect, w, h, pix: vec![[0; 4]; w * h], last: None };
         for y in (0..h).step_by(4) {
             for x in (0..w).step_by(4) {
                 a.cell(x, y, 4);
