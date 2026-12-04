@@ -1725,6 +1725,7 @@ name = "reborn-core"
 version = "0.1.0"
 dependencies = [
  "glam",
+ "png 0.18.1",
  "rayon",
 ]
 

@@ -16,6 +16,7 @@ pub mod noise;
 pub mod render;
 pub mod scene;
 pub mod sky;
+pub mod skywidgets;
 pub mod stars;
 pub mod terrain;
 pub mod ui;

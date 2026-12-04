@@ -289,3 +289,79 @@ loses one level (fact a).
   palette element seen with AutoTint or AutoTile set in the two palettes checked).
 * How State0 selects the ixim entry and when the exe changes opacity/state on hover.
 * elem kind bits 12/13 without bit 11; txel layout beyond 0x18/0x88.
+
+## 8. Sky & Fog palette widgets (Bryce 3D.exe; port: crates/reborn-core/src/skywidgets.rs)
+
+Two elements of Data/skyfogpalette.dat are drawn by the exe into the element's own image (no
+alpha: written words are 0x00RRGGBB), then blitted like any imel. Inputs come from globals the
+palette loader 0x449380 fills from the scene (memory sky = [[0x635018]+0x76c], the sun = the
+object whose type is 'sunl'). Memory sky offsets = record offsets + 88 after the flag word
+(+0x160 = record 268 + 84; +0x168 = 272, +0x1a0 = 328, +0x1a8 = 336); memory sun = record + 2084
+(+0xb68 = 836, +0xb80 = 860). Derived; all checked against the two captures below.
+
+Globals (f64 maths, ftol = truncation, 0x61fba0):
+
+| global | value | where |
+|---|---|---|
+| 0x635188 | ftol(0.5 - ((level*1024 - 5000) * 6.25e-6) * -100), level = sky +0x168 | 0x4496da |
+| 0x635194 | ftol(0.5 - (amp * 0.2) * -500), amp = sky +0x1a0 | 0x449738 |
+| 0x635190 | ftol(0.5 - (freq * 0.5) * -200), freq = sky +0x1a8 | 0x44975c |
+| 0x6351a0/a8/b0 | sun +0xb80/b88/b90 (f64 sun vector) | 0x449c5e |
+| 0x6351dc | packed ftol(c*255) bytes of sun +0xb68 (f32 colour), R<<16 G<<8 B | 0x449ca4 |
+
+(0x447230 reloads the same globals from a 0xd8-byte "sky memory" slot.)
+
+### "cloud freq & amp" (left 326, top 28, 76 x 43) -- 0x447EF0
+
+* Element image rect via `CiRect(0, 0, img+0xb4, img+0xac)` = Mac (top, left, bottom, right).
+  `half = ((right-left)/2)*2`, image `CImCreation(spool, 2w, 2h)` filled with
+  `SetIVs(0x00004e58)` (teal 0,78,88). Colours: light `Set(0,0xae,0x73,0x5a)`, dark
+  `Set(0,0x57,0x39,0x25)` (CImVector::Set(a,r,g,b) packs a<<24|r<<16|g<<8|b, Axiom 0x10005F60).
+* For x = -half..=half, column = x + half (clamped to 2w-1 = navigator +0x20):
+  `0x5a8170(x/half * (freq*0.005)*2, h188*0.01*160000 - (-30000), 107.0, T)`, T = sky+0x5a8
+  (+0x1d0) = the high cloud texture's evaluator; v = T+0x3a0.
+  `y = clamp(((2v - 1) * (amp*0.002)*5 - (-1)) * 0.5, 0, 1)`, row = ftol(2h - y*2h) clamped to
+  2h-1 (navigator +0x24). If row != 0 the pixel at row-1 is dark; rows row..2h-1 are light.
+* `elemImage->Resample(&big, filter 0)` (Axiom 0x10064750): smaller destination -> 0x10076F40;
+  exact 2:1 in both axes -> 0x10076BD0 = point sampling of the even pixels, out(x,y) = big(2x,2y).
+* Measured: earth (st-tab-sky.png, ints 20 / 25 / 100) 0 differing pixels. oldcanyon (s1.png,
+  ints 44 / 10 / -196): 27.6 % of pixels differ. Its high cloud texture has a frequency matrix
+  ~1e4 (comp 0 noise 6, 8 octaves, turbulence 14), so the evaluated point is ~1e9 lattice units
+  out; the port's evaluator returns |v| ~ 1e57 there (every column saturates, as in the capture:
+  all 76 columns are full or empty), but the sign pattern is chaotic and only 55/76 columns
+  agree. Running Bryce's own evaluator (tools/re/texemu.py loading) gives smooth 0.3..0.7 values
+  that match neither, so the in-memory texture differs from what that loader builds. Not solved.
+
+### "sun light control" (left 413, top 11, 60 x 60) -- 0x4484F0 / 0x4485F0 / 0x4488D0
+
+Object words (this = the control): 0x110 w, 0x114 h, 0x120 R = w>>1, 0x124 step = 0x40000/R,
+0x12c th = ((R-2)<<20)/R, 0x128 k = 0x40000/(0x100000-th), 0x138 sqrt table
+S[i] = isqrt(0xffdc0 - (i<<10)), i < 1024 (Axiom CMath::isqrt_ 0x1003A1D0 = floor sqrt),
+0x134 K = (0x600 - S[1024 - (((0x400-(R>>10))^2>>10)^2>>10)]) << 6 (= (0x600-S[0])<<6 for R < 1024).
+
+Ramps (0x4485F0): colour c = 0x6351dc with each byte clamped to 0x20..0xe8; for i < 256,
+f = ftol(i * 0.6666666666666666): A[i] (this+0x1138) = (f*c >> 8) per channel,
+B[i] (this+0x1584) = (f*0x40 >> 8) grey. A[256+k] (k < 16) = A[255] + ((255-A[255])*(k*256/16) >> 8)
+per channel; B[244+k] (k < 12) = B[255] + ((255-B[255])*(k*256/12) >> 8) (B[255] re-read each
+step, overwritten last). B[256..270] (this+0x1984..) are never written; not reached in practice.
+
+Draw (0x4488D0), all integer except the light set-up:
+* ix = ftol(vx*100), iz = ftol(vz*100) (0x448260); ax = ftol(ix*(R-8) * 0.01f), az likewise
+  (0x622510 is an f32); lx = ftol((ax<<10)/R), lz = ftol((az<<10)/R) (x87 divide);
+  if lx²+lz² > 0xffdc0: q = isqrt(.), lx = lx*1000/q, lz = lz*1000/q (idiv).
+  e = 0xffdc0 - lz² - lx², s = isqrt(e), rx = s*lx >> 9, rz = s*lz >> 9,
+  D = (e >> 9) - 0x400, negated when vy < 0.
+* For j = R-1 down to 0 (m = R-j, Y = j*step >> 8, c = rz*Y, d = rx*Y) and i = 0..=j
+  (X = i*step >> 8, r2 = X²+Y², stop when r2 > 0x100000):
+  Z = S[r2 >> 10]*D + K; value v -> v < 0 ? B[min(-v >> 12, 270)] : A[min(v >> 12, 270)].
+  Eight writes, in this order: (R-1-i, m-1) Z-a+c; (R-1+i, m-1) Z+a+c; (R-1-i, m-1+2j) Z-a-c;
+  (R-1+i, m-1+2j) Z+a-c; (m-1, R-1-i) Z+b-d; (m-1, R-1+i) Z-b-d; (m-1+2j, R-1-i) Z+b+d;
+  (m-1+2j, R-1+i) Z-b+d, with a = rx*X, b = rz*X (pointer arithmetic, pitch = w).
+  If r2 > th, the same eight pixels (in the order L, R, (m-1,R-1-i), (m-1+2j,R-1-i), (m-1,R-1+i),
+  (m-1+2j,R-1+i), b-row L, b-row R) are darkened by s = (r2-th)*k >> 10: each channel
+  ch + low byte of ((-(ch*s)) >>> 8), i.e. ch - ceil(ch*s/256). Coinciding pixels (i = 0) are
+  written twice / darkened twice. Pixels outside the ball are not touched.
+* Verified: a Unicorn run of the three routines (Python stubs for CImNavigator: +8 base, +0x10
+  pitch in pixels, +0x14 pitch in bytes, +0x18/+0x1c size, +0x20/+0x24 max x/y) equals both
+  captures exactly (oldcanyon and earth: 2825 written pixels, 0 different), and the port equals
+  the emulator word for word on 30 vectors / colours / widths (8..61).

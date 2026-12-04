@@ -238,6 +238,9 @@ struct Workspace {
     states: std::collections::HashMap<String, usize>,
     /// Sky & Fog colour chips: picker element -> colours filling it in equal parts (Import::sky_chips).
     chips: Vec<(String, Vec<[u8; 3]>)>,
+    /// Sky & Fog drawn widgets (reborn_core::skywidgets): element -> (width, pixels; alpha 0 =
+    /// leave the palette image).
+    widgets: Vec<(String, usize, Vec<[u8; 4]>)>,
     /// docwindow.dat: the view area's paper tile and the document's chiclets.
     docwin: Option<UiFile>,
     /// Animation duration and current time shown by the time guide.
@@ -263,7 +266,7 @@ impl Workspace {
         let tabs = ["editpalette.dat", "skyfogpalette.dat"].iter().filter_map(|f| UiFile::load(&data.join(f)).ok()).collect();
         let menus = reborn_core::ui::load_menus(&data.join("menus.dat")).unwrap_or_default();
         let docwin = UiFile::load(&data.join("docwindow.dat")).ok();
-        let mut ws = Workspace { palettes, menus, menubar: false, open_menu: None, menu_hover: None, tabs, doc: None, nano: None, status: Vec::new(), info: Vec::new(), hover: None, states: Default::default(), chips: Vec::new(), docwin, guide_time: (0.0, 0.0), guide_scale: 100.0, fonts: Default::default() };
+        let mut ws = Workspace { palettes, menus, menubar: false, open_menu: None, menu_hover: None, tabs, doc: None, nano: None, status: Vec::new(), info: Vec::new(), hover: None, states: Default::default(), chips: Vec::new(), widgets: Vec::new(), docwin, guide_time: (0.0, 0.0), guide_scale: 100.0, fonts: Default::default() };
         for n in ["helvetica", "helvetica bold"] {
             if let Some(f) = reborn_core::font::OutlineFont::load(&data.join("system.dat"), n) {
                 ws.fonts.insert(n.to_string(), f);
@@ -489,6 +492,21 @@ impl Workspace {
                             let r = p.rect(ei);
                             reborn_core::ui::blit_k(&mut px, ws_w(), ws_h(), img, p.x + r.left, p.y + r.top, 256, e.blend().1);
                         }
+                    }
+                }
+            }
+            // Sky & Fog cloud graph (0x447EF0) and sun ball (0x4488D0), drawn by the exe into
+            // their element rects.
+            for (name, w, img) in &self.widgets {
+                let Some(ei) = p.ui.elements.iter().position(|e| &e.name == name) else { continue };
+                let r = p.rect(ei);
+                for (k, c) in img.iter().enumerate() {
+                    let (sx, sy) = (p.x + r.left + (k % w) as i32, p.y + r.top + (k / w) as i32);
+                    if c[3] != 0 && sx >= 0 && sy >= 0 && (sx as usize) < ws_w() && (sy as usize) < ws_h() {
+                        let d = &mut px[sy as usize * ws_w() + sx as usize];
+                        d[0] = c[0];
+                        d[1] = c[1];
+                        d[2] = c[2];
                     }
                 }
             }
@@ -840,6 +858,16 @@ impl App {
                 } else {
                     imp.sky_chips.iter().map(|(n, cs)| (n.to_string(), cs.iter().map(|c| c.map(|v| (v as f64 * 255.0).clamp(0.0, 255.0) as u8)).collect())).collect()
                 };
+                self.ws.widgets = Vec::new();
+                if let Some(inp) = &imp.sky_widgets {
+                    let size = |n: &str| self.ws.tabs.iter().flat_map(|u| u.elements.iter()).find(|e| e.name == n).map(|e| (e.rect.width().max(0) as usize, e.rect.height().max(0) as usize));
+                    if let Some((w, h)) = size("cloud freq & amp") {
+                        self.ws.widgets.push(("cloud freq & amp".into(), w, reborn_core::skywidgets::cloud_graph(inp, w, h)));
+                    }
+                    if let Some((w, h)) = size("sun light control") {
+                        self.ws.widgets.push(("sun light control".into(), w, reborn_core::skywidgets::sun_ball(inp.sun_vector, inp.sun_color, w, h)));
+                    }
+                }
                 self.also.clear();
                 self.sky_save = imp.sky_save;
                 self.orig_sky = imp.scene.sky.raw;

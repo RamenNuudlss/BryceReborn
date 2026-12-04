@@ -128,6 +128,10 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
   * fog has 6 × 12 states ("fog A, B"), index A + 6B: A = trunc(fog·0.06f + 1) (0 for fog 0, at most 5), B = trunc(height·0.12f) (at most 11).
   * sky mode: soft / darker / custom / atmosphere off
   * Checked: all five thumbnails match real Bryce captures of oldcanyon and earth.
+* The cloud graph ("cloud freq & amp", 0x447EF0) and the sun ball ("sun light control", 0x4488D0) are drawn by reborn_core::skywidgets (see docs/re-notes/ui-blit.md §8; `REBORN_NOSKYWIDGETS` turns them off).
+  * The sun ball matches the oldcanyon and earth captures exactly.
+  * The cloud graph matches earth exactly. On oldcanyon, 55 of 76 columns match: its cloud texture is evaluated about 1e9 lattice units out, where our texture evaluator differs.
+  * Both widgets are drawn once, at scene load. Edits don't redraw them yet.
 * Colour chips under the thumbnails fill each picker element's rect (`REBORN_NOSKYCHIPS` turns them off). Bytes are trunc(255·colour), as Bryce's `_ftol` gives:
   * shadow: ambient 424
   * fog: 464
