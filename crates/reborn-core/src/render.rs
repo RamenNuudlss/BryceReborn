@@ -194,6 +194,31 @@ fn shadow_inside_cost(m: &Material, d: Option<f32>) -> (f32, Vec3) {
 /// paid the ball once. Opt-in (REBORN_MESHOPEN): that node then pays the ball three times (once more on
 /// reaching the lamp) and thelight's pixels more than 16 off go 0.128 % -> 0.158 % (within 1 level 96.96 ->
 /// 97.14 %); when the stretch to the lamp is paid is not settled.
+/// shadow_inside_after with the media the ray left behind: entering a closed object keeps the previous
+/// inside object, and leaving it returns to that one (Bryce's walk outward, 0x5e7890: the medium an
+/// ancestor had when it met the object, if still inside it). gdb light loop, thelight pixel (335, 173)
+/// (workdata/disklight.sh): from the glass ball's inner face at (-31.091910, 39.129231, 57.812392) the lamp's
+/// ray crosses the lightning twice (T 0.644068 each) and comes back with T 0.406526 = 0.644068^2 x 0.98 and
+/// the filter 0.69697 = the lightning's 0.97210^2 x the ball's interior 0.859^2: the ball is paid at the
+/// first crossing and again on reaching the lamp (the stretch between the crossings lies in the lightning,
+/// ior 1, white: free). Ours left the inside state empty after the second crossing and paid the ball once.
+/// REBORN_SHADOWNOSTACK keeps the single inside object.
+fn shadow_inside_stack(outer: &mut Vec<usize>, cur: Option<usize>, obj: usize, closed: bool, contains: impl FnOnce() -> bool) -> Option<usize> {
+    if std::env::var_os("REBORN_SHADOWNOSTACK").is_some() || std::env::var_os("REBORN_SHADOWGEOMIN").is_some() {
+        return shadow_inside_after(cur, obj, closed, contains);
+    }
+    if cur == Some(obj) {
+        outer.pop()
+    } else if closed {
+        if let Some(c) = cur {
+            outer.push(c);
+        }
+        Some(obj)
+    } else {
+        cur
+    }
+}
+
 fn shadow_inside_after(cur: Option<usize>, obj: usize, closed: bool, contains: impl FnOnce() -> bool) -> Option<usize> {
     if std::env::var_os("REBORN_SHADOWGEOMIN").is_some() {
         return (closed && contains()).then_some(obj);
@@ -386,6 +411,7 @@ impl Scene {
         let mut fz_entry = None;
         let guard = EnteredGuard(crate::scene::ENTERED.with(|e| e.get()));
         let mut cur_in = SHADOW_IN.with(|c| c.take());
+        let mut outer: Vec<usize> = Vec::new();
         let mut reached = true;
         let mut met = 0u32;
         for _ in 0..shadow_walk_max() {
@@ -447,7 +473,7 @@ impl Scene {
                     t *= dim;
                     col *= f;
                 }
-                cur_in = shadow_inside_after(cur_in, h.obj, !matches!(self.objects[h.obj].shape, crate::scene::Shape::Plane { .. }) && !(matches!(self.objects[h.obj].shape, crate::scene::Shape::Mesh(_)) && std::env::var_os("REBORN_MESHOPEN").is_some()), || self.objects[h.obj].contains(ray.o + ray.d * (h.t + 2e-3)));
+                cur_in = shadow_inside_stack(&mut outer, cur_in, h.obj, !matches!(self.objects[h.obj].shape, crate::scene::Shape::Plane { .. }) && !(matches!(self.objects[h.obj].shape, crate::scene::Shape::Mesh(_)) && std::env::var_os("REBORN_MESHOPEN").is_some()), || self.objects[h.obj].contains(ray.o + ray.d * (h.t + 2e-3)));
                 if t <= 1e-4 {
                     return (0.0, Vec3::ZERO);
                 }
@@ -560,6 +586,7 @@ impl Scene {
         let mut fz_entry = None;
         let guard = EnteredGuard(crate::scene::ENTERED.with(|e| e.get()));
         let mut cur_in = SHADOW_IN.with(|c| c.take());
+        let mut outer: Vec<usize> = Vec::new();
         let mut met = 0u32;
         for _ in 0..shadow_walk_max() {
             let hit = self.intersect(&ray);
@@ -649,7 +676,7 @@ impl Scene {
                                 col *= f;
                             }
                         }
-                        cur_in = shadow_inside_after(cur_in, h.obj, !matches!(self.objects[h.obj].shape, crate::scene::Shape::Plane { .. }) && !(matches!(self.objects[h.obj].shape, crate::scene::Shape::Mesh(_)) && std::env::var_os("REBORN_MESHOPEN").is_some()), || self.objects[h.obj].contains(ray.o + ray.d * (h.t + 2e-3)));
+                        cur_in = shadow_inside_stack(&mut outer, cur_in, h.obj, !matches!(self.objects[h.obj].shape, crate::scene::Shape::Plane { .. }) && !(matches!(self.objects[h.obj].shape, crate::scene::Shape::Mesh(_)) && std::env::var_os("REBORN_MESHOPEN").is_some()), || self.objects[h.obj].contains(ray.o + ray.d * (h.t + 2e-3)));
                         shadow_mark(&h, ray.d, guard.0);
                     }
                     ray.o = ray.o + ray.d * (h.t + 1e-3);

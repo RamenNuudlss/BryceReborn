@@ -3546,3 +3546,16 @@ disklight.sh with ALL=1, shadowlist.sh); the pixel is (0.68050110, 0.16752766, 0
   MeshShape::rec_bounds; REBORN_MESHVERTBOX keeps the vertices' box.
 - thelight within 1 level 96.97 % -> 98.09 %, more than 16 off 0.125 % -> 0.033 %; the other mesh scenes
   (skeletondream, duck, asteroidcloud, dockworld4, sulfurplanet, statue) unchanged.
+
+## A shadow ray leaving an object returns to the medium outside it
+
+- The shadow walk keeps the media it left behind (render::shadow_inside_stack): entering a closed object
+  (meshes included) remembers the previous inside object, leaving it returns there (Bryce's walk outward,
+  0x5e7890; docs/re-notes/shadow-inside.md). gdb light loop, thelight pixel (335, 173): from the glass ball's
+  inner face at (-31.091910, 39.129231, 57.812392) the lamp's ray crosses the lightning twice (T 0.644068
+  each) and comes back with T 0.406526 = 0.644068^2 x 0.98 and filter 0.69697 = the lightning's 0.97210^2 x
+  the ball's interior 0.859^2: the ball is paid at the first crossing and again on reaching the lamp, the
+  stretch between the crossings lying in the lightning (ior 1, white filter: free). Ours left the inside
+  state empty after the second crossing. REBORN_SHADOWNOSTACK keeps the single inside object.
+- thelight within 1 level 98.09 % -> 98.996 %, more than 16 off 0.033 % -> 0.030 %; torusballet identical
+  99.32 -> 99.60 %; citydesertdusklanding slightly better; none worse. 53/54.
