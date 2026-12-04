@@ -3532,3 +3532,17 @@ disklight.sh with ALL=1, shadowlist.sh); the pixel is (0.68050110, 0.16752766, 0
   again; ours has ambient + one lamp term, (1.101, 0.176, 1.047). The child is added through the ball's
   interior as ours (0.4978 x 0.5097). At the hit of pixel (170, 233) (N·L 0.235) there is no such extra
   term. Not explained yet.
+
+## Object-space textures on meshes use the record's box
+
+- A mesh record stores its bounding box (doubles at 0x294: min x y z, then max x y z); Bryce's object-space
+  texture mapping (mode 0) normalises by that box, not by the vertices'. gdb texture calls
+  (workdata/disktex.sh thelight 411 179): the lightning's CityLitsC22 is evaluated at (0.047179326,
+  0.035701253, -0.007015245) and (0.047195952, 0.035736178, -0.006784894); ours were 1.0200 times those,
+  the vertex box being (+-1.9607843, +-1.5996276, +-1.7179534) against the record's (+-2, +-1.6316202,
+  +-1.7523125). Now (0.047179480, 0.035700984, -0.007015094) and (0.047196088, 0.035735741,
+  -0.006784570). This was the open "lightning diffuse colour + (31, 22, 9.5)/255" (the texture's steep
+  colour ramp at a 2 % shifted point) and the "second lamp-sized term" of the section above.
+  MeshShape::rec_bounds; REBORN_MESHVERTBOX keeps the vertices' box.
+- thelight within 1 level 96.97 % -> 98.09 %, more than 16 off 0.125 % -> 0.033 %; the other mesh scenes
+  (skeletondream, duck, asteroidcloud, dockworld4, sulfurplanet, statue) unchanged.

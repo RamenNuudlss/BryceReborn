@@ -2375,7 +2375,12 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                     }
                 }
                 let (blo, bhi) = match &shape {
-                    Shape::Mesh(ms) => ms.bounds(),
+                    // Bryce normalises object-space textures by the record's box, not the vertices' (gdb texture
+                    // calls, workdata/disktex.sh thelight 411 179: the lightning's CityLitsC22 point (0.047179326,
+                    // 0.035701253, -0.007015245) is ours / 1.0200, the record box being (-2, -1.6316, -1.7523) ..
+                    // (2, 1.6316, 1.7523) against the vertices' smaller one). REBORN_MESHVERTBOX keeps the
+                    // vertices' box.
+                    Shape::Mesh(ms) => ms.rec_bounds.filter(|_| std::env::var_os("REBORN_MESHVERTBOX").is_none()).unwrap_or_else(|| ms.bounds()),
                     Shape::Torus { ring, tube } => (Vec3::new(-ring - tube, -tube, -ring - tube), Vec3::new(ring + tube, *tube, ring + tube)),
                     Shape::Cube { min, max } if std::env::var_os("REBORN_CUBEBOX5").is_none() => (*min, *max),
                     // Bryce's plane maps object-space textures as if its box spanned ±10 of its memory
@@ -3180,6 +3185,15 @@ fn trimesh(r: &Rec) -> Option<crate::mesh::MeshShape> {
         tris.push(crate::mesh::Tri { v, n, uv, flat, fnorm });
     }
     let mut m = crate::mesh::MeshShape::new(verts, normals, uvs, tris);
+    // The record's own bounding box (doubles at 0x294: min x y z, max x y z), which Bryce's object-space
+    // texture mapping normalises by (see MeshShape::rec_bounds).
+    let (blo, bhi) = (r.vec3(0x294), r.vec3(0x2ac));
+    if std::env::var_os("REBORN_MESHHDR").is_some() {
+        eprintln!("mesh record box {blo:?} {bhi:?} vertex box {:?}", m.bounds());
+    }
+    if blo.is_finite() && bhi.is_finite() && (bhi - blo).min_element() > 0.0 {
+        m.rec_bounds = Some((blo, bhi));
+    }
     m.verts64 = (0..nv).map(|i| glam::DVec3::new(r.f64(0x35c + 24 * i), r.f64(0x35c + 24 * i + 8), r.f64(0x35c + 24 * i + 16))).collect();
     Some(m)
 }
