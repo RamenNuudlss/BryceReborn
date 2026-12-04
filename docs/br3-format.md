@@ -3469,3 +3469,23 @@ disklight.sh with ALL=1, shadowlist.sh); the pixel is (0.68050110, 0.16752766, 0
   count. statue identical 99.97 %, within 1 level 99.98 %, nothing more than 16 off: passes; 53/54.
 - Probe diskcam16.sh also prints each sample's returned colour (SAMPLECOL, at 0x5d5372: esp+0x2a4); statue
   pixel (207, 1)'s 16 colours equal ours to 7 digits.
+
+## Mesh faces flagged 3 are flat; meshes inside a transparent solid
+
+- Face record words 15..17 (one per corner, after the face's own normal at +36) are 3 in thelight's
+  lightning and dockworld4's mesh and 0 elsewhere (examples/shapeof with REBORN_MESHHDR prints them). gdb
+  (workdata/disknorm.sh thelight 170 233): the lightning's hits at (-30.34525035, 40.12362323,
+  57.90019793) and (-30.34498133, 40.12365469, 57.89981132) are shaded with exactly the triangle's normal
+  (ctx+0x168 = -/+ ctx+0x150: (0.629602, 0.766161, -0.128834), (-0.078223, -0.580473, 0.810514)); our
+  interpolated vertex normal (-0.254, -0.483, 0.838) gave the lamp N·L 0.399 against Bryce's 0.235.
+  Such faces now take the flat normal (mesh::Tri::flat). REBORN_MESHSMOOTH3 keeps the vertex normals.
+- A mesh (an open sheet) inside a transparent solid: (1) its shadow rays start inside that solid when the
+  incoming ray's inside object does not say otherwise (same pixel, the lightning hit at (-30.344981,
+  40.123655, 57.899811) reached by another lightning hit's continuation: the lamp's shadow call returns
+  T 0.631314 = 0.644068 x 0.98018 and the ball's interior colour as filter); (2) its weighted transmitted
+  child passes that solid's interior filter and absorption unless the incoming ray already travels in
+  the solid (that hit adds its child with (0.5097, 0.5582, 0.5259) = T x transparent colour x the ball's
+  interior; the first lightning hit, reached through the ball's surface, with T x transparent colour
+  alone). Scene::enclosing_solid; REBORN_MESHNOENCL leaves both out.
+- thelight within 1 level 95.75 % -> 96.93 %, more than 16 off 0.365 % -> 0.131 %; no other scene moves.
+  53/54; mean within 1 level 99.87 %, more than 16 off 0.008 %.

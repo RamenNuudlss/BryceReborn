@@ -50,7 +50,7 @@ pub fn parse_obj(text: &str) -> Result<MeshShape, String> {
                     .collect();
                 for k in 1..corners.len().saturating_sub(1) {
                     let (a, b, c) = (corners[0], corners[k], corners[k + 1]);
-                    tris.push(Tri { v: [a.0, b.0, c.0], n: [a.1, b.1, c.1], uv: [a.2, b.2, c.2] });
+                    tris.push(Tri { v: [a.0, b.0, c.0], n: [a.1, b.1, c.1], uv: [a.2, b.2, c.2], flat: false });
                 }
             }
             _ => {}
@@ -88,9 +88,9 @@ pub fn parse_dxf(text: &str) -> Result<MeshShape, String> {
             for p in c {
                 v.push(Vec3::new(p[0], p[2], -p[1]));
             }
-            tris.push(Tri { v: [base, base + 1, base + 2], n: [NONE; 3], uv: [-1; 3] });
+            tris.push(Tri { v: [base, base + 1, base + 2], n: [NONE; 3], uv: [-1; 3], flat: false });
             if c[3] != c[2] {
-                tris.push(Tri { v: [base, base + 2, base + 3], n: [NONE; 3], uv: [-1; 3] });
+                tris.push(Tri { v: [base, base + 2, base + 3], n: [NONE; 3], uv: [-1; 3], flat: false });
             }
             i = j;
         } else {

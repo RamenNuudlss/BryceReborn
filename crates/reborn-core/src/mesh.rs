@@ -7,6 +7,8 @@ pub struct Tri {
     pub v: [u32; 3],
     pub n: [u32; 3],
     pub uv: [i32; 3],
+    /// The face is shaded with its flat normal (face record words 15..17 all 3; see br3::trimesh).
+    pub flat: bool,
 }
 
 thread_local! {
@@ -123,7 +125,7 @@ impl MeshShape {
         let (a, b, c) = (self.verts[tr.v[0] as usize], self.verts[tr.v[1] as usize], self.verts[tr.v[2] as usize]);
         let geo = (b - a).cross(c - a).normalize_or_zero();
         let nn = self.normals.len() as u32;
-        let mut n = if tr.n.iter().all(|&k| k < nn) {
+        let mut n = if !tr.flat && tr.n.iter().all(|&k| k < nn) {
             let s = self.normals[tr.n[0] as usize] * (1.0 - u - v) + self.normals[tr.n[1] as usize] * u + self.normals[tr.n[2] as usize] * v;
             s.normalize_or_zero()
         } else {
@@ -223,7 +225,7 @@ pub fn stone(seed: u64) -> MeshShape {
     for p in &mut v {
         *p = (*p - c) * s;
     }
-    let tris = f.into_iter().map(|v| Tri { v, n: [u32::MAX; 3], uv: [-1; 3] }).collect();
+    let tris = f.into_iter().map(|v| Tri { v, n: [u32::MAX; 3], uv: [-1; 3], flat: false }).collect();
     MeshShape::new(v, Vec::new(), Vec::new(), tris)
 }
 
@@ -247,8 +249,8 @@ pub fn sym_lattice(field: &crate::terrain::HeightField) -> MeshShape {
                 let i = base + (z * n + x) as u32;
                 let (a, b, c, d) = (i, i + 1, i + n as u32, i + n as u32 + 1);
                 let (t1, t2) = if side == 0 { ([a, c, b], [b, c, d]) } else { ([a, b, c], [b, d, c]) };
-                tris.push(Tri { v: t1, n: [u32::MAX; 3], uv: [-1; 3] });
-                tris.push(Tri { v: t2, n: [u32::MAX; 3], uv: [-1; 3] });
+                tris.push(Tri { v: t1, n: [u32::MAX; 3], uv: [-1; 3], flat: false });
+                tris.push(Tri { v: t2, n: [u32::MAX; 3], uv: [-1; 3], flat: false });
             }
         }
     }

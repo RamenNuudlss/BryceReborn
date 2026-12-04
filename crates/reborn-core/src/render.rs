@@ -259,11 +259,16 @@ fn with_vol_haze<R>(vh: Option<(f32, Vec3)>, from: Vec3, child_o: Vec3, f: impl 
 impl Scene {
     /// The refraction index of the transparent closed solid (other than `skip`) that contains `p`, 1 when none.
     fn enclosing_ior(&self, skip: usize, p: Vec3) -> f32 {
+        self.enclosing_solid(skip, p).map_or(1.0, |i| self.objects[i].material.ior_raw)
+    }
+
+    /// The transparent closed solid (other than `skip`) that holds `p`, if any.
+    fn enclosing_solid(&self, skip: usize, p: Vec3) -> Option<usize> {
         self.objects
             .iter()
             .enumerate()
             .find(|(i, o)| *i != skip && o.material.transparency > 0.0 && o.material.volume.is_none() && !matches!(o.shape, crate::scene::Shape::Plane { .. } | crate::scene::Shape::Terrain(_) | crate::scene::Shape::Mesh(_)) && o.contains(p))
-            .map_or(1.0, |(_, o)| o.material.ior_raw)
+            .map(|(i, _)| i)
     }
 }
 
@@ -1022,6 +1027,16 @@ impl Scene {
             let mm = &self.objects[mo].material;
             mo != hit.obj && mm.volume.is_none() && !matches!(self.objects[mo].shape, crate::scene::Shape::Plane { .. }) && std::env::var_os("REBORN_NOMEDIUMSHADOW").is_none()
         });
+        // A mesh (an open sheet) inside a transparent solid starts its shadow rays inside that solid, whatever
+        // ray reached it. gdb light loop, thelight pixel (170, 233) (workdata/disklight.sh): at the lightning's
+        // hit (-30.344981, 40.123655, 57.899811) inside the glass ball, reached by the continuation of
+        // another lightning hit, the lamp's shadow call returns T 0.631314 = 0.644068 (one lightning
+        // crossing) x 0.98018 (the ball's e^(-2 (ior - 1))) and the filter (.., 0.83485, 0.86667), the
+        // ball's interior colour; ours charged nothing (the incoming ray's inside object was the
+        // lightning). REBORN_MESHNOENCL leaves it out.
+        let medium = medium.or_else(|| {
+            (matches!(obj.shape, crate::scene::Shape::Mesh(_)) && std::env::var_os("REBORN_MESHNOENCL").is_none()).then(|| self.enclosing_solid(hit.obj, p)).flatten()
+        });
         // The inside object of a shadow ray is the incoming ray's: a hit seen from outside whose shadow ray
         // leaves through the surface (the light is inside the object) does not count as starting inside
         // it. gdb light loop on thelight (workdata/lightpx.sh thelight 150 107), the glass ball's outer
@@ -1609,6 +1624,22 @@ impl Scene {
                         // (0.03930096, 0.02457963, 0.02515689), 1.6336 long, weights (0.977624, 0.582741,
                         // 0.632580), as (0.03761016, 0.01402106, 0.01557768): x 0.97887.
                         t *= f * self.absorb(m, &Ray { o: to, d: tdn });
+                    }
+                    // A mesh inside a transparent solid: its transmitted child travels in that solid and passes
+                    // its interior filter and absorption. Same tree (pixel (170, 233)): at (-30.34498133,
+                    // 40.12365469, 57.89981132) the weighted transmission adds its child (0.39567852,
+                    // 0.46604005, 0.52962863) with (0.5097, 0.5582, 0.5259) = T x transparent colour (0.5936,
+                    // 0.6441, 0.6239) x the ball's interior (0.859, 0.867, 0.843) (node (0.74481732,
+                    // 0.47506696, 0.81939924) after the lerp). REBORN_MESHNOENCL leaves it out.
+                    // Not when the incoming ray already travels in that solid (the same tree's first lightning hit,
+                    // (-30.34525035, 40.12362323, 57.90019793), reached through the ball's surface: its child
+                    // is added with T x transparent colour alone, (0.5936, 0.6441, 0.6239)).
+                    let in_solid = medium_in.is_some_and(|mo| !matches!(self.objects[mo].shape, crate::scene::Shape::Mesh(_)));
+                    if !in_solid && matches!(self.objects[hit.obj].shape, crate::scene::Shape::Mesh(_)) && std::env::var_os("REBORN_MESHNOENCL").is_none() && std::env::var_os("REBORN_NOINTERIOR").is_none() {
+                        if let Some(e) = self.enclosing_solid(hit.obj, p) {
+                            let em = &self.objects[e].material;
+                            t *= em.interior * self.absorb(em, &Ray { o: to, d: tdn });
+                        }
                     }
                     if lerp_t && std::env::var_os("REBORN_LERPONLY").is_none() {
                         // Flag-8 materials get both steps: the weighted transmission of every transparent

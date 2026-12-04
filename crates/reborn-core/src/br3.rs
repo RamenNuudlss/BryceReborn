@@ -3135,6 +3135,18 @@ fn trimesh(r: &Rec) -> Option<crate::mesh::MeshShape> {
         return None;
     }
     let (nv, nn, nf) = (u32_at(0x284) as usize, u32_at(0x288) as usize, u32_at(0x28c) as usize);
+    if std::env::var_os("REBORN_MESHHDR").is_some() {
+        eprintln!("mesh hdr nv {nv} nn {nn} nf {nf} words {:08x?}", (0..55).map(|i| u32_at(0x280 + 4 * i)).collect::<Vec<_>>());
+        let fs = r.d.len().saturating_sub(nf * 76);
+        for k in 0..nf.min(3) {
+            eprintln!("  face {k}: {:08x?}", (0..19).map(|i| u32_at(fs + 76 * k + 4 * i)).collect::<Vec<_>>());
+        }
+        let mut hist: std::collections::BTreeMap<[u32; 4], usize> = Default::default();
+        for k in 0..nf {
+            *hist.entry([15, 16, 17, 18].map(|i| u32_at(fs + 76 * k + 4 * i))).or_default() += 1;
+        }
+        eprintln!("  tail words: {hist:?}");
+    }
     let vend = 0x35c + 24 * (nv.checked_add(nn)?);
     let fstart = r.d.len().checked_sub(nf.checked_mul(76)?)?;
     if fstart < vend || (fstart - vend) % 8 != 0 {
@@ -3153,7 +3165,15 @@ fn trimesh(r: &Rec) -> Option<crate::mesh::MeshShape> {
         }
         let n = [u32_at(o + 12), u32_at(o + 16), u32_at(o + 20)];
         let uv = [u32_at(o + 24) as i32, u32_at(o + 28) as i32, u32_at(o + 32) as i32];
-        tris.push(crate::mesh::Tri { v, n, uv });
+        // Face record words 15..17 (one per corner) are 3 in thelight's lightning and dockworld4's mesh and 0
+        // elsewhere. gdb (workdata/disknorm.sh thelight 170 233): the lightning's hits at (-30.34525035,
+        // 40.12362323, 57.90019793) and (-30.34498133, 40.12365469, 57.89981132) are shaded with exactly
+        // the triangle's normal (ctx+0x168 = -/+ ctx+0x150: (0.629602, 0.766161, -0.128834) and (-0.078223,
+        // -0.580473, 0.810514)), where our interpolated vertex normal was (-0.254, -0.483, 0.838) (N·L 0.399
+        // for the lamp against Bryce's 0.235). Such faces take the flat normal. REBORN_MESHSMOOTH3 keeps
+        // the vertex normals.
+        let flat = [15, 16, 17].iter().all(|&i| u32_at(o + 4 * i) == 3) && std::env::var_os("REBORN_MESHSMOOTH3").is_none();
+        tris.push(crate::mesh::Tri { v, n, uv, flat });
     }
     Some(crate::mesh::MeshShape::new(verts, normals, uvs, tris))
 }
