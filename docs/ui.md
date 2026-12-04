@@ -124,10 +124,11 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
     * The tray shows the texture record's name ("WAVE60") and its mapping mode, from the lab's ixtx list (Object Space, World Space, Parametric, Parametric Scaled, World Top, Spherical, Cylindrical, Reflection Map, Random, Object Top, Object Front).
   * Colour swatches are drawn through the "color dot" mask. They are black for a texture-driven channel. The specular halo shows the record colour at 468.
   * `REBORN_LAB_BITMAPTEXT`, `REBORN_LAB_FLATDOT`, `REBORN_LAB_DOT6`, `REBORN_LAB_OLDHALO` and `REBORN_LAB_DERIVED` restore the earlier drawing.
-  * Result: 7.8% of pixels off by more than 16 levels (was 12.1%). What remains:
+  * Tray thumbnails come from reborn_core::labthumbs, Bryce's own routine (0x5b0b30; docs/re-notes/ui-blit.md §9). On oldcanyon's WAVE60 the value and bump thumbnails are identical to the capture, and colour is within 1 level. `REBORN_OLDTHUMBS` keeps the old sampling.
+  * Trays sit 1 px in from (457, 42): art, thumbnails and texts.
+  * The clock is timecontrols.dat's "smpte" txel: helvetica 12, grey 165, centred in (490, 45, 557, 58). The time controls sit 406 px down the lab (fitted).
+  * Result: 5.9% of pixels off by more than 16 levels (was 12.1%). What remains:
     * the preview (Bryce renders the selected object, not a sphere)
-    * the tray thumbnails
-    * the clock, which still uses the bitmap font
     * the key icon's state
 
 ## Sky & Fog palette (skyfogpalette.dat)

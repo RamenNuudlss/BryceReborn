@@ -25,6 +25,8 @@ const VOLUME_KNOB: (i32, i32) = (183, 126);
 const SLIDERS: (i32, i32) = (108, 245);
 const SLIDER_Y: [i32; 8] = [0, 18, 36, 54, 72, 104, 122, 140];
 const PREVIEW: (i32, i32) = (40, 72);
+/// Top of the embedded time controls (timecontrols.dat) in the lab, fitted to the oldcanyon capture.
+const TIME_Y: i32 = 406;
 const OK: (i32, i32, i32, i32) = (605, 451, 627, 473);
 const CANCEL: (i32, i32, i32, i32) = (568, 451, 590, 473);
 
@@ -103,6 +105,8 @@ pub struct MatLab {
     pub colordlg: Option<(usize, crate::colordlg::ColorDialog)>,
     last_dot: Option<(usize, std::time::Instant)>,
     bryce: std::path::PathBuf,
+    /// The time controls' clock text (timecontrols.dat "smpte"): font, size, argb, flags, rect.
+    smpte: Option<(String, f32, u32, u32, [i32; 4])>,
 }
 
 fn img_of<'a>(ui: &'a UiFile, name: &str) -> Option<&'a Image> {
@@ -208,6 +212,12 @@ impl MatLab {
             preview_shape: 0,
             last_dot: None,
             bryce: bryce.to_path_buf(),
+            smpte: UiFile::load(&data.join("timecontrols.dat")).ok().and_then(|t| {
+                let (_, style, flags) = t.texts.get("smpte")?;
+                let st = t.styles.get(style)?;
+                let e = t.elements.iter().find(|e| e.name == "smpte")?;
+                Some((st.font.clone(), st.size, st.argb, *flags, [e.rect.left, e.rect.top, e.rect.right, e.rect.bottom]))
+            }),
         };
         lab.values0 = lab.values;
         lab.value_src0 = lab.value_src;
@@ -457,7 +467,8 @@ impl MatLab {
         // Texture trays: tray art, then colour / alpha / bump thumbnails and the slot letter.
         if let Some(tray) = img_of(&self.ui, "tray") {
             for (k, th) in self.thumbs.iter().enumerate() {
-                let (tx, ty) = (ox + TRAYS.0, oy + TRAYS.1 + TRAY_STEP * k as i32);
+                // One px in from TRAYS (as tray_el): the capture's tray art and thumbnails sit at 457 + 1.
+                let (tx, ty) = (ox + TRAYS.0 + 1, oy + TRAYS.1 + TRAY_STEP * k as i32);
                 blit(px, w, h, tray, tx, ty);
                 for (j, im) in th.iter().enumerate() {
                     blit(px, w, h, im, tx + THUMBS[j], ty + THUMB_Y);
@@ -497,7 +508,12 @@ impl MatLab {
             }
         }
         // Clock in the time controls.
-        text(px, ox + 498, oy + 452, "00:00:00.00", [230, 230, 230, 255]);
+        // The clock: timecontrols.dat's "smpte" txel (helvetica 12, grey 165, centred in
+        // (490, 45, 557, 58) of the time controls, which sit TIME_Y down the lab).
+        let clock = self.smpte.as_ref().filter(|_| std::env::var_os("REBORN_LAB_BITMAPTEXT").is_none());
+        if !clock.is_some_and(|(font, size, argb, flags, r)| ftext(px, [ox + r[0], oy + TIME_Y + r[1], ox + r[2], oy + TIME_Y + r[3]], "00:00:00.00", font, *size, *argb, *flags)) {
+            text(px, ox + 498, oy + 452, "00:00:00.00", [230, 230, 230, 255]);
+        }
         // Refraction text: the medium Bryce names for the index.
         let medium = match self.values[7].round() as i32 {
             100 => "Air",
@@ -901,6 +917,13 @@ impl MatLab {
 /// Colour, alpha and bump thumbnails (44×44) of a slot, sampled over one unit of texture space.
 fn thumbnails(sl: &Slot) -> [Image; 3] {
     let n = 44usize;
+    // Bryce's own tray thumbnails (reborn_core::labthumbs, 0x5b0b30): oldcanyon's WAVE60 matches
+    // the capture (value and bump exactly). REBORN_OLDTHUMBS keeps the sampling below.
+    if let Slot::Proc((tex, perm, _)) = sl {
+        if reborn_core::labthumbs::enabled() {
+            return reborn_core::labthumbs::tray_thumbnails(tex, perm).map(|px| Image { w: reborn_core::labthumbs::SIZE, h: reborn_core::labthumbs::SIZE, px });
+        }
+    }
     let mut out = [0, 1, 2].map(|_| Image { w: n, h: n, px: vec![[0, 0, 0, 255]; n * n] });
     let g = reborn_core::btexture::Globals { g358: 0.0, g500: 0.0, g388: 1.0 };
     let mut vals = vec![0.0f64; n * n];

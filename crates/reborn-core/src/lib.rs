@@ -11,6 +11,7 @@ pub mod import;
 pub mod bnoise;
 pub mod font;
 pub mod btexture;
+pub mod labthumbs;
 pub mod picture;
 pub mod noise;
 pub mod render;

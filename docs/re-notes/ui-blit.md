@@ -365,3 +365,33 @@ Draw (0x4488D0), all integer except the light set-up:
   pitch in pixels, +0x14 pitch in bytes, +0x18/+0x1c size, +0x20/+0x24 max x/y) equals both
   captures exactly (oldcanyon and earth: 2825 written pixels, 0 different), and the port equals
   the emulator word for word on 30 vectors / colours / widths (8..61).
+
+## 9. Materials Lab tray thumbnails (Bryce 3D.exe; port: crates/reborn-core/src/labthumbs.rs)
+
+Each tray's three 44 x 44 images (colour, value, bump) are drawn by 0x5b0b30 (thiscall,
+`ret 0x14`; args colour image, value image, bump image, row, step; `this`+0x1d0 = T, the texture
+evaluator block). Derived, then checked against a capture (below).
+
+* Caller 0x4b32bc..0x4b32ef loops rows with a step from a helper: a coarse pass (step > 1,
+  0x5b0c59..0x5b0f01: one sample fills a 4 x 4 block, rows copied by the import 0x63cba0 (dst, src, n; memcpy-like, guess), bump
+  constants -256 / 64 and black when no bump) and the final step-1 pass (0x5b0f06..0x5b105b),
+  one sample per pixel. Only the final pass is modelled.
+* Set-up 0x5b0b39..0x5b0be0: T+4 (output word) |= 2, so the evaluator always yields a colour;
+  component bump words T+0x54/0x164/0x274 and T+0x420 rewritten from the flags' bit 4 (restored
+  at 0x5b1072..0x5b10a6; bit 2 of T+4 is not). N = width of the colour image (fild at 0x5b0b74).
+* Row: v = 1 - row / N (0x62b6d8 = 1.0) -> global 0x637500 (`Globals::g500`).
+* Pixel: u = col / N; 0x637358 = |u| (`g358`), 0x637388 = 1 - |u| (`g388`);
+  0x5a8170(u * 0.2, v * 0.2, 0.0, T) (0x62b728 = 0.2). The texture mapping (scale, offset,
+  rotation; renderer 0x55f440) is NOT applied.
+* Colour (0x5b0fef): T+0x380 written as is (0x00RRGGBB); 0x7f7f7f if T+4 bit 1 clear (never,
+  after the set-up). No dithering.
+* Value (0x5b100f): ftol(T+0x3a0 * 254.0) & 0xff (0x62b818; no clamp, low byte kept).
+* Bump (0x5b0f7e): if any used component has flag bit 4, with n = T+0x388/0x390/0x398:
+  e = clamp(ftol(128 - (n.x - (n.y * -8 + n.z * -5)) * -64), 0, 255) (0x62bc40, 0x62b740,
+  0x62b980, 0x62bc30), grey = 255 - e; else 0x7f7f7f. ftol = truncation (0x61fba0).
+* Measured (crates/reborn-core/examples/labthumbs.rs; oldcanyon "WAVE60", capture
+  %TEMP%/ui/real/ocmat/s2.png, thumbnails at screen (795, 337), (843, 337), (892, 337)): value
+  and bump 100 % identical; colour mean abs diff 0.05, 0 % off by > 16, 87.5 % identical (the
+  rest are +1 in one channel: rounding inside btexture's colour maps / colour blend, not the
+  thumbnail code). 11 of the scene's 12 "WAVE60" copies give these numbers; one (record
+  0x46c4c70) has different parameters and is not the one shown.
