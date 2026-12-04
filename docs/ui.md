@@ -127,9 +127,15 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
   * Tray thumbnails come from reborn_core::labthumbs, Bryce's own routine (0x5b0b30; docs/re-notes/ui-blit.md §9). On oldcanyon's WAVE60 the value and bump thumbnails are identical to the capture, and colour is within 1 level. `REBORN_OLDTHUMBS` keeps the old sampling.
   * Trays sit 1 px in from (457, 42): art, thumbnails and texts.
   * The clock is timecontrols.dat's "smpte" txel: helvetica 12, grey 165, centred in (490, 45, 557, 58). The time controls sit 406 px down the lab (fitted).
-  * Result: 5.9% of pixels off by more than 16 levels (was 12.1%). What remains:
-    * the preview (Bryce renders the selected object, not a sphere)
+  * Preview: opening the lab picks "Current Selection", the first item of the lab's preview options menu (Box, Sphere, Cone, ... follow), so the selected object is rendered, not a sphere (`REBORN_LAB_SPHEREPREVIEW` keeps the sphere).
+    * The object keeps its own proportions, largest side 2 wide, standing on the floor (`REBORN_LAB_UNITSEL` squashes it into the unit box).
+    * The camera is almost level and close in front, so oldcanyon's terrain fills the frame with its ridge tops at ~45 % height, as in the capture. It was fitted on that one capture; taller objects step back in proportion.
+    * The sun comes from the upper left, in front (`REBORN_LAB_BACKSUN` keeps the preset's).
+    * The sky is a flat deep blue, (29, 69, 203) in the capture, brightening only just above the horizon (`REBORN_LAB_PALESKY` keeps the earlier pale gradient).
+  * Result: 5.0% of pixels off by more than 16 levels (was 12.1%). What remains:
+    * the preview's terrain detail: Bryce's camera framing is fitted, not derived
     * the key icon's state
+    * faint differences in the stone background
 
 ## Sky & Fog palette (skyfogpalette.dat)
 

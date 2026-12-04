@@ -2851,6 +2851,15 @@ impl App {
         };
         if let Some(o) = sc.objects.get(i) {
             self.matlab = matlab::MatLab::open(&self.bryce, &o.material);
+            if let Some(l) = self.matlab.as_mut().filter(|_| std::env::var_os("REBORN_LAB_SPHEREPREVIEW").is_none()) {
+                l.sel_shape = Some(o.shape.clone());
+                if let Some(x) = &o.xform {
+                    let w = x.to_local.inverse();
+                    l.sel_size = reborn_core::glam::Vec3::new(w.x_axis.length(), w.y_axis.length(), w.z_axis.length());
+                }
+                l.preview_shape = 3;
+                l.update_preview();
+            }
         }
         // Tray name popup: saved presets, then the textures used in this scene.
         let mut lib: Vec<(String, reborn_core::material::TexRef)> = Vec::new();

@@ -101,6 +101,10 @@ pub struct MatLab {
     pub library: Vec<(String, reborn_core::material::TexRef)>,
     /// Preview shape: 0 sphere, 1 cube, 2 flat.
     pub preview_shape: usize,
+    /// The selected object's shape, for the "Current Selection" preview (preview_shape 3).
+    pub sel_shape: Option<reborn_core::scene::Shape>,
+    /// The selected object's world extents (x, y, z), for its proportions in that preview.
+    pub sel_size: Vec3,
     /// Numeric colour dialog (double-click a colour dot) for channel i.
     pub colordlg: Option<(usize, crate::colordlg::ColorDialog)>,
     last_dot: Option<(usize, std::time::Instant)>,
@@ -210,6 +214,8 @@ impl MatLab {
             request: None,
             library: Vec::new(),
             preview_shape: 0,
+            sel_shape: None,
+            sel_size: Vec3::ONE,
             last_dot: None,
             bryce: bryce.to_path_buf(),
             smpte: UiFile::load(&data.join("timecontrols.dat")).ok().and_then(|t| {
@@ -318,21 +324,56 @@ impl MatLab {
         let (shape, ps) = match self.preview_shape {
             1 => (Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) }, reborn_core::material::ParamShape::Cube),
             2 => (Shape::Square, reborn_core::material::ParamShape::Plane),
+            // Current Selection (the first item of the lab's "preview options" menu): the selected
+            // object's own shape in the preview's unit box (real Bryce, oldcanyon: the terrain).
+            3 if self.sel_shape.is_some() => (self.sel_shape.clone().unwrap(), reborn_core::material::ParamShape::Cube),
             _ => (Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, reborn_core::material::ParamShape::Sphere),
         };
-        let m = if self.preview_shape == 2 { Mat3::from_rotation_x(std::f32::consts::FRAC_PI_2) * Mat3::from_diagonal(Vec3::splat(2.0)) } else { Mat3::from_diagonal(Vec3::splat(2.0)) };
-        mat.place_textures(m, Vec3::new(0.0, 1.0, 0.0), Vec3::splat(-1.0), Vec3::splat(1.0), ps);
-        sc.objects.push(Object { csg: None, name: "ball".into(), shape, material: mat, xform: Xform::from_world(m, Vec3::new(0.0, 1.0, 0.0)) });
-        // Bright blue preview sky with a pale horizon, light from the upper left.
-        sc.sky.zenith = Vec3::new(0.05, 0.25, 0.85);
-        sc.sky.horizon = Vec3::new(0.85, 0.9, 1.0);
+        let sel = self.preview_shape == 3 && self.sel_shape.is_some();
+        let m = if sel && std::env::var_os("REBORN_LAB_UNITSEL").is_none() {
+            // Its own proportions, the largest side 2 wide (real oldcanyon preview: the flat,
+            // wide terrain with its grassy valley floor). REBORN_LAB_UNITSEL squashes it into
+            // the unit box instead.
+            Mat3::from_diagonal(self.sel_size / self.sel_size.max_element().max(1e-6) * 2.0)
+        } else if self.preview_shape == 2 { Mat3::from_rotation_x(std::f32::consts::FRAC_PI_2) * Mat3::from_diagonal(Vec3::splat(2.0)) } else { Mat3::from_diagonal(Vec3::splat(2.0)) };
+        // Standing on the floor: the selection's base at y 0, the unit shapes centred at y 1.
+        let centre = if sel { Vec3::new(0.0, m.y_axis.y * 0.5, 0.0) } else { Vec3::new(0.0, 1.0, 0.0) };
+        mat.place_textures(m, centre, Vec3::splat(-1.0), Vec3::splat(1.0), ps);
+        sc.objects.push(Object { csg: None, name: "ball".into(), shape, material: mat, xform: Xform::from_world(m, centre) });
+        // Preview sky: fitted to the real oldcanyon lab capture, a flat deep blue (29, 69, 203)
+        // that only brightens in the last rows above the horizon (60, 118, 230) .. (97, 157, 221).
+        // REBORN_LAB_PALESKY keeps the earlier pale gradient.
+        if std::env::var_os("REBORN_LAB_PALESKY").is_some() {
+            sc.sky.zenith = Vec3::new(0.05, 0.25, 0.85);
+            sc.sky.horizon = Vec3::new(0.85, 0.9, 1.0);
+        } else {
+            sc.sky.zenith = Vec3::new(0.01, 0.12, 0.72);
+            sc.sky.horizon = Vec3::new(0.35, 0.6, 0.95);
+        }
         sc.sky.haze_density = 0.0;
         sc.sky.cloud_cover = 0.0;
         sc.sky.bryce = None;
         sc.sky.bryce_clouds = None;
         sc.sky.night = 0.0;
-        let pos = Vec3::new(0.0, 1.9, 3.4);
-        sc.camera = Camera::look(pos, Vec3::new(0.0, 1.0, 0.0), 45.0);
+        // Sun from the upper left, in front of the object (the real oldcanyon preview lights the
+        // terrain's left faces); the preset's sun sat behind it and left low-ambience materials
+        // black. REBORN_LAB_BACKSUN keeps it.
+        if std::env::var_os("REBORN_LAB_BACKSUN").is_none() {
+            sc.sky.sun_dir = Vec3::new(-0.5, 0.6, 0.6).normalize();
+        }
+        // Current Selection is seen almost level from close in front, so the object fills the
+        // frame and the horizon sits just under the middle (real oldcanyon preview: ridge tops at
+        // ~45 % height, terrain down to the bottom edge). Fitted on oldcanyon (height 0.33 of
+        // the 2-wide box); taller selections step back in proportion. The unit shapes are seen
+        // from above.
+        let (pos, at) = if sel {
+            let h = m.y_axis.y;
+            let back = (h / 0.33).max(1.0);
+            (Vec3::new(0.0, 0.73 * h, 1.5 * back), Vec3::new(0.0, 0.6 * h, 0.0))
+        } else {
+            (Vec3::new(0.0, 1.9, 3.4), Vec3::new(0.0, 1.0, 0.0))
+        };
+        sc.camera = Camera::look(pos, at, 45.0);
         let rgb = sc.render(&RenderSettings { width: 96, height: 96, aa: 1, max_depth: 4 });
         self.preview = Some(Image { w: 96, h: 96, px: rgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect() });
     }
