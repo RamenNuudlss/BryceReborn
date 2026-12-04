@@ -2851,6 +2851,9 @@ impl App {
         };
         if let Some(o) = sc.objects.get(i) {
             self.matlab = matlab::MatLab::open(&self.bryce, &o.material);
+            if let Some(l) = self.matlab.as_mut() {
+                l.guide = self.ws.guide_time;
+            }
             if let Some(l) = self.matlab.as_mut().filter(|_| std::env::var_os("REBORN_LAB_SPHEREPREVIEW").is_none()) {
                 l.sel_shape = Some(o.shape.clone());
                 if let Some(x) = &o.xform {

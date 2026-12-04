@@ -94,7 +94,7 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
 * A modal 640×480 panel, centred on the workspace. Element rects are relative to their group:
   * the top bar is at (0,0)
   * the middle panel is at (0,40)
-  * the texture trays are at (446,39)
+  * the texture trays are at (447,39), the "tray area" element's own x (446 left the whole area 1 px off)
   * the time controls are at (0,413)
   * the colour rows ("grid top") are at (295,121)
   * the value/optics panel ("standard back") is at (150,235)
@@ -132,10 +132,18 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
     * The camera is almost level and close in front, so oldcanyon's terrain fills the frame with its ridge tops at ~45 % height, as in the capture. It was fitted on that one capture; taller objects step back in proportion.
     * The sun comes from the upper left, in front (`REBORN_LAB_BACKSUN` keeps the preset's).
     * The sky is a flat deep blue, (29, 69, 203) in the capture, brightening only just above the horizon (`REBORN_LAB_PALESKY` keeps the earlier pale gradient).
-  * Result: 5.0% of pixels off by more than 16 levels (was 12.1%). What remains:
+  * Time controls: timecontrols.dat's elements sit at y 413 in the lab. That puts its "key" (423, 46) on the capture's yellow key and "guide working" on the green rows; the lab is at screen (320, 272) at 1280×1024.
+    * The guide follows the workspace rule: up to 100 px/s from the "guideline" rect's left, white ticks every 25 px.
+    * The scrubber is 16 px before the current time at the element's y 29 (exact on the capture).
+    * The key icon is always shown; what hides it is not known.
+    * The clock is left-aligned in the smpte rect like the workspace readout.
+    * `REBORN_LAB_NOGUIDE` and `REBORN_LAB_OLDCLOCK` restore the earlier drawing.
+  * Scale sliders: the "blue scale bar" over slot A's column shows with its top at lab (325, 82), cut off at row 113 (exact fit). Real captures with WAVE60's scale patched to 0.1, 0.75 and 1.0 put it in the same place, so its driver is not known. It is drawn for every filled slot (`REBORN_LAB_NOSCALEBARS`).
+  * Tray well: each "tray area" pixel moves toward "tray area mask"'s colour by the mask's alpha, which gives the rounded, shaded well (`REBORN_LAB_FLATTRAYAREA`).
+  * The tray's T button shows "tray texture sel" for a procedural texture and P shows "tray pict sel" for a picture (`REBORN_LAB_NOKINDSEL`).
+  * Result: 3.05% of pixels off by more than 16 levels (was 12.1%); 8.4% differ at all (was 20%). What remains:
     * the preview's terrain detail: Bryce's camera framing is fitted, not derived
-    * the key icon's state
-    * faint differences in the stone background
+    * the stone texture in parts of the background
 
 ## Sky & Fog palette (skyfogpalette.dat)
 

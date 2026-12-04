@@ -27,6 +27,11 @@ const SLIDER_Y: [i32; 8] = [0, 18, 36, 54, 72, 104, 122, 140];
 const PREVIEW: (i32, i32) = (40, 72);
 /// Top of the embedded time controls (timecontrols.dat) in the lab, fitted to the oldcanyon capture.
 const TIME_Y: i32 = 406;
+/// Origin of timecontrols.dat's elements in the lab: its "key" (423, 46) lands on the real
+/// capture's yellow key (screen rows 731..738) and "guide working" (guideline y + 1) on the
+/// green screen rows 716..719, with the lab at screen (320, 272) at 1280×1024. The clock text
+/// keeps its own fit at TIME_Y.
+const TC_Y: i32 = 413;
 const OK: (i32, i32, i32, i32) = (605, 451, 627, 473);
 const CANCEL: (i32, i32, i32, i32) = (568, 451, 590, 473);
 
@@ -53,7 +58,8 @@ impl Slot {
     }
 }
 
-// Tray layout inside the lab: tray k at TRAYS + (0, 98 k); thumbnails 44×44.
+// Tray layout inside the lab: tray k at TRAYS + (1, 98 k); thumbnails 44×44. ("tray 0" is at
+// (11, 3) in the "tray area" at (447, 39): (458, 42).)
 const TRAYS: (i32, i32) = (457, 42);
 const TRAY_STEP: i32 = 98;
 const THUMBS: [i32; 3] = [17, 65, 114];
@@ -111,6 +117,10 @@ pub struct MatLab {
     bryce: std::path::PathBuf,
     /// The time controls' clock text (timecontrols.dat "smpte"): font, size, argb, flags, rect.
     smpte: Option<(String, f32, u32, u32, [i32; 4])>,
+    /// timecontrols.dat, for the guide, scrubber and key drawn in the lab.
+    time_ui: Option<UiFile>,
+    /// Animation duration and current time, for the guide (the workspace's time guide rule).
+    pub guide: (f32, f64),
 }
 
 fn img_of<'a>(ui: &'a UiFile, name: &str) -> Option<&'a Image> {
@@ -124,10 +134,25 @@ impl MatLab {
         let picker = UiFile::load(&data.join("colorpicker.dat")).unwrap_or_else(|_| UiFile::empty());
         let mut bg = Image { w: LAB_W as usize, h: LAB_H as usize, px: vec![[0, 0, 0, 255]; (LAB_W * LAB_H) as usize] };
         // Top bar, middle panel, texture trays, time controls, value/optics panel.
-        for (name, x, y) in [("time controls top", 0, 0), ("time controls middle", 0, 40), ("time controls bottom", 0, 413), ("tray area", 446, 39), ("standard back", GRID_BOTTOM.0, GRID_BOTTOM.1)] {
+        for (name, x, y) in [("time controls top", 0, 0), ("time controls middle", 0, 40), ("time controls bottom", 0, 413), ("tray area", 447, 39), ("standard back", GRID_BOTTOM.0, GRID_BOTTOM.1)] {
             if let Some(i) = img_of(&ui, name) {
                 // Panel art is opaque: its alpha is a mask used elsewhere (the trays' cut-outs).
-                let opaque = Image { w: i.w, h: i.h, px: i.px.iter().map(|p| [p[0], p[1], p[2], 255]).collect() };
+                let mut opaque = Image { w: i.w, h: i.h, px: i.px.iter().map(|p| [p[0], p[1], p[2], 255]).collect() };
+                // The tray area's well: each pixel moves toward "tray area mask"'s colour by the
+                // mask's alpha (0 inside the rounded well, up to 255 on the rim and outside it).
+                // Fitted on the real oldcanyon capture: off by more than 16 on 9% of the visible
+                // area pixels, against 38% for the plain image (whole lab 3.8% -> 3.3%).
+                // REBORN_LAB_FLATTRAYAREA skips it.
+                if name == "tray area" && std::env::var_os("REBORN_LAB_FLATTRAYAREA").is_none() {
+                    if let Some(m) = img_of(&ui, "tray area mask").filter(|m| m.w == i.w && m.h == i.h) {
+                        for (d, q) in opaque.px.iter_mut().zip(&m.px) {
+                            let a = q[3] as u32;
+                            for c in 0..3 {
+                                d[c] = ((d[c] as u32 * (255 - a) + q[c] as u32 * a + 127) / 255) as u8;
+                            }
+                        }
+                    }
+                }
                 // Copied exactly: two alpha blends (here and onto the screen) each floor 255/256,
                 // which left the lab 2 levels darker than the real one everywhere.
                 reborn_core::ui::blit_k(&mut bg.px, bg.w, bg.h, &opaque, x, y, reborn_core::ui::OPAQUE, false);
@@ -218,6 +243,8 @@ impl MatLab {
             sel_size: Vec3::ONE,
             last_dot: None,
             bryce: bryce.to_path_buf(),
+            time_ui: UiFile::load(&data.join("timecontrols.dat")).ok(),
+            guide: (0.0, 0.0),
             smpte: UiFile::load(&data.join("timecontrols.dat")).ok().and_then(|t| {
                 let (_, style, flags) = t.texts.get("smpte")?;
                 let st = t.styles.get(style)?;
@@ -428,6 +455,19 @@ impl MatLab {
         if let Some(p) = &self.preview {
             blit(px, w, h, p, ox + PREVIEW.0, oy + PREVIEW.1);
         }
+        // Scale sliders over the slot columns ("scale slider1..4", the 20×59 "blue scale bar" at
+        // x 325 + 19k): in the real oldcanyon capture slot A's bar shows with its top at lab
+        // y 82, cut off at row 113 by the grid art (an exact fit). Its position did not change
+        // with WAVE60's scale patched to 0.1, 0.75 and 1.0 (real captures), so what drives it is
+        // not known; it is drawn there for every slot that holds a texture.
+        // REBORN_LAB_NOSCALEBARS leaves them out.
+        if let Some(bar) = img_of(&self.ui, "blue scale bar").filter(|_| std::env::var_os("REBORN_LAB_NOSCALEBARS").is_none()) {
+            let rows = (113 - 82).min(bar.h as i32).max(0) as usize;
+            let cut = Image { w: bar.w, h: rows, px: bar.px[..rows * bar.w].to_vec() };
+            for k in 0..self.slots.len().min(4) {
+                reborn_core::ui::blit_k(px, w, h, &cut, ox + 325 + 19 * k as i32, oy + 82, 256, true);
+            }
+        }
         fn put(px: &mut [[u8; 4]], w: usize, h: usize, x: i32, y: i32, c: [u8; 4]) {
             if x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h {
                 px[y as usize * w + x as usize] = c;
@@ -523,6 +563,16 @@ impl MatLab {
                 if !styled(px, "tray name", [ox + l, oy + t, ox + r, oy + b], &name) {
                     text(px, tx + 48, ty + 9, &name, [230, 230, 230, 255]);
                 }
+                // The slot's kind lights its button: "tray texture sel" on T for a procedural
+                // texture, "tray pict sel" on P for a picture (the real oldcanyon capture shows
+                // WAVE60's T lit). REBORN_LAB_NOKINDSEL leaves both unlit.
+                if std::env::var_os("REBORN_LAB_NOKINDSEL").is_none() {
+                    let el = if matches!(self.slots[k], Slot::Pict(..)) { "tray pict sel" } else { "tray texture sel" };
+                    if let Some(i) = img_of(&self.ui, el) {
+                        let (l, t, _, _) = self.tray_el(k, el);
+                        blit(px, w, h, i, ox + l, oy + t);
+                    }
+                }
                 // The mapping mode, named from the lab's ixtx list ("Object Space", "World Space", ...).
                 if let Slot::Proc((t, _, _)) = &self.slots[k] {
                     let names = self.ui.help.values().find(|v| v.iter().any(|l| l == "World Space"));
@@ -548,11 +598,44 @@ impl MatLab {
                 }
             }
         }
+        // Time guide, scrubber and key from timecontrols.dat, at TC_Y (real oldcanyon lab
+        // capture). The guide follows the workspace guide's rule (main.rs time_guide): time at
+        // up to 100 px/s from the "guideline" rect's left (20, 30, 600 wide), "guide working"
+        // from 0 to the duration at y + 1, white ticks at alpha 127 every 25 px over its 5 rows
+        // (measured: 45, 70, ... 595), the scrubber 16 px before the current time at its
+        // element's y 29 (fitted on the capture: at time 0 its left edge is at lab x 4). The
+        // key icon is shown as in the capture; what hides it is not known.
+        // REBORN_LAB_NOGUIDE leaves them out.
+        if let Some(t) = self.time_ui.as_ref().filter(|_| std::env::var_os("REBORN_LAB_NOGUIDE").is_none()) {
+            let (dur, now) = self.guide;
+            let (gl, gt, len) = (20, 30, 600);
+            let sc = if dur > 0.0 { (len as f32 / dur).min(100.0) } else { 100.0 };
+            let end = gl + ((dur.max(0.0) * sc) as i32).min(len);
+            if let Some(g) = img_of(t, "guide working").filter(|g| g.w > 0 && g.h > 0 && end > gl) {
+                let tw = (end - gl) as usize;
+                let tile = Image { w: tw, h: g.h, px: (0..tw * g.h).map(|i| g.px[(i / tw) * g.w + (i % tw) % g.w]).collect() };
+                reborn_core::ui::blit_k(px, w, h, &tile, ox + gl, oy + TC_Y + gt + 1, reborn_core::ui::OPAQUE, false);
+            }
+            let tick = Image { w: 1, h: 5, px: vec![[255, 255, 255, 127]; 5] };
+            for c in (25..len).step_by(25) {
+                reborn_core::ui::blit_k(px, w, h, &tick, ox + gl + c, oy + TC_Y + gt, 256, true);
+            }
+            if let Some(i) = img_of(t, "scrubber") {
+                reborn_core::ui::blit_k(px, w, h, i, ox + gl + (now as f32 * sc) as i32 - 16, oy + TC_Y + 29, 256, true);
+            }
+            if let Some(i) = img_of(t, "key") {
+                reborn_core::ui::blit_k(px, w, h, i, ox + 423, oy + TC_Y + 46, 256, true);
+            }
+        }
         // Clock in the time controls.
-        // The clock: timecontrols.dat's "smpte" txel (helvetica 12, grey 165, centred in
-        // (490, 45, 557, 58) of the time controls, which sit TIME_Y down the lab).
+        // The clock: timecontrols.dat's "smpte" txel (helvetica 12, grey 165) in its rect
+        // (490, 45, 557, 58) of the time controls at TC_Y, left-aligned like the workspace's
+        // time readout whatever the txel flags say (real capture: the text starts at x 490).
+        // REBORN_LAB_OLDCLOCK keeps the earlier fit (centred, TIME_Y).
         let clock = self.smpte.as_ref().filter(|_| std::env::var_os("REBORN_LAB_BITMAPTEXT").is_none());
-        if !clock.is_some_and(|(font, size, argb, flags, r)| ftext(px, [ox + r[0], oy + TIME_Y + r[1], ox + r[2], oy + TIME_Y + r[3]], "00:00:00.00", font, *size, *argb, *flags)) {
+        let old = std::env::var_os("REBORN_LAB_OLDCLOCK").is_some();
+        let cy = if old { TIME_Y } else { TC_Y };
+        if !clock.is_some_and(|(font, size, argb, flags, r)| ftext(px, [ox + r[0], oy + cy + r[1], ox + r[2], oy + cy + r[3]], "00:00:00.00", font, *size, *argb, if old { *flags } else { *flags & !0xa0 })) {
             text(px, ox + 498, oy + 452, "00:00:00.00", [230, 230, 230, 255]);
         }
         // Refraction text: the medium Bryce names for the index.
