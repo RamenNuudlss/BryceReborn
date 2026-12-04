@@ -101,7 +101,7 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
   * the value sliders are at (108,245)
   * the preview is at (40,72)
 * The panel art's alpha is a cut-out mask, so it's drawn opaque. Slider bars and dots use their alpha (drop shadows).
-* Value bars show the right-hand `12 + 47·v/100` columns of the orange (surface) or green (optics) side bar.
+* Value bars: the first `12 + (w − 12)·v/100` columns of the orange (surface) or green (optics) side bar show, ending at the value box, so the rounded cap slides out from under it. Refraction runs 0..300. Checked against a real-Bryce capture of oldcanyon's Materials Lab (`REBORN_LAB_OLDBAR`, `REBORN_LAB_REFR100` restore the earlier guesses).
 * The diffusion…bump rows sit at y 8, 27, 45, 64, 82 and transparency, reflection at y 113, 132 (relative to standard back). Their first-column dot is "grid dot 1".
 * Opened from Objects ▸ Edit Material… (emat) or Ctrl+M. Behaviour:
   * dragging a slider changes its value by 1 per pixel
@@ -110,8 +110,25 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
 * **Texture trays.**
   * The material's distinct textures become slots A–D, in channel order: diffuse, ambient, volume colour, then diffusion, ambience, specularity, bump, transparency, reflection.
   * Tray k is drawn at (457, 42 + 98k) using the "tray" image. Its colour, alpha and bump thumbnails (44×44) sit at x 17, 65, 114, y 23.
-  * The grid marks a texture-driven channel with "grid dot 6" in the slot's column (x 30, 49, 68, 87 in the row).
+  * The grid marks a texture-driven channel with a dot in the slot's column (x 30, 49, 68, 87 in the row): "grid dot 1" (blue) for slot A in the real lab. Dots 1–12 run blue → green → yellow; what picks the others is not known.
   * Clicking a column assigns that slot; clicking it again, or clicking the value column, clears it.
+
+* **Matched to the real lab** (oldcanyon, all objects selected, Ctrl+M; real-Bryce capture at 1280×1024):
+  * The lab takes the whole screen; everything outside its 640×476 is black (`REBORN_LAB_OVERWS` draws it over the workspace).
+  * The panel art is copied exactly. Two alpha blends had left it 2 levels dark.
+  * The values are the record's own (`Material::lab`): oldcanyon's bump 0.271 shows 27.1. Channels left alone keep the original material when the lab closes.
+  * Text uses Bryce's outline fonts and the lab's txel styles:
+    * "slider text": helvetica 12, white, centred in (60, 3, 92, 18) of the row.
+    * "refraction text": centred in (168, 153, 250, 168) from the value grid.
+    * "tray name" and "tray mapping mode": no style of their own; helvetica 12, grey 164, right-aligned 2 px in (txel flag 0x20).
+    * The tray shows the texture record's name ("WAVE60") and its mapping mode, from the lab's ixtx list (Object Space, World Space, Parametric, Parametric Scaled, World Top, Spherical, Cylindrical, Reflection Map, Random, Object Top, Object Front).
+  * Colour swatches are drawn through the "color dot" mask. They are black for a texture-driven channel. The specular halo shows the record colour at 468.
+  * `REBORN_LAB_BITMAPTEXT`, `REBORN_LAB_FLATDOT`, `REBORN_LAB_DOT6`, `REBORN_LAB_OLDHALO` and `REBORN_LAB_DERIVED` restore the earlier drawing.
+  * Result: 7.8% of pixels off by more than 16 levels (was 12.1%). What remains:
+    * the preview (Bryce renders the selected object, not a sphere)
+    * the tray thumbnails
+    * the clock, which still uses the bitmap font
+    * the key icon's state
 
 ## Sky & Fog palette (skyfogpalette.dat)
 

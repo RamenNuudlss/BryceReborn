@@ -357,6 +357,25 @@ impl Workspace {
         font.draw(px, ws_w(), ws_h(), x, base, s, size, st.argb);
     }
 
+    /// Draw `s` in Bryce's outline font `font` inside the screen rect [left, top, right, bottom]:
+    /// centred with txel flag 0x80, right-aligned (2 px in) with 0x20, else from the left; baseline
+    /// ceil(0.75 size) below the top (as draw_text). False when the font is not loaded.
+    fn ftext(&self, px: &mut [[u8; 4]], r: [i32; 4], s: &str, font: &str, size: f32, argb: u32, flags: u32) -> bool {
+        let Some(f) = self.fonts.get(font) else { return false };
+        let w = f.width(s, size);
+        let x = if flags & 0x80 != 0 {
+            r[0] as f32 + ((r[2] - r[0]) as f32 - w) / 2.0
+        } else if flags & 0x20 != 0 {
+            // 2 px in from the right edge: fitted on the Materials Lab tray name and mapping mode
+            // (oldcanyon capture, mean error 15 -> 9).
+            r[2] as f32 - 2.0 - w
+        } else {
+            r[0] as f32
+        };
+        f.draw(px, ws_w(), ws_h(), x.round(), r[1] as f32 + (0.75 * size).ceil(), s, size, argb);
+        true
+    }
+
     /// Lay out the help lines of the element under the cursor the way Bryce 3D.exe 0x4062F0
     /// does: each line is "<size><text>"; the size is atoi of the two digits, and anything
     /// over 23 becomes 22 (the exe also drops both to 9 when a value at [this+0x1C] is below
@@ -3650,7 +3669,12 @@ impl App {
     fn frame(&self) -> Vec<[u8; 4]> {
         let mut px = self.ws.draw();
         if let Some(lab) = &self.matlab {
-            lab.draw(&mut px, ws_w(), ws_h(), lab_x(), lab_y(), &|p, x, y, s, c| text(p, x, y, s, c));
+            // The lab takes the whole screen: the workspace is not drawn around or under it (real
+            // Bryce, oldcanyon: black outside the lab's 640x476). REBORN_LAB_OVERWS keeps it.
+            if std::env::var_os("REBORN_LAB_OVERWS").is_none() {
+                px.fill([0, 0, 0, 255]);
+            }
+            lab.draw(&mut px, ws_w(), ws_h(), lab_x(), lab_y(), &|p, x, y, s, c| text(p, x, y, s, c), &|p, r, s, f, size, argb, flags| self.ws.ftext(p, r, s, f, size, argb, flags));
         }
         if let Some(a) = &self.attrs {
             a.draw(&mut px, ws_w(), ws_h(), attr_x(), attr_y(), &|p, x, y, s, c| text(p, x, y, s, c));

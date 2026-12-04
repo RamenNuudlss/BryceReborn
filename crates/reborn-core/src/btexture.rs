@@ -110,6 +110,8 @@ pub struct Texture {
     pub comps: Vec<Component>,
     /// How hit points are placed into texture space (Materials Lab mapping).
     pub mapping: Mapping,
+    /// The texture record's name (the Materials Lab tray shows it), empty when not known.
+    pub name: String,
 }
 
 /// Texture placement stored ahead of the evaluator block (renderer routine 0x55f440).
@@ -290,6 +292,7 @@ impl Texture {
             stored_colour: r.col(0x380),
             comps,
             mapping: Mapping::parse(rec, le, false),
+            name: String::new(),
         })
     }
 

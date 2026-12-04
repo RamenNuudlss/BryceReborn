@@ -336,6 +336,9 @@ pub struct Material {
     pub noise: Arc<Noise>,
     /// Bryce's separate Ambient Color; when unset the surface colour is used.
     pub ambient_color: Option<Vec3>,
+    /// The record's Materials Lab values as stored (diffusion, ambience, specularity, metallicity,
+    /// bump height, transparency, reflection: 1.0 = 100), when imported from a scene.
+    pub lab: Option<[f32; 7]>,
     /// Bryce's Metallicity: tints reflections by the diffuse colour.
     pub metallic: f32,
     /// Texture driving the ambient (glow) colour channel.
@@ -785,6 +788,7 @@ impl Material {
             bump: None,
             noise: Arc::new(Noise::new(7)),
             ambient_color: None,
+            lab: None,
             ambient_tex: None,
             trans_tex: None,
             trans_col_tex: None,

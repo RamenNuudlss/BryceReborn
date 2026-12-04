@@ -688,6 +688,7 @@ impl BrMaterial {
             }
         }
         m.diffuse = self.diffusion;
+        m.lab = Some([self.diffusion, self.ambience, self.specularity, self.metallicity, self.bump, self.transparency, self.reflection]);
         m.ambient = self.ambience;
         // Ambient light is the ambient colour itself, not tinted by the diffuse colour
         // (calibration render: ambience 0.25 adds a flat 0.249 to every channel).
@@ -1870,7 +1871,8 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
     for o in &raw {
         if o.class == "C3dTexture" && o.data.len() >= 4 {
             let le = o.data[0] == 1;
-            if let Some(t) = crate::btexture::Texture::parse(&o.data, le) {
+            if let Some(mut t) = crate::btexture::Texture::parse(&o.data, le) {
+                t.name = o.name.clone();
                 if std::env::var_os("REBORN_SLOTDEBUG").is_some() {
                     eprintln!("texture {:#x} {} mapping {:?}", o.ptr, o.name, t.mapping);
                 }

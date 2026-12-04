@@ -97,6 +97,7 @@ pub fn new_texture() -> Texture {
         stored_colour: [128, 128, 128],
         comps: vec![default_component()],
         mapping: reborn_core::btexture::Mapping { mode: 0, flags: 0, scale: [0.0; 3], offset: [0.0; 3], quat: [0.0; 4], picture: false },
+        name: String::new(),
     }
 }
 

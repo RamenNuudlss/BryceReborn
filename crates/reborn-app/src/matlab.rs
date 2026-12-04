@@ -72,6 +72,8 @@ pub struct MatLab {
     pub colors: [Vec3; 6],
     /// Percentages as Bryce shows them.
     pub values: [f32; 12],
+    /// The values as opened: channels left alone keep the original material's settings.
+    values0: [f32; 12],
     /// Volume material mode (values 8..12: base density, edge softness, fuzzy factor, quality).
     pub volume: bool,
     preview: Option<Image>,
@@ -84,6 +86,7 @@ pub struct MatLab {
     slots: Vec<Slot>,
     color_src: [Option<usize>; 6],
     value_src: [Option<usize>; 8],
+    value_src0: [Option<usize>; 8],
     thumbs: Vec<[Image; 3]>,
     /// Options popup in the lab: (kind, slot, items, x, y).
     pub menu: Option<(String, usize, Vec<String>, i32, i32)>,
@@ -117,7 +120,9 @@ impl MatLab {
             if let Some(i) = img_of(&ui, name) {
                 // Panel art is opaque: its alpha is a mask used elsewhere (the trays' cut-outs).
                 let opaque = Image { w: i.w, h: i.h, px: i.px.iter().map(|p| [p[0], p[1], p[2], 255]).collect() };
-                blit(&mut bg.px, bg.w, bg.h, &opaque, x, y);
+                // Copied exactly: two alpha blends (here and onto the screen) each floor 255/256,
+                // which left the lab 2 levels darker than the real one everywhere.
+                reborn_core::ui::blit_k(&mut bg.px, bg.w, bg.h, &opaque, x, y, reborn_core::ui::OPAQUE, false);
             }
         }
         let solid = match &m.texture {
@@ -128,6 +133,10 @@ impl MatLab {
         let vol = m.volume.as_ref().map_or(Vec3::ONE, |v| v.color);
         let refl = if m.fresnel { m.min_reflect } else { m.reflection };
         let bump = m.bump.as_ref().map_or(0.0, |b| b.amount / 0.15);
+        // The record's own values when imported (oldcanyon's bump 0.271 shows as 27.1 in Bryce;
+        // the render bump amount does not convert back). REBORN_LAB_DERIVED uses the render values.
+        let lab = m.lab.filter(|_| std::env::var_os("REBORN_LAB_DERIVED").is_none());
+        let lab_v = |i: usize, d: f32| lab.map_or(d, |l| l[i]) * 100.0;
         // Distinct textures of the material, in Bryce's channel order, become slots A–D.
         let mut slots: Vec<Slot> = Vec::new();
         let mut slot_of = |sl: Option<Slot>| -> Option<usize> {
@@ -167,15 +176,18 @@ impl MatLab {
             ui,
             picker,
             background: bg,
-            colors: [solid, m.ambient_color.unwrap_or(solid), m.specular_color, Vec3::ONE, m.trans_color, vol],
+            // Specular halo: the record's colour at 468 (kept as spec_exp; oldcanyon's 0.804 grey).
+            colors: [solid, m.ambient_color.unwrap_or(solid), m.specular_color, m.spec_exp.filter(|_| std::env::var_os("REBORN_LAB_OLDHALO").is_none()).unwrap_or(Vec3::ONE), m.trans_color, vol],
+            values0: [0.0; 12],
+            value_src0: [None; 8],
             values: [
-                m.diffuse * 100.0,
-                m.ambient * 100.0,
-                m.specular * 100.0,
-                m.metallic * 100.0,
-                bump * 100.0,
-                m.transparency * 100.0,
-                refl * 100.0,
+                lab_v(0, m.diffuse),
+                lab_v(1, m.ambient),
+                lab_v(2, m.specular),
+                lab_v(3, m.metallic),
+                lab_v(4, bump),
+                lab_v(5, m.transparency),
+                lab_v(6, refl),
                 m.ior * 100.0,
                 m.volume.as_ref().map_or(50.0, |v| v.base * 100.0),
                 50.0,
@@ -197,6 +209,8 @@ impl MatLab {
             last_dot: None,
             bryce: bryce.to_path_buf(),
         };
+        lab.values0 = lab.values;
+        lab.value_src0 = lab.value_src;
         lab.update_preview();
         Some(lab)
     }
@@ -250,16 +264,23 @@ impl MatLab {
         if let Some(vol) = &mut m.volume {
             vol.color = self.colors[5];
         }
-        m.diffuse = v(0);
-        m.ambient = v(1);
-        m.specular = v(2);
-        m.metallic = v(3).min(1.0);
+        let (base, ch) = (&self.base, |i: usize| self.values[i] != self.values0[i]);
+        m.diffuse = if ch(0) { v(0) } else { base.diffuse };
+        m.ambient = if ch(1) { v(1) } else { base.ambient };
+        m.specular = if ch(2) { v(2) } else { base.specular };
+        m.metallic = if ch(3) { v(3).min(1.0) } else { base.metallic };
         let bump = v(4);
-        if bump > 0.01 {
+        if !ch(4) && self.value_src[4] == self.value_src0[4] {
+            m.bump = base.bump.clone();
+        } else if bump > 0.01 {
             let amount = if bump_tex.is_some() { bump * 0.3 } else { (bump * 0.15).min(0.6) };
             m.bump = Some(reborn_core::material::Bump { amount, scale: 1.0, tex: bump_tex, exact: false, mix: None, cube_local: None });
         } else {
             m.bump = None;
+        }
+        if !ch(5) && !ch(6) && !ch(7) {
+            (m.transparency, m.ior, m.fresnel, m.reflection, m.min_reflect) = (base.transparency, base.ior, base.fresnel, base.reflection, base.min_reflect);
+            return m;
         }
         m.transparency = v(5).clamp(0.0, 1.0);
         m.ior = v(7).max(0.01);
@@ -334,8 +355,25 @@ impl MatLab {
     }
 
     /// Draw the lab into a w×h buffer at (ox, oy).
-    pub fn draw(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, text: &dyn Fn(&mut [[u8; 4]], i32, i32, &str, [u8; 4])) {
-        blit(px, w, h, &self.background, ox, oy);
+    /// A text element's font, size, colour and layout flags from materialcomposer.dat (txel +
+    /// fost); text elements without a style of their own use helvetica 12, grey 164 (the tray name and
+    /// mapping mode in the real oldcanyon capture).
+    fn text_style(&self, elem: &str) -> (String, f32, u32, u32) {
+        let Some((_, style, flags)) = self.ui.texts.get(elem) else { return ("helvetica".into(), 12.0, 0xffa4a4a4, 0) };
+        match self.ui.styles.get(style) {
+            Some(st) => (st.font.clone(), st.size, st.argb, *flags),
+            None => ("helvetica".into(), 12.0, 0xffa4a4a4, *flags),
+        }
+    }
+
+    /// `ftext(px, [left, top, right, bottom], text, font, size, argb, flags)` draws with Bryce's
+    /// outline fonts (false when the font is missing; the bitmap `text` is used then).
+    pub fn draw(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, text: &dyn Fn(&mut [[u8; 4]], i32, i32, &str, [u8; 4]), ftext: &dyn Fn(&mut [[u8; 4]], [i32; 4], &str, &str, f32, u32, u32) -> bool) {
+        let styled = |px: &mut [[u8; 4]], elem: &str, r: [i32; 4], s: &str| {
+            let (font, size, argb, flags) = self.text_style(elem);
+            std::env::var_os("REBORN_LAB_BITMAPTEXT").is_none() && ftext(px, r, s, &font, size, argb, flags)
+        };
+        reborn_core::ui::blit_k(px, w, h, &self.background, ox, oy, reborn_core::ui::OPAQUE, false);
         if let Some(p) = &self.preview {
             blit(px, w, h, p, ox + PREVIEW.0, oy + PREVIEW.1);
         }
@@ -344,10 +382,19 @@ impl MatLab {
                 px[y as usize * w + x as usize] = c;
             }
         }
-        // Colour dots: 16×12 ellipses filled with the channel colour.
+        // Colour dots: the channel colour through the lab's "color dot" mask (16×12, its alpha
+        // the shape and its grey the shading); a texture-driven channel shows black (real Bryce,
+        // oldcanyon: diffuse and ambient from slot A). REBORN_LAB_FLATDOT draws flat ellipses.
+        let mask = img_of(&self.ui, "color dot").filter(|_| std::env::var_os("REBORN_LAB_FLATDOT").is_none());
         for (i, c) in self.colors.iter().enumerate() {
             let (x, y) = Self::color_dot(i);
+            let c = if self.color_src[i].is_some() && mask.is_some() { Vec3::ZERO } else { *c };
             let rgb = [(c.x.clamp(0.0, 1.0) * 255.0) as u8, (c.y.clamp(0.0, 1.0) * 255.0) as u8, (c.z.clamp(0.0, 1.0) * 255.0) as u8, 255];
+            if let Some(m) = mask {
+                let dot = Image { w: m.w, h: m.h, px: m.px.iter().map(|p| [(rgb[0] as u32 * p[0] as u32 / 255) as u8, (rgb[1] as u32 * p[1] as u32 / 255) as u8, (rgb[2] as u32 * p[2] as u32 / 255) as u8, p[3]]).collect() };
+                blit(px, w, h, &dot, ox + x, oy + y);
+                continue;
+            }
             for dy in 0..12 {
                 for dx in 0..16 {
                     let (u, v) = ((dx as f32 - 7.5) / 8.0, (dy as f32 - 5.5) / 6.0);
@@ -377,17 +424,26 @@ impl MatLab {
             }
             let bar = img_of(&self.ui, if i >= 5 { "green side bar" } else if self.values[i] < 0.0 { "neg orange side bar" } else { "orange side bar" });
             if let Some(b) = bar {
-                let frac = (self.values[i].abs() / 100.0).clamp(0.0, 1.0);
+                // Refraction runs 0..300 (its 100 shows about a third of the bar in real Bryce).
+                let full = if i == 7 && std::env::var_os("REBORN_LAB_REFR100").is_none() { 300.0 } else { 100.0 };
+                let frac = (self.values[i].abs() / full).clamp(0.0, 1.0);
                 let vis = (12.0 + (b.w as f32 - 12.0) * frac) as i32;
                 let skip = b.w as i32 - vis;
-                // Shift the bar right so only its last `vis` columns show (its shadow blends in).
-                let part = Image { w: vis.max(0) as usize, h: b.h, px: (0..b.h).flat_map(|y| (skip.max(0) as usize..b.w).map(move |x| (y, x))).map(|(y, x)| b.px[y * b.w + x]).collect() };
+                // The bar slides out from under the value box: its first `vis` columns (the
+                // rounded cap first) show, ending at the box (real Bryce, oldcanyon Materials Lab:
+                // 0 shows just the cap, 100 the whole bar). REBORN_LAB_OLDBAR shows the last columns.
+                let from = if std::env::var_os("REBORN_LAB_OLDBAR").is_some() { skip.max(0) as usize } else { 0 };
+                let part = Image { w: vis.max(0) as usize, h: b.h, px: (0..b.h).flat_map(|y| (from..from + vis.max(0) as usize).map(move |x| (y, x))).map(|(y, x)| b.px[y * b.w + x]).collect() };
                 blit(px, w, h, &part, ox + x0 + skip.max(0), oy + y0);
             }
             let v = self.values[i];
             let s = if (v - v.round()).abs() < 0.05 { format!("{}", v.round() as i32) } else { format!("{v:.1}") };
-            let tx = ox + x0 + 92 - s.len() as i32 * 7;
-            text(px, tx, oy + y0 + 6, &s, [255, 255, 255, 255]);
+            // "slider text" (60, 3, 92, 18) in the row: helvetica 12, white, centred.
+            let (l, t, r, b) = self.lab_el("slider text");
+            if !styled(px, "slider text", [ox + x0 + l, oy + y0 + t, ox + x0 + r, oy + y0 + b], &s) {
+                let tx = ox + x0 + 92 - s.len() as i32 * 7;
+                text(px, tx, oy + y0 + 6, &s, [255, 255, 255, 255]);
+            }
         }
         // Value rows driven by their own value show the blue dot in the first column.
         if let Some(d) = img_of(&self.ui, "grid dot 1") {
@@ -407,14 +463,28 @@ impl MatLab {
                     blit(px, w, h, im, tx + THUMBS[j], ty + THUMB_Y);
                 }
                 let name = match &self.slots[k] {
-                    Slot::Proc(_) => "Texture",
-                    Slot::Pict(..) => "Picture",
+                    Slot::Proc((t, _, _)) if !t.name.is_empty() => t.name.clone(),
+                    Slot::Proc(_) => "Texture".into(),
+                    Slot::Pict(..) => "Picture".into(),
                 };
-                text(px, tx + 48, ty + 9, name, [230, 230, 230, 255]);
+                let (l, t, r, b) = self.tray_el(k, "tray name");
+                if !styled(px, "tray name", [ox + l, oy + t, ox + r, oy + b], &name) {
+                    text(px, tx + 48, ty + 9, &name, [230, 230, 230, 255]);
+                }
+                // The mapping mode, named from the lab's ixtx list ("Object Space", "World Space", ...).
+                if let Slot::Proc((t, _, _)) = &self.slots[k] {
+                    let names = self.ui.help.values().find(|v| v.iter().any(|l| l == "World Space"));
+                    if let Some(m) = names.and_then(|v| v.get(t.mapping.mode.max(0) as usize)) {
+                        let (l, t, r, b) = self.tray_el(k, "tray mapping mode");
+                        styled(px, "tray mapping mode", [ox + l, oy + t, ox + r, oy + b], m);
+                    }
+                }
             }
         }
         // Grid dots for texture-driven channels (column of the slot letter).
-        if let Some(d) = img_of(&self.ui, "grid dot 6") {
+        // Slot A's dots are the blue "grid dot 1" in the real lab (oldcanyon); REBORN_LAB_DOT6
+        // restores the green one.
+        if let Some(d) = img_of(&self.ui, if std::env::var_os("REBORN_LAB_DOT6").is_some() { "grid dot 6" } else { "grid dot 1" }) {
             for (i, src) in self.color_src.iter().enumerate() {
                 if let Some(k) = src {
                     blit(px, w, h, d, ox + GRID_TOP.0 + GRID_COL_X[*k], oy + GRID_TOP.1 + COLOR_ROW_Y[i] + 3);
@@ -436,7 +506,12 @@ impl MatLab {
             242 => "Diamond",
             _ => "",
         };
-        text(px, ox + 359 - medium.len() as i32 * 7 / 2, oy + 392, medium, [200, 200, 200, 255]);
+        // "refraction text" (168, 153, 250, 168) from the value grid's corner.
+        let (l, t, r, b) = self.lab_el("refraction text");
+        let (gx, gy) = (ox + GRID_BOTTOM.0, oy + GRID_BOTTOM.1);
+        if !styled(px, "refraction text", [gx + l, gy + t, gx + r, gy + b], medium) {
+            text(px, ox + 359 - medium.len() as i32 * 7 / 2, oy + 392, medium, [200, 200, 200, 255]);
+        }
         if let Some((x0, y0, _, _, img)) = self.picker_rect() {
             blit(px, w, h, img, ox + x0, oy + y0);
         }
