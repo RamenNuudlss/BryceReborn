@@ -38,6 +38,45 @@ pub struct Element {
     pub kind: u32,
     /// State image names from the element's "ixim" record (normal, selected, ...), if any.
     pub states: Vec<String>,
+    /// From the element's "imel" record (docs/re-notes/ui-blit.md section 2): opacity (0xC8)
+    /// and flags (0xD0; bit 8 UseAlpha).
+    pub imel: Option<(f32, u32)>,
+    /// Image layer (imel 0x98): Axiom draws layer 0 of every element, then layer 1, ...
+    pub layer: u32,
+    /// The image the imel names (0x1C, flags bit 1), e.g. "plopup menu" for the tab arrows.
+    pub image: Option<String>,
+    /// Positioning options (elem 0x190), position (0x194) and scaling (0x19C) fractions, and
+    /// the element's own priority (0x1C4). See `place`.
+    pub opts: u32,
+    pub pos: [f32; 2],
+    pub scale: [f32; 2],
+    pub priority: i32,
+}
+
+/// One entry of an "eset" record: a child created inside the element the eset is named after.
+#[derive(Clone, Debug)]
+pub struct Child {
+    pub name: String,
+    pub priority: i32,
+    /// Entry flag bit 0: created with the parent (0 for the progress bar, made on demand).
+    pub create: bool,
+}
+
+/// An element instance placed in palette coordinates.
+#[derive(Clone, Copy, Debug)]
+pub struct Placed {
+    pub elem: usize,
+    pub rect: Rect,
+}
+
+impl Element {
+    /// (weight, use alpha) for drawing the element's image, as Axiom's CImElement::Render does.
+    pub fn blend(&self) -> (u32, bool) {
+        match self.imel {
+            Some((op, fl)) => (opacity_weight(op), fl & 0x100 != 0),
+            None => (256, true),
+        }
+    }
 }
 
 /// A decoded resource file.
@@ -47,6 +86,33 @@ pub struct UiFile {
     pub elements: Vec<Element>,
     pub images: HashMap<String, Arc<Image>>,
     pub images_by_id: HashMap<u32, Arc<Image>>,
+    /// Children per parent element name, from the "eset" records (each eset is named after the
+    /// element that owns it; entries name their children).
+    pub esets: HashMap<String, Vec<Child>>,
+    /// Rectangles (palette coordinates) set by the application, as Bryce's own palette code
+    /// moves elements at run time (the time guide's scrubber and recorded span). They replace
+    /// the computed placement; children are placed inside them.
+    pub overrides: HashMap<String, Rect>,
+    /// Text elements ("txel"): name -> (text, font style name, flags). Text at 0x18, style at
+    /// 0x88, flags at 0x108 (0x80 set on the centred multiplex texts, clear on the
+    /// left-aligned time readout: read as "centre", inferred from data and captures).
+    pub texts: HashMap<String, (String, String, u32)>,
+    /// Help strings ("ixtx", named after their element): u16-length-prefixed strings from 0x18,
+    /// each NUL-terminated and padded to an even offset,
+    /// each starting with the size of the multiplex line it goes to ("25Create", "12Sphere").
+    pub help: HashMap<String, Vec<String>>,
+    /// Font styles ("fost", 104 bytes): name -> style (docs/re-notes/ui-blit.md section 5).
+    pub styles: HashMap<String, FontStyle>,
+}
+
+/// A "fost" record: font name (0x1C), size from the 2x2 matrix's diagonal (0x3C), ARGB colour
+/// (0x4C), justification (0x50).
+#[derive(Clone, Debug)]
+pub struct FontStyle {
+    pub font: String,
+    pub size: f32,
+    pub argb: u32,
+    pub justify: [f32; 2],
 }
 
 fn be32(d: &[u8], o: usize) -> u32 {
@@ -96,7 +162,7 @@ fn strings(d: &[u8]) -> Vec<String> {
 impl UiFile {
     /// A file with nothing in it (placeholder while swapping palettes).
     pub fn empty() -> UiFile {
-        UiFile { canvas: (0, 0), elements: Vec::new(), images: HashMap::new(), images_by_id: HashMap::new() }
+        UiFile { canvas: (0, 0), elements: Vec::new(), images: HashMap::new(), images_by_id: HashMap::new(), esets: HashMap::new(), overrides: HashMap::new(), texts: HashMap::new(), styles: HashMap::new(), help: HashMap::new() }
     }
 
     pub fn load(path: &std::path::Path) -> Result<UiFile, String> {
@@ -147,10 +213,40 @@ impl UiFile {
             .into_iter()
             .map(|(id, _, _, d)| (id, strings(d).into_iter().filter(|s| !s.starts_with("ixim")).collect()))
             .collect();
+        // imel: image name at 0x1C when flags bit 1 is set, image layer 0x98, opacity 0xC8,
+        // flags 0xD0.
+        #[allow(clippy::type_complexity)]
+        let imels: Vec<(u32, String, (f32, u32), u32, Option<String>)> = records(&c, "imel")
+            .into_iter()
+            .filter(|(_, _, _, d)| d.len() >= 0xd4)
+            .map(|(id, name, _, d)| {
+                let fl = be32(d, 0xd0);
+                let img = (fl & 2 != 0).then(|| cstr(&d[0x1c..0x3c])).filter(|n| !n.is_empty());
+                (id, name, (f32::from_bits(be32(d, 0xc8)), fl), be32(d, 0x98), img)
+            })
+            .collect();
+        // eset: "eset0100", count at 0x48, 80-byte entries from 0x4C (class tag, id at 0x10, name
+        // at 0x14, priority at 0x34, flags at 0x3C); docs/re-notes/ui-blit.md section 3.
+        let esets: HashMap<String, Vec<Child>> = records(&c, "eset")
+            .into_iter()
+            .filter(|(_, _, _, d)| d.len() >= 0x4c)
+            .map(|(_, name, _, d)| {
+                let n = be32(d, 0x48) as usize;
+                let kids = (0..n)
+                    .map(|k| 0x4c + k * 80)
+                    .take_while(|&o| o + 80 <= d.len())
+                    .map(|o| Child { name: cstr(&d[o + 0x14..o + 0x34]), priority: be32(d, o + 0x34) as i32, create: be32(d, o + 0x3c) & 1 != 0 })
+                    .collect();
+                (name, kids)
+            })
+            .collect();
         let elements = records(&c, "elem")
             .into_iter()
             .filter(|(_, _, _, d)| d.len() >= 0x1d8)
             .map(|(id, name, _, d)| {
+                let im = imels.iter().find(|i| i.0 == id && i.1 == name).or_else(|| imels.iter().find(|i| i.1 == name)).or_else(|| imels.iter().find(|i| i.0 == id));
+                let imel = im.map(|i| i.2);
+                let f = |o| f32::from_bits(be32(d, o));
                 let r = |o| be32(d, o) as i32;
                 Element {
                     id,
@@ -159,6 +255,13 @@ impl UiFile {
                     flags: be32(d, 0x1cc),
                     kind: be32(d, 0x1d4),
                     states: ixim.get(&id).cloned().unwrap_or_default(),
+                    imel,
+                    layer: im.map(|i| i.3).unwrap_or(0),
+                    image: im.and_then(|i| i.4.clone()),
+                    opts: be32(d, 0x190),
+                    pos: [f(0x194), f(0x198)],
+                    scale: [f(0x19c), f(0x1a0)],
+                    priority: be32(d, 0x1c4) as i32,
                 }
             })
             .collect();
@@ -167,7 +270,44 @@ impl UiFile {
             .filter(|(_, _, _, d)| d.len() >= 0x28)
             .map(|(_, _, _, d)| (be32(d, 0x24) as i32, be32(d, 0x20) as i32))
             .unwrap_or((0, 0));
-        Ok(UiFile { canvas, elements, images, images_by_id })
+        let texts = records(&c, "txel")
+            .into_iter()
+            .filter(|(_, _, _, d)| d.len() >= 0xa8)
+            .map(|(_, name, _, d)| {
+                // An empty style name means the fost named after the element itself
+                // (controlpalette.dat: "top/bottom multiplex text" have both).
+                let style = Some(cstr(&d[0x88..0xa8])).filter(|s| !s.is_empty()).unwrap_or_else(|| name.clone());
+                (name, (cstr(&d[0x18..0x88]), style, if d.len() >= 0x10c { be32(d, 0x108) } else { 0 }))
+            })
+            .collect();
+        let help = records(&c, "ixtx")
+            .into_iter()
+            .map(|(_, name, _, d)| {
+                let mut v = Vec::new();
+                // From 0x18: u16 length, the bytes, a NUL, padded to an even offset
+                // (createpalette.dat "sphere": 0008 "25Create" 00 00 0008 "12Sphere";
+                // controlpalette.dat: 0009 "25Control" 00 000e "12Nano Preview").
+                let mut o = 0x18;
+                while o + 2 <= d.len() {
+                    let n = u16::from_be_bytes([d[o], d[o + 1]]) as usize;
+                    if n == 0 || o + 2 + n > d.len() {
+                        break;
+                    }
+                    v.push(String::from_utf8_lossy(&d[o + 2..o + 2 + n]).into_owned());
+                    o += (2 + n + 1 + 1) & !1;
+                }
+                (name, v)
+            })
+            .collect();
+        let styles = records(&c, "fost")
+            .into_iter()
+            .filter(|(_, _, _, d)| d.len() >= 0x58)
+            .map(|(_, name, _, d)| {
+                let f = |o| f32::from_bits(be32(d, o));
+                (name, FontStyle { font: cstr(&d[0x1c..0x3c]), size: f(0x3c), argb: be32(d, 0x4c), justify: [f(0x50), f(0x54)] })
+            })
+            .collect();
+        Ok(UiFile { canvas, elements, images, images_by_id, esets, overrides: HashMap::new(), texts, styles, help })
     }
 
     /// The image an element shows in state `state` (0 = normal): its ixim state image, else an
@@ -178,7 +318,14 @@ impl UiFile {
                 return Some(img);
             }
         }
-        // Resting look: a "... normal" state, else the element's own image, else the first state.
+        // Resting look: a "... normal" state, else the image the imel names, else the element's
+        // own image, else the first state.
+        if let Some(img) = e.states.iter().find(|n| n.ends_with("normal")).and_then(|n| self.images.get(n)) {
+            return Some(img);
+        }
+        if let Some(img) = e.image.as_ref().and_then(|n| self.images.get(n)) {
+            return Some(img);
+        }
         e.states
             .iter()
             .find(|n| n.ends_with("normal"))
@@ -192,22 +339,165 @@ impl UiFile {
         self.images.values().max_by_key(|i| i.w * i.h)
     }
 
-    /// Compose the palette (element 0 is the whole palette) into RGBA pixels.
-    pub fn compose(&self) -> Option<Image> {
+    /// The root element: id 0 when it owns an eset (timepalette.dat lists "time controls"
+    /// first), else the first element.
+    pub fn root(&self) -> Option<usize> {
+        if self.elements.is_empty() {
+            return None;
+        }
+        Some(self.elements.iter().position(|e| e.id == 0 && self.esets.contains_key(&e.name)).unwrap_or(0))
+    }
+
+    /// Every shown element instance in the order Axiom draws them, placed for a root of w×h
+    /// (CElement::RenderAnalysis 0x1004B9B0): children sorted by eset priority (stable), those
+    /// below the parent's own priority first, then the parent, then the rest; an element that
+    /// is not Visible (kind bit 0) or does not want Render (mask 0x10000) is left out with
+    /// everything inside it. Then by image layer, list order within a layer
+    /// (CHoElement::RenderRasterizeRange 0x10051D30).
+    pub fn tree(&self, w: i32, h: i32) -> Vec<Placed> {
+        let mut out = Vec::new();
+        if let Some(r) = self.root() {
+            self.walk(r, Rect { top: 0, left: 0, bottom: h, right: w }, 0, &mut out);
+        }
+        out.sort_by_key(|p| self.elements[p.elem].layer);
+        out
+    }
+
+    fn walk(&self, i: usize, at: Rect, depth: u32, out: &mut Vec<Placed>) {
+        let e = &self.elements[i];
+        if depth > 16 || e.kind & 1 == 0 || e.flags & 0x10000 == 0 {
+            return;
+        }
+        let mut kids: Vec<(i32, usize)> = self
+            .esets
+            .get(&e.name)
+            .into_iter()
+            .flatten()
+            .filter(|c| c.create)
+            .filter_map(|c| self.elements.iter().position(|x| x.name == c.name).map(|k| (c.priority, k)))
+            .collect();
+        kids.sort_by_key(|k| k.0);
+        // How much wider the parent is than it was designed (the stretched time guide).
+        let grow = at.width() - e.rect.width();
+        let child = |k: usize, out: &mut Vec<Placed>| {
+            let c = &self.elements[k];
+            let mut r = place(c, at.width(), at.height());
+            // A tiled filler (imel AutoTile, bit 16) with no size option of its own widens with
+            // its parent: "guide back fill" covers the gap between the guide's pinned left and
+            // right ends on the original (open-calypsospacebase.png). Inferred from the capture;
+            // the code that sizes it has not been read.
+            if c.opts & 0x01 == 0 && c.imel.is_some_and(|(_, f)| f & 0x10000 != 0) && grow > 0 {
+                r.right += grow;
+            }
+            let abs = match self.overrides.get(&c.name) {
+                Some(&o) => o,
+                None => Rect { top: at.top + r.top, left: at.left + r.left, bottom: at.top + r.bottom, right: at.left + r.right },
+            };
+            self.walk(k, abs, depth + 1, out);
+        };
+        for &(_, k) in kids.iter().filter(|k| k.0 < e.priority) {
+            child(k, out);
+        }
+        out.push(Placed { elem: i, rect: at });
+        for &(_, k) in kids.iter().filter(|k| k.0 >= e.priority) {
+            child(k, out);
+        }
+    }
+
+    /// The palette's size: its canvas, else the root element's rectangle.
+    pub fn size(&self) -> Option<(usize, usize)> {
         let root = self.elements.first()?;
         let (cw, ch) = if self.canvas.0 > 0 && self.canvas.1 > 0 { self.canvas } else { (root.rect.width(), root.rect.height()) };
-        let (w, h) = (cw.max(1) as usize, ch.max(1) as usize);
+        Some((cw.max(1) as usize, ch.max(1) as usize))
+    }
+
+    /// Draw the palette straight onto a screen buffer at (x, y), clipped to its canvas. Axiom
+    /// renders every element into the offscreen that already holds what is behind the palette
+    /// (CHoElement::RenderRasterizeRange 0x10051D30) and then copies it out unblended, so the
+    /// blend's rounding acts on the real backdrop, not on a transparent layer.
+    pub fn compose_onto(&self, dst: &mut [[u8; 4]], dw: usize, dh: usize, x: i32, y: i32) {
+        let Some((w, h)) = self.size() else { return };
+        self.compose_onto_sized(dst, dw, dh, x, y, w, h)
+    }
+
+    /// compose_onto with the root sized w×h (the time palette stretches with the view area).
+    #[allow(clippy::too_many_arguments)]
+    pub fn compose_onto_sized(&self, dst: &mut [[u8; 4]], dw: usize, dh: usize, x: i32, y: i32, w: usize, h: usize) {
         let mut px = vec![[0u8, 0, 0, 0]; w * h];
+        for py in 0..h {
+            for qx in 0..w {
+                let (sx, sy) = (x + qx as i32, y + py as i32);
+                if sx >= 0 && sy >= 0 && (sx as usize) < dw && (sy as usize) < dh {
+                    px[py * w + qx] = dst[sy as usize * dw + sx as usize];
+                }
+            }
+        }
+        let Some(img) = self.compose_over(px, w, h) else { return };
+        for py in 0..h {
+            for qx in 0..w {
+                let (sx, sy) = (x + qx as i32, y + py as i32);
+                if sx >= 0 && sy >= 0 && (sx as usize) < dw && (sy as usize) < dh {
+                    dst[sy as usize * dw + sx as usize] = img.px[py * w + qx];
+                }
+            }
+        }
+    }
+
+    /// Compose the palette (element 0 is the whole palette) into RGBA pixels.
+    pub fn compose(&self) -> Option<Image> {
+        let (w, h) = self.size()?;
+        self.compose_over(vec![[0u8, 0, 0, 0]; w * h], w, h)
+    }
+
+    fn compose_over(&self, mut px: Vec<[u8; 4]>, w: usize, h: usize) -> Option<Image> {
+        let root = &self.elements[self.root()?];
         // A palette whose background is not an element of its own (create, edit, sky & fog) has
         // an image named after it: "create palette background", "sky&fog background".
         let stem = root.name.trim_end_matches(" root").trim_end_matches(" palette");
         for n in [format!("{} background", root.name), format!("{stem} palette background"), format!("{stem} background")] {
             if self.elements.iter().all(|e| e.name != n) {
                 if let Some(img) = self.images.get(&n) {
-                    blit(&mut px, w, h, img, 0, 0);
+                    blit_exact255(&mut px, w, h, img, 0, 0);
                     break;
                 }
             }
+        }
+        // The element tree from the esets (REBORN_UI_FLAT: the earlier flat file-order drawing).
+        if !self.esets.is_empty() && std::env::var_os("REBORN_UI_FLAT").is_none() {
+            for p in self.tree(w as i32, h as i32) {
+                let e = &self.elements[p.elem];
+                // Only image elements draw a picture; containers and text elements have no imel.
+                // Tab labels ("edit text") are shown by the palette's code only while the cursor
+                // is over the tab; at rest the label is part of the background (measured,
+                // workdata/ui/open-*.png and st-hover-edit.png).
+                if e.imel.is_none() || e.name.ends_with(" text") {
+                    continue;
+                }
+                let Some(img) = self.element_image(e, 0) else { continue };
+                let (k, use_alpha) = e.blend();
+                if k == 0 {
+                    continue;
+                }
+                // AutoTile (imel flags bit 16): the image repeats over the element's rectangle
+                // ("guide back fill" is 1×17 and fills the stretched guide).
+                if e.imel.is_some_and(|(_, f)| f & 0x10000 != 0) && img.w > 0 && img.h > 0 {
+                    let r = p.rect;
+                    let mut tile = Image { w: r.width().max(0) as usize, h: r.height().max(0) as usize, px: Vec::new() };
+                    tile.px = (0..tile.w * tile.h).map(|i| img.px[(i / tile.w.max(1)) % img.h * img.w + (i % tile.w.max(1)) % img.w]).collect();
+                    // The tiled blend (BlendTiledScaledAlphaIVs) has not been read; at full
+                    // weight it copies exactly at alpha 255 on the original (the stretched guide
+                    // fill shows 136 where the packed blend would give 135). REBORN_TILE_PACKED
+                    // uses the packed rule instead.
+                    if k >= 256 && use_alpha && std::env::var_os("REBORN_TILE_PACKED").is_none() {
+                        blit_exact255(&mut px, w, h, &tile, r.left, r.top);
+                    } else {
+                        blit_k(&mut px, w, h, &tile, r.left, r.top, k, use_alpha);
+                    }
+                    continue;
+                }
+                blit_k(&mut px, w, h, img, p.rect.left, p.rect.top, k, use_alpha);
+            }
+            return Some(Image { w, h, px });
         }
         for e in self.draw_order() {
             // Pop-up items (kind 0x100e) are laid out in their own menu, not on the palette.
@@ -220,18 +510,17 @@ impl UiFile {
             if e.name.ends_with(" text") {
                 continue;
             }
-            if e.name.ends_with(" plopup") {
-                if let Some(img) = self.images.get("plopup menu") {
-                    blit_alpha(&mut px, w, h, img, e.rect.left, e.rect.top, 37);
-                }
-                continue;
-            }
-            let Some(img) = self.element_image(e, 0) else { continue };
-            if e.name == "camera XZ control" {
-                // Copied whole (its alpha plane is not an opacity: the cross itself is 1..3).
-                blit_alpha(&mut px, w, h, img, e.rect.left, e.rect.top, OPAQUE);
+            let img = if e.name.ends_with(" plopup") { self.images.get("plopup menu") } else { self.element_image(e, 0) };
+            let Some(img) = img else { continue };
+            // Weight and copy-or-blend from the element's imel record (CImElement::Render
+            // 0x1007C1B7): the plopups are 0.15 with UseAlpha, the camera XZ control has no
+            // UseAlpha and is copied whole. REBORN_BLEND_LEGACY keeps the earlier measured fit.
+            if std::env::var_os("REBORN_BLEND_LEGACY").is_some() {
+                let k = if e.name.ends_with(" plopup") { 37 * 256 / 255 } else if e.name == "camera XZ control" { OPAQUE } else { 256 };
+                blit_alpha(&mut px, w, h, img, e.rect.left, e.rect.top, k);
             } else {
-                blit(&mut px, w, h, img, e.rect.left, e.rect.top);
+                let (k, use_alpha) = e.blend();
+                blit_k(&mut px, w, h, img, e.rect.left, e.rect.top, k, use_alpha);
             }
         }
         Some(Image { w, h, px })
@@ -252,37 +541,138 @@ impl UiFile {
     }
 }
 
+/// An element's rectangle in its parent's frame (0, 0, pw, ph), as CElement::EvaluateLocation
+/// (0x10043140) computes it from the stored rect and the positioning options: 0x01/0x02 width /
+/// height = scale × parent; 0x04 (0x08) left (top) = pos × parent, 0x10 (0x20) also minus
+/// pos × own size; pins 0x40 top, 0x80 left, 0x100 bottom, 0x200 right; 0x400/0x800 centre
+/// (halves truncated). Fractions convert with truncation (_ftol). 0x1000/0x2000 are not used by
+/// any palette seen.
+pub fn place(e: &Element, pw: i32, ph: i32) -> Rect {
+    let o = e.opts;
+    if o == 0 {
+        return e.rect;
+    }
+    let Rect { mut top, mut left, mut bottom, mut right } = e.rect;
+    let (wf, hf) = (pw as f32, ph as f32);
+    if o & 0x01 != 0 {
+        right = left + (e.scale[0] * wf) as i32;
+    }
+    if o & 0x02 != 0 {
+        bottom = top + (e.scale[1] * hf) as i32;
+    }
+    if o & 0x14 != 0 {
+        let w = right - left;
+        left = (wf * e.pos[0]) as i32;
+        if o & 0x10 != 0 {
+            left -= (w as f32 * e.pos[0]) as i32;
+        }
+        right = left + w;
+    }
+    if o & 0x28 != 0 {
+        let h = bottom - top;
+        top = (hf * e.pos[1]) as i32;
+        if o & 0x20 != 0 {
+            top -= (h as f32 * e.pos[1]) as i32;
+        }
+        bottom = top + h;
+    }
+    if o & 0x40 != 0 {
+        (top, bottom) = (0, bottom - top);
+    }
+    if o & 0x80 != 0 {
+        (left, right) = (0, right - left);
+    }
+    if o & 0x100 != 0 {
+        (top, bottom) = (ph - (bottom - top), ph);
+    }
+    if o & 0x200 != 0 {
+        (left, right) = (pw - (right - left), pw);
+    }
+    if o & 0x400 != 0 {
+        let w = right - left;
+        left = pw / 2 - w / 2;
+        right = left + w;
+    }
+    if o & 0x800 != 0 {
+        let h = bottom - top;
+        top = ph / 2 - h / 2;
+        bottom = top + h;
+    }
+    Rect { top, left, bottom, right }
+}
+
 /// Alpha-blend `img` onto an RGBA buffer at (x, y).
 pub fn blit(dst: &mut [[u8; 4]], w: usize, h: usize, img: &Image, x: i32, y: i32) {
-    blit_alpha(dst, w, h, img, x, y, 255)
+    blit_alpha(dst, w, h, img, x, y, 256)
 }
 
 /// `blit_alpha` opacity that ignores the image's alpha plane and copies every pixel.
 pub const OPAQUE: u32 = u32::MAX;
 
-/// Blend `img` at an overall opacity (255 = the image's own alpha). The blend is
-/// dst + ((src - dst) * a >> 8) with a stretched to 0..=256, so alpha 255 copies the source
-/// exactly (camera XY control over the XZ control on the original: 180 over 175 shows 180).
-pub fn blit_alpha(dst: &mut [[u8; 4]], w: usize, h: usize, img: &Image, x: i32, y: i32, opacity: u32) {
+/// The element weight Axiom derives from an imel opacity (0x1007BAD5): (int)(opacity*256 + 0.5).
+pub fn opacity_weight(opacity: f32) -> u32 {
+    (opacity.clamp(0.0, 1.0) * 256.0 + 0.5) as u32
+}
+
+/// Blend `img` with element weight `k` (256 = the element at full opacity; OPAQUE copies and
+/// ignores the alpha plane, as Axiom does for imels without UseAlpha).
+///
+/// Axiom's BlendScaledAlphaIVs (0x10067DA0, docs/re-notes/ui-blit.md): a = (srcA * k) >> 8 and
+/// each channel d + floor((s - d) * a / 256), with no 255 -> 256 remap. Each clipped row is done
+/// four pixels at a time by a packed helper (0x10068060); only the last 1-4 pixels go through
+/// Blend255_ (0x10005A20), which copies exactly at a = 255.
+/// REBORN_BLEND_LEGACY keeps the earlier fit (a stretched to 0..=256 everywhere).
+pub fn blit_alpha(dst: &mut [[u8; 4]], w: usize, h: usize, img: &Image, x: i32, y: i32, k: u32) {
+    blit_k(dst, w, h, img, x, y, k, true)
+}
+
+/// Draw `img` the way an imel draws itself: with UseAlpha, BlendScaledAlphaIVs (see
+/// blit_alpha); without, BlendIVs (0x100671E0): weight 256 copies the colour exactly and any
+/// other weight blends every pixel by k / 256, the alpha plane ignored.
+#[allow(clippy::too_many_arguments)]
+pub fn blit_k(dst: &mut [[u8; 4]], w: usize, h: usize, img: &Image, x: i32, y: i32, k: u32, use_alpha: bool) {
+    blit_inner(dst, w, h, img, x, y, k, use_alpha, false)
+}
+
+/// Blend that copies exactly wherever alpha is 255 (Blend255_ 0x10005A20 for every pixel). The
+/// palette background, which is the canvas's own picture and not an element, comes out this way
+/// on the original: "create palette background" over the grey 106 backdrop shows 219 where the
+/// image is 219, not the 218 the packed helper would give (workdata/ui/open-calypsospacebase.png).
+pub fn blit_exact255(dst: &mut [[u8; 4]], w: usize, h: usize, img: &Image, x: i32, y: i32) {
+    blit_inner(dst, w, h, img, x, y, 256, true, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn blit_inner(dst: &mut [[u8; 4]], w: usize, h: usize, img: &Image, x: i32, y: i32, k: u32, use_alpha: bool, exact_all: bool) {
+    let legacy = std::env::var_os("REBORN_BLEND_LEGACY").is_some();
+    let k = if !use_alpha && k >= 256 { OPAQUE } else { k };
+    let (x0, x1) = (x.max(0), (x + img.w as i32).min(w as i32));
+    if x1 <= x0 {
+        return;
+    }
+    let n = (x1 - x0) as usize;
+    let tail_from = n - ((n - 1) % 4 + 1);
     for sy in 0..img.h {
         let dy = y + sy as i32;
         if dy < 0 || dy >= h as i32 {
             continue;
         }
-        for sx in 0..img.w {
-            let dx = x + sx as i32;
-            if dx < 0 || dx >= w as i32 {
-                continue;
-            }
+        for (i, dx) in (x0..x1).enumerate() {
+            let sx = (dx - x) as usize;
             let s = img.px[sy * img.w + sx];
             let d = &mut dst[dy as usize * w + dx as usize];
-            let a = match opacity {
-                OPAQUE => 256,
-                255.. => s[3] as i32 + (s[3] as i32 >> 7),
-                _ => s[3] as i32 * opacity as i32 / 255,
+            let a = if k == OPAQUE {
+                256
+            } else if !use_alpha {
+                k as i32
+            } else if legacy {
+                if k >= 256 { s[3] as i32 + (s[3] as i32 >> 7) } else { s[3] as i32 * k as i32 / 256 }
+            } else {
+                let a = (s[3] as i32 * k.min(256) as i32) >> 8;
+                if a == 255 && (exact_all || i >= tail_from) { 256 } else { a }
             };
-            for k in 0..3 {
-                d[k] = (d[k] as i32 + (((s[k] as i32 - d[k] as i32) * a) >> 8)) as u8;
+            for c in 0..3 {
+                d[c] = (d[c] as i32 + (((s[c] as i32 - d[c] as i32) * a) >> 8)) as u8;
             }
             d[3] = d[3].max(s[3]);
         }
@@ -295,7 +685,25 @@ pub fn blit_alpha(dst: &mut [[u8; 4]], w: usize, h: usize, img: &Image, x: i32, 
 pub struct MenuItem {
     pub name: String,
     pub key: char,
+    /// Bytes 34–35, big-endian. Read the way Bryce 3D.exe builds its menu text (code at
+    /// 0x4fc8c6): 0x02 greyed, 0x10 has a key equivalent, 0x20 "Ctrl+", 0x40 or 0x80 "Alt+",
+    /// 0x100 "Shift+"; the key is byte 33 upper-cased.
+    pub flags: u16,
     pub command: String,
+}
+
+impl MenuItem {
+    /// (ctrl, alt, shift, key) when the item has a key equivalent.
+    pub fn shortcut(&self) -> Option<(bool, bool, bool, char)> {
+        let f = self.flags;
+        (f & 0x10 != 0 && self.key.is_ascii_graphic()).then(|| (f & 0x20 != 0, f & 0xc0 != 0, f & 0x100 != 0, self.key.to_ascii_uppercase()))
+    }
+
+    /// The accelerator text the original shows ("Ctrl+Alt+N").
+    pub fn shortcut_text(&self) -> String {
+        let Some((c, a, s, k)) = self.shortcut() else { return String::new() };
+        format!("{}{}{}{k}", if c { "Ctrl+" } else { "" }, if a { "Alt+" } else { "" }, if s { "Shift+" } else { "" })
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -318,6 +726,7 @@ pub fn load_menus(path: &std::path::Path) -> Result<Vec<Menu>, String> {
                 .map(|it| MenuItem {
                     name: cstr(&it[..32]),
                     key: (it[33] as char),
+                    flags: u16::from_be_bytes([it[34], it[35]]),
                     command: String::from_utf8_lossy(&it[36..40]).into_owned(),
                 })
                 .collect();

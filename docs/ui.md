@@ -6,15 +6,49 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
 * Data/*.dat are CCmF composites, the same container as scenes. Classes:
   * ImageIV32ARGB: rle2 images, decoded like C3dCImage. The size comes from an "imge" "iv32"
     header: in the record's meta block, or matched by pixel count.
-  * elem (472 bytes): Mac Rect at 0x180 (top, left, bottom, right), flags at 0x1cc, kind at
-    0x1d4. Kind low nibble 0xe marks pop-up menu items.
+  * elem (472 bytes): Mac Rect at 0x180 (top, left, bottom, right) in the parent's frame,
+    positioning options 0x190 with fractions at 0x194 (position) and 0x19C (scale), priority
+    0x1C4, message mask 0x1CC (0x10000 = drawn), kind 0x1D4 (bit 0 visible). Full layout in
+    docs/re-notes/ui-blit.md.
+  * imel: the element's picture: image name 0x1C, image layer 0x98, opacity 0xC8, flags 0xD0
+    (bit 8 UseAlpha, bit 16 AutoTile).
+  * eset: an element's children, named after the parent; 80-byte entries naming each child
+    with its priority.
   * ixim: state image names for an element (normal / hilited / selected ...). Same resource id
     as its elem.
   * canv: the palette canvas, height at 0x20 and width at 0x24.
-  * imel, ixtx, txel, fost, menu, hoca, eset, coel, imca: not decoded yet.
-* Workspace (measured by template matching on a screenshot of the original): 800×600 with the
-  control palette at (0,0), create/edit/sky tabs at (140,0), time palette at (300,560), display
-  palette at (780,200), doc view 640×480 at (140,80).
+  * ixtx, txel, fost, hoca, coel, imca: see docs/re-notes/ui-blit.md.
+* Drawing, as Bryce's Axiom library does it (docs/re-notes/ui-blit.md):
+  * The palette is the element tree from its esets: children sorted by priority, placed by
+    CElement::EvaluateLocation's rules (edge pins, centring, scale to parent), hidden ones
+    (kind bit 0 clear, or no 0x10000 in the mask) left out with their children.
+  * Each picture is drawn straight onto what is already on screen, with weight
+    K = (int)(opacity × 256 + 0.5). Without UseAlpha K = 256 copies the colour; with it
+    a = srcA × K >> 8 and each channel is d + floor((s − d) × a / 256), except that the last
+    1–4 pixels of each row copy exactly at a = 255. AutoTile pictures repeat over the element.
+  * Time palette buttons rest at opacity 0 and the tab arrows at 0.15, as in the files.
+  * The palette background picture (the canvas's own) copies exactly at alpha 255.
+  * Tab labels ("edit text") are only drawn under the cursor (measured).
+  * REBORN_BLEND_LEGACY and REBORN_UI_FLAT bring back the earlier measured blend and the flat
+    file-order drawing.
+* Workspace (measured on Wine captures of the original, workdata/ui/open-*.png): the screen is
+  black and the workspace, (area + 160) × (area + 118), is centred 19 px low. The area is the
+  document resolution, at least 480×360. Control palette at (0,0), create / edit / sky tabs at
+  (140,0), display palette right of the area and bottom-aligned with it, time palette under the
+  area from x = 140 to the workspace's right edge (stretched; its own positioning options keep
+  the controls at the right). White under the control palette and the area, grey 106 at the top
+  right; the area is tiled with docwindow.dat's "paper". The render is centred in a 1 px grey
+  128 frame.
+* Opening a scene renders it, as the original does (REBORN_OPEN_WIREFRAME opens in wireframe).
+* The time guide: line from 14 px into the guide to 34 px short of its end; 100 px per second,
+  less when the animation would not fit; recorded span green to the duration with a 5 px end
+  cap; ticks every 25 px, white at alpha 127; the scrubber's left edge 14 px left of the current
+  time. On earth.br3 the original's ticks sit 2 px further right (not explained yet).
+* The menu bar is a real Windows menu bar (muda), shown while the cursor is at the top edge of
+  the screen; the workspace does not move. Shortcuts come from the item's flag word (bytes
+  34–35): 0x10 has a key, 0x20 Ctrl, 0x40/0x80 Alt, 0x100 Shift, 0x02 greyed, as Bryce 3D.exe
+  builds its menu text (code at 0x4fc8c6): Document Setup is Ctrl+Alt+N, Animation Setup
+  Ctrl+Shift+N. REBORN_DRAWNMENU keeps the drawn bar.
 * Tools: `reborn-ui-dump <file.dat> [out.png]` lists elements and composes a palette.
   `bryce-reborn [scene.br3]` opens the workspace window (winit + softbuffer). It shows hover states
   and renders the scene into the doc view; render buttons re-render.
@@ -39,12 +73,11 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
   the key equivalent at 33, a modifier at 35 and a four-character command at 36 ("sepr" is a
   separator). Ids below 100 are the Windows menus (File, Edit, Objects, Help); 1xx are the Mac
   copies. The bar appears when the cursor reaches the top edge, as in Bryce.
-  Commands wired so far: New Document, Render, Clear and Render, Clear/Cut (delete selected),
-  Duplicate, Quit. Menu text uses the public-domain font8x8 glyphs, not Bryce's fonts.
+  The drawn bar (REBORN_DRAWNMENU, or off Windows) uses the public-domain font8x8 glyphs.
 * View control: clicking cycles camera view → top, bottom, front, back, left, right (orthographic;
   Camera::ortho holds the half-height), then back to the document camera.
 * Nano preview: an 80×60 render of the current view in the control palette's preview box.
-* Status: object count, polygon count (meshes plus terrain triangles) and the time readout.
+* Status: at rest only the time readout shows under the control palette, as on the original.
 
 ## Materials Lab (materialcomposer.dat, colorpicker.dat)
 
@@ -109,7 +142,7 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
 
 ## Time palette (timepalette.dat)
 
-* Start, previous frame, next frame, end and play work. Dragging the scrubber moves through time; one pixel is 1/100 of the animation.
+* Start, previous frame, next frame, end and play work. Dragging the scrubber moves through time along the guide (100 px per second, or the guide length over the duration when longer).
 * The status panel shows Bryce's timecode (hh:mm:ss.frames at the document's frame rate).
 * Changing the time re-evaluates the file's tracks at that time. The app keeps its own objects, material edits and the view control's camera, and takes the animated placements, camera, sun and lights.
 * Play advances in real time at the document's frame rate until the end.
@@ -152,3 +185,30 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
   * Volume mode keeps Diffusion, Ambience and Specularity and replaces the other rows with Base Density, Edge Softness, Fuzzy Factor and Quality/Speed, at the density, edge, fuzziness and quality slider rects (y 68, 86, 104, 122).
   * Base density drives `Volume::base`. Edge softness, fuzzy factor and quality are shown but don't affect the render yet.
   * The darkened overlay behind the volume rows is Bryce Reborn's stand-in for Bryce's volume panel art, whose placement isn't known yet.
+
+## Interface style
+
+* Classic (default): the original's look and behaviour, as described above.
+* Modern (F11, the `modern_ui` preference, or REBORN_MODERN=1): a resizable window with the
+  native menu bar always shown, the workspace frame alone (no screen margin) scaled to fit the
+  window (whole multiples stay sharp, other sizes are bilinear) on a dark surround (#1f2023).
+  Window positions map to interface pixels through the same transform for clicks and hover.
+
+## Palette text
+
+* Palette text uses Bryce's own outline fonts from Data/system.dat ("helvetica",
+  "helvetica bold"; reborn-core::font), set by the text element's style ("fost": font, size,
+  colour). The time readout is txel "smpte" in "smpte fost": helvetica bold, 12 px, grey 103,
+  blended like Axiom's BlastColor. Pen and baseline were fitted to the capture
+  (examples/fontprobe.rs): 0.875 px left of the element, baseline 9 px below its top. The
+  coverage rasterizer is a generic exact-area one, so edges can differ by a level or two.
+* Hover help: each element may have an "ixtx" record named after it (u16 length, the
+  bytes, a NUL, padded to an even offset, from 0x18) holding lines such as "25Create" and
+  "12Sphere". Bryce 3D.exe 0x4062F0 reads the two digits as the size (anything over 23
+  becomes 22) and places the lines relative to the readout: the bottom line spans
+  smpte.top - size - 6 .. smpte.top - 4, the top line ends 2 px into it and is size + 1 tall
+  (one line alone sits just above smpte.top - 4). Both are centred, rounded to a whole pixel.
+  The baseline is ceil(0.75 size) below the rect's top, fitted to st-hover-sphere.png and the
+  readout (not read from Axiom). A txel with an empty style name uses the fost named after
+  itself (the multiplex texts). Not modelled: the exe drops both sizes to 9 when an
+  unidentified value at [this+0x1C] is below 460.

@@ -13,3 +13,6 @@ png = "0.18.1"
 [[bin]]
 name = "bryce-reborn"
 path = "src/main.rs"
+
+[target."cfg(windows)".dependencies]
+muda = "0.17"

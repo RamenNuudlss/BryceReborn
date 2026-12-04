@@ -141,6 +141,10 @@ $env:REBORN_BRYCE = "C:\Program Files\Bryce 3D"
 
 On macOS or Linux, the same `cargo build --release` works; set `REBORN_BRYCE` with `export`. To keep the setting on Windows, run `setx REBORN_BRYCE "C:\Program Files\Bryce 3D"` (it applies to new windows).
 
+### Classic or modern interface
+
+By default Bryce Reborn looks and behaves like the original: it takes the whole screen, centres the workspace on black, renders the scene as it opens, and shows the File / Edit / Objects / Help menu bar only while the cursor touches the top edge of the screen. Press **F11** to switch to the modern interface: a normal resizable window with the menu bar always shown, a dark surround, and the workspace scaled smoothly to fit. Press F11 again to go back. The choice is saved with your preferences. `REBORN_MODERN=1` or `0` overrides it for one run.
+
 Saving writes `<name> (Bryce Reborn).br3` next to the scene, so your originals are never overwritten. Preferences, texture presets and the picture library live in `%APPDATA%\Bryce Reborn`.
 
 ### Rendering from the command line

@@ -9,6 +9,7 @@ pub mod material;
 pub mod mesh;
 pub mod import;
 pub mod bnoise;
+pub mod font;
 pub mod btexture;
 pub mod picture;
 pub mod noise;

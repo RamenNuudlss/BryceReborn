@@ -16,6 +16,7 @@ mod dte;
 mod qtex;
 mod pictedit;
 mod texio;
+mod native_menu;
 
 use reborn_core::picture::Image;
 use reborn_core::glam::{Mat3, Vec3};
@@ -67,8 +68,33 @@ fn set_layout(screen: Option<(usize, usize)>, doc: Option<(usize, usize)>) {
         (l.dw, l.dh) = (w.max(16), h.max(16));
     }
     (l.aw, l.ah) = (l.dw.max(480), l.dh.max(360));
+    if modern() {
+        // Modern interface: the frame is just the workspace; the window scales it to fit.
+        (l.sw, l.sh, l.ox, l.oy) = (l.aw + 160, l.ah + 118, 0, 0);
+        return;
+    }
     l.ox = ((l.sw as i32 - (l.aw as i32 + 160)) / 2).max(0);
     l.oy = ((l.sh as i32 - (l.ah as i32 + 118)) / 2 + 19).max(0);
+}
+
+/// The interface style. Classic (the default) is the original's: the whole screen, black
+/// round the workspace, the menu bar only while the cursor is at the top edge. Modern is a
+/// normal resizable window with the menu bar always shown, a dark neutral surround and the
+/// workspace scaled smoothly to fit. Set by the "modern_ui" preference, REBORN_MODERN=1/0, or
+/// F11 at run time.
+static MODERN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn modern() -> bool {
+    MODERN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Window pixels -> interface pixels: (scale, x offset, y offset), set by redraw.
+static VIEW: std::sync::Mutex<(f64, f64, f64)> = std::sync::Mutex::new((1.0, 0.0, 0.0));
+
+/// A window position in interface (workspace frame) pixels.
+fn to_ws(x: f64, y: f64) -> (i32, i32) {
+    let (k, dx, dy) = *VIEW.lock().unwrap();
+    (((x - dx) / k).floor() as i32, ((y - dy) / k).floor() as i32 + native_menu::offset())
 }
 
 /// Device pixels per interface pixel (whole numbers only, so the art stays sharp).
@@ -84,12 +110,7 @@ fn ws_h() -> usize {
     lay().sh
 }
 
-/// The view area's top-left corner on the screen, and the document's rectangle inside it
-/// (centred): (x, y, w, h).
-fn area_origin() -> (i32, i32) {
-    let l = lay();
-    (l.ox + 140, l.oy + 80)
-}
+/// The document's rectangle on the screen, centred in the view area: (x, y, w, h).
 fn doc_rect() -> (i32, i32, i32, i32) {
     let l = lay();
     (l.ox + 140 + (l.aw - l.dw + 1) as i32 / 2, l.oy + 80 + (l.ah - l.dh + 1) as i32 / 2, l.dw as i32, l.dh as i32)
@@ -99,6 +120,40 @@ struct Palette {
     ui: UiFile,
     x: i32,
     y: i32,
+    /// Root size when the palette is stretched (the time palette spans the view area).
+    size: Option<(usize, usize)>,
+    /// Each element's rectangle in palette coordinates from the element tree (None when the
+    /// element is not placed: no eset reaches it, or the file has no esets).
+    placed: Vec<Option<reborn_core::ui::Rect>>,
+}
+
+impl Palette {
+    fn new(ui: UiFile) -> Palette {
+        let mut p = Palette { ui, x: 0, y: 0, size: None, placed: Vec::new() };
+        p.place();
+        p
+    }
+
+    fn dims(&self) -> (usize, usize) {
+        self.size.or_else(|| self.ui.size()).unwrap_or((1, 1))
+    }
+
+    /// Lay the element tree out for the current root size.
+    fn place(&mut self) {
+        self.placed = vec![None; self.ui.elements.len()];
+        if self.ui.esets.is_empty() || std::env::var_os("REBORN_UI_FLAT").is_some() {
+            return;
+        }
+        let (w, h) = self.dims();
+        for pl in self.ui.tree(w as i32, h as i32) {
+            self.placed[pl.elem].get_or_insert(pl.rect);
+        }
+    }
+
+    /// An element's rectangle in palette coordinates.
+    fn rect(&self, ei: usize) -> reborn_core::ui::Rect {
+        self.placed.get(ei).copied().flatten().unwrap_or(self.ui.elements[ei].rect)
+    }
 }
 
 /// Draw 8×8 text (public-domain font8x8 glyphs) into the workspace buffer.
@@ -163,6 +218,12 @@ struct Workspace {
     states: std::collections::HashMap<String, usize>,
     /// docwindow.dat: the view area's paper tile and the document's chiclets.
     docwin: Option<UiFile>,
+    /// Animation duration and current time shown by the time guide.
+    guide_time: (f32, f64),
+    /// Pixels per second on the time guide (set by time_guide).
+    guide_scale: f32,
+    /// Bryce's palette fonts from Data/system.dat, by name.
+    fonts: std::collections::HashMap<String, reborn_core::font::OutlineFont>,
 }
 
 impl Workspace {
@@ -173,14 +234,19 @@ impl Workspace {
         let mut palettes = Vec::new();
         for (f, x, y) in layout {
             match UiFile::load(&data.join(f)) {
-                Ok(ui) => palettes.push(Palette { ui, x, y }),
+                Ok(ui) => palettes.push(Palette { x, y, ..Palette::new(ui) }),
                 Err(e) => eprintln!("bryce-reborn: {e}"),
             }
         }
         let tabs = ["editpalette.dat", "skyfogpalette.dat"].iter().filter_map(|f| UiFile::load(&data.join(f)).ok()).collect();
         let menus = reborn_core::ui::load_menus(&data.join("menus.dat")).unwrap_or_default();
         let docwin = UiFile::load(&data.join("docwindow.dat")).ok();
-        let mut ws = Workspace { palettes, menus, menubar: false, open_menu: None, menu_hover: None, tabs, doc: None, nano: None, status: Vec::new(), hover: None, states: Default::default(), docwin };
+        let mut ws = Workspace { palettes, menus, menubar: false, open_menu: None, menu_hover: None, tabs, doc: None, nano: None, status: Vec::new(), hover: None, states: Default::default(), docwin, guide_time: (0.0, 0.0), guide_scale: 100.0, fonts: Default::default() };
+        for n in ["helvetica", "helvetica bold"] {
+            if let Some(f) = reborn_core::font::OutlineFont::load(&data.join("system.dat"), n) {
+                ws.fonts.insert(n.to_string(), f);
+            }
+        }
         ws.relayout();
         ws
     }
@@ -192,10 +258,112 @@ impl Workspace {
     fn relayout(&mut self) {
         let l = lay();
         let (aw, ah) = (l.aw as i32, l.ah as i32);
-        let pos = [(0, 0), (140, 0), (140 + aw - 480, 80 + ah), (140 + aw, 80 + ah - 360)];
-        for (p, (x, y)) in self.palettes.iter_mut().zip(pos) {
+        // The time palette's root is stretched from the area's left edge to the workspace's
+        // right edge (area width + 20); its own positioning options keep the controls at the
+        // right and stretch the guide (open-calypsospacebase.png, an 800-wide area).
+        let pos = [(0, 0), (140, 0), (140, 80 + ah), (140 + aw, 80 + ah - 360)];
+        for (i, (p, (x, y))) in self.palettes.iter_mut().zip(pos).enumerate() {
             (p.x, p.y) = (l.ox + x, l.oy + y);
+            // The control palette's root fills the workspace's height: its text container is
+            // pinned to the bottom (the time readout sits 5 px above the workspace's bottom).
+            if i == 0 && std::env::var_os("REBORN_UI_FLAT").is_none() {
+                p.size = Some((140, (ah + 118) as usize));
+            }
+            if i == 2 && std::env::var_os("REBORN_UI_FLAT").is_none() {
+                let h = p.ui.size().map_or(38, |s| s.1);
+                p.size = Some(((aw + 20).max(1) as usize, h));
+            }
+            p.place();
         }
+        self.time_guide();
+    }
+
+    /// The time guide as the original draws it (measured on workdata/ui/open-calypsospacebase.png,
+    /// 3.07 s, and open-earth.png, 10.04 s opened at 10 s): the guide line runs from 14 px into
+    /// the guide to 34 px short of its right end; time maps at 100 px per second, or less when
+    /// the animation would not fit (earth: 452 px for 10.04 s, 45 px/s); the recorded span is
+    /// green from 0 to the duration with its 5 px end cap centred on the end; tick marks every
+    /// 25 px from the line's left are white at alpha 127; the scrubber's left edge is 14 px left
+    /// of the current time. (Earth's ticks sit 2 px further right; not explained yet.)
+    /// REBORN_UI_FLAT leaves the guide as stored.
+    fn time_guide(&mut self) {
+        let (dur, t) = self.guide_time;
+        let Some(p) = self.palettes.get_mut(2) else { return };
+        let Some(tg) = p.ui.elements.iter().position(|e| e.name == "time guide").and_then(|i| p.placed.get(i).copied().flatten()) else { return };
+        use reborn_core::ui::Rect;
+        let r = |l: i32, t: i32, w: i32, h: i32| Rect { top: t, left: l, bottom: t + h, right: l + w };
+        let (gl, gt, len) = (tg.left + 14, tg.top + 9, (tg.width() - 48).max(1));
+        let s = if dur > 0.0 { (len as f32 / dur).min(100.0) } else { 100.0 };
+        self.guide_scale = s;
+        let Some(p) = self.palettes.get_mut(2) else { return };
+        let x = |time: f32| gl + (time * s) as i32;
+        let end = x(dur.max(0.0));
+        let o = &mut p.ui.overrides;
+        o.insert("guide line".into(), r(gl, gt, len, 5));
+        o.insert("guide recorded".into(), r(gl, gt + 1, end - gl, 4));
+        o.insert("guide working".into(), r(gl, gt + 1, end - gl, 4));
+        o.insert("guide working cap right".into(), r(end - 2, gt, 5, 5));
+        o.insert("ticker mark".into(), r(gl, gt, len, 5));
+        o.insert("scrubber".into(), r(x(t as f32) - 14, tg.top + 7, 32, 13));
+        let mut ticks = Image { w: len as usize, h: 5, px: vec![[0, 0, 0, 0]; len as usize * 5] };
+        for c in (25..len as usize).step_by(25) {
+            for y in 0..5 {
+                ticks.px[y * ticks.w + c] = [255, 255, 255, 127];
+            }
+        }
+        p.ui.images.insert("ticker mark".into(), std::sync::Arc::new(ticks));
+        p.place();
+    }
+
+    /// Draw `s` in text element `elem` of palette `pi` in the element's font style at `size`
+    /// px, inside `r` (palette coordinates): centred to a whole pixel when the txel flags have
+    /// 0x80 (rounded; floor is 1 px left and an unrounded pen blurs, on st-hover-sphere.png), baseline
+    /// ceil(0.75 size) below the rect's top. The baseline rule is fitted, not read: it puts
+    /// the 12 px time readout 9 px down (open-calypsospacebase.png) and, with the rects from
+    /// 0x4062F0, "Sphere" (12 px) and "Create" (22 px) on st-hover-sphere.png.
+    fn draw_text(&self, px: &mut [[u8; 4]], pi: usize, elem: &str, s: &str, size: f32, r: reborn_core::ui::Rect) {
+        let Some(p) = self.palettes.get(pi) else { return };
+        let Some((_, style, flags)) = p.ui.texts.get(elem) else { return };
+        let Some(st) = p.ui.styles.get(style) else { return };
+        let Some(font) = self.fonts.get(&st.font) else { return };
+        let w = font.width(s, size);
+        let x = if flags & 0x80 != 0 { (p.x + r.left) as f32 + ((r.width() as f32 - w) / 2.0).round() } else { (p.x + r.left) as f32 };
+        let base = (p.y + r.top) as f32 + (0.75 * size).ceil();
+        font.draw(px, ws_w(), ws_h(), x, base, s, size, st.argb);
+    }
+
+    /// Lay out the help lines of the element under the cursor the way Bryce 3D.exe 0x4062F0
+    /// does: each line is "<size><text>"; the size is atoi of the two digits, and anything
+    /// over 23 becomes 22 (the exe also drops both to 9 when a value at [this+0x1C] is below
+    /// 460; not modelled, that field is not identified). Rects are relative to the "smpte"
+    /// readout (global 0x634F28): with two lines the bottom one spans smpte.top - size - 6 ..
+    /// smpte.top - 4 and the top one ends 2 px into it and is its size + 1 tall; a lone top
+    /// line sits at its own height above smpte.top - 4 (opts 0x500, then moved up by the
+    /// readout's height + 4). Left and right stay the elements' own.
+    fn help_lines(&self, lines: &[String]) -> Vec<(&'static str, String, f32, reborn_core::ui::Rect)> {
+        let Some(p) = self.palettes.first() else { return Vec::new() };
+        let find = |n: &str| p.ui.elements.iter().position(|e| e.name == n).map(|i| p.rect(i));
+        let (Some(sm), Some(top), Some(bot)) = (find("smpte"), find("top multiplex text"), find("bottom multiplex text")) else { return Vec::new() };
+        let parse = |l: &String| {
+            let n: i32 = l.get(..2).and_then(|d| d.parse().ok()).unwrap_or(0);
+            (if n > 23 { 22 } else { n }, l.get(2..).unwrap_or("").to_string())
+        };
+        let (t, b) = (lines.first().map(parse), lines.get(1).map(parse));
+        let mut out = Vec::new();
+        match (t, b) {
+            (Some((ts, tt)), Some((bs, bt))) => {
+                let br = reborn_core::ui::Rect { top: sm.top - bs - 6, bottom: sm.top - 4, ..bot };
+                let tr = reborn_core::ui::Rect { bottom: br.top + 2, top: br.top + 2 - ts - 1, ..top };
+                out.push(("top multiplex text", tt, ts as f32, tr));
+                out.push(("bottom multiplex text", bt, bs as f32, br));
+            }
+            (Some((ts, tt)), None) => {
+                let h = self.palettes[0].ui.elements.iter().find(|e| e.name == "top multiplex text").map_or(top.height(), |e| e.rect.height());
+                out.push(("top multiplex text", tt, ts as f32, reborn_core::ui::Rect { top: sm.top - 4 - h, bottom: sm.top - 4, ..top }));
+            }
+            _ => {}
+        }
+        out
     }
 
     /// Show tab `t` (0 create, 1 edit, 2 sky&fog) in the top palette slot.
@@ -212,6 +380,7 @@ impl Workspace {
         } else if let Some(cur) = self.tabs.pop() {
             self.palettes[1].ui = cur;
         }
+        self.palettes[1].place();
     }
 
     fn element_at(&self, x: i32, y: i32) -> Option<(usize, usize)> {
@@ -220,6 +389,13 @@ impl Workspace {
             let mut order: Vec<(usize, &reborn_core::ui::Element)> = p.ui.elements.iter().enumerate().skip(1).collect();
             order.sort_by_key(|(_, e)| !(e.name.starts_with("align ") && e.name != "align options"));
             for (ei, e) in order {
+                // Placed by the element tree: the rectangle is already in palette coordinates.
+                if p.placed.get(ei).copied().flatten().is_some() {
+                    if e.kind & 0xf != 0xe && (!e.states.is_empty() || e.name.ends_with(" text")) && p.rect(ei).contains(x - p.x, y - p.y) {
+                        return Some((pi, ei));
+                    }
+                    continue;
+                }
                 // Align's nine buttons are laid out relative to the align tool.
                 let (ox, oy) = if e.name.starts_with("align ") && e.name != "align options" {
                     match p.ui.elements.iter().find(|a| a.name == "align") {
@@ -273,27 +449,65 @@ impl Workspace {
             fill(&mut px, fx0, fy0, fx1, fy1, [128, 128, 128, 255]);
             blit(&mut px, sw, sh, doc, x, y);
         }
-        for (k, line) in self.status.iter().enumerate() {
-            let x = wx + 70 - line.len() as i32 * 7 / 2;
-            text(&mut px, x, wy + wh - 34 + k as i32 * 11, line, [40, 40, 40, 255]);
-        }
+        // The status (time readout) is drawn below with the palettes, in Bryce's font.
         for (pi, p) in self.palettes.iter().enumerate() {
-            let Some(base) = p.ui.compose() else { continue };
-            blit(&mut px, ws_w(), ws_h(), &base, p.x, p.y);
-            // Value-driven state images (Sky & Fog thumbnails, the view control's current view).
+            if std::env::var_os("REBORN_BLEND_LEGACY").is_some() {
+                let Some(base) = p.ui.compose() else { continue };
+                blit(&mut px, ws_w(), ws_h(), &base, p.x, p.y);
+            } else {
+                let (w, h) = p.dims();
+                p.ui.compose_onto_sized(&mut px, ws_w(), ws_h(), p.x, p.y, w, h);
+            }
+            // Value-driven state images (Sky & Fog thumbnails, the view control's current view),
+            // drawn the way the element draws itself (copy or alpha blend, per its imel).
             {
-                for e in &p.ui.elements {
+                for (ei, e) in p.ui.elements.iter().enumerate() {
                     if let Some(&st) = self.states.get(&e.name) {
                         if let Some(img) = p.ui.element_image(e, st) {
-                            blit(&mut px, ws_w(), ws_h(), img, p.x + e.rect.left, p.y + e.rect.top);
+                            let r = p.rect(ei);
+                            reborn_core::ui::blit_k(&mut px, ws_w(), ws_h(), img, p.x + r.left, p.y + r.top, 256, e.blend().1);
+                        }
+                    }
+                }
+            }
+            // The time readout: txel "smpte" in its font style (helvetica bold, 12 px, grey 103),
+            // pen 0.875 px left of the element and baseline 9 px below its top, both fitted to
+            // the capture (workdata/ui/open-calypsospacebase.png; examples/fontprobe.rs).
+            if pi == 0 {
+                let smpte = p.ui.elements.iter().position(|e| e.name == "smpte");
+                let style = p.ui.texts.get("smpte").and_then(|t| p.ui.styles.get(&t.1));
+                // Help for the element under the cursor in the multiplex lines above the readout
+                // (st-hover-sphere.png: "Create" over "Sphere", both centred).
+                if let Some((hp, he)) = self.hover {
+                    let name = &self.palettes[hp].ui.elements[he].name;
+                    if let Some(lines) = self.palettes[hp].ui.help.get(name) {
+                        for (elem, txt, size, r) in self.help_lines(lines) {
+                            self.draw_text(&mut px, 0, elem, &txt, size, r);
+                        }
+                    }
+                }
+                match (smpte, style, style.and_then(|st| self.fonts.get(&st.font))) {
+                    (Some(ei), Some(st), Some(font)) if std::env::var_os("REBORN_UI_FLAT").is_none() => {
+                        let r = p.rect(ei);
+                        for (k, line) in self.status.iter().enumerate() {
+                            let base = (p.y + r.top + 9) as f32 + k as f32 * st.size;
+                            font.draw(&mut px, ws_w(), ws_h(), (p.x + r.left) as f32 - 0.875, base, line, st.size, st.argb);
+                        }
+                    }
+                    _ => {
+                        let (l, wh) = (lay(), lay().ah as i32 + 118);
+                        for (k, line) in self.status.iter().enumerate() {
+                            let x = l.ox + 70 - line.len() as i32 * 7 / 2;
+                            text(&mut px, x, l.oy + wh - 34 + k as i32 * 11, line, [40, 40, 40, 255]);
                         }
                     }
                 }
             }
             // Nano preview inside the control palette.
             if pi == 0 {
-                if let (Some(n), Some(e)) = (&self.nano, p.ui.elements.iter().find(|e| e.name == "nano preview")) {
-                    blit(&mut px, ws_w(), ws_h(), n, p.x + e.rect.left, p.y + e.rect.top);
+                if let (Some(n), Some(ei)) = (&self.nano, p.ui.elements.iter().position(|e| e.name == "nano preview")) {
+                    let r = p.rect(ei);
+                    blit(&mut px, ws_w(), ws_h(), n, p.x + r.left, p.y + r.top);
                 }
             }
             if let Some((hp, he)) = self.hover {
@@ -302,7 +516,8 @@ impl Workspace {
                     // Hilited state image when the element has one.
                     let hil = e.states.iter().position(|s| s.ends_with("hilited")).or_else(|| e.states.iter().position(|s| s.ends_with("selected")));
                     if let Some(img) = hil.and_then(|i| p.ui.element_image(e, i)) {
-                        blit(&mut px, ws_w(), ws_h(), img, p.x + e.rect.left, p.y + e.rect.top);
+                        let r = p.rect(he);
+                        blit(&mut px, ws_w(), ws_h(), img, p.x + r.left, p.y + r.top);
                     }
                 }
             }
@@ -335,8 +550,9 @@ impl Workspace {
                     }
                     let c = if hot { [255, 255, 255, 255] } else { [0, 0, 0, 255] };
                     text(&mut px, x0 + 8, y + 3, &it.name, c);
-                    if it.key.is_ascii_alphanumeric() && it.key != 'n' {
-                        text(&mut px, x0 + w - 28, y + 3, &format!("^{}", it.key.to_ascii_uppercase()), c);
+                    let sc = it.shortcut_text();
+                    if !sc.is_empty() {
+                        text(&mut px, x0 + w - 4 - sc.len() as i32 * 7, y + 3, &sc, c);
                     }
                 }
             }
@@ -532,6 +748,10 @@ impl App {
         match std::fs::read(&path) {
             Ok(b) => {
                 self.load_bytes(b);
+                // The original renders a scene as soon as it opens it (workdata/ui/open-*.png:
+                // the render-resolution image centred on the paper). REBORN_OPEN_WIREFRAME opens
+                // in wireframe instead.
+                self.rendered = self.scene_data.is_some() && std::env::var_os("REBORN_OPEN_WIREFRAME").is_none();
                 if self.prefs.last_scene.as_deref() != Some(path.as_str()) && std::env::var("REBORN_SNAPSHOT").is_err() {
                     self.prefs.last_scene = Some(path.clone());
                     self.prefs.save();
@@ -591,7 +811,8 @@ impl App {
         }
     }
 
-    /// Bryce opens in wireframe; the render buttons replace it with the rendered image.
+    /// The document: the render (as after opening a scene or pressing a render button) or the
+    /// wireframe (after any edit).
     fn update_doc(&mut self) {
         self.sync_sky_states();
         let Some(scene) = &self.scene_data else { return };
@@ -606,6 +827,10 @@ impl App {
             .sum();
         // At rest the original shows only the time readout under the control palette.
         let _ = polys;
+        if self.ws.guide_time != (self.anim[0], self.time) {
+            self.ws.guide_time = (self.anim[0], self.time);
+            self.ws.time_guide();
+        }
         self.ws.status = vec![if self.time_frames { format!("frame {}", (self.time * self.anim[1] as f64).round() as i64) } else { timecode(self.time, self.anim[1]) }];
         // The view control shows the current view: "view control 0" is the camera view (the
         // original's look right after opening a scene).
@@ -662,8 +887,8 @@ impl App {
 
     fn ws_cursor(&self) -> (i32, i32) {
         let Some(win) = &self.window else { return (0, 0) };
-        let k = pixel_scale(win);
-        ((self.cursor.0 / k as f64) as i32, (self.cursor.1 / k as f64) as i32)
+        let _ = win;
+        to_ws(self.cursor.0, self.cursor.1)
     }
 
     fn refresh(&mut self) {
@@ -3414,8 +3639,15 @@ impl App {
         // workspace); on a high-DPI display each interface pixel covers k×k device pixels.
         let Some(window) = self.window.clone() else { return };
         let size = window.inner_size();
+        if modern() {
+            self.redraw_modern(&window);
+            return;
+        }
         let k = pixel_scale(&window);
-        let want = ((size.width as usize / k).max(1), (size.height as usize / k).max(1));
+        *VIEW.lock().unwrap() = (k as f64, 0.0, 0.0);
+        native_menu::track_client(window.inner_position().map(|p| p.y).unwrap_or(0), k as i32);
+        let off = native_menu::offset().max(0) as usize;
+        let want = ((size.width as usize / k).max(1), (size.height as usize / k).max(1) + off);
         if (lay().sw, lay().sh) != want {
             set_layout(Some(want), None);
             self.ws.relayout();
@@ -3428,7 +3660,7 @@ impl App {
         let (ww, wh) = (size.width as usize, size.height as usize);
         let (fw, fh) = want;
         for y in 0..wh {
-            let sy = (y / k).min(fh - 1);
+            let sy = (y / k + off).min(fh - 1);
             for x in 0..ww {
                 let p = frame[sy * fw + (x / k).min(fw - 1)];
                 buf[y * ww + x] = (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32;
@@ -3438,9 +3670,114 @@ impl App {
     }
 }
 
+impl App {
+    /// Modern interface: the workspace frame scaled to fit the window (whole multiples stay
+    /// sharp; in between, bilinear), centred on a dark neutral surround.
+    fn redraw_modern(&mut self, window: &Window) {
+        let size = window.inner_size();
+        if (lay().sw, lay().sh) != (lay().aw + 160, lay().ah + 118) {
+            set_layout(None, None);
+            self.ws.relayout();
+        }
+        let (fw, fh) = (ws_w(), ws_h());
+        let (ww, wh) = (size.width as usize, size.height as usize);
+        let mut k = (ww as f64 / fw as f64).min(wh as f64 / fh as f64).max(0.05);
+        if (k - k.round()).abs() < 0.04 && k >= 1.0 {
+            k = k.round();
+        }
+        let (dx, dy) = (((ww as f64 - fw as f64 * k) / 2.0).floor(), ((wh as f64 - fh as f64 * k) / 2.0).floor());
+        *VIEW.lock().unwrap() = (k, dx, dy);
+        let frame = self.frame();
+        let Some(surface) = &mut self.surface else { return };
+        let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else { return };
+        surface.resize(w, h).ok();
+        let Ok(mut buf) = surface.buffer_mut() else { return };
+        const SURROUND: u32 = 0x1f2023;
+        let sharp = k.fract() == 0.0;
+        for y in 0..wh {
+            let fy = (y as f64 + 0.5 - dy) / k - 0.5;
+            for x in 0..ww {
+                let fx = (x as f64 + 0.5 - dx) / k - 0.5;
+                if fx < -0.5 || fy < -0.5 || fx > fw as f64 - 0.5 || fy > fh as f64 - 0.5 {
+                    buf[y * ww + x] = SURROUND;
+                    continue;
+                }
+                let p = if sharp {
+                    let q = frame[((fy + 0.5) as usize).min(fh - 1) * fw + ((fx + 0.5) as usize).min(fw - 1)];
+                    [q[0] as f64, q[1] as f64, q[2] as f64]
+                } else {
+                    let (x0, y0) = (fx.floor().max(0.0) as usize, fy.floor().max(0.0) as usize);
+                    let (x1, y1) = ((x0 + 1).min(fw - 1), (y0 + 1).min(fh - 1));
+                    let (tx, ty) = ((fx - x0 as f64).clamp(0.0, 1.0), (fy - y0 as f64).clamp(0.0, 1.0));
+                    let g = |xx: usize, yy: usize| frame[yy * fw + xx];
+                    let mut o = [0.0; 3];
+                    for (c, v) in o.iter_mut().enumerate() {
+                        let a = g(x0, y0)[c] as f64 * (1.0 - tx) + g(x1, y0)[c] as f64 * tx;
+                        let b = g(x0, y1)[c] as f64 * (1.0 - tx) + g(x1, y1)[c] as f64 * tx;
+                        *v = a * (1.0 - ty) + b * ty;
+                    }
+                    o
+                };
+                buf[y * ww + x] = (p[0].round() as u32) << 16 | (p[1].round() as u32) << 8 | p[2].round() as u32;
+            }
+        }
+        buf.present().ok();
+    }
+
+    /// F11: switch between the classic and the modern interface (saved as a preference).
+    fn toggle_modern(&mut self) {
+        let on = !modern();
+        MODERN.store(on, std::sync::atomic::Ordering::Relaxed);
+        self.prefs.modern_ui = on;
+        if std::env::var("REBORN_SNAPSHOT").is_err() {
+            self.prefs.save();
+        }
+        if let Some(win) = self.window.clone() {
+            let top = win.inner_position().map(|p| p.y).unwrap_or(0);
+            native_menu::set_shown(false, top);
+            if on {
+                win.set_fullscreen(None);
+                let _ = win.request_inner_size(LogicalSize::new((lay().aw + 160) as f64, (lay().ah + 118) as f64));
+                let top = win.inner_position().map(|p| p.y).unwrap_or(0);
+                native_menu::set_shown(true, top);
+            } else if std::env::var_os("REBORN_SCREEN").is_none() {
+                win.set_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
+            }
+            native_menu::OFFSET.store(0, std::sync::atomic::Ordering::Relaxed);
+            set_layout(None, None);
+            self.ws.relayout();
+            win.request_redraw();
+        }
+    }
+}
+
+/// Wakes the event loop from the native menu's callback.
+static PROXY: std::sync::OnceLock<std::sync::Mutex<winit::event_loop::EventLoopProxy<()>>> = std::sync::OnceLock::new();
+
+impl App {
+    /// Run commands chosen in the native menu bar.
+    fn native_commands(&mut self, el: &ActiveEventLoop) {
+        let cmds = native_menu::take_pending();
+        if cmds.is_empty() {
+            return;
+        }
+        for c in cmds {
+            self.command(el, &c);
+        }
+        if let Some(w) = &self.window {
+            w.request_redraw();
+        }
+    }
+}
+
 impl ApplicationHandler for App {
+    fn user_event(&mut self, el: &ActiveEventLoop, _: ()) {
+        self.native_commands(el);
+    }
+
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         use winit::event_loop::ControlFlow;
+        self.native_commands(el);
         if let Some((start, _)) = self.flyaround {
             // One turn every 12 seconds.
             let a = start.elapsed().as_secs_f32() * std::f32::consts::TAU / 12.0;
@@ -3472,10 +3809,29 @@ impl ApplicationHandler for App {
         if self.window.is_some() {
             return;
         }
-        // Bryce takes over the whole screen; REBORN_SCREEN=WxH opens a plain window of that size.
+        // Bryce takes over the whole screen (no title bar); REBORN_SCREEN=WxH opens a plain window
+        // of that size instead.
         let attrs = Window::default_attributes().with_title("Bryce Reborn").with_inner_size(LogicalSize::new(ws_w() as f64, ws_h() as f64));
-        let attrs = if std::env::var_os("REBORN_SCREEN").is_some() { attrs } else { attrs.with_maximized(true) };
+        let attrs = if std::env::var_os("REBORN_SCREEN").is_some() || modern() { attrs } else { attrs.with_fullscreen(Some(winit::window::Fullscreen::Borderless(None))) };
         let window = Rc::new(el.create_window(attrs).expect("window"));
+        {
+            use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            if let Ok(h) = window.window_handle() {
+                #[allow(irrefutable_let_patterns)]
+                if let RawWindowHandle::Win32(w) = h.as_raw() {
+                    native_menu::install(&self.ws.menus, w.hwnd.get());
+                    if modern() {
+                        native_menu::set_shown(true, window.inner_position().map(|p| p.y).unwrap_or(0));
+                    }
+                    if let Some(p) = PROXY.get() {
+                        let p = p.lock().unwrap().clone();
+                        native_menu::set_waker(move || {
+                            p.send_event(()).ok();
+                        });
+                    }
+                }
+            }
+        }
         let ctx = softbuffer::Context::new(window.clone()).expect("softbuffer");
         self.surface = Some(softbuffer::Surface::new(&ctx, window.clone()).expect("surface"));
         self.window = Some(window.clone());
@@ -3739,8 +4095,12 @@ impl ApplicationHandler for App {
                     Key::Named(NamedKey::Enter) if self.tedit.is_some() => self.close_tedit(true),
                     Key::Named(NamedKey::Escape) if self.matlab.is_some() => self.close_matlab(false),
                     Key::Named(NamedKey::Enter) if self.matlab.is_some() => self.close_matlab(true),
-                    Key::Character(c) if self.modifiers.control_key() => {
-                        let cmd = self.ws.menus.iter().flat_map(|m| m.items.iter()).find(|it| it.key.eq_ignore_ascii_case(&c.chars().next().unwrap_or(' ')) && it.command != "sepr").map(|it| it.command.clone());
+                    Key::Named(NamedKey::F11) => self.toggle_modern(),
+                    Key::Character(c) if self.modifiers.control_key() || self.modifiers.alt_key() => {
+                        // Match the whole key equivalent as menus.dat gives it (Ctrl/Alt/Shift + key).
+                        let (m, ch) = (self.modifiers, c.chars().next().unwrap_or(' ').to_ascii_uppercase());
+                        let want = (m.control_key(), m.alt_key(), m.shift_key(), ch);
+                        let cmd = self.ws.menus.iter().flat_map(|m| m.items.iter()).find(|it| it.shortcut() == Some(want)).map(|it| it.command.clone());
                         if let Some(cmd) = cmd {
                             self.command(el, &cmd);
                         }
@@ -3754,9 +4114,24 @@ impl ApplicationHandler for App {
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = (position.x, position.y);
+                // The native bar shows when the cursor touches the top edge of the screen and
+                // goes once it moves well below the bar.
+                if native_menu::active() && !modern() {
+                    if let Some(win) = self.window.clone() {
+                        let top = win.inner_position().map(|p| p.y).unwrap_or(0);
+                        let k = pixel_scale(&win) as f64;
+                        if !native_menu::shown() && position.y <= 0.5 {
+                            native_menu::set_shown(true, top);
+                            win.request_redraw();
+                        } else if native_menu::shown() && position.y > 60.0 * k {
+                            native_menu::set_shown(false, top);
+                            win.request_redraw();
+                        }
+                    }
+                }
                 {
                     let (cx, cy) = self.ws_cursor();
-                    let bar = cy < 14;
+                    let bar = cy < 14 && !native_menu::active();
                     let mh = self.ws.menu_item_at(cx, cy);
                     if bar != self.ws.menubar || mh != self.ws.menu_hover {
                         self.ws.menubar = bar;
@@ -3774,8 +4149,8 @@ impl ApplicationHandler for App {
                     let name = self.ws.palettes[pi].ui.elements[ei].name.clone();
                     self.drag = Some(((pi, ei), now));
                     if name == "scrubber" {
-                        // One pixel of the time line is 1/100 of the animation.
-                        let t = self.time + (now.0 - last.0) as f64 * (self.anim[0].max(1.0) as f64 / 100.0);
+                        // The scrubber follows the cursor along the guide's time scale.
+                        let t = self.time + (now.0 - last.0) as f64 / self.ws.guide_scale.max(1.0) as f64;
                         self.set_time(t);
                         return;
                     }
@@ -3792,9 +4167,7 @@ impl ApplicationHandler for App {
                     return;
                 }
                 if let Some(win) = &self.window {
-                    let k = pixel_scale(win) as f64;
-                    let x = (position.x / k) as i32;
-                    let y = (position.y / k) as i32;
+                    let (x, y) = to_ws(position.x, position.y);
                     let hov = self.ws.element_at(x, y);
                     if hov != self.ws.hover {
                         self.ws.hover = hov;
@@ -3939,6 +4312,13 @@ fn main() {
         std::process::exit(2)
     });
     let ws = Workspace::load(&bryce);
+    // Interface style: REBORN_MODERN=1/0 wins over the saved preference.
+    let modern_on = match std::env::var("REBORN_MODERN").ok().as_deref() {
+        Some("1") => true,
+        Some("0") => false,
+        _ => Prefs::load().modern_ui,
+    };
+    MODERN.store(modern_on, std::sync::atomic::Ordering::Relaxed);
     // Preferences ▸ memory / render share: the renderer's thread pool size.
     let threads = render_threads(Prefs::load().render_share);
     reborn_core::rayon::ThreadPoolBuilder::new().num_threads(threads).build_global().ok();
@@ -4305,6 +4685,9 @@ fn main() {
                         app.save();
                     }
                     "tab" => app.ws.switch_tab(nums.first().copied().unwrap_or(0) as usize),
+                    // hover:x,y — the element under a workspace point, as if the cursor were there.
+                    // hover:x,y — x, y in window pixels (the same frame as the cursor).
+                    "hover" if nums.len() == 2 => app.ws.hover = app.ws.element_at(nums[0], nums[1]),
                     "render" => {
                         app.rendered = true;
                         app.update_doc();
@@ -4327,6 +4710,7 @@ fn main() {
         return;
     }
     let el = EventLoop::new().expect("event loop");
+    PROXY.set(std::sync::Mutex::new(el.create_proxy())).ok();
     let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: 0, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
     el.run_app(&mut app).expect("run");
 }
@@ -4357,6 +4741,8 @@ struct Prefs {
     last_scene: Option<String>,
     /// Share of the CPU cores used for rendering, percent (10-100); applies at the next launch.
     render_share: u32,
+    /// The modern interface (see `modern`); off by default, F11 switches.
+    modern_ui: bool,
 }
 
 /// Render threads for a share (percent) of the cores.
@@ -4384,6 +4770,7 @@ impl Prefs {
                 Some(("copy_sky", v)) => p.copy_sky = v == "1",
                 Some(("last_scene", v)) if !v.is_empty() => p.last_scene = Some(v.to_string()),
                 Some(("render_share", v)) => p.render_share = v.parse().unwrap_or(100),
+                Some(("modern_ui", v)) => p.modern_ui = v == "1",
                 _ => {}
             }
         }
@@ -4393,8 +4780,8 @@ impl Prefs {
     fn save(&self) {
         let b = |v: bool| if v { "1" } else { "0" };
         let t = format!(
-            "reopen_last={}\nimage_with_scene={}\ncreate_in_view={}\ncopy_sky={}\nlast_scene={}\nrender_share={}\n",
-            b(self.reopen_last), b(self.image_with_scene), b(self.create_in_view), b(self.copy_sky), self.last_scene.clone().unwrap_or_default(), self.render_share
+            "reopen_last={}\nimage_with_scene={}\ncreate_in_view={}\ncopy_sky={}\nlast_scene={}\nrender_share={}\nmodern_ui={}\n",
+            b(self.reopen_last), b(self.image_with_scene), b(self.create_in_view), b(self.copy_sky), self.last_scene.clone().unwrap_or_default(), self.render_share, b(self.modern_ui)
         );
         let p = Self::path();
         if let Some(d) = p.parent() {

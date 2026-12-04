@@ -22,7 +22,8 @@ mkdir -p $T
 # bryce_render <file.br3> <name> <outdir>: real Bryce 3D renders the file at 640 px into <outdir>/<name>.png.
 bryce_render() {
   if [ $WIN = 1 ]; then
-    timeout 600 wsl.exe -d "$WSLD" -u root -- bash -c "cp '$(wslp "$1")' $S2/$2.br3 && (pgrep -f 'Xvfb :8' > /dev/null || (setsid nohup Xvfb :8 -screen 0 1280x1024x24 > /dev/null 2>&1 &)); sleep 1; REBORN_WINEHOME=$WH REBORN_BRYCEOUT='$(wslp "$3")' timeout 590 bash '$(wslp "$H/tools/calib/worker.sh")' 2 8 640 $2" > /dev/null 2>&1
+    # '^Xvfb :8' (anchored): unanchored, the pattern matches this bash -c's own command line, so Xvfb was never started.
+    timeout 600 wsl.exe -d "$WSLD" -u root -- bash -c "cp '$(wslp "$1")' $S2/$2.br3 && (pgrep -f '^Xvfb :8' > /dev/null || (setsid nohup Xvfb :8 -screen 0 1280x1024x24 > /dev/null 2>&1 &)); sleep 1; REBORN_WINEHOME=$WH REBORN_BRYCEOUT='$(wslp "$3")' timeout 590 bash '$(wslp "$H/tools/calib/worker.sh")' 2 8 640 $2" > /dev/null 2>&1
   else
     cp "$1" $S2/$2.br3 2>/dev/null
     pgrep -f "Xvfb :8" > /dev/null || (Xvfb :8 -screen 0 1280x1024x24 &> /dev/null &); sleep 1
