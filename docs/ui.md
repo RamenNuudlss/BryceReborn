@@ -67,7 +67,8 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
   Sky&Fog), and the control palette's camera tools.
 * The doc view opens in wireframe (reborn-core::wire): sphere latitude and longitude rings,
   cube edges, cylinder and cone rings, torus rings, thinned mesh edges, terrain grids, and
-  ground planes as a magenta grid. Projection matches the renderer's camera. A render button
+  ground plane grids, in each object's family colour (see "Wireframe view" below). Projection
+  matches the renderer's camera. A render button
   switches to the rendered image.
 * Clicking the Create / Edit / Sky&Fog labels swaps the top palette.
 * Interaction:
@@ -88,6 +89,62 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
   Camera::ortho holds the half-height), then back to the document camera.
 * Nano preview: an 80×60 render of the current view in the control palette's preview box.
 * Status: at rest only the time readout shows under the control palette, as on the original.
+
+## Wireframe view (reborn-core::wire)
+
+Matched against the real workspace right after opening (shot.sh, Escape) for oldcanyon,
+arrangingobjectscompleted, duck, calypso and lighttut (captures under `real/wf_<scene>/s0.png`,
+outside the repo).
+
+* **Family colours.** Each object's lines use its family colour: record word 0x1e0 as 0x00RRGGBB,
+  with the family number at 0x1dc (`br3::family_colour`, `Object::wire`). Default family grey 85,
+  water planes (217, 31, 255), oldcanyon black with a blue family 2, calypso purple 0x640080 and
+  blue 0x005fde. REBORN_WIRE_NOFAMILY draws everything in the default colour.
+* **Strokes.** Anti-aliased (Wu) lines at half opacity in the family colour, blended over the
+  paper, so crossings darken. A pixel is centred on its integer coordinate. Evidence:
+  * a centred calypso purple row reads (158, 111, 171) over paper 222;
+  * the duck horizon fills row 552 alone.
+  REBORN_WIRE_SOLID gives the old solid lines on flat grey; REBORN_WIRE_HALFPX centres pixels at
+  k + 0.5.
+* **Paper.** The document is transparent. The workspace paper shows through it, tiled from the
+  document's own top-left corner: real oldcanyon inside the frame is the workspace tiling shifted
+  by (8, −26), and now matches pixel for pixel. Only the 128 frame's edges are drawn.
+  REBORN_DOC_WSPAPER continues the workspace tiling instead.
+* **Horizon.** One blue line, (0, 126, 254) at half opacity, where level directions meet the
+  image, drawn first. REBORN_WIRE_NOHORIZON hides it.
+* **Density.**
+  * Terrains: 32 grid lines a side. The real calypso terrain crosses screen rows 720–760 16, 14 and
+    13 times; 32 lines give 17, 14 and 13 (REBORN_WIRE_TLINES).
+  * Spheres and tori: 16 × 16. Cones and cylinders: 16 sides. This matches Bryce's polygon counts
+    (256 and 32) and the real beach ball and umbrella pole (REBORN_WIRE_COARSE for the old outlines).
+  * Planes: 8 cells a side over local −5..5. Against the real duck's grid that scores F1 0.988;
+    the old 10 cells over ±20 scored 0.19 (REBORN_WIRE_PLANE=cells/2,extent).
+* **Near clip.** Lines are clipped at a quarter of the camera's distance from the world origin.
+  This is fitted to oldcanyon, where real Bryce leaves out the two terrains around the camera and
+  the near rows of the others. Line recall stays flat up to 44 units, and the camera is 167
+  units out. The other four scenes lose nothing up to 0.4. Known gap: the real view still shows
+  the far crest of one near terrain (the blue "dome"), which this clip removes.
+  REBORN_WIRE_NEARREL=<fraction> (0 for off), REBORN_WIRE_NEAR=<units>.
+* **Measuring aids.**
+  * REBORN_WIRE_ONLY=<i> draws one object (−1 for none).
+  * REBORN_WIRE_DEPTHDUMP=<file> writes the per-pixel camera depth as f32.
+  * Examples: `wireobjs` (per-object line precision against a capture), `wirecam`, `families`,
+    `camposes`.
+* **Result.** Blurred mean difference inside the document, old → new:
+  * oldcanyon 20.2 → 13.8
+  * arrangingobjectscompleted 2.00 → 1.23
+  * duck 2.86 → 1.88
+  * calypso 4.90 → 1.93
+  * lighttut 1.62 → 0.77
+* **Open.**
+  * Real line opacity differs by scene in a way neither depth nor colour explains. Against ours
+    (0.5) it is about 0.85× in calypso, 0.65× in oldcanyon, 0.52× in duck and 0.37× in lighttut,
+    with no trend with depth inside a scene. This is why the oldcanyon terrain band is darker
+    than real.
+  * Real duck thins its mesh to scattered triangles.
+  * Real draws grey wireframe shadows on the ground.
+  * Sphere lights show as filled pink balls.
+  * Some of oldcanyon's mid-distance terrain rows are missing in real for no known reason.
 
 ## Materials Lab (materialcomposer.dat, colorpicker.dat)
 

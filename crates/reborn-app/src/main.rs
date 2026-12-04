@@ -490,7 +490,29 @@ impl Workspace {
             // 173), inside a one-pixel mid-grey frame where it is smaller than the area.
             let (x, y) = (ax + (aw - doc.w as i32 + 1) / 2, ay + (ah - doc.h as i32 + 1) / 2);
             let (fx0, fy0, fx1, fy1) = ((x - 1).max(ax), (y - 1).max(ay), (x + doc.w as i32 + 1).min(ax + aw), (y + doc.h as i32 + 1).min(ay + ah));
-            fill(&mut px, fx0, fy0, fx1, fy1, [128, 128, 128, 255]);
+            // Only the frame's edges: a wireframe document is transparent and the paper shows through.
+            const MID: [u8; 4] = [128, 128, 128, 255];
+            fill(&mut px, fx0, fy0, fx1, fy0 + 1, MID);
+            fill(&mut px, fx0, fy1 - 1, fx1, fy1, MID);
+            fill(&mut px, fx0, fy0, fx0 + 1, fy1, MID);
+            fill(&mut px, fx1 - 1, fy0, fx1, fy1, MID);
+            // The document is a window of its own: its paper is tiled from its own corner (real oldcanyon
+            // wireframe: inside the frame the paper is the workspace's shifted by (8, -26), which puts the
+            // tile origin on the document's top-left). REBORN_DOC_WSPAPER: continue the workspace tiling.
+            if let (Some(t), None) = (self.docwin.as_ref().and_then(|d| d.images.get("paper")), std::env::var_os("REBORN_DOC_WSPAPER")) {
+                if t.w > 0 && t.h > 0 && doc.px.iter().any(|c| c[3] < 255) {
+                    for yy in 0..doc.h as i32 {
+                        for xx in 0..doc.w as i32 {
+                            let (sx, sy) = (x + xx, y + yy);
+                            if sx < ax || sy < ay || sx >= ax + aw || sy >= ay + ah || sx as usize >= sw || sy as usize >= sh {
+                                continue;
+                            }
+                            let c = t.px[(yy as usize % t.h) * t.w + xx as usize % t.w];
+                            px[sy as usize * sw + sx as usize] = [c[0], c[1], c[2], 255];
+                        }
+                    }
+                }
+            }
             blit(&mut px, sw, sh, doc, x, y);
         }
         // The status (time readout) is drawn below with the palettes, in Bryce's font.
@@ -1151,6 +1173,7 @@ impl App {
             shape,
             material: reborn_core::material::Material::matte(Vec3::splat(0.5)),
             xform: Xform::from_world(if name.starts_with("2d V") || name == "2d pict" { Mat3::from_rotation_x(std::f32::consts::FRAC_PI_2) * Mat3::from_diagonal(scale) } else { Mat3::from_diagonal(scale) }, at),
+            wire: None,
         });
         self.selected = Some(scene.objects.len() - 1);
         self.also.clear();
@@ -2538,6 +2561,7 @@ impl App {
                         material: reborn_core::material::Material::matte(Vec3::splat(0.6)),
                         // Sit the object on the ground like new Bryce objects.
                         xform: Xform::from_world(Mat3::IDENTITY, Vec3::new(0.0, -lo.y, 0.0)),
+                        wire: None,
                     });
                     self.links.push(None);
                     self.groups.push(0);
@@ -3406,7 +3430,22 @@ impl App {
 
     fn wire_style(&self) -> reborn_core::wire::WireStyle {
         let flagged = |k: usize| self.obj_flags.iter().filter(|(_, f)| f[k]).map(|(i, _)| *i).collect::<Vec<_>>();
-        reborn_core::wire::WireStyle { depth_cue: self.depth_cue, hidden: flagged(0), origins: flagged(3), ..Default::default() }
+        // Bryce's wireframe look (anti-aliased half-opacity strokes over the workspace paper);
+        // REBORN_WIRE_SOLID: the old solid lines on flat grey.
+        let paper = std::env::var_os("REBORN_WIRE_SOLID").is_none();
+        let mut st = reborn_core::wire::WireStyle { depth_cue: self.depth_cue, hidden: flagged(0), origins: flagged(3), paper, ..Default::default() };
+        // Near clip at a quarter of the camera's distance from the world origin (fitted, likely): the real
+        // oldcanyon wireframe (camera 167 units out) leaves out the two terrains around the camera and the
+        // near rows of the others, keeping every real line up to about 44 units in front (knee of
+        // wireobjs' line recall); calypso, duck, lighttut and arrangingobjectscompleted (cameras 3 to 25
+        // units out) lose nothing real Bryce draws up to 0.4. Known gap: real oldcanyon still shows the
+        // far crest of one of those near terrains, which a plane at 42 removes.
+        // REBORN_WIRE_NEARREL=<fraction> (0 turns it off), REBORN_WIRE_NEAR=<units> for a fixed distance.
+        st.near_rel = std::env::var("REBORN_WIRE_NEARREL").ok().and_then(|v| v.parse().ok()).unwrap_or(0.25);
+        if let Some(n) = std::env::var("REBORN_WIRE_NEAR").ok().and_then(|v| v.parse().ok()) {
+            st.near = n;
+        }
+        st
     }
 
     /// Motion paths to draw, by each object's Animation tab: hidden, shown when selected (the

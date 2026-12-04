@@ -268,6 +268,19 @@ impl<'a> Rec<'a> {
     }
 }
 
+/// An object's family colour, used for its wireframe: record word 0x1e0 as 0x00RRGGBB (the family number
+/// is at 0x1dc). oldcanyon: family 1 0x000000 (black terrain lines in the real wireframe view), family 2
+/// 0x0000ff (the blue dome); calypso: 0x005fde blue dishes, 0x640080 purple ground terrain.
+/// REBORN_WIRE_NOFAMILY: every object in the view's default colour.
+pub fn family_colour(d: &[u8], le: bool) -> Option<[u8; 3]> {
+    if d.len() < 0x1e4 || std::env::var_os("REBORN_WIRE_NOFAMILY").is_some() {
+        return None;
+    }
+    let b = [d[0x1e0], d[0x1e1], d[0x1e2], d[0x1e3]];
+    let v = if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) };
+    Some([(v >> 16) as u8, (v >> 8) as u8, v as u8])
+}
+
 /// Byte order of a record, from the "base" family tag.
 pub fn record_endian(d: &[u8]) -> Option<bool> {
     if d.len() < 0x118 {
@@ -2509,7 +2522,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                 };
                 centres.insert(o.ptr, x.origin);
                 object_ptrs.push(o.ptr);
-                objects.push(Object { csg, name: o.name.clone(), shape, material, xform: Some(x) });
+                objects.push(Object { csg, name: o.name.clone(), shape, material, xform: Some(x), wire: family_colour(&o.data, le) });
                 sources.push(save);
             }
             "C3dSphereLight" | "C3dConeLight" | "C3dCubeLight" | "C3dParallelLight" if o.data.len() >= 664 && !unlisted(o) => {
@@ -2622,7 +2635,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                                 } else {
                                     x
                                 };
-                                Some(Object { csg: None, name: o.name.clone(), shape, material: mat, xform: Some(x) })
+                                Some(Object { csg: None, name: o.name.clone(), shape, material: mat, xform: Some(x), wire: None })
                             });
                         let visible = if beam_obj.is_some() { None } else { visible };
                         if let Some(ob) = beam_obj {

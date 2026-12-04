@@ -807,7 +807,7 @@ fn preview_iso(f: &HeightField) -> Image {
         v.clamp(0.0, 255.0) as u8
     };
     // Fill one screen triangle with z-buffering; `col` gives the colour at barycentric weights.
-    let mut tri = |img: &mut Image, zb: &mut [f32], a: (f32, f32, f32), b: (f32, f32, f32), c: (f32, f32, f32), col: &dyn Fn(f32, f32, f32) -> [u8; 4]| {
+    let tri = |img: &mut Image, zb: &mut [f32], a: (f32, f32, f32), b: (f32, f32, f32), c: (f32, f32, f32), col: &dyn Fn(f32, f32, f32) -> [u8; 4]| {
         let (x0, x1) = (a.0.min(b.0).min(c.0).floor().max(0.0) as i32, a.0.max(b.0).max(c.0).ceil().min(aw as f32 - 1.0) as i32);
         let (y0, y1) = (a.1.min(b.1).min(c.1).floor().max(0.0) as i32, a.1.max(b.1).max(c.1).ceil().min(ah as f32 - 1.0) as i32);
         let area = (b.0 - a.0) * (c.1 - a.1) - (c.0 - a.0) * (b.1 - a.1);
@@ -876,6 +876,7 @@ fn preview3d(f: &HeightField, w: usize, h: usize) -> Image {
         shape: Shape::Terrain(TerrainShape::new(f.clone(), Vec3::splat(-0.5), Vec3::ONE)),
         material: reborn_core::material::Material::matte(Vec3::new(0.75, 0.7, 0.62)),
         xform: Xform::from_world(Mat3::from_diagonal(Vec3::new(10.0, 3.0, 10.0)), Vec3::new(0.0, 1.5, 0.0)),
+        wire: None,
     });
     sc.camera = Camera::look(Vec3::new(0.0, 9.0, 13.0), Vec3::new(0.0, 0.5, 0.0), 45.0);
     let rgb = sc.render(&RenderSettings { width: w, height: h, aa: 1, max_depth: 1 });

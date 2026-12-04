@@ -15,12 +15,21 @@ pub struct WireStyle {
     pub hidden: Vec<usize>,
     /// Objects marked with an origin cross (Attributes ▸ Show Origin).
     pub origins: Vec<usize>,
+    /// Near clipping distance in front of the camera.
+    pub near: f32,
+    /// Near clipping distance as a fraction of the camera's distance from the world origin (the larger
+    /// of `near` and this applies).
+    pub near_rel: f32,
+
+    /// Bryce's look: a transparent buffer (the workspace paper shows through) and anti-aliased
+    /// half-opacity strokes. False: solid lines on `background`.
+    pub paper: bool,
 }
 
 impl Default for WireStyle {
     fn default() -> Self {
         // Colours sampled from the original's wireframe view.
-        WireStyle { background: [222, 222, 222, 255], object: [90, 90, 90, 255], ground: [210, 120, 210, 255], selected: [220, 30, 30, 255], depth_cue: false, hidden: Vec::new(), origins: Vec::new() }
+        WireStyle { background: [222, 222, 222, 255], object: [90, 90, 90, 255], ground: [210, 120, 210, 255], selected: [220, 30, 30, 255], depth_cue: false, hidden: Vec::new(), origins: Vec::new(), near: 0.01, near_rel: 0.0, paper: false }
     }
 }
 
@@ -36,6 +45,7 @@ pub struct Projector {
     w: f32,
     h: f32,
     ortho: Option<f32>,
+    near: f32,
 }
 
 impl Projector {
@@ -68,6 +78,7 @@ impl Projector {
             w: w as f32,
             h: h as f32,
             ortho: cam.ortho,
+            near: 0.01,
         }
     }
 
@@ -88,13 +99,21 @@ impl Projector {
         ((sx + 1.0) * 0.5 * self.w, (1.0 - sy) * 0.5 * self.h)
     }
 
+    /// As `segment`, recording the clipped ends' camera depths for REBORN_WIRE_DEPTHDUMP.
+    fn segment_z(&self, a: Vec3, b: Vec3) -> Option<((f32, f32), (f32, f32))> {
+        let r = self.segment(a, b)?;
+        let (za, zb) = (self.cam(a).z.max(self.near), self.cam(b).z.max(self.near));
+        DEPTH.with(|d| d.borrow_mut().1 = [r.0 .0, r.0 .1, r.1 .0, r.1 .1, za, zb]);
+        Some(r)
+    }
+
     /// Project a world segment, clipped against the near plane.
     pub fn segment(&self, a: Vec3, b: Vec3) -> Option<((f32, f32), (f32, f32))> {
         let (mut ca, mut cb) = (self.cam(a), self.cam(b));
         if self.ortho.is_some() {
             return Some((self.screen(ca), self.screen(cb)));
         }
-        let near = 0.01;
+        let near = self.near;
         if ca.z < near && cb.z < near {
             return None;
         }
@@ -107,8 +126,80 @@ impl Projector {
     }
 }
 
-fn line(px: &mut [[u8; 4]], w: usize, h: usize, a: (f32, f32), b: (f32, f32), c: [u8; 4]) {
+/// How lines are put down: Bryce's anti-aliased half-opacity strokes, or solid one-pixel ones.
+#[derive(Clone, Copy)]
+struct Pen {
+    aa: bool,
+    alpha: f32,
+}
+
+thread_local! {
+    /// REBORN_WIRE_DEPTHDUMP measuring aid: per-pixel camera depth of the last stroke plotted, and the
+    /// current segment's screen ends and depths.
+    static DEPTH: std::cell::RefCell<(Vec<f32>, [f32; 6])> = const { std::cell::RefCell::new((Vec::new(), [0.0; 6])) };
+}
+
+/// Blend colour `c` at opacity `a` over the pixel (straight alpha, "over"): the buffer starts transparent
+/// and the workspace composites it onto the paper, so overlapping strokes darken as they do in Bryce.
+fn plot(px: &mut [[u8; 4]], w: usize, h: usize, x: i32, y: i32, c: [u8; 4], a: f32) {
+    if x < 0 || y < 0 || x as usize >= w || y as usize >= h || a <= 0.0 {
+        return;
+    }
+    DEPTH.with(|d| {
+        let mut d = d.borrow_mut();
+        if d.0.len() == w * h {
+            let [ax, ay, bx, by, za, zb] = d.1;
+            let (vx, vy) = (bx - ax, by - ay);
+            let t = (((x as f32 - ax) * vx + (y as f32 - ay) * vy) / (vx * vx + vy * vy).max(1e-6)).clamp(0.0, 1.0);
+            d.0[y as usize * w + x as usize] = 1.0 / ((1.0 - t) / za.max(1e-6) + t / zb.max(1e-6));
+        }
+    });
+    let d = &mut px[y as usize * w + x as usize];
+    let da = d[3] as f32 / 255.0;
+    let oa = a + da * (1.0 - a);
+    for k in 0..3 {
+        d[k] = ((c[k] as f32 * a + d[k] as f32 * da * (1.0 - a)) / oa).round().clamp(0.0, 255.0) as u8;
+    }
+    d[3] = (oa * 255.0).round() as u8;
+}
+
+fn line(px: &mut [[u8; 4]], w: usize, h: usize, pen: Pen, a: (f32, f32), b: (f32, f32), c: [u8; 4]) {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    if pen.aa {
+        // Wu line: each step along the major axis splits the stroke between the two pixels it straddles
+        // (real wireframe, calypso purple grid: rows 721/722 at 0.21 + 0.35 of the family colour, a
+        // centred row at 0.5: (158, 111, 171) over paper 222 for family 0x640080).
+        let steep = dy.abs() > dx.abs();
+        let (mut a, mut b) = if steep { ((a.1, a.0), (b.1, b.0)) } else { (a, b) };
+        if a.0 > b.0 {
+            std::mem::swap(&mut a, &mut b);
+        }
+        let len = b.0 - a.0;
+        if len > 8192.0 {
+            return;
+        }
+        let grad = if len > 1e-6 { (b.1 - a.1) / len } else { 0.0 };
+        // Pixel k is centred on coordinate k (real duck: the horizon at y 552.0 fills row 552 alone,
+        // where centres at k + 0.5 split it between rows 551 and 552). REBORN_WIRE_HALFPX: centres at
+        // k + 0.5.
+        let o = if std::env::var_os("REBORN_WIRE_HALFPX").is_some() { 0.5 } else { 0.0 };
+        let x0 = (a.0 - o).round() as i32;
+        let x1 = (b.0 - o).round() as i32;
+        for x in x0..=x1 {
+            let yf = a.1 + grad * (x as f32 + o - a.0) - o;
+            let yi = yf.floor();
+            let f = yf - yi;
+            let (p, q) = (yi as i32, yi as i32 + 1);
+            if steep {
+                plot(px, w, h, p, x, c, pen.alpha * (1.0 - f));
+                plot(px, w, h, q, x, c, pen.alpha * f);
+            } else {
+                plot(px, w, h, x, p, c, pen.alpha * (1.0 - f));
+                plot(px, w, h, x, q, c, pen.alpha * f);
+            }
+        }
+        return;
+    }
     let n = dx.abs().max(dy.abs()).ceil().min(4096.0) as i32;
     if n <= 0 {
         return;
@@ -124,6 +215,9 @@ fn line(px: &mut [[u8; 4]], w: usize, h: usize, a: (f32, f32), b: (f32, f32), c:
 
 /// Local-space outline segments of a shape (our local frames; see scene.rs).
 fn outline(shape: &Shape) -> Vec<(Vec3, Vec3)> {
+    use std::f32::consts::{FRAC_PI_2, PI, TAU};
+    const N: usize = 16;
+    let coarse = std::env::var_os("REBORN_WIRE_COARSE").is_some();
     let mut s = Vec::new();
     let ring = |s: &mut Vec<(Vec3, Vec3)>, f: &dyn Fn(f32) -> Vec3, n: usize| {
         for i in 0..n {
@@ -132,6 +226,46 @@ fn outline(shape: &Shape) -> Vec<(Vec3, Vec3)> {
         }
     };
     match shape {
+        // Bryce tessellates primitives in 16 steps: its polygon counts are 256 for spheres and tori
+        // (16 x 16) and 32 for cones and cylinders (main.rs shape_polys, matching the real status line),
+        // and the real wireframes show that many lines (arrangingobjectscompleted: the beach ball's
+        // 16 meridians and 15 parallels, the umbrella pole's 16 sides). REBORN_WIRE_COARSE: our old,
+        // sparser outlines.
+        Shape::Sphere { center, radius } if !coarse => {
+            let (c, r) = (*center, *radius);
+            let pt = |lat: f32, lon: f32| c + Vec3::new(lat.cos() * lon.cos(), lat.sin(), lat.cos() * lon.sin()) * r;
+            for k in 1..N {
+                let lat = -FRAC_PI_2 + k as f32 * PI / N as f32;
+                ring(&mut s, &|t| pt(lat, t), N);
+            }
+            for k in 0..N {
+                let lon = k as f32 * TAU / N as f32;
+                for j in 0..N {
+                    let (a, b) = (-FRAC_PI_2 + j as f32 * PI / N as f32, -FRAC_PI_2 + (j + 1) as f32 * PI / N as f32);
+                    s.push((pt(a, lon), pt(b, lon)));
+                }
+            }
+        }
+        Shape::Cylinder | Shape::Cone if !coarse => {
+            let top = if matches!(shape, Shape::Cone) { 0.0 } else { 0.5 };
+            ring(&mut s, &|t| Vec3::new(t.cos() * 0.5, -0.5, t.sin() * 0.5), N);
+            if top > 0.0 {
+                ring(&mut s, &|t| Vec3::new(t.cos() * 0.5, 0.5, t.sin() * 0.5), N);
+            }
+            for k in 0..N {
+                let a = k as f32 * TAU / N as f32;
+                s.push((Vec3::new(a.cos() * 0.5, -0.5, a.sin() * 0.5), Vec3::new(a.cos() * top, 0.5, a.sin() * top)));
+            }
+        }
+        Shape::Torus { ring: rr, tube } if !coarse => {
+            let (rr, tb) = (*rr, *tube);
+            for k in 0..N {
+                let a = k as f32 * TAU / N as f32;
+                let (y, r) = (a.sin() * tb, rr + a.cos() * tb);
+                ring(&mut s, &|t| Vec3::new(t.cos() * r, y, t.sin() * r), N);
+                ring(&mut s, &|t| Vec3::new(a.cos() * (rr + t.cos() * tb), t.sin() * tb, a.sin() * (rr + t.cos() * tb)), N);
+            }
+        }
         Shape::Sphere { center, radius } => {
             let (c, r) = (*center, *radius);
             for k in 1..6 {
@@ -194,7 +328,11 @@ fn outline(shape: &Shape) -> Vec<(Vec3, Vec3)> {
         }
         Shape::Terrain(t) => {
             let n = t.field.res;
-            let step = (n / 24).max(1);
+            // 32 grid lines a side: the real calypso terrain (256 samples) crosses rows 720-760 of the
+            // screen 16, 14 and 13 times, as ours does with 32 (24 gave 13, 11, 10).
+            // REBORN_WIRE_TLINES=<n> for another count (24 was the old one).
+            let lines = std::env::var("REBORN_WIRE_TLINES").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(32);
+            let step = (n / lines).max(1);
             let at = |i: usize, j: usize| {
                 let hgt = t.field.h[j.min(n - 1) * n + i.min(n - 1)];
                 t.min + Vec3::new(i as f32 / (n - 1) as f32 * t.size.x, hgt * t.size.y, j as f32 / (n - 1) as f32 * t.size.z)
@@ -229,8 +367,29 @@ pub fn draw(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected: &[us
 /// As `draw`, with the objects in `as_box` shown as their bounding box (Objects ▸ Show Object As Box).
 /// `paths` are motion paths (Objects ▸ Create Path), drawn as polylines with a dot at each key.
 pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected: &[usize], as_box: &[usize], paths: &[Vec<Vec3>]) -> Vec<[u8; 4]> {
-    let mut px = vec![style.background; w * h];
-    let pr = Projector::new(&scene.camera, w, h);
+    let mut px = vec![if style.paper { [0, 0, 0, 0] } else { style.background }; w * h];
+    let pen = Pen { aa: style.paper, alpha: 0.5 };
+    let dump = std::env::var("REBORN_WIRE_DEPTHDUMP").ok();
+    DEPTH.with(|d| d.borrow_mut().0 = if dump.is_some() { vec![0.0; w * h] } else { Vec::new() });
+    let mut pr = Projector::new(&scene.camera, w, h);
+    pr.near = style.near.max(style.near_rel * scene.camera.position.length());
+    if style.paper && pr.ortho.is_none() && std::env::var_os("REBORN_WIRE_NOHORIZON").is_none() {
+        // The horizon: where level directions meet the image, drawn under everything in blue
+        // (real duck wireframe: one row of (111, 174, 238) over paper 222 and (105, 168, 232) over
+        // 210, i.e. (0, 126, 254) at half opacity, across the whole document). REBORN_WIRE_NOHORIZON: none.
+        let f = Vec3::new(pr.fwd.x, 0.0, pr.fwd.z).normalize_or_zero();
+        if f != Vec3::ZERO {
+            let side = Vec3::Y.cross(f);
+            let far = 1.0e6;
+            let ends: Vec<(f32, f32)> = [-0.2f32, 0.2].iter().map(|k| pr.screen(pr.cam(pr.pos + (f + side * *k) * far))).collect();
+            let (a, b) = (ends[0], ends[1]);
+            if (b.0 - a.0).abs() > 1e-3 {
+                let slope = (b.1 - a.1) / (b.0 - a.0);
+                let y_at = |x: f32| a.1 + slope * (x - a.0);
+                line(&mut px, w, h, pen, (0.0, y_at(0.0)), (w as f32, y_at(w as f32)), [0, 126, 254, 255]);
+            }
+        }
+    }
     for (i, o) in scene.objects.iter().enumerate() {
         let (m, t): (Mat3, Vec3) = match &o.xform {
             Some(x) => (x.to_local.inverse(), x.origin),
@@ -239,14 +398,22 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         if style.hidden.contains(&i) {
             continue;
         }
+        // REBORN_WIRE_ONLY=<i>: draw object i alone (measuring tool; -1 draws none).
+        if let Some(k) = std::env::var("REBORN_WIRE_ONLY").ok().and_then(|v| v.parse::<i64>().ok()) {
+            if k != i as i64 {
+                continue;
+            }
+        }
         if style.origins.contains(&i) {
             for d in [Vec3::X, Vec3::Y, Vec3::Z] {
                 if let Some((a, b)) = pr.segment(t - d * 0.4, t + d * 0.4) {
-                    line(&mut px, w, h, a, b, [0, 150, 0, 255]);
+                    line(&mut px, w, h, pen, a, b, [0, 150, 0, 255]);
                 }
             }
         }
-        let mut col = if selected.contains(&i) { style.selected } else { style.object };
+        // The object's family colour (Object::wire), else the view's default.
+        let fam = o.wire.map(|c| [c[0], c[1], c[2], 255]);
+        let mut col = if selected.contains(&i) { style.selected } else { fam.unwrap_or(style.object) };
         if style.depth_cue && !selected.contains(&i) {
             // Fade with distance: half-way to the background at 4x the camera-target distance.
             let near = (scene.camera.target - scene.camera.position).length().max(1.0);
@@ -258,13 +425,15 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         }
         if let Shape::Plane { y } = o.shape {
             // Ground plane: a grid around the origin, as Bryce draws it.
-            let n = 10;
-            let ext = 20.0;
+            // Real duck and arrangingobjectscompleted: 8 cells a side over local -5..5 (F1 0.988 against
+            // the real duck's purple grid; 10 cells over -20..20, the old guess, 0.19).
+            // REBORN_WIRE_PLANE=<cells/2>,<half extent>: another grid (10,20 the old one).
+            let (n, ext) = std::env::var("REBORN_WIRE_PLANE").ok().and_then(|v| { let mut i = v.split(','); Some((i.next()?.parse().ok()?, i.next()?.parse().ok()?)) }).unwrap_or((4, 5.0));
             for k in -n..=n {
                 let f = k as f32 * ext / n as f32;
                 for (a, b) in [(Vec3::new(f, y, -ext), Vec3::new(f, y, ext)), (Vec3::new(-ext, y, f), Vec3::new(ext, y, f))] {
-                    if let Some((sa, sb)) = pr.segment(m * a + t, m * b + t) {
-                        line(&mut px, w, h, sa, sb, if selected.contains(&i) { style.selected } else { style.ground });
+                    if let Some((sa, sb)) = pr.segment_z(m * a + t, m * b + t) {
+                        line(&mut px, w, h, pen, sa, sb, if selected.contains(&i) { style.selected } else { fam.unwrap_or(style.ground) });
                     }
                 }
             }
@@ -272,30 +441,38 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         }
         let edges = if as_box.contains(&i) { outline(&Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) }) } else { outline(&o.shape) };
         for (a, b) in edges {
-            if let Some((sa, sb)) = pr.segment(m * a + t, m * b + t) {
-                line(&mut px, w, h, sa, sb, col);
+            if let Some((sa, sb)) = pr.segment_z(m * a + t, m * b + t) {
+                line(&mut px, w, h, pen, sa, sb, col);
             }
         }
     }
     for path in paths {
         for seg in path.windows(2) {
             if let Some((a, b)) = pr.segment(seg[0], seg[1]) {
-                line(&mut px, w, h, a, b, [0, 120, 255, 255]);
+                line(&mut px, w, h, pen, a, b, [0, 120, 255, 255]);
             }
         }
         for p in path {
             for d in [Vec3::X, Vec3::Y] {
                 if let Some((a, b)) = pr.segment(*p - d * 0.08, *p + d * 0.08) {
-                    line(&mut px, w, h, a, b, [0, 60, 200, 255]);
+                    line(&mut px, w, h, pen, a, b, [0, 60, 200, 255]);
                 }
             }
         }
+    }
+    if let Some(path) = dump {
+        // Raw little-endian f32 depths, w x h, 0 where no object stroke landed.
+        DEPTH.with(|d| {
+            let d = d.borrow();
+            let bytes: Vec<u8> = d.0.iter().flat_map(|v| v.to_le_bytes()).collect();
+            let _ = std::fs::write(&path, bytes);
+        });
     }
     // Lights: a small six-armed star, as Bryce marks them.
     for l in &scene.lights {
         for d in [Vec3::X, Vec3::Y, Vec3::Z] {
             if let Some((a, b)) = pr.segment(l.position - d * 0.3, l.position + d * 0.3) {
-                line(&mut px, w, h, a, b, [200, 160, 0, 255]);
+                line(&mut px, w, h, pen, a, b, [200, 160, 0, 255]);
             }
         }
     }

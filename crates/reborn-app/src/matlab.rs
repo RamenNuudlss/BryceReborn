@@ -381,7 +381,7 @@ impl MatLab {
         let mut sc = reborn_core::presets::classic();
         sc.objects.clear();
         sc.lights.clear();
-        sc.objects.push(Object { csg: None, name: "floor".into(), shape: Shape::Plane { y: 0.0 }, material: Material::matte(Vec3::splat(0.55)), xform: Xform::from_world(Mat3::IDENTITY, Vec3::ZERO) });
+        sc.objects.push(Object { csg: None, name: "floor".into(), shape: Shape::Plane { y: 0.0 }, material: Material::matte(Vec3::splat(0.55)), xform: Xform::from_world(Mat3::IDENTITY, Vec3::ZERO), wire: None });
         let mut mat = self.material();
         // Preview shape (down-arrow popup): sphere, cube or a flat square.
         let (shape, ps) = match self.preview_shape {
@@ -402,7 +402,7 @@ impl MatLab {
         // Standing on the floor: the selection's base at y 0, the unit shapes centred at y 1.
         let centre = if sel { Vec3::new(0.0, m.y_axis.y * 0.5, 0.0) } else { Vec3::new(0.0, 1.0, 0.0) };
         mat.place_textures(m, centre, Vec3::splat(-1.0), Vec3::splat(1.0), ps);
-        sc.objects.push(Object { csg: None, name: "ball".into(), shape, material: mat, xform: Xform::from_world(m, centre) });
+        sc.objects.push(Object { csg: None, name: "ball".into(), shape, material: mat, xform: Xform::from_world(m, centre), wire: None });
         // Preview sky: fitted to the real oldcanyon lab capture, a flat deep blue (29, 69, 203)
         // that only brightens in the last rows above the horizon (60, 118, 230) .. (97, 157, 221).
         // REBORN_LAB_PALESKY keeps the earlier pale gradient.

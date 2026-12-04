@@ -398,6 +398,9 @@ pub struct Object {
     pub shape: Shape,
     pub material: Material,
     pub xform: Option<Xform>,
+    /// Wireframe colour: the object's family colour (record word 0x1e0, 0x00RRGGBB; family number at
+    /// 0x1dc). None: the view's default colour.
+    pub wire: Option<[u8; 3]>,
 }
 
 impl Object {
