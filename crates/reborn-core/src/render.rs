@@ -133,6 +133,11 @@ fn child_off(p: Vec3) -> f32 {
     if let Some(v) = std::env::var("REBORN_CHILDOFF").ok().and_then(|v| v.parse::<f32>().ok()) {
         return v;
     }
+    // From a mesh hit (meshes are solved in doubles, so the start needs no slack): at the hit itself, see
+    // lane_off. REBORN_LANEOFF keeps the offset.
+    if LANE_MESH.with(|c| c.get()) && std::env::var_os("REBORN_LANEOFF").is_none() {
+        return 0.0;
+    }
     let e = p.abs().max_element() * 2e-6;
     if e > 5e-5 { e } else { 0.0 }
 }
@@ -335,9 +340,25 @@ impl Drop for MediaGuard {
 }
 
 /// Puts a straight continuation of a lane hit (same direction, started `off` along) into the precision lane.
+/// The double-precision start of a child ray in the lane: the hit point itself (Bryce's child contexts start
+/// at ctx+0x138 with the minimum distance 1e-4), where the f32 ray needs the offset `off`. gdb ray tree,
+/// thelight pixel (357, 346) (workdata/treecmp.sh): the lightning's continuation from (-30.88994718,
+/// 39.80166357, 56.84196324) meets the lightning again 1.57e-4 on, at (-30.88991117, 39.80181164,
+/// 56.84200269); ours, started 1.14e-4 along, missed it and the tree lost a level. REBORN_LANEOFF keeps the
+/// offset in the lane too.
+fn lane_off(off: f32) -> f32 {
+    if std::env::var_os("REBORN_LANEOFF").is_some() || !LANE_MESH.with(|c| c.get()) { off } else { 0.0 }
+}
+
+thread_local! {
+    /// The hit being shaded is on a mesh (lane_off applies to meshes only: with every primitive's children
+    /// started at the hit in doubles thelight lost 0.16 points).
+    static LANE_MESH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn lane_straight(h64: Option<(usize, f32, glam::DVec3, glam::DVec3, glam::DVec3)>, child: &Ray, off: f32) {
     if let Some(h) = h64 {
-        crate::scene::RAY64.with(|r| r.set(Some((child.o, child.d, h.2 + h.4 * off as f64, h.4))));
+        crate::scene::RAY64.with(|r| r.set(Some((child.o, child.d, h.2 + h.4 * lane_off(off) as f64, h.4))));
     }
 }
 
@@ -762,7 +783,9 @@ impl Scene {
                 .collect();
             MEDIA.with(|m| *m.borrow_mut() = seed);
         }
+        let parent_mesh = LANE_MESH.with(|c| c.get());
         let c = self.trace_surface(ray, depth, max_depth);
+        LANE_MESH.with(|c| c.set(parent_mesh));
         if depth > 0 || !self.lights.iter().any(|l| l.visible.is_some()) {
             return c;
         }
@@ -845,6 +868,7 @@ impl Scene {
         // The hit in the precision lane (scene::RAY64), when the ray is in it and a primitive with a double
         // placement was met: hit point, normal and direction in doubles.
         let h64 = crate::scene::HIT64.with(|h| h.take()).filter(|h| h.0 == hit.obj && h.1 == hit.t);
+        LANE_MESH.with(|c| c.set(matches!(obj.shape, crate::scene::Shape::Mesh(_))));
         let p = h64.map_or(ray.o + ray.d * hit.t, |h| h.2.as_vec3());
         crate::material::MAP_NORMAL.with(|c| c.set(hit.n));
         // The haze origin handed down by a straight continuation (flag-2 / flag-8 children are hazed from
@@ -1461,7 +1485,7 @@ impl Scene {
                 let ro = if std::env::var_os("REBORN_NORMALOFFSET").is_some() { p + n * 1e-3 } else { p + rd * child_off(p) };
                 let was_sp = self.spawn_on_plane(hit.obj, ro, !inside && rd.dot(n) > 0.0);
                 if let Some((p64, rd64)) = lane {
-                    crate::scene::RAY64.with(|r| r.set(Some((ro, rd, p64 + rd64 * child_off(p) as f64, rd64))));
+                    crate::scene::RAY64.with(|r| r.set(Some((ro, rd, p64 + rd64 * lane_off(child_off(p)) as f64, rd64))));
                 }
                 RAY_W.with(|w| w.set(w_refl));
                 let mut r = self.trace(&Ray { o: ro, d: rd }, depth + 1, max_depth);
@@ -1624,7 +1648,7 @@ impl Scene {
                     let was_sp = self.spawn_on_plane(hit.obj, to, false);
                     if let Some(h) = h64 {
                         let d64 = if tdn == ray.d { h.4 } else { tdn.as_dvec3().normalize() };
-                        crate::scene::RAY64.with(|r| r.set(Some((to, tdn, h.2 + d64 * child_off(p) as f64, d64))));
+                        crate::scene::RAY64.with(|r| r.set(Some((to, tdn, h.2 + d64 * lane_off(child_off(p)) as f64, d64))));
                     }
                     RAY_W.with(|w| w.set(w_trans));
                     let mut t = self.trace(&Ray { o: to, d: tdn }, depth + 1, max_depth);
@@ -1725,7 +1749,9 @@ impl Scene {
                             let _media = MediaGuard::new(hit.obj, inside);
                             let hz = hz_own;
                             HAZE_FROM.with(|h| h.set((hz.0 + hit.t + 1e-3, Some(hz.1.unwrap_or(ray.o)))));
-                            let behind = self.trace(&Ray { o: p + ray.d * child_off(p), d: ray.d }, depth + 1, max_depth);
+                            let child = Ray { o: p + ray.d * child_off(p), d: ray.d };
+                            lane_straight(h64, &child, child_off(p));
+                            let behind = self.trace(&child, depth + 1, max_depth);
                             HAZE_FROM.with(|h| h.set(if std::env::var_os("REBORN_HAZEINHERIT").is_some() { hz } else { (0.0, None) }));
                             crate::scene::ENTERED.with(|e| e.set(was));
                             late_lerp = Some((behind, kt));
@@ -1766,7 +1792,9 @@ impl Scene {
             let _media = MediaGuard::new(hit.obj, inside);
             let hz = hz_own;
             HAZE_FROM.with(|h| h.set((hz.0 + hit.t + 1e-3, Some(hz.1.unwrap_or(ray.o)))));
-            let behind = self.trace(&Ray { o: p + ray.d * child_off(p), d: ray.d }, depth + 1, max_depth);
+            let child = Ray { o: p + ray.d * child_off(p), d: ray.d };
+            lane_straight(h64, &child, child_off(p));
+            let behind = self.trace(&child, depth + 1, max_depth);
             HAZE_FROM.with(|h| h.set((0.0, None)));
             crate::scene::ENTERED.with(|e| e.set(was));
             late_lerp = Some((behind, kt));

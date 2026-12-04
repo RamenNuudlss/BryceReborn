@@ -3559,3 +3559,16 @@ disklight.sh with ALL=1, shadowlist.sh); the pixel is (0.68050110, 0.16752766, 0
   state empty after the second crossing. REBORN_SHADOWNOSTACK keeps the single inside object.
 - thelight within 1 level 98.09 % -> 98.996 %, more than 16 off 0.033 % -> 0.030 %; torusballet identical
   99.32 -> 99.60 %; citydesertdusklanding slightly better; none worse. 53/54.
+
+## Child rays of mesh hits start at the hit
+
+- Bryce's child contexts start at the hit point with the minimum distance 1e-4. Ours start a little along
+  the direction where single precision cannot hold the hit point (child_off); meshes are now solved in
+  doubles, so children of a mesh hit start at the hit (render::child_off with LANE_MESH, saved and restored
+  around each trace). gdb ray tree, thelight pixel (357, 346) (workdata/treecmp.sh): the lightning's
+  continuation from (-30.88994718, 39.80166357, 56.84196324) meets the lightning again 1.57e-4 on, at
+  (-30.88991117, 39.80181164, 56.84200269); ours, started 1.14e-4 along, missed it and the tree lost a
+  level. REBORN_LANEOFF keeps the offset (lane_off: the same for the double lane's start; for every
+  primitive's children it made thelight 0.16 points worse, so meshes only).
+- thelight within 1 level 99.00 % -> 99.15 %, more than 16 off 0.030 % -> 0.025 % (passes); no other scene
+  moves. 54/54 pass; mean identical 98.92 %, within 1 level 99.91 %, more than 16 off 0.006 %.
