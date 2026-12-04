@@ -3613,6 +3613,9 @@ impl App {
         let (Some(sc), Some(i)) = (&self.scene_data, self.selected) else { return };
         if let Some(reborn_core::scene::Shape::Terrain(t)) = sc.objects.get(i).map(|o| &o.shape) {
             self.tedit = tedit::TerrainEd::open(&self.bryce, &t.field);
+            if let Some(ed) = self.tedit.as_mut() {
+                ed.guide = self.ws.guide_time;
+            }
         } else {
             eprintln!("bryce-reborn: select a terrain to edit it");
         }
@@ -3692,7 +3695,12 @@ impl App {
             a.draw(&mut px, ws_w(), ws_h(), attr_x(), attr_y(), &|p, x, y, s, c| text(p, x, y, s, c));
         }
         if let Some(ed) = &self.tedit {
-            ed.draw(&mut px, ws_w(), ws_h(), lab_x(), lab_y(), &|p, x, y, s, c| text(p, x, y, s, c));
+            // Like the lab, the editor takes the whole screen (real oldcanyon capture: black
+            // around it). REBORN_TEDIT_OVERWS keeps the workspace.
+            if std::env::var_os("REBORN_TEDIT_OVERWS").is_none() {
+                px.fill([0, 0, 0, 255]);
+            }
+            ed.draw(&mut px, ws_w(), ws_h(), lab_x(), lab_y(), &|p, x, y, s, c| text(p, x, y, s, c), &|p, r, s, f, size, argb, flags| self.ws.ftext(p, r, s, f, size, argb, flags));
         }
         if let Some((name, img)) = &self.picture {
             // Open Image: the picture in its own window, scaled down to fit.

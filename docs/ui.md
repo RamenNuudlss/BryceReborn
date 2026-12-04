@@ -187,8 +187,26 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
 * A modal 640×480 panel. Background is "terrain editor bk", with "elev background" at (14, 0); the elevation-panel element rects are relative to that panel.
 * Views:
   * 2D height view: 256×256 at (338, 7). Painting raises the terrain; the right button or Alt lowers it.
-  * 3D preview: 256×192 at (21, 242), re-rendered after each operation or stroke.
+  * 3D preview: re-drawn after each operation or stroke (`REBORN_TEDIT_RENDERPREVIEW`: the earlier ray-traced 256×192 at (21, 242)).
 * Brush size, hardness and flow are drag controls whose state images follow their values.
+* **Matched to the real editor** (oldcanyon, terrain 5 selected, Ctrl+E; real-Bryce capture at 1280×1024, editor at screen (320, 272)):
+  * Black around the editor, as with the lab (`REBORN_TEDIT_OVERWS`).
+  * The art is copied exactly; blending had left it 2 levels dark (`REBORN_TEDIT_BLENDART`).
+  * 2D view:
+    * The field is drawn with its last row at the top: correlation with the capture is 0.98 flipped and 0.61 as stored (`REBORN_TEDIT_ZDOWN`).
+    * Grey is 255·h^0.6, with mean error 3.1 (`REBORN_TEDIT_LINEAR2D`). Painting and cropping use the same flip.
+    * There is no "512x512" label (`REBORN_TEDIT_RESTEXT`).
+  * Height legend and bracket in the "bracket area" (594, 6, 28, 257) (`REBORN_TEDIT_NOLEGEND`):
+    * A black-framed 12 px ramp at x 596..607, grey 255·((263.5 − y)/256)^0.6.
+    * The bracket images at x 609 over the full range: top at y 6, centre at 128, bottom ending at 262, middle pieces between.
+  * 3D preview: z-buffered grey triangles over the art, with no background and a shadow plate below that multiplies the art by 0.8 (`tedit::preview_iso`). All fitted, not read from the exe:
+    * View: perspective, yaw −0.741, pitch 0.579, 158 px per unit, centre (149.1, 337.75), heights × 0.583. Silhouette IoU 0.936.
+    * Grey from height through the capture's per-tenth means (31 .. 224).
+    * The capture's slope lighting is left out because it scored worse per pixel.
+  * Default brush: Size, Hard and Flow open on states 2, 9 and 5, exact image matches (`REBORN_TEDIT_OLDBRUSH`).
+  * Level marker: a 3×3 red square centred at the top of "level control" (`REBORN_TEDIT_OLDLEVEL`). What Bryce's level does is not established.
+  * Time controls: timecontrols.dat at y 415 (green guide rows 444..447) with the scrubber and the guide (`REBORN_TEDIT_NOGUIDE`). The clock is at 413 + 45, as in the lab. The key stays the grey one in the art.
+  * Result: 5.2% of pixels off by more than 16 levels (was 36.6%); 29% differ at all (was 95%). Nearly all of the rest is the 3D preview's fine shading.
 * Elevation buttons: New, Invert, Undo, Erode, Fractal, Eroded, Raise/Lower, Sharpening, Smoothing, the three edge shapes, the three noise kinds, and the "2" effects (spikes, mounds, dampen, equalize, posterize, sawtooth, subcontours).
 * ✓/Enter applies the edit to the terrain, ✗/Esc cancels.
 * Saving rebuilds the C3dHeightField record (`br3::heightfield_record`), keeping run-length grids run-length. All 90 terrains in the samples re-encode exactly.

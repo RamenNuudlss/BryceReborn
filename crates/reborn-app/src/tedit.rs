@@ -14,6 +14,9 @@ const VIEW2D: (i32, i32, i32) = (338, 7, 256);
 const VIEW3D: (i32, i32, i32, i32) = (21, 242, 256, 192);
 const OK: (i32, i32, i32, i32) = (605, 451, 627, 473);
 const CANCEL: (i32, i32, i32, i32) = (568, 451, 590, 473);
+/// Top of the embedded time controls (timecontrols.dat): the real oldcanyon capture's green
+/// guide rows are 444..447 below the editor's top ("guide working" at guideline y + 1 = 31).
+const TC_Y: i32 = 415;
 
 pub struct TerrainEd {
     ui: UiFile,
@@ -58,6 +61,9 @@ pub struct TerrainEd {
     crop_rect: Option<(f32, f32, f32, f32)>,
     /// Sea level (level control): heights below it are flattened on release.
     pub level: f32,
+    /// The time controls at the bottom, and the animation duration and time for its guide.
+    time: Option<crate::matlab::TimeControls>,
+    pub guide: (f32, f64),
 }
 
 /// Image -> heights: luminance resampled onto an n×n grid.
@@ -72,6 +78,24 @@ pub fn heights_from_image(img: &Image, n: usize) -> HeightField {
     f
 }
 
+/// Bryce's 2D views show the height field with its last row at the top: oldcanyon's terrain 5
+/// against the real editor capture correlates 0.98 flipped and 0.61 as stored.
+/// REBORN_TEDIT_ZDOWN draws row 0 at the top as before.
+fn flip_z() -> bool {
+    std::env::var_os("REBORN_TEDIT_ZDOWN").is_none()
+}
+
+/// Copy an opaque image exactly. An alpha blend of a 255-alpha image floors 255/256 and left
+/// the editor 2 levels darker than the real one (128 -> 126 on the panel grey), as it did the
+/// Materials Lab. REBORN_TEDIT_BLENDART blends as before.
+fn copy(px: &mut [[u8; 4]], w: usize, h: usize, img: &Image, x: i32, y: i32) {
+    if std::env::var_os("REBORN_TEDIT_BLENDART").is_some() {
+        blit(px, w, h, img, x, y);
+    } else {
+        reborn_core::ui::blit_k(px, w, h, img, x, y, reborn_core::ui::OPAQUE, false);
+    }
+}
+
 fn opaque(i: &Image) -> Image {
     Image { w: i.w, h: i.h, px: i.px.iter().map(|p| [p[0], p[1], p[2], 255]).collect() }
 }
@@ -82,12 +106,13 @@ impl TerrainEd {
         let mut bg = Image { w: 640, h: 480, px: vec![[0, 0, 0, 255]; 640 * 480] };
         for (name, x, y) in [("terrain editor bk", 0, 0), ("elev background", PANEL.0, PANEL.1)] {
             if let Some(i) = ui.images.get(name) {
-                blit(&mut bg.px, 640, 480, &opaque(i), x, y);
+                copy(&mut bg.px, 640, 480, &opaque(i), x, y);
             }
         }
         let filter_bg = ui.images.get("filter background").map(|i| opaque(i));
         let elev_bg = ui.images.get("elev background").map(|i| opaque(i));
         let pict_bg = ui.images.get("pictures background").map(|i| opaque(i));
+        let old_brush = std::env::var_os("REBORN_TEDIT_OLDBRUSH").is_some();
         let mut t = TerrainEd {
             tab: 0,
             filter: 0,
@@ -100,9 +125,12 @@ impl TerrainEd {
             undo: None,
             view2d: Image { w: 1, h: 1, px: vec![[0; 4]] },
             view3d: Image { w: 1, h: 1, px: vec![[0; 4]] },
-            size: 0.08,
-            hard: 0.3,
-            flow: 0.02,
+            // The real editor opens on "size 2", "hard 9" and "flow 5" (oldcanyon capture; exact
+            // image matches): the values that draw those states. REBORN_TEDIT_OLDBRUSH keeps the
+            // earlier defaults.
+            size: if old_brush { 0.08 } else { 2.0 / 9.0 * 0.25 },
+            hard: if old_brush { 0.3 } else { 1.0 },
+            flow: if old_brush { 0.02 } else { 5.0 / 11.0 * 0.1 },
             seed: 7,
             painting: false,
             lowering: false,
@@ -119,6 +147,8 @@ impl TerrainEd {
             cropping: false,
             crop_rect: None,
             level: 0.0,
+            time: crate::matlab::TimeControls::load(&bryce.join("Data")),
+            guide: (0.0, 0.0),
         };
         t.refresh(true);
         Some(t)
@@ -129,11 +159,16 @@ impl TerrainEd {
         let n = VIEW2D.2 as usize;
         let f = &self.field;
         let mut px = vec![[0u8, 0, 0, 255]; n * n];
+        let flip = flip_z();
+        let linear = std::env::var_os("REBORN_TEDIT_LINEAR2D").is_some();
         for y in 0..n {
+            let fy = if flip { n - 1 - y } else { y };
             for x in 0..n {
-                let (gx, gz) = (x * (f.res - 1) / (n - 1), y * (f.res - 1) / (n - 1));
+                let (gx, gz) = (x * (f.res - 1) / (n - 1), fy * (f.res - 1) / (n - 1));
                 let h = f.get(gx, gz);
-                let v = (h * 255.0) as u8;
+                // Grey = 255·h^0.6 (fitted on oldcanyon's terrain 5 against the real editor: mean
+                // error 3.1, against 26 for 255·h). REBORN_TEDIT_LINEAR2D keeps 255·h.
+                let v = if linear { (h * 255.0) as u8 } else { (h.clamp(0.0, 1.0).powf(0.6) * 255.0) as u8 };
                 px[y * n + x] = if self.color_map == 1 {
                     // Terrain colours: water, green lowlands, brown slopes, white peaks.
                     let c = if h < 0.02 { [40, 80, 160] } else if h < 0.4 { [60 + (h * 150.0) as u8, 120 + (h * 100.0) as u8, 50] } else if h < 0.8 { [130 + (h * 60.0) as u8, 100 + (h * 40.0) as u8, 70] } else { [235, 235, 240] };
@@ -152,18 +187,21 @@ impl TerrainEd {
                 for (x, y) in [(t, y0), (t, y1), (x0, t), (x1, t)] {
                     let inside = (x >= x0 && x <= x1) && (y >= y0 && y <= y1);
                     if inside {
-                        let (px_, py_) = (((x * nn) as usize).min(n - 1), ((y * nn) as usize).min(n - 1));
+                        let (px_, mut py_) = (((x * nn) as usize).min(n - 1), ((y * nn) as usize).min(n - 1));
+                        if flip {
+                            py_ = n - 1 - py_;
+                        }
                         self.view2d.px[py_ * n + px_] = [255, 60, 40, 255];
                     }
                 }
             }
         }
         if full {
-            self.view3d = preview3d(&self.field, VIEW3D.2 as usize, VIEW3D.3 as usize);
+            self.view3d = if old_preview() { preview3d(&self.field, VIEW3D.2 as usize, VIEW3D.3 as usize) } else { preview_iso(&self.field) };
             if self.banded {
                 // Height bands every tenth of the range.
                 let img = &mut self.view3d;
-                for p in img.px.iter_mut() {
+                for p in img.px.iter_mut().filter(|p| p[3] == 255) {
                     let l = (p[0] as u32 + p[1] as u32 + p[2] as u32) / 3;
                     if l % 26 < 3 {
                         *p = [20, 20, 20, 255];
@@ -363,12 +401,12 @@ impl TerrainEd {
         true
     }
 
-    pub fn draw(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, text: &dyn Fn(&mut [[u8; 4]], i32, i32, &str, [u8; 4])) {
-        blit(px, w, h, &self.background, ox, oy);
+    pub fn draw(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, text: &dyn Fn(&mut [[u8; 4]], i32, i32, &str, [u8; 4]), ftext: &dyn Fn(&mut [[u8; 4]], [i32; 4], &str, &str, f32, u32, u32) -> bool) {
+        copy(px, w, h, &self.background, ox, oy);
         // Left panel: elevation or filtering.
         if self.tab == 1 {
             if let Some(b) = &self.filter_bg {
-                blit(px, w, h, b, ox + PANEL.0, oy + PANEL.1);
+                copy(px, w, h, b, ox + PANEL.0, oy + PANEL.1);
             }
             if let Some(e) = self.ui.elements.iter().find(|e| e.name == format!("filter {}", self.filter)) {
                 if let Some(img) = self.ui.element_image(e, 1) {
@@ -384,7 +422,7 @@ impl TerrainEd {
             }
         } else if self.tab == 2 {
             if let Some(b) = &self.pict_bg {
-                blit(px, w, h, b, ox + PANEL.0, oy + PANEL.1);
+                copy(px, w, h, b, ox + PANEL.0, oy + PANEL.1);
             }
             // Source thumbnails and the blend position.
             for k in 0..2 {
@@ -407,10 +445,60 @@ impl TerrainEd {
             }
             text(px, ox + PANEL.0 + 100, oy + PANEL.1 + 208, ["Blend", "Multiply", "Maximum"][self.combine], [20, 20, 20, 255]);
         } else if let Some(b) = &self.elev_bg {
-            blit(px, w, h, b, ox + PANEL.0, oy + PANEL.1);
+            copy(px, w, h, b, ox + PANEL.0, oy + PANEL.1);
         }
-        blit(px, w, h, &self.view2d, ox + VIEW2D.0, oy + VIEW2D.1);
-        blit(px, w, h, &self.view3d, ox + VIEW3D.0, oy + VIEW3D.1);
+        copy(px, w, h, &self.view2d, ox + VIEW2D.0, oy + VIEW2D.1);
+        // Height legend and range bracket beside the 2D view, in the "bracket area" (594, 6, 28,
+        // 257), as the real editor draws them over its art (oldcanyon capture): a 1 px black
+        // frame (x 595 and 608, row 6) around a 12 px ramp at x 596..607, rows 7..262, grey
+        // 255·((263.5 − y)/256)^0.6 (the 2D view's mapping; within 2 levels of the capture);
+        // then the bracket at x 609 over the full range: "bracket top" at the area's top,
+        // "bracket middle" tiled, "bracket center" centred (y 128), "bracket bottom" ending at
+        // the area's bottom (each placed to within 0.85 mean error). REBORN_TEDIT_NOLEGEND
+        // leaves the art's own ramp.
+        if std::env::var_os("REBORN_TEDIT_NOLEGEND").is_none() {
+            let mut put = |x: i32, y: i32, c: [u8; 4]| {
+                let (dx, dy) = (ox + x, oy + y);
+                if dx >= 0 && dy >= 0 && (dx as usize) < w && (dy as usize) < h {
+                    px[dy as usize * w + dx as usize] = c;
+                }
+            };
+            for x in 595..=608 {
+                put(x, 6, [0, 0, 0, 255]);
+            }
+            for y in 7..=262 {
+                let g = (((263.5 - y as f32) / 256.0).clamp(0.0, 1.0).powf(0.6) * 255.0).round() as u8;
+                put(595, y, [0, 0, 0, 255]);
+                put(608, y, [0, 0, 0, 255]);
+                for x in 596..=607 {
+                    put(x, y, [g, g, g, 255]);
+                }
+            }
+            let img = |n: &str| self.ui.images.get(n).map(|a| a.as_ref());
+            if let (Some(top), Some(mid), Some(cen), Some(bot)) = (img("bracket top"), img("bracket middle"), img("bracket center"), img("bracket bottom")) {
+                let (bx, a0, a1) = (609, 6, 263);
+                let (ty, cy, by) = (a0, (a0 + a1) / 2 - cen.h as i32 / 2, a1 - 1 - bot.h as i32);
+                // "bracket middle" fills the gaps between the caps and the centre, the last
+                // piece of each gap cut to fit.
+                for (g0, g1) in [(ty + top.h as i32, cy), (cy + cen.h as i32, by)] {
+                    let mut y = g0;
+                    while y < g1 {
+                        let rows = (g1 - y).min(mid.h as i32) as usize;
+                        let piece = Image { w: mid.w, h: rows, px: mid.px[..rows * mid.w].to_vec() };
+                        blit(px, w, h, &piece, ox + bx, oy + y);
+                        y += rows as i32;
+                    }
+                }
+                blit(px, w, h, top, ox + bx, oy + ty);
+                blit(px, w, h, cen, ox + bx, oy + cy);
+                blit(px, w, h, bot, ox + bx, oy + by);
+            }
+        }
+        if old_preview() {
+            blit(px, w, h, &self.view3d, ox + VIEW3D.0, oy + VIEW3D.1);
+        } else {
+            blit(px, w, h, &self.view3d, ox + ISO_AREA.0, oy + ISO_AREA.1);
+        }
         // Brush controls show their value through their state images.
         for (name, v) in [("brush size", self.size / 0.25), ("brush hard", self.hard), ("brush flow", self.flow / 0.1)] {
             if let Some(e) = self.ui.elements.iter().find(|e| e.name == name) {
@@ -420,19 +508,45 @@ impl TerrainEd {
                 }
             }
         }
-        text(px, ox + 340, oy + 300, &format!("{0}x{0}", self.field.res), [220, 220, 220, 255]);
+        // The real editor prints no resolution under the 2D view (oldcanyon capture);
+        // REBORN_TEDIT_RESTEXT keeps the earlier "512x512" label.
+        if std::env::var_os("REBORN_TEDIT_RESTEXT").is_some() {
+            text(px, ox + 340, oy + 300, &format!("{0}x{0}", self.field.res), [220, 220, 220, 255]);
+        }
+        // Time guide, scrubber and clock at TC_Y; the key stays the grey one in the background
+        // art (unlike the lab's yellow key). REBORN_TEDIT_NOGUIDE leaves them out.
+        if let Some(tc) = self.time.as_ref().filter(|_| std::env::var_os("REBORN_TEDIT_NOGUIDE").is_none()) {
+            tc.draw_guide(px, w, h, ox, oy + TC_Y, self.guide, false);
+            // The clock sits 2 px higher than the guide's origin: at 413 + 45, as in the lab
+            // (fitted on the capture).
+            tc.draw_clock(px, ox, oy + TC_Y - 2, "00:00:00.00", false, ftext);
+        }
         // Brush behaviour: the element's own state art (elevation / paint / unpaint).
         if let Some(e) = self.ui.elements.iter().find(|e| e.name == "brush behavior text") {
             if let Some(img) = e.states.get(self.brush_mode.min(2)).and_then(|n| self.ui.images.get(n)) {
                 blit(px, w, h, img, ox + e.rect.left, oy + e.rect.top);
             }
         }
+        // Level marker: a 3×3 pure red square centred on the control, at its top at rest (real
+        // oldcanyon capture: (320..322, 154..156) in the (305, 154, 33, 68) rect), moving down as
+        // the level is dragged. What Bryce's level means is not established; here it is the sea
+        // level flattened on release. REBORN_TEDIT_OLDLEVEL draws the earlier blue line.
         if let Some(e) = self.ui.elements.iter().find(|e| e.name == "level control") {
-            let y = e.rect.bottom - (self.level * e.rect.height() as f32) as i32;
-            for xx in e.rect.left..e.rect.right {
-                let (dx, dy) = (ox + xx, oy + y);
-                if dx >= 0 && dy >= 0 && (dx as usize) < w && (dy as usize) < h {
-                    px[dy as usize * w + dx as usize] = [60, 140, 250, 255];
+            let old = std::env::var_os("REBORN_TEDIT_OLDLEVEL").is_some();
+            let (x0, x1, y0, y1) = if old {
+                let y = e.rect.bottom - (self.level * e.rect.height() as f32) as i32;
+                (e.rect.left, e.rect.right, y, y + 1)
+            } else {
+                let cx = e.rect.left + e.rect.width() / 2;
+                let y = e.rect.top + (self.level * (e.rect.height() - 3) as f32) as i32;
+                (cx - 1, cx + 2, y, y + 3)
+            };
+            for yy in y0..y1 {
+                for xx in x0..x1 {
+                    let (dx, dy) = (ox + xx, oy + yy);
+                    if dx >= 0 && dy >= 0 && (dx as usize) < w && (dy as usize) < h {
+                        px[dy as usize * w + dx as usize] = if old { [60, 140, 250, 255] } else { [255, 0, 0, 255] };
+                    }
                 }
             }
         }
@@ -457,7 +571,9 @@ impl TerrainEd {
 
     fn in2d(&self, x: i32, y: i32) -> Option<(f32, f32)> {
         let (vx, vy, n) = VIEW2D;
-        (x >= vx && y >= vy && x < vx + n && y < vy + n).then(|| ((x - vx) as f32 / n as f32, (y - vy) as f32 / n as f32))
+        // Field coordinates: v runs up the view when it is flipped (flip_z).
+        let row = if flip_z() { vy + n - 1 - y } else { y - vy };
+        (x >= vx && y >= vy && x < vx + n && y < vy + n).then(|| ((x - vx) as f32 / n as f32, row as f32 / n as f32))
     }
 
     pub fn press(&mut self, x: i32, y: i32, lower: bool) -> LabResult {
@@ -554,7 +670,11 @@ impl TerrainEd {
                 "brush hard" => self.hard = (self.hard + d).clamp(0.0, 1.0),
                 "brush flow" => self.flow = (self.flow + d * 0.1).clamp(0.001, 0.1),
                 "pictures blend" => self.blend = (self.blend + (x - lx) as f32 / 70.0).clamp(0.0, 1.0),
-                "level control" => self.level = (self.level - (y - ly) as f32 / 68.0).clamp(0.0, 1.0),
+                "level control" => {
+                    // The marker follows the mouse: down raises the level (REBORN_TEDIT_OLDLEVEL: up).
+                    let d = (y - ly) as f32 / 68.0;
+                    self.level = (self.level + if std::env::var_os("REBORN_TEDIT_OLDLEVEL").is_some() { -d } else { d }).clamp(0.0, 1.0)
+                }
                 _ => {}
             }
             self.drag = Some((n, x, y));
@@ -630,7 +750,7 @@ impl TerrainEd {
         let f = &self.field;
         let px = (0..n * n)
             .map(|i| {
-                let (x, y) = (i % n, i / n);
+                let (x, y) = (i % n, if flip_z() { n - 1 - i / n } else { i / n });
                 let v = f.get(x * (f.res - 1) / (n - 1), y * (f.res - 1) / (n - 1));
                 let v = filter.map_or(v, |k| filter_curve(k, v));
                 let g = (v.clamp(0.0, 1.0) * 255.0) as u8;
@@ -643,6 +763,101 @@ impl TerrainEd {
     pub fn changed(&self) -> bool {
         self.field.h != self.original.h
     }
+}
+
+/// REBORN_TEDIT_RENDERPREVIEW: the earlier ray-traced preview on a sky-coloured rectangle.
+fn old_preview() -> bool {
+    std::env::var_os("REBORN_TEDIT_RENDERPREVIEW").is_some()
+}
+
+/// Lab-coordinate area of the 3D preview: (left, top, width, height), under the elevation panel.
+const ISO_AREA: (i32, i32, i32, i32) = (0, 236, 300, 194);
+
+/// The 3D preview as the real editor draws it: the height field as grey, z-buffered triangles
+/// over the editor art (no background), on its base square, with a translucent shadow plate
+/// below. Everything here is fitted on the real oldcanyon capture (terrain 5), not read from
+/// the exe:
+/// * View: perspective with yaw −0.7414 rad, pitch 0.579 rad, 158 px per unit, centre (149.1,
+///   337.75) in the editor, viewer distance 7.19 units, the field's rows running away from the
+///   viewer (as in the flipped 2D view), heights × 0.583 of the base width. Silhouette IoU 0.936.
+/// * Grey from height alone, piecewise linear through the capture's mean grey per tenth of
+///   height (31, 59, 74, 91, 125, 168, 194, 208, 224 at 0.05 .. 0.85). The real preview also
+///   has slope lighting (faces toward screen-left are brighter), but flat-shaded lighting
+///   scored worse per pixel at this registration (preview area mean error 10.6 -> 11.8..14.2),
+///   so it is left out.
+/// * The shadow plate, 0.129 units below the base, multiplies the art by 0.8.
+fn preview_iso(f: &HeightField) -> Image {
+    let (aw, ah) = (ISO_AREA.2 as usize, ISO_AREA.3 as usize);
+    let mut img = Image { w: aw, h: ah, px: vec![[0, 0, 0, 0]; aw * ah] };
+    let mut zb = vec![f32::NEG_INFINITY; aw * ah];
+    let (th, ph, sc, cx, cy, hs, plate, dist) = (-0.7414f32, 0.579f32, 158.0f32, 149.1f32, 337.75f32, 0.583f32, 0.129f32, 7.19f32);
+    let (ct, st, cp, sp) = (th.cos(), th.sin(), ph.cos(), ph.sin());
+    // World (x, y, z) -> (screen x, screen y in the area, depth toward the viewer).
+    let proj = |x: f32, y: f32, z: f32| -> (f32, f32, f32) {
+        let z = -z;
+        let (xx, zz) = (x * ct - z * st, x * st + z * ct);
+        let (yv, zv) = (y * cp - zz * sp, y * sp + zz * cp);
+        let k = dist / (dist - zv);
+        (cx + sc * xx * k - ISO_AREA.0 as f32, cy - sc * yv * k - ISO_AREA.1 as f32, zv)
+    };
+    let grey = |h: f32| -> u8 {
+        const G: [f32; 9] = [31.0, 59.0, 74.0, 91.0, 125.0, 168.0, 194.0, 208.0, 224.0];
+        let t = (h.clamp(0.0, 1.0) - 0.05) * 10.0;
+        let v = if t <= 0.0 { G[0] + (G[1] - G[0]) * t } else if t >= 8.0 { G[8] + (G[8] - G[7]) * (t - 8.0) } else { let i = t.floor() as usize; G[i] + (G[i + 1] - G[i]) * (t - i as f32) };
+        v.clamp(0.0, 255.0) as u8
+    };
+    // Fill one screen triangle with z-buffering; `col` gives the colour at barycentric weights.
+    let mut tri = |img: &mut Image, zb: &mut [f32], a: (f32, f32, f32), b: (f32, f32, f32), c: (f32, f32, f32), col: &dyn Fn(f32, f32, f32) -> [u8; 4]| {
+        let (x0, x1) = (a.0.min(b.0).min(c.0).floor().max(0.0) as i32, a.0.max(b.0).max(c.0).ceil().min(aw as f32 - 1.0) as i32);
+        let (y0, y1) = (a.1.min(b.1).min(c.1).floor().max(0.0) as i32, a.1.max(b.1).max(c.1).ceil().min(ah as f32 - 1.0) as i32);
+        let area = (b.0 - a.0) * (c.1 - a.1) - (c.0 - a.0) * (b.1 - a.1);
+        if area.abs() < 1e-9 {
+            return;
+        }
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let (px_, py_) = (x as f32 + 0.5, y as f32 + 0.5);
+                let w0 = ((b.0 - px_) * (c.1 - py_) - (c.0 - px_) * (b.1 - py_)) / area;
+                let w1 = ((c.0 - px_) * (a.1 - py_) - (a.0 - px_) * (c.1 - py_)) / area;
+                let w2 = 1.0 - w0 - w1;
+                if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
+                    continue;
+                }
+                let z = w0 * a.2 + w1 * b.2 + w2 * c.2;
+                let i = y as usize * aw + x as usize;
+                if z > zb[i] {
+                    zb[i] = z;
+                    img.px[i] = col(w0, w1, w2);
+                }
+            }
+        }
+    };
+    // The shadow plate first, behind everything (depth −inf + 1 so the terrain covers it).
+    let corners = [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)];
+    let pc: Vec<(f32, f32, f32)> = corners.iter().map(|&(x, z)| { let p = proj(x, -plate, z); (p.0, p.1, -1e6) }).collect();
+    let shadow = |_: f32, _: f32, _: f32| [0, 0, 0, 51];
+    tri(&mut img, &mut zb, pc[0], pc[1], pc[2], &shadow);
+    tri(&mut img, &mut zb, pc[0], pc[2], pc[3], &shadow);
+    // The terrain, on at most a 256×256 grid.
+    let n = f.res.min(256).max(2);
+    let at = |i: usize, j: usize| -> (f32, (f32, f32, f32)) {
+        let (gx, gz) = (i * (f.res - 1) / (n - 1), j * (f.res - 1) / (n - 1));
+        let h = f.get(gx, gz);
+        (h, proj(i as f32 / (n - 1) as f32 - 0.5, h * hs, j as f32 / (n - 1) as f32 - 0.5))
+    };
+    for j in 0..n - 1 {
+        for i in 0..n - 1 {
+            let (ha, a) = at(i, j);
+            let (hb, b) = at(i + 1, j);
+            let (hc, c) = at(i + 1, j + 1);
+            let (hd, d) = at(i, j + 1);
+            let g1 = move |w0: f32, w1: f32, w2: f32| { let g = grey(w0 * ha + w1 * hb + w2 * hc); [g, g, g, 255] };
+            let g2 = move |w0: f32, w1: f32, w2: f32| { let g = grey(w0 * ha + w1 * hc + w2 * hd); [g, g, g, 255] };
+            tri(&mut img, &mut zb, a, b, c, &g1);
+            tri(&mut img, &mut zb, a, c, d, &g2);
+        }
+    }
+    img
 }
 
 /// The 3D preview: the terrain alone, lit from the upper left, seen from the front and above.

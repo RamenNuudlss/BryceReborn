@@ -115,12 +115,69 @@ pub struct MatLab {
     pub colordlg: Option<(usize, crate::colordlg::ColorDialog)>,
     last_dot: Option<(usize, std::time::Instant)>,
     bryce: std::path::PathBuf,
-    /// The time controls' clock text (timecontrols.dat "smpte"): font, size, argb, flags, rect.
-    smpte: Option<(String, f32, u32, u32, [i32; 4])>,
-    /// timecontrols.dat, for the guide, scrubber and key drawn in the lab.
-    time_ui: Option<UiFile>,
+    /// timecontrols.dat: the guide, scrubber, key and clock drawn in the lab.
+    time: Option<TimeControls>,
     /// Animation duration and current time, for the guide (the workspace's time guide rule).
     pub guide: (f32, f64),
+}
+
+/// The time controls embedded at the bottom of the labs and editors (timecontrols.dat), placed at
+/// (ox, top) with its elements at their own rects.
+pub struct TimeControls {
+    ui: UiFile,
+    /// The clock text (txel "smpte"): font, size, argb, flags, rect.
+    smpte: Option<(String, f32, u32, u32, [i32; 4])>,
+}
+
+impl TimeControls {
+    pub fn load(data: &std::path::Path) -> Option<TimeControls> {
+        let ui = UiFile::load(&data.join("timecontrols.dat")).ok()?;
+        let smpte = (|| {
+            let (_, style, flags) = ui.texts.get("smpte")?;
+            let st = ui.styles.get(style)?;
+            let e = ui.elements.iter().find(|e| e.name == "smpte")?;
+            Some((st.font.clone(), st.size, st.argb, *flags, [e.rect.left, e.rect.top, e.rect.right, e.rect.bottom]))
+        })();
+        Some(TimeControls { ui, smpte })
+    }
+
+    /// The guide as the workspace guide draws it (main.rs time_guide), fitted on the real
+    /// oldcanyon lab and terrain editor captures: time at up to 100 px/s from the "guideline"
+    /// rect's left (20, 30, 600 wide); "guide working" from 0 to the duration at y + 1; white
+    /// ticks at alpha 127 every 25 px over its 5 rows (measured: 45, 70, ... 595); the scrubber
+    /// 16 px before the current time at its element's y 29 (exact on the capture); with `key`,
+    /// the yellow "key" icon at its element (423, 46).
+    pub fn draw_guide(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, top: i32, (dur, now): (f32, f64), key: bool) {
+        let t = &self.ui;
+        let (gl, gt, len) = (20, 30, 600);
+        let sc = if dur > 0.0 { (len as f32 / dur).min(100.0) } else { 100.0 };
+        let end = gl + ((dur.max(0.0) * sc) as i32).min(len);
+        if let Some(g) = img_of(t, "guide working").filter(|g| g.w > 0 && g.h > 0 && end > gl) {
+            let tw = (end - gl) as usize;
+            let tile = Image { w: tw, h: g.h, px: (0..tw * g.h).map(|i| g.px[(i / tw) * g.w + (i % tw) % g.w]).collect() };
+            reborn_core::ui::blit_k(px, w, h, &tile, ox + gl, top + gt + 1, reborn_core::ui::OPAQUE, false);
+        }
+        let tick = Image { w: 1, h: 5, px: vec![[255, 255, 255, 127]; 5] };
+        for c in (25..len).step_by(25) {
+            reborn_core::ui::blit_k(px, w, h, &tick, ox + gl + c, top + gt, 256, true);
+        }
+        if let Some(i) = img_of(t, "scrubber") {
+            reborn_core::ui::blit_k(px, w, h, i, ox + gl + (now as f32 * sc) as i32 - 16, top + 29, 256, true);
+        }
+        if key {
+            if let Some(i) = img_of(t, "key") {
+                reborn_core::ui::blit_k(px, w, h, i, ox + 423, top + 46, 256, true);
+            }
+        }
+    }
+
+    /// The clock: txel "smpte" (helvetica 12, grey 165) in its rect (490, 45, 557, 58),
+    /// left-aligned like the workspace's time readout whatever the txel flags say (real lab
+    /// capture: the text starts at x 490); `txel_flags` keeps the txel's own alignment.
+    /// False when the font is missing.
+    pub fn draw_clock(&self, px: &mut [[u8; 4]], ox: i32, top: i32, s: &str, txel_flags: bool, ftext: &dyn Fn(&mut [[u8; 4]], [i32; 4], &str, &str, f32, u32, u32) -> bool) -> bool {
+        self.smpte.as_ref().is_some_and(|(font, size, argb, flags, r)| ftext(px, [ox + r[0], top + r[1], ox + r[2], top + r[3]], s, font, *size, *argb, if txel_flags { *flags } else { *flags & !0xa0 }))
+    }
 }
 
 fn img_of<'a>(ui: &'a UiFile, name: &str) -> Option<&'a Image> {
@@ -228,14 +285,8 @@ impl MatLab {
             sel_size: Vec3::ONE,
             last_dot: None,
             bryce: bryce.to_path_buf(),
-            time_ui: UiFile::load(&data.join("timecontrols.dat")).ok(),
+            time: TimeControls::load(&data),
             guide: (0.0, 0.0),
-            smpte: UiFile::load(&data.join("timecontrols.dat")).ok().and_then(|t| {
-                let (_, style, flags) = t.texts.get("smpte")?;
-                let st = t.styles.get(style)?;
-                let e = t.elements.iter().find(|e| e.name == "smpte")?;
-                Some((st.font.clone(), st.size, st.argb, *flags, [e.rect.left, e.rect.top, e.rect.right, e.rect.bottom]))
-            }),
         };
         lab.values0 = lab.values;
         lab.value_src0 = lab.value_src;
@@ -605,45 +656,18 @@ impl MatLab {
                 }
             }
         }
-        // Time guide, scrubber and key from timecontrols.dat, at TC_Y (real oldcanyon lab
-        // capture). The guide follows the workspace guide's rule (main.rs time_guide): time at
-        // up to 100 px/s from the "guideline" rect's left (20, 30, 600 wide), "guide working"
-        // from 0 to the duration at y + 1, white ticks at alpha 127 every 25 px over its 5 rows
-        // (measured: 45, 70, ... 595), the scrubber 16 px before the current time at its
-        // element's y 29 (fitted on the capture: at time 0 its left edge is at lab x 4). The
-        // key icon is shown as in the capture; what hides it is not known.
-        // REBORN_LAB_NOGUIDE leaves them out.
-        if let Some(t) = self.time_ui.as_ref().filter(|_| std::env::var_os("REBORN_LAB_NOGUIDE").is_none()) {
-            let (dur, now) = self.guide;
-            let (gl, gt, len) = (20, 30, 600);
-            let sc = if dur > 0.0 { (len as f32 / dur).min(100.0) } else { 100.0 };
-            let end = gl + ((dur.max(0.0) * sc) as i32).min(len);
-            if let Some(g) = img_of(t, "guide working").filter(|g| g.w > 0 && g.h > 0 && end > gl) {
-                let tw = (end - gl) as usize;
-                let tile = Image { w: tw, h: g.h, px: (0..tw * g.h).map(|i| g.px[(i / tw) * g.w + (i % tw) % g.w]).collect() };
-                reborn_core::ui::blit_k(px, w, h, &tile, ox + gl, oy + TC_Y + gt + 1, reborn_core::ui::OPAQUE, false);
+        // Time guide, scrubber, key and clock (TimeControls) at TC_Y. The key icon is shown as
+        // in the real lab capture; what hides it is not known. REBORN_LAB_NOGUIDE leaves the
+        // guide, scrubber and key out; REBORN_LAB_OLDCLOCK keeps the earlier clock fit (centred,
+        // TIME_Y).
+        if let Some(tc) = &self.time {
+            if std::env::var_os("REBORN_LAB_NOGUIDE").is_none() {
+                tc.draw_guide(px, w, h, ox, oy + TC_Y, self.guide, true);
             }
-            let tick = Image { w: 1, h: 5, px: vec![[255, 255, 255, 127]; 5] };
-            for c in (25..len).step_by(25) {
-                reborn_core::ui::blit_k(px, w, h, &tick, ox + gl + c, oy + TC_Y + gt, 256, true);
+            let old = std::env::var_os("REBORN_LAB_OLDCLOCK").is_some();
+            if std::env::var_os("REBORN_LAB_BITMAPTEXT").is_some() || !tc.draw_clock(px, ox, oy + if old { TIME_Y } else { TC_Y }, "00:00:00.00", old, ftext) {
+                text(px, ox + 498, oy + 452, "00:00:00.00", [230, 230, 230, 255]);
             }
-            if let Some(i) = img_of(t, "scrubber") {
-                reborn_core::ui::blit_k(px, w, h, i, ox + gl + (now as f32 * sc) as i32 - 16, oy + TC_Y + 29, 256, true);
-            }
-            if let Some(i) = img_of(t, "key") {
-                reborn_core::ui::blit_k(px, w, h, i, ox + 423, oy + TC_Y + 46, 256, true);
-            }
-        }
-        // Clock in the time controls.
-        // The clock: timecontrols.dat's "smpte" txel (helvetica 12, grey 165) in its rect
-        // (490, 45, 557, 58) of the time controls at TC_Y, left-aligned like the workspace's
-        // time readout whatever the txel flags say (real capture: the text starts at x 490).
-        // REBORN_LAB_OLDCLOCK keeps the earlier fit (centred, TIME_Y).
-        let clock = self.smpte.as_ref().filter(|_| std::env::var_os("REBORN_LAB_BITMAPTEXT").is_none());
-        let old = std::env::var_os("REBORN_LAB_OLDCLOCK").is_some();
-        let cy = if old { TIME_Y } else { TC_Y };
-        if !clock.is_some_and(|(font, size, argb, flags, r)| ftext(px, [ox + r[0], oy + cy + r[1], ox + r[2], oy + cy + r[3]], "00:00:00.00", font, *size, *argb, if old { *flags } else { *flags & !0xa0 })) {
-            text(px, ox + 498, oy + 452, "00:00:00.00", [230, 230, 230, 255]);
         }
         // Refraction text: the medium Bryce names for the index.
         let medium = match self.values[7].round() as i32 {
