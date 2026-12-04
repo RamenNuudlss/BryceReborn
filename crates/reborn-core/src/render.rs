@@ -2048,9 +2048,14 @@ impl Scene {
         let aspect = s.width as f32 / s.height as f32;
         let aa = s.aa.max(1);
         if aa == 1 && self.jitter_grid && std::env::var_os("REBORN_NOJITTERGRID").is_none() {
-            if let Some((sw, sh, _)) = self.screen_render {
-                return self.jitter_pixel(s, x, y, (sw * sh) as u64);
-            }
+            // How many rand() calls precede the Render to Disk depends on whether Bryce's own on-screen
+            // render after loading ran: in the gdb-attached run it completed (1382400 calls, see
+            // jitter_pixel), but the reference pictures were made with none before (the reference worker
+            // presses Escape 30 s after launch, stopping it): examples/randfit, which searches every
+            // multiple of 32 from 0 to 1382400 against statue's reference, keeps only 0 after 31 pixels.
+            // REBORN_RANDBEFORE=n sets the count (n = 1382400: the completed on-screen render).
+            let before = std::env::var("REBORN_RANDBEFORE").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+            return self.jitter_pixel(s, x, y, before);
         }
         let mut acc = Vec3::ZERO;
         // Sample mode 0 (document sample word 1): the pixel's one sample goes through its corner (x, y).
@@ -2103,7 +2108,12 @@ impl Scene {
     /// file's saved size (240 x 180) right after loading uses the same mode; nothing else draws (the nano
     /// preview does not). So pixel (x, y) of the W-wide picture starts after (screen w x h + y W + x) x 32
     /// calls. REBORN_NOJITTERGRID traces the pixel centre once, as before.
-    fn jitter_pixel(&self, s: &RenderSettings, x: usize, y: usize, screen_px: u64) -> [u8; 3] {
+    /// One pixel of sample mode 5 when `calls_before` rand() calls preceded the Render to Disk (diagnostics).
+    pub fn jitter_pixel_at(&self, w: usize, h: usize, x: usize, y: usize, calls_before: u64) -> [u8; 3] {
+        self.jitter_pixel(&RenderSettings { width: w, height: h, aa: 1, max_depth: bryce_max_depth() }, x, y, calls_before)
+    }
+
+    fn jitter_pixel(&self, s: &RenderSettings, x: usize, y: usize, calls_before: u64) -> [u8; 3] {
         const A: u32 = 214013;
         const C: u32 = 2531011;
         // The generator's state after k calls from seed 1: the affine map raised to k by squaring.
@@ -2121,7 +2131,7 @@ impl Scene {
             }
             1u32.wrapping_mul(ra).wrapping_add(rc)
         };
-        let mut st = jump((screen_px + (y * s.width + x) as u64) * 32);
+        let mut st = jump(calls_before + (y * s.width + x) as u64 * 32);
         let mut rand = || {
             st = st.wrapping_mul(A).wrapping_add(C);
             ((st >> 16) & 0x7fff) as f64

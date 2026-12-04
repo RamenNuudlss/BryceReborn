@@ -3462,3 +3462,10 @@ disklight.sh with ALL=1, shadowlist.sh); the pixel is (0.68050110, 0.16752766, 0
   0's first double and lets the key-layout search find the stride (REBORN_NOTRACKTAIL: unread as before).
 - statue within 1 level 95.34 % -> 98.63 %, more than 16 off 1.542 % -> 0.010 %; no other scene moves.
   mean identical 98.79 %, within 1 level 99.82 %, more than 16 off 0.012 %; 52/54 pass.
+- The reference pictures were rendered with no rand() call before the Render to Disk: examples/randfit
+  (sample-mode-5 pixels under every count of earlier calls, multiples of 32 from 0 to 1382400) keeps only 0
+  after 31 of statue's pixels; in the gdb-attached run above Bryce's own on-screen render had completed
+  first (the reference worker presses Escape 30 s after launch). Default 0; REBORN_RANDBEFORE=n sets the
+  count. statue identical 99.97 %, within 1 level 99.98 %, nothing more than 16 off: passes; 53/54.
+- Probe diskcam16.sh also prints each sample's returned colour (SAMPLECOL, at 0x5d5372: esp+0x2a4); statue
+  pixel (207, 1)'s 16 colours equal ours to 7 digits.
