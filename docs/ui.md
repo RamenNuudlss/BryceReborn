@@ -139,9 +139,9 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
     * The clock is left-aligned in the smpte rect like the workspace readout.
     * `REBORN_LAB_NOGUIDE` and `REBORN_LAB_OLDCLOCK` restore the earlier drawing.
   * Scale sliders: the "blue scale bar" over slot A's column shows with its top at lab (325, 82), cut off at row 113 (exact fit). Real captures with WAVE60's scale patched to 0.1, 0.75 and 1.0 put it in the same place, so its driver is not known. It is drawn for every filled slot (`REBORN_LAB_NOSCALEBARS`).
-  * Tray well: each "tray area" pixel moves toward "tray area mask"'s colour by the mask's alpha, which gives the rounded, shaded well (`REBORN_LAB_FLATTRAYAREA`).
+  * Tray well: "tray area mask" is a shadow overlay drawn after the trays. Each pixel moves toward the mask's colour by its alpha (0 inside the rounded well). The tray tops darken by exactly (1 − a/255), e.g. 126 → 79 at a = 94 (`REBORN_LAB_FLATTRAYAREA`).
   * The tray's T button shows "tray texture sel" for a procedural texture and P shows "tray pict sel" for a picture (`REBORN_LAB_NOKINDSEL`).
-  * Result: 3.05% of pixels off by more than 16 levels (was 12.1%); 8.4% differ at all (was 20%). What remains:
+  * Result: 2.8% of pixels off by more than 16 levels (was 12.1%); 8.2% differ at all (was 20%). What remains:
     * the preview's terrain detail: Bryce's camera framing is fitted, not derived
     * the stone texture in parts of the background
 

@@ -137,22 +137,7 @@ impl MatLab {
         for (name, x, y) in [("time controls top", 0, 0), ("time controls middle", 0, 40), ("time controls bottom", 0, 413), ("tray area", 447, 39), ("standard back", GRID_BOTTOM.0, GRID_BOTTOM.1)] {
             if let Some(i) = img_of(&ui, name) {
                 // Panel art is opaque: its alpha is a mask used elsewhere (the trays' cut-outs).
-                let mut opaque = Image { w: i.w, h: i.h, px: i.px.iter().map(|p| [p[0], p[1], p[2], 255]).collect() };
-                // The tray area's well: each pixel moves toward "tray area mask"'s colour by the
-                // mask's alpha (0 inside the rounded well, up to 255 on the rim and outside it).
-                // Fitted on the real oldcanyon capture: off by more than 16 on 9% of the visible
-                // area pixels, against 38% for the plain image (whole lab 3.8% -> 3.3%).
-                // REBORN_LAB_FLATTRAYAREA skips it.
-                if name == "tray area" && std::env::var_os("REBORN_LAB_FLATTRAYAREA").is_none() {
-                    if let Some(m) = img_of(&ui, "tray area mask").filter(|m| m.w == i.w && m.h == i.h) {
-                        for (d, q) in opaque.px.iter_mut().zip(&m.px) {
-                            let a = q[3] as u32;
-                            for c in 0..3 {
-                                d[c] = ((d[c] as u32 * (255 - a) + q[c] as u32 * a + 127) / 255) as u8;
-                            }
-                        }
-                    }
-                }
+                let opaque = Image { w: i.w, h: i.h, px: i.px.iter().map(|p| [p[0], p[1], p[2], 255]).collect() };
                 // Copied exactly: two alpha blends (here and onto the screen) each floor 255/256,
                 // which left the lab 2 levels darker than the real one everywhere.
                 reborn_core::ui::blit_k(&mut bg.px, bg.w, bg.h, &opaque, x, y, reborn_core::ui::OPAQUE, false);
@@ -579,6 +564,28 @@ impl MatLab {
                     if let Some(m) = names.and_then(|v| v.get(t.mapping.mode.max(0) as usize)) {
                         let (l, t, r, b) = self.tray_el(k, "tray mapping mode");
                         styled(px, "tray mapping mode", [ox + l, oy + t, ox + r, oy + b], m);
+                    }
+                }
+            }
+        }
+        // The tray well's shadow: "tray area mask" over the area and the trays in it, each pixel
+        // moved toward the mask's colour by its alpha (0 inside the rounded well, the rim and
+        // outside it up to 255). Drawn after the trays: on the real oldcanyon capture the tray
+        // tops darken by exactly (1 - a/255), e.g. 126 -> 79 at a = 94.
+        // REBORN_LAB_FLATTRAYAREA leaves it out.
+        if let Some(m) = img_of(&self.ui, "tray area mask").filter(|_| std::env::var_os("REBORN_LAB_FLATTRAYAREA").is_none()) {
+            let (mx, my) = (ox + 447, oy + 39);
+            for yy in 0..m.h as i32 {
+                for xx in 0..m.w as i32 {
+                    let q = m.px[yy as usize * m.w + xx as usize];
+                    let (sx, sy) = (mx + xx, my + yy);
+                    if q[3] == 0 || sx < 0 || sy < 0 || sx as usize >= w || sy as usize >= h {
+                        continue;
+                    }
+                    let a = q[3] as u32;
+                    let d = &mut px[sy as usize * w + sx as usize];
+                    for c in 0..3 {
+                        d[c] = ((d[c] as u32 * (255 - a) + q[c] as u32 * a + 127) / 255) as u8;
                     }
                 }
             }
