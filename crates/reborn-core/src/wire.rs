@@ -216,7 +216,7 @@ fn line(px: &mut [[u8; 4]], w: usize, h: usize, pen: Pen, a: (f32, f32), b: (f32
 /// Local-space outline segments of a shape (our local frames; see scene.rs).
 fn outline(shape: &Shape) -> Vec<(Vec3, Vec3)> {
     use std::f32::consts::{FRAC_PI_2, PI, TAU};
-    const N: usize = 16;
+    const N: usize = 32;
     let coarse = std::env::var_os("REBORN_WIRE_COARSE").is_some();
     let mut s = Vec::new();
     let ring = |s: &mut Vec<(Vec3, Vec3)>, f: &dyn Fn(f32) -> Vec3, n: usize| {
@@ -226,34 +226,36 @@ fn outline(shape: &Shape) -> Vec<(Vec3, Vec3)> {
         }
     };
     match shape {
-        // Bryce tessellates primitives in 16 steps: its polygon counts are 256 for spheres and tori
-        // (16 x 16) and 32 for cones and cylinders (main.rs shape_polys, matching the real status line),
-        // and the real wireframes show that many lines (arrangingobjectscompleted: the beach ball's
-        // 16 meridians and 15 parallels, the umbrella pole's 16 sides). REBORN_WIRE_COARSE: our old,
+        // Bryce draws primitives in 32 steps (real arrangingobjectscompleted, wireobjs precision: the beach
+        // ball 0.93 at 16 and 0.91 at 32, the lines 32 adds 0.89, those 64 adds 0.57, 20/24/28 0.82;
+        // the cones 0.90 at 16 and 32, the lines 32 adds 0.91, those 48 adds 0.26). REBORN_WIRE_SPHN /
+        // REBORN_WIRE_PRIMN=<n> change the sphere / cone and cylinder count; REBORN_WIRE_COARSE: our old,
         // sparser outlines.
         Shape::Sphere { center, radius } if !coarse => {
             let (c, r) = (*center, *radius);
+            let sn: usize = std::env::var("REBORN_WIRE_SPHN").ok().and_then(|v| v.parse().ok()).unwrap_or(N);
             let pt = |lat: f32, lon: f32| c + Vec3::new(lat.cos() * lon.cos(), lat.sin(), lat.cos() * lon.sin()) * r;
-            for k in 1..N {
-                let lat = -FRAC_PI_2 + k as f32 * PI / N as f32;
-                ring(&mut s, &|t| pt(lat, t), N);
+            for k in 1..sn {
+                let lat = -FRAC_PI_2 + k as f32 * PI / sn as f32;
+                ring(&mut s, &|t| pt(lat, t), sn);
             }
-            for k in 0..N {
-                let lon = k as f32 * TAU / N as f32;
-                for j in 0..N {
-                    let (a, b) = (-FRAC_PI_2 + j as f32 * PI / N as f32, -FRAC_PI_2 + (j + 1) as f32 * PI / N as f32);
+            for k in 0..sn {
+                let lon = k as f32 * TAU / sn as f32;
+                for j in 0..sn {
+                    let (a, b) = (-FRAC_PI_2 + j as f32 * PI / sn as f32, -FRAC_PI_2 + (j + 1) as f32 * PI / sn as f32);
                     s.push((pt(a, lon), pt(b, lon)));
                 }
             }
         }
         Shape::Cylinder | Shape::Cone if !coarse => {
+            let pn: usize = std::env::var("REBORN_WIRE_PRIMN").ok().and_then(|v| v.parse().ok()).unwrap_or(N);
             let top = if matches!(shape, Shape::Cone) { 0.0 } else { 0.5 };
-            ring(&mut s, &|t| Vec3::new(t.cos() * 0.5, -0.5, t.sin() * 0.5), N);
+            ring(&mut s, &|t| Vec3::new(t.cos() * 0.5, -0.5, t.sin() * 0.5), pn);
             if top > 0.0 {
-                ring(&mut s, &|t| Vec3::new(t.cos() * 0.5, 0.5, t.sin() * 0.5), N);
+                ring(&mut s, &|t| Vec3::new(t.cos() * 0.5, 0.5, t.sin() * 0.5), pn);
             }
-            for k in 0..N {
-                let a = k as f32 * TAU / N as f32;
+            for k in 0..pn {
+                let a = k as f32 * TAU / pn as f32;
                 s.push((Vec3::new(a.cos() * 0.5, -0.5, a.sin() * 0.5), Vec3::new(a.cos() * top, 0.5, a.sin() * top)));
             }
         }
@@ -345,8 +347,12 @@ fn outline(shape: &Shape) -> Vec<(Vec3, Vec3)> {
             }
         }
         Shape::Mesh(m) => {
-            // Every edge once would be heavy for big meshes; Bryce thins them too.
-            let stride = (m.tris.len() / 1500).max(1);
+            // Bryce draws every k-th triangle from the first, k = triangles / N (integer). Real captures
+            // single out one stride each: duck Mesh 2 (1243) 4, statue (5476) 17, thelight (20088) 65
+            // (wireobjs precision 0.76, 0.92, 0.88 against about 0.65 for neighbouring strides, and
+            // 0.29-0.45 for starting offsets 1-3). Together they put N in (304.4, 309.05]: 307.
+            // REBORN_WIRE_MSTRIDE=<k> forces a stride (the old rule was triangles / 1500).
+            let stride = std::env::var("REBORN_WIRE_MSTRIDE").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or((m.tris.len() / 307).max(1));
             for t in m.tris.iter().step_by(stride) {
                 let v = t.v.map(|i| m.verts[i as usize]);
                 s.push((v[0], v[1]));
@@ -390,7 +396,8 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             }
         }
     }
-    for (i, o) in scene.objects.iter().enumerate() {
+    // Hidden objects (Scene::wire_only) after the others, never selected or flagged.
+    for (i, o) in scene.objects.iter().chain(scene.wire_only.iter()).enumerate() {
         let (m, t): (Mat3, Vec3) = match &o.xform {
             Some(x) => (x.to_local.inverse(), x.origin),
             None => (Mat3::IDENTITY, Vec3::ZERO),

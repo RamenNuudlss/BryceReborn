@@ -110,13 +110,22 @@ outside the repo).
   document's own top-left corner: real oldcanyon inside the frame is the workspace tiling shifted
   by (8, −26), and now matches pixel for pixel. Only the 128 frame's edges are drawn.
   REBORN_DOC_WSPAPER continues the workspace tiling instead.
+* **Hidden objects.** Objects Bryce hides from the render (0x110 = 1 with 0x20 in 0x10c, usually
+  tracking targets) stay in the wireframe in their family colour: calypso's three pink balls
+  (family 14, 0xfc078d) and the statue's grey sphere. They live in Scene::wire_only, drawn after
+  the others and never selectable. REBORN_WIRE_NOHIDDEN drops them as before.
 * **Horizon.** One blue line, (0, 126, 254) at half opacity, where level directions meet the
   image, drawn first. REBORN_WIRE_NOHORIZON hides it.
 * **Density.**
   * Terrains: 32 grid lines a side. The real calypso terrain crosses screen rows 720–760 16, 14 and
     13 times; 32 lines give 17, 14 and 13 (REBORN_WIRE_TLINES).
-  * Spheres and tori: 16 × 16. Cones and cylinders: 16 sides. This matches Bryce's polygon counts
-    (256 and 32) and the real beach ball and umbrella pole (REBORN_WIRE_COARSE for the old outlines).
+  * Spheres, tori, cones and cylinders: 32 steps around (and 31 parallels on spheres). On the real
+    beach ball the lines 32 adds over 16 land on real lines 89% of the time, those 64 adds 57%;
+    on the cones 91% against 26% for 48 (REBORN_WIRE_SPHN, REBORN_WIRE_PRIMN, REBORN_WIRE_COARSE).
+  * Meshes: every k-th triangle from the first, k = triangles / 307. Each real capture singles out
+    one stride: duck 1243 → 4, statue 5476 → 17, thelight 20088 → 65 (precision 0.76 / 0.92 / 0.88
+    against about 0.65 for neighbours), so the divisor lies in (304.4, 309.05]
+    (REBORN_WIRE_MSTRIDE). Duck: 1.88 → 0.34.
   * Planes: 8 cells a side over local −5..5. Against the real duck's grid that scores F1 0.988;
     the old 10 cells over ±20 scored 0.19 (REBORN_WIRE_PLANE=cells/2,extent).
 * **Near clip.** Lines are clipped at a quarter of the camera's distance from the world origin.
@@ -141,9 +150,7 @@ outside the repo).
     (0.5) it is about 0.85× in calypso, 0.65× in oldcanyon, 0.52× in duck and 0.37× in lighttut,
     with no trend with depth inside a scene. This is why the oldcanyon terrain band is darker
     than real.
-  * Real duck thins its mesh to scattered triangles.
   * Real draws grey wireframe shadows on the ground.
-  * Sphere lights show as filled pink balls.
   * Some of oldcanyon's mid-distance terrain rows are missing in real for no known reason.
 
 ## Materials Lab (materialcomposer.dat, colorpicker.dat)

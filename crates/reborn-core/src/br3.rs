@@ -1855,6 +1855,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
     }
     let mut notes = vec![format!("{applied} track values applied at time {now:.2}")];
     let mut objects = Vec::new();
+    let mut wire_only: Vec<Object> = Vec::new();
     let mut csg_sub: Vec<(u32, u32, crate::scene::Role)> = Vec::new();
     let mut lights: Vec<crate::scene::Light> = Vec::new();
     let mut cams: Vec<BrCamera> = Vec::new();
@@ -2277,7 +2278,8 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                     let r = Rec { d: &o.data, le };
                     r.u32(0x110) & 0x19 == 0x01 && r.u32(0x10c) & 0x20 != 0 && r.u32(0x10c) & 0xf7ff_ff00 == 0
                 })
-                && std::env::var_os("REBORN_SHOWHIDDEN").is_none() =>
+                && std::env::var_os("REBORN_SHOWHIDDEN").is_none()
+                && std::env::var_os("REBORN_WIRE_NOHIDDEN").is_some() =>
             {
                 // Hidden spheres are usually tracking targets: keep their centres.
                 if let Some(le) = record_endian(&o.data).filter(|_| o.data.len() >= 0x1dc) {
@@ -2521,8 +2523,20 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                     (if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }) & 0x80 != 0
                 };
                 centres.insert(o.ptr, x.origin);
+                let ob = Object { csg, name: o.name.clone(), shape, material, xform: Some(x), wire: family_colour(&o.data, le) };
+                // Hidden (the rule above): kept for the wireframe only, which still draws it.
+                // REBORN_WIRE_NOHIDDEN drops it altogether, as before.
+                let hidden = {
+                    let r = Rec { d: &o.data, le };
+                    r.u32(0x110) & 0x19 == 0x01 && r.u32(0x10c) & 0x20 != 0 && r.u32(0x10c) & 0xf7ff_ff00 == 0
+                } && std::env::var_os("REBORN_SHOWHIDDEN").is_none();
+                if hidden {
+                    *skipped.entry(format!("{c} (hidden)")).or_default() += 1;
+                    wire_only.push(ob);
+                    continue;
+                }
                 object_ptrs.push(o.ptr);
-                objects.push(Object { csg, name: o.name.clone(), shape, material, xform: Some(x), wire: family_colour(&o.data, le) });
+                objects.push(ob);
                 sources.push(save);
             }
             "C3dSphereLight" | "C3dConeLight" | "C3dCubeLight" | "C3dParallelLight" if o.data.len() >= 664 && !unlisted(o) => {
@@ -3173,7 +3187,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
             sun_color,
         }
     });
-    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, sky_chips, info, sky_widgets })
+    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub, wire_only }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, sky_chips, info, sky_widgets })
 }
 
 /// Terrain record: 900-byte header then an N×N grid of 16-bit heights.

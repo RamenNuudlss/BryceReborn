@@ -18,7 +18,7 @@ fn main() {
     let mut p = 0;
     for _ in 0..3 { while img[p] != b'\n' { p += 1; } p += 1; }
     let iw: usize = String::from_utf8_lossy(&img[..p]).split_whitespace().nth(1).unwrap().parse().unwrap();
-    let real = |x: usize, y: usize| { let k = p + ((y0 + y) * iw + x0 + x) * 3; (img[k] as u32 + img[k + 1] as u32 + img[k + 2] as u32) / 3 < 150 };
+    let real = |x: usize, y: usize| { let k = p + ((y0 + y) * iw + x0 + x) * 3; (img[k] as u32 + img[k + 1] as u32 + img[k + 2] as u32) / 3 < std::env::var("RTH").ok().and_then(|v| v.parse().ok()).unwrap_or(150) };
     let all: Vec<usize> = (0..imp.scene.objects.len()).collect();
     {
         // Every object together: precision and recall against the real dark pixels.

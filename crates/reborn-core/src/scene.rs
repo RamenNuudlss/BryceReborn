@@ -1152,6 +1152,9 @@ pub struct Scene {
     /// The sub-group's solid takes part in the parent's like a primitive (citydesertdusklanding: the
     /// building groups inside each dome group are swallowed by the dome's union).
     pub csg_sub: Vec<(u32, u32, Role)>,
+    /// Hidden objects (see br3's hidden rule): not rendered, but the wireframe view still draws them in
+    /// their family colour (real calypso: Spheres 1, 5 and 7, family 0xfc078d, are the pink balls).
+    pub wire_only: Vec<Object>,
 }
 
 thread_local! {
