@@ -145,6 +145,9 @@ thread_local! {
 thread_local! {
     /// The object a shadow ray starts inside, set by the caller for the next shadow walk.
     static SHADOW_IN: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// The shadow ray's inside object came from the mesh fallback (Scene::enclosing_solid): a lamp's ray
+    /// that reaches the lamp then pays nothing for the stretch (see transmit).
+    static SHADOW_IN_MESH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// What a shadow ray pays for the stretch it travelled inside a transparent solid (0x5e4154..0x5e44e1 set
@@ -183,6 +186,14 @@ fn shadow_inside_cost(m: &Material, d: Option<f32>) -> (f32, Vec3) {
 /// 0.574, times e^(-2 (ior - 1)) = 0.37 and the cloud factor it is Bryce's. The same at (1.185089,
 /// 0.154792, 1.210724): 0.470644 against our 1.33. (thelight's ball lit from its centre, no crossing at
 /// all, pays nothing: T 1.) REBORN_SHADOWGEOMIN decides by containment as before.
+/// A mesh is not a closed solid here: crossing it leaves the inside object as it is. gdb light loop,
+/// thelight pixel (335, 173) (workdata/disklight.sh): from the ball's inner face at (-31.091910,
+/// 39.129231, 57.812392) the lamp's ray crosses the lightning twice and comes back with T 0.406526 = 0.644068^2
+/// x 0.98 and the filter 0.69697 (red) = the lightning's 0.97210^2 x the ball's interior 0.859^2: the ball's
+/// stretch is paid at both crossings. Ours took the lightning as the inside object after the first and
+/// paid the ball once. Opt-in (REBORN_MESHOPEN): that node then pays the ball three times (once more on
+/// reaching the lamp) and thelight's pixels more than 16 off go 0.128 % -> 0.158 % (within 1 level 96.96 ->
+/// 97.14 %); when the stretch to the lamp is paid is not settled.
 fn shadow_inside_after(cur: Option<usize>, obj: usize, closed: bool, contains: impl FnOnce() -> bool) -> Option<usize> {
     if std::env::var_os("REBORN_SHADOWGEOMIN").is_some() {
         return (closed && contains()).then_some(obj);
@@ -436,7 +447,7 @@ impl Scene {
                     t *= dim;
                     col *= f;
                 }
-                cur_in = shadow_inside_after(cur_in, h.obj, !matches!(self.objects[h.obj].shape, crate::scene::Shape::Plane { .. }), || self.objects[h.obj].contains(ray.o + ray.d * (h.t + 2e-3)));
+                cur_in = shadow_inside_after(cur_in, h.obj, !matches!(self.objects[h.obj].shape, crate::scene::Shape::Plane { .. }) && !(matches!(self.objects[h.obj].shape, crate::scene::Shape::Mesh(_)) && std::env::var_os("REBORN_MESHOPEN").is_some()), || self.objects[h.obj].contains(ray.o + ray.d * (h.t + 2e-3)));
                 if t <= 1e-4 {
                     return (0.0, Vec3::ZERO);
                 }
@@ -450,6 +461,14 @@ impl Scene {
         // shadow ray that reaches the lamp with something behind it skip the inside cost (seen once in gdb,
         // thelight pixel (250, 329), the ball's inner face at (-31.738976, 40.366971, 58.140684): T 1, filter 1).
         let reach_free = reached && std::env::var_os("REBORN_LAMPREACHFREE").is_some() && self.intersect(&ray).is_some();
+        // From a mesh inside a transparent solid (the solid being the shadow ray's inside object only through
+        // Scene::enclosing_solid), a lamp's ray that reaches the lamp pays nothing; it pays at the
+        // transparent surfaces it crosses. gdb light loop, thelight pixel (335, 173) (workdata/disklight.sh):
+        // the lightning hit at (-31.202135, 39.681551, 57.857699) gets the lamp with T 1 and filter (1, 1,
+        // 1) (I 6.4 -> 4.122034, the backlit transparency only); from (-31.193253, 39.637046, 57.854048) the
+        // ray crosses the lightning 0.038 on and comes back with T 0.644058 (= 0.644068 x the stretch's
+        // 1 - 0.0198 x 0.02 x 0.038) and the ball's interior as filter. REBORN_MESHREACHPAY charges it.
+        let reach_free = reach_free || (reached && met == 0 && SHADOW_IN_MESH.with(|c| c.get()) && std::env::var_os("REBORN_MESHREACHPAY").is_none());
         if let (true, Some(x), false) = (reached, cur_in, reach_free) {
             let (dim, f) = shadow_inside_cost(&self.objects[x].material, None);
             t *= dim;
@@ -630,7 +649,7 @@ impl Scene {
                                 col *= f;
                             }
                         }
-                        cur_in = shadow_inside_after(cur_in, h.obj, !matches!(self.objects[h.obj].shape, crate::scene::Shape::Plane { .. }), || self.objects[h.obj].contains(ray.o + ray.d * (h.t + 2e-3)));
+                        cur_in = shadow_inside_after(cur_in, h.obj, !matches!(self.objects[h.obj].shape, crate::scene::Shape::Plane { .. }) && !(matches!(self.objects[h.obj].shape, crate::scene::Shape::Mesh(_)) && std::env::var_os("REBORN_MESHOPEN").is_some()), || self.objects[h.obj].contains(ray.o + ray.d * (h.t + 2e-3)));
                         shadow_mark(&h, ray.d, guard.0);
                     }
                     ray.o = ray.o + ray.d * (h.t + 1e-3);
@@ -1034,9 +1053,8 @@ impl Scene {
         // crossing) x 0.98018 (the ball's e^(-2 (ior - 1))) and the filter (.., 0.83485, 0.86667), the
         // ball's interior colour; ours charged nothing (the incoming ray's inside object was the
         // lightning). REBORN_MESHNOENCL leaves it out.
-        let medium = medium.or_else(|| {
-            (matches!(obj.shape, crate::scene::Shape::Mesh(_)) && std::env::var_os("REBORN_MESHNOENCL").is_none()).then(|| self.enclosing_solid(hit.obj, p)).flatten()
-        });
+        let medium_from_mesh = medium.is_none() && matches!(obj.shape, crate::scene::Shape::Mesh(_)) && std::env::var_os("REBORN_MESHNOENCL").is_none();
+        let medium = medium.or_else(|| medium_from_mesh.then(|| self.enclosing_solid(hit.obj, p)).flatten());
         // The inside object of a shadow ray is the incoming ray's: a hit seen from outside whose shadow ray
         // leaves through the surface (the light is inside the object) does not count as starting inside
         // it. gdb light loop on thelight (workdata/lightpx.sh thelight 150 107), the glass ball's outer
@@ -1207,6 +1225,7 @@ impl Scene {
                 crate::scene::ENTERED.with(|e| e.set(Some(hit.obj)));
             }
             SHADOW_IN.with(|c| c.set(starts_in(back_l)));
+            SHADOW_IN_MESH.with(|c| c.set(medium_from_mesh));
             let old_shadow = std::env::var_os("REBORN_OLDSHADOW").is_some();
             let (tr, tcol) = if l.no_shadow || std::env::var_os("REBORN_NOLIGHTSHADOW").is_some() {
                 (1.0, Vec3::ONE)

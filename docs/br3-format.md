@@ -3489,3 +3489,15 @@ disklight.sh with ALL=1, shadowlist.sh); the pixel is (0.68050110, 0.16752766, 0
   alone). Scene::enclosing_solid; REBORN_MESHNOENCL leaves both out.
 - thelight within 1 level 95.75 % -> 96.93 %, more than 16 off 0.365 % -> 0.131 %; no other scene moves.
   53/54; mean within 1 level 99.87 %, more than 16 off 0.008 %.
+- A lamp's shadow ray from a mesh inside a transparent solid that reaches the lamp without crossing anything
+  pays nothing for the stretch (it pays at the transparent surfaces it crosses). gdb light loop, thelight
+  pixel (335, 173): the lightning hit at (-31.202135, 39.681551, 57.857699) gets the lamp with T 1 and
+  filter (1, 1, 1) (I 6.4 -> 4.122034, the backlit transparency only); from (-31.193253, 39.637046,
+  57.854048) the ray crosses the lightning 0.038 on: T 0.644058 and the ball's interior as filter.
+  REBORN_MESHREACHPAY charges it. thelight within 1 level 96.93 -> 96.96 %, more than 16 off 0.131 ->
+  0.128 %.
+- Open (REBORN_MESHOPEN, off): crossing a mesh leaves the shadow ray's inside object as it is. From the
+  ball's inner face at (-31.091910, 39.129231, 57.812392) (same pixel) Bryce's lamp ray crosses the
+  lightning twice: T 0.406526 = 0.644068^2 x 0.98, filter 0.69697 = the lightning's 0.97210^2 x the
+  ball's interior 0.859^2 (paid at both crossings). With meshes open ours pays a third time on reaching
+  the lamp; thelight 97.14 % / 0.158 %.
