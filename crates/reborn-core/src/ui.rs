@@ -45,6 +45,8 @@ pub struct Element {
     pub layer: u32,
     /// The image the imel names (0x1C, flags bit 1), e.g. "plopup menu" for the tab arrows.
     pub image: Option<String>,
+    /// Entry 0 of the ixim named after the element (its resting image), if any.
+    pub rest: Option<String>,
     /// Positioning options (elem 0x190), position (0x194) and scaling (0x19C) fractions, and
     /// the element's own priority (0x1C4). See `place`.
     pub opts: u32,
@@ -213,6 +215,14 @@ impl UiFile {
             .into_iter()
             .map(|(id, _, _, d)| (id, strings(d).into_iter().filter(|s| !s.starts_with("ixim")).collect()))
             .collect();
+        // ixim entry 0's image (name at 0x1C), by the ixim's own record name: ids are shared
+        // across classes (timepalette.dat "background blank" has the id of the scrubber's ixim).
+        let rest_by_name: HashMap<String, String> = records(&c, "ixim")
+            .into_iter()
+            .filter(|(_, _, _, d)| d.len() >= 0x3c)
+            .map(|(_, name, _, d)| (name, cstr(&d[0x1c..0x3c])))
+            .filter(|(_, r)| !r.is_empty())
+            .collect();
         // imel: image name at 0x1C when flags bit 1 is set, image layer 0x98, opacity 0xC8,
         // flags 0xD0.
         #[allow(clippy::type_complexity)]
@@ -246,6 +256,7 @@ impl UiFile {
             .map(|(id, name, _, d)| {
                 let im = imels.iter().find(|i| i.0 == id && i.1 == name).or_else(|| imels.iter().find(|i| i.1 == name)).or_else(|| imels.iter().find(|i| i.0 == id));
                 let imel = im.map(|i| i.2);
+                let rest = rest_by_name.get(&name).cloned();
                 let f = |o| f32::from_bits(be32(d, o));
                 let r = |o| be32(d, o) as i32;
                 Element {
@@ -258,6 +269,7 @@ impl UiFile {
                     imel,
                     layer: im.map(|i| i.3).unwrap_or(0),
                     image: im.and_then(|i| i.4.clone()),
+                    rest,
                     opts: be32(d, 0x190),
                     pos: [f(0x194), f(0x198)],
                     scale: [f(0x19c), f(0x1a0)],
@@ -318,8 +330,15 @@ impl UiFile {
                 return Some(img);
             }
         }
-        // Resting look: a "... normal" state, else the image the imel names, else the element's
-        // own image, else the first state.
+        // Resting look: ixim entry 0 when it names an image (the edit tools: "resize" holds the
+        // whole tool, with alpha 0 only where the axis parts go, and is copied opaque;
+        // st-tab-edit.png), else a "... normal" state, else the image the imel names, else the
+        // element's own image, else the first state. REBORN_UI_NORMAL_FIRST=1 skips entry 0.
+        if std::env::var_os("REBORN_UI_NORMAL_FIRST").is_none() {
+            if let Some(img) = e.rest.as_ref().and_then(|n| self.images.get(n)) {
+                return Some(img);
+            }
+        }
         if let Some(img) = e.states.iter().find(|n| n.ends_with("normal")).and_then(|n| self.images.get(n)) {
             return Some(img);
         }

@@ -15,7 +15,11 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
   * eset: an element's children, named after the parent; 80-byte entries naming each child
     with its priority.
   * ixim: state image names for an element (normal / hilited / selected ...). Same resource id
-    as its elem.
+    as its elem, but ids are not unique across classes, so the resting image (entry 0, name at
+    0x1C) is taken from the ixim named after the element. Entry 0 is the resting look: the
+    edit tools' "resize" / "rotate" / "reposition" hold the whole tool (alpha 0 only where
+    the axis parts go) and copy opaque (st-tab-edit.png). REBORN_UI_NORMAL_FIRST=1 rests on
+    the "... normal" state instead.
   * canv: the palette canvas, height at 0x20 and width at 0x24.
   * ixtx, txel, fost, hoca, coel, imca: see docs/re-notes/ui-blit.md.
 * Drawing, as Bryce's Axiom library does it (docs/re-notes/ui-blit.md):
@@ -29,6 +33,12 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
   * Time palette buttons rest at opacity 0 and the tab arrows at 0.15, as in the files.
   * The palette background picture (the canvas's own) copies exactly at alpha 255.
   * Tab labels ("edit text") are only drawn under the cursor (measured).
+  * Camera controls (trackball and the three crosses) are switched off by Bryce 3D.exe
+    0x409410 in the orthographic views and in camera view when the camera tracks an object
+    (Linking > Track; the camera's target pointer at +0x870). They then ignore drags and the
+    trackball shows "trackball selected" (grey; earth on st-tab-create.png). The crosses keep
+    their look in that capture although the exe sets their state too; not explained yet.
+    REBORN_CAMCTL_ALWAYS=1 keeps them live.
   * REBORN_BLEND_LEGACY and REBORN_UI_FLAT bring back the earlier measured blend and the flat
     file-order drawing.
 * Workspace (measured on Wine captures of the original, workdata/ui/open-*.png): the screen is

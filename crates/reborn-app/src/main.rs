@@ -92,6 +92,9 @@ fn modern() -> bool {
 static VIEW: std::sync::Mutex<(f64, f64, f64)> = std::sync::Mutex::new((1.0, 0.0, 0.0));
 
 /// A window position in interface (workspace frame) pixels.
+/// The control palette's camera controls (Bryce 3D.exe enables and disables them together).
+const CAMERA_CONTROLS: [&str; 4] = ["trackball control", "camera YZ control", "camera XY control", "camera XZ control"];
+
 fn to_ws(x: f64, y: f64) -> (i32, i32) {
     let (k, dx, dy) = *VIEW.lock().unwrap();
     (((x - dx) / k).floor() as i32, ((y - dy) / k).floor() as i32 + native_menu::offset())
@@ -630,6 +633,8 @@ struct App {
     camera_name: String,
     /// Camera dialog mode: 0 trackball, 1 centre to selection, 2 tripod, 3 free.
     cam_mode: usize,
+    /// The scene's camera tracks an object (Import::camera_tracks).
+    camera_tracks: bool,
     /// Time palette auto-key: edits record keyframes at the current time.
     auto_key: bool,
     /// Keyframes made here: object index -> (time, placement), sorted by time.
@@ -784,6 +789,7 @@ impl App {
                 self.mat_edited.clear();
                 self.links = (0..imp.scene.objects.len()).map(Some).collect();
                 self.groups = vec![0; imp.scene.objects.len()];
+                self.camera_tracks = imp.camera_tracks;
                 self.also.clear();
                 self.sky_save = imp.sky_save;
                 self.orig_sky = imp.scene.sky.raw;
@@ -839,6 +845,16 @@ impl App {
             if let Some(k) = e.states.iter().position(|s| *s == want) {
                 self.ws.states.insert("view control".into(), k);
             }
+        }
+        // Camera controls inert, as Bryce 3D.exe 0x409410 does, in the orthographic views and in
+        // camera view when the camera tracks an object. The exe sets state 1 or 2 on each; on
+        // st-tab-create.png (earth) only the trackball changes look (ixim entry 1, "trackball
+        // selected", grey) while the crosses stay as they rest, so only the trackball's image
+        // changes here (why the crosses don't is not read yet). REBORN_CAMCTL_ALWAYS=1 keeps them live.
+        if self.camera_controls_off() {
+            self.ws.states.insert("trackball control".into(), 1);
+        } else {
+            self.ws.states.remove("trackball control");
         }
         // Nano preview: Bryce keeps an 80×60 render of the camera view up to date.
         // Nano preview options: sky only, and textures off (plain grey materials).
@@ -1150,9 +1166,18 @@ impl App {
         true
     }
 
+    /// Bryce 3D.exe 0x409410: the camera controls are off in the orthographic views (its view
+    /// indexes 2..7, ours 1..6) and in camera view when the camera tracks an object.
+    fn camera_controls_off(&self) -> bool {
+        std::env::var_os("REBORN_CAMCTL_ALWAYS").is_none() && (self.view >= 1 || self.camera_tracks)
+    }
+
     /// Camera tools on the control palette: trackball orbits, the cross controls move the camera.
     fn drag_camera(&mut self, el: &str, dx: i32, dy: i32) {
         use reborn_core::glam::{Mat3, Vec3};
+        if CAMERA_CONTROLS.contains(&el) && self.camera_controls_off() {
+            return;
+        }
         let Some(scene) = &mut self.scene_data else { return };
         let cam = &mut scene.camera;
         let fwd = (cam.target - cam.position).normalize();
@@ -4333,7 +4358,7 @@ fn main() {
     }
     // Headless check: REBORN_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("REBORN_SNAPSHOT") {
-        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: 0, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_tracks: false, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: 0, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
         app.render_doc();
         // REBORN_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
         if let Ok(script) = std::env::var("REBORN_SCRIPT") {
@@ -4711,7 +4736,7 @@ fn main() {
     }
     let el = EventLoop::new().expect("event loop");
     PROXY.set(std::sync::Mutex::new(el.create_proxy())).ok();
-    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: 0, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_tracks: false, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: 0, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
     el.run_app(&mut app).expect("run");
 }
 

@@ -288,6 +288,9 @@ pub struct Import {
     pub sources: Vec<Option<SaveInfo>>,
     /// Sky record (offset, little-endian), for writing Sky & Fog edits back.
     pub sky_save: Option<(usize, bool)>,
+    /// The rendered camera is not the director and tracks an object (Linking > Track): Bryce
+    /// greys its camera controls (Bryce 3D.exe 0x409410).
+    pub camera_tracks: bool,
     /// Animation settings: duration, frames per second, current time, range start, range end.
     pub anim: Option<[f32; 5]>,
     /// Document resolution (width, height) from Document Setup.
@@ -2644,7 +2647,8 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
     // The view flag decides when the live perspective record has one; the factory-pose
     // heuristic is only a fallback.
     let by_heuristic = persp_flags.is_none() && cams.first().map_or(true, factory);
-    if (director_view || by_heuristic) && !directors.is_empty() || std::env::var("REBORN_CAMNAME").is_ok_and(|n| n == "director") {
+    let in_director = (director_view || by_heuristic) && !directors.is_empty() || std::env::var("REBORN_CAMNAME").is_ok_and(|n| n == "director");
+    if in_director {
         cams.splice(0..0, directors.drain(..));
     }
     let pick: usize = std::env::var("REBORN_CAM").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -2821,6 +2825,9 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
             }
         }
     }
+    // Camera view with a camera that tracks an object (Bryce 3D.exe 0x409410 greys the camera
+    // controls then: the camera's track target at +0x870 is set).
+    let camera_tracks = !in_director && cams.get(pick).or(cams.first()).is_some_and(|c| track_links.iter().any(|(a, _)| *a == c.ptr));
     let camera = match cams.get(pick).or(cams.first()) {
         Some(c) if c.pos.is_finite() && c.fwd.is_finite() => {
             let ok = |v: f32| v.is_finite() && v.abs() > 1e-3 && v.abs() < 100.0;
@@ -3079,7 +3086,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
             }
         }
     }
-    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub }, notes, sources, sky_save, anim, doc_size: comp.doc_size() })
+    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks })
 }
 
 /// Terrain record: 900-byte header then an N×N grid of 16-bit heights.
