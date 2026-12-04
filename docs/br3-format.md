@@ -3521,3 +3521,14 @@ disklight.sh with ALL=1, shadowlist.sh); the pixel is (0.68050110, 0.16752766, 0
   REBORN_MESH32 keeps single precision, REBORN_MESHMT the corners' plane.
 - thelight within 1 level 96.96 -> 96.97 %, more than 16 off 0.128 -> 0.125 %; the other mesh scenes
   (skeletondream, duck, asteroidcloud, dockworld4, sulfurplanet, statue) unchanged within 0.01.
+
+## Open: a second lamp-sized term at some lightning hits (thelight)
+
+- thelight pixel (411, 179), the lightning hit (-31.57732834, 40.46869205, 57.33094612) reached by another
+  lightning hit's continuation (workdata/diskw.sh, disklight.sh): Bryce's colour before the weighted
+  transmission is (1.33517265, 0.35390827, 1.11532426); its light loop gives the lamp T 0.631314, light
+  colour (0.84803, 0.87655, 0.84702), N·L 0.908 and the diffuse sum (0.238650, 0.174535, 0.074801), the
+  ambient colour is (0.867, 0, 0.969). That leaves (0.2295, 0.1794, 0.0715) more, about the lamp's diffuse
+  again; ours has ambient + one lamp term, (1.101, 0.176, 1.047). The child is added through the ball's
+  interior as ours (0.4978 x 0.5097). At the hit of pixel (170, 233) (N·L 0.235) there is no such extra
+  term. Not explained yet.
