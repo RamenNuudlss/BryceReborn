@@ -239,3 +239,29 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
   readout (not read from Axiom). A txel with an empty style name uses the fost named after
   itself (the multiplex texts). Not modelled: the exe drops both sizes to 9 when an
   unidentified value at [this+0x1C] is below 460.
+* Status counts: with no help up, real Bryce shows the document's counts in the same two
+  lines (oldcanyon: "11 objects" over "4358144 polygons"; earth: "2 objects", "256 polygons";
+  they stay after a tab click). Bryce 3D.exe 0x42ac0a..0x42ae11 formats docwindow.dat's
+  "image info" ixtx strings ("14%ld objects", "14%ld polygons", 14 px) and posts them as
+  message 4 (0x50f270):
+  * The object count is the object list's length less one (the camera). The list includes
+    the sun and groups but not the view cameras.
+  * The polygon count is the sum of each object's vtable +0x180, skipping cameras and
+    groups:
+    * spheres and tori: 256
+    * cones and cylinders: 32
+    * cubes and pyramids: 6
+    * slabs: 2
+    * planes, squares, discs and paths: 1
+    * the sun: 0
+    * terrains: 2·side²
+    * meshes: their triangle count
+    * Lights count by their shape.
+  * With a selection, both count the selection only; a single selected object shows its name
+    instead of the count.
+  * `Import::info` holds the counts at load, and edits update them.
+  * The lines sit 1 px right of where hover help would put them. This is fitted on all four
+    lines of the two captures, not read from the handler; `REBORN_INFO_NOSHIFT` drops it, and
+    `REBORN_NOINFO` hides the counts.
+  * Not modelled: the "%s" / "%ld x %ld" variant (the document name and size) that
+    st-rest.png shows.

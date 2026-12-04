@@ -202,6 +202,21 @@ fn menu_titles(menus: &[reborn_core::ui::Menu]) -> Vec<(i32, i32)> {
         .collect()
 }
 
+/// An object's polygon count as Bryce's status text sums it (each class's vtable +0x180: spheres
+/// and tori 256, cones and cylinders 32, cubes 6, planes and 2D faces 1, terrains 2·side², meshes
+/// their triangles). Slabs import as cubes here (Bryce: 2).
+fn shape_polys(s: &reborn_core::scene::Shape) -> i64 {
+    use reborn_core::scene::Shape;
+    match s {
+        Shape::Sphere { .. } | Shape::Torus { .. } => 256,
+        Shape::Cone | Shape::Cylinder => 32,
+        Shape::Cube { .. } => 6,
+        Shape::Plane { .. } | Shape::Disk | Shape::Square => 1,
+        Shape::Terrain(t) => 2 * (t.field.res as i64).pow(2),
+        Shape::Mesh(m) => m.tris.len() as i64,
+    }
+}
+
 struct Workspace {
     palettes: Vec<Palette>,
     menus: Vec<reborn_core::ui::Menu>,
@@ -216,6 +231,8 @@ struct Workspace {
     nano: Option<Image>,
     /// Status lines under the control palette ("5 objects", "2324 polygons", time).
     status: Vec<String>,
+    /// Status lines when no help is up (App::info_lines).
+    info: Vec<String>,
     hover: Option<(usize, usize)>,
     /// State image per element name in the top palette (Sky & Fog thumbnails follow the values).
     states: std::collections::HashMap<String, usize>,
@@ -246,7 +263,7 @@ impl Workspace {
         let tabs = ["editpalette.dat", "skyfogpalette.dat"].iter().filter_map(|f| UiFile::load(&data.join(f)).ok()).collect();
         let menus = reborn_core::ui::load_menus(&data.join("menus.dat")).unwrap_or_default();
         let docwin = UiFile::load(&data.join("docwindow.dat")).ok();
-        let mut ws = Workspace { palettes, menus, menubar: false, open_menu: None, menu_hover: None, tabs, doc: None, nano: None, status: Vec::new(), hover: None, states: Default::default(), chips: Vec::new(), docwin, guide_time: (0.0, 0.0), guide_scale: 100.0, fonts: Default::default() };
+        let mut ws = Workspace { palettes, menus, menubar: false, open_menu: None, menu_hover: None, tabs, doc: None, nano: None, status: Vec::new(), info: Vec::new(), hover: None, states: Default::default(), chips: Vec::new(), docwin, guide_time: (0.0, 0.0), guide_scale: 100.0, fonts: Default::default() };
         for n in ["helvetica", "helvetica bold"] {
             if let Some(f) = reborn_core::font::OutlineFont::load(&data.join("system.dat"), n) {
                 ws.fonts.insert(n.to_string(), f);
@@ -504,13 +521,13 @@ impl Workspace {
                 let style = p.ui.texts.get("smpte").and_then(|t| p.ui.styles.get(&t.1));
                 // Help for the element under the cursor in the multiplex lines above the readout
                 // (st-hover-sphere.png: "Create" over "Sphere", both centred).
-                if let Some((hp, he)) = self.hover {
-                    let name = &self.palettes[hp].ui.elements[he].name;
-                    if let Some(lines) = self.palettes[hp].ui.help.get(name) {
-                        for (elem, txt, size, r) in self.help_lines(lines) {
-                            self.draw_text(&mut px, 0, elem, &txt, size, r);
-                        }
-                    }
+                let help = self.hover.and_then(|(hp, he)| self.palettes[hp].ui.help.get(&self.palettes[hp].ui.elements[he].name).cloned());
+                // The counts (message 4, 0x42ae09) land 1 px right of where hover help would put
+                // the same text: fitted on all four lines of the oldcanyon and earth captures
+                // (mean error 11-30 -> 6-11); REBORN_INFO_NOSHIFT drops it.
+                let shift = if help.is_none() && std::env::var_os("REBORN_INFO_NOSHIFT").is_none() { 1 } else { 0 };
+                for (elem, txt, size, r) in self.help_lines(help.as_ref().unwrap_or(&self.info)) {
+                    self.draw_text(&mut px, 0, elem, &txt, size, reborn_core::ui::Rect { left: r.left + shift, right: r.right + shift, ..r });
                 }
                 match (smpte, style, style.and_then(|st| self.fonts.get(&st.font))) {
                     (Some(ei), Some(st), Some(font)) if std::env::var_os("REBORN_UI_FLAT").is_none() => {
@@ -658,6 +675,9 @@ struct App {
     cam_mode: usize,
     /// The scene's camera tracks an object (Import::camera_tracks).
     camera_tracks: bool,
+    /// The status text's object and polygon counts (Import::info) less what the scene's own
+    /// objects add (shape_polys), so edits update them: (objects, polygons).
+    info_base: Option<(i64, i64)>,
     /// Time palette auto-key: edits record keyframes at the current time.
     auto_key: bool,
     /// Keyframes made here: object index -> (time, placement), sorted by time.
@@ -813,6 +833,7 @@ impl App {
                 self.links = (0..imp.scene.objects.len()).map(Some).collect();
                 self.groups = vec![0; imp.scene.objects.len()];
                 self.camera_tracks = imp.camera_tracks;
+                self.info_base = imp.info.map(|(n, p)| (n as i64 - imp.scene.objects.len() as i64, p as i64 - imp.scene.objects.iter().map(|o| shape_polys(&o.shape)).sum::<i64>()));
                 // Chip bytes as Bryce 3D.exe 0x449916.. makes them: _ftol(value * 255.0).
                 self.ws.chips = if std::env::var_os("REBORN_NOSKYCHIPS").is_some() {
                     Vec::new()
@@ -846,22 +867,30 @@ impl App {
         }
     }
 
+    /// The status lines shown when no help is up (Bryce 3D.exe 0x42ac0a..0x42ae11, strings from
+    /// docwindow.dat's "image info" ixtx, all 14 px): "<n> objects" (or the one selected object's
+    /// name) over "<n> polygons", for the selection when there is one, else the whole scene.
+    fn info_lines(&self) -> Vec<String> {
+        let (Some((bn, bp)), Some(scene)) = (self.info_base, &self.scene_data) else { return Vec::new() };
+        let sel: Vec<usize> = self.sel_all().into_iter().filter(|&i| i < scene.objects.len()).collect();
+        let (first, polys) = if sel.is_empty() {
+            (format!("14{} objects", bn + scene.objects.len() as i64), bp + scene.objects.iter().map(|o| shape_polys(&o.shape)).sum::<i64>())
+        } else {
+            let first = if sel.len() == 1 { format!("14{}", scene.objects[sel[0]].name) } else { format!("14{} objects", sel.len()) };
+            (first, sel.iter().map(|&i| shape_polys(&scene.objects[i].shape)).sum())
+        };
+        vec![first, format!("14{polys} polygons")]
+    }
+
     /// The document: the render (as after opening a scene or pressing a render button) or the
     /// wireframe (after any edit).
     fn update_doc(&mut self) {
         self.sync_sky_states();
         let Some(scene) = &self.scene_data else { return };
-        let polys: usize = scene
-            .objects
-            .iter()
-            .map(|o| match &o.shape {
-                reborn_core::scene::Shape::Mesh(m) => m.tris.len(),
-                reborn_core::scene::Shape::Terrain(t) => 2 * (t.field.res - 1) * (t.field.res - 1),
-                _ => 0,
-            })
-            .sum();
-        // At rest the original shows only the time readout under the control palette.
-        let _ = polys;
+        let _ = scene;
+        // Real Bryce at rest shows the object and polygon counts above the time readout
+        // (oldcanyon: "11 objects" / "4358144 polygons"); REBORN_NOINFO hides them.
+        self.ws.info = self.info_lines();
         if self.ws.guide_time != (self.anim[0], self.time) {
             self.ws.guide_time = (self.anim[0], self.time);
             self.ws.time_guide();
@@ -4397,7 +4426,7 @@ fn main() {
     }
     // Headless check: REBORN_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("REBORN_SNAPSHOT") {
-        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_tracks: false, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: 0, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_tracks: false, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: 0, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
         app.render_doc();
         // REBORN_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
         if let Ok(script) = std::env::var("REBORN_SCRIPT") {
@@ -4775,7 +4804,7 @@ fn main() {
     }
     let el = EventLoop::new().expect("event loop");
     PROXY.set(std::sync::Mutex::new(el.create_proxy())).ok();
-    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_tracks: false, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: 0, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_tracks: false, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: 0, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
     el.run_app(&mut app).expect("run");
 }
 

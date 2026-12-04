@@ -301,6 +301,12 @@ pub struct Import {
     pub anim: Option<[f32; 5]>,
     /// Document resolution (width, height) from Document Setup.
     pub doc_size: Option<(u32, u32)>,
+    /// Object and polygon counts as Bryce's status text shows them at rest ("11 objects",
+    /// "4358144 polygons"); None with REBORN_NOINFO.
+    pub info: Option<(u32, u64)>,
+    /// Inputs of the Sky & Fog palette's cloud graph and sun ball (crate::skywidgets); None
+    /// without a sky record or with REBORN_NOSKYWIDGETS.
+    pub sky_widgets: Option<crate::skywidgets::SkyWidgetInputs>,
 }
 
 /// File locations of one object's placement: record M1/t1 (kept), M2 at 0x17c and t2 at 0x1c4,
@@ -1946,6 +1952,9 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
     let mut chips: Vec<(&'static str, Vec<[f32; 3]>)> = Vec::new();
     let mut chip_custom: Option<([f32; 3], [f32; 3])> = None;
     let mut chip_sun: Option<([f32; 3], [f32; 3])> = None;
+    // Sky & Fog widgets (crate::skywidgets): sky record 272/328/336 and the sun's 860 vector / 836 colour.
+    let mut widget_sky: Option<(f64, f64, f64)> = None;
+    let mut widget_sun: Option<([f64; 3], [f32; 3])> = None;
 
     // Materials, by block id: an object's material is the next material record after it.
     let materials: Vec<(u32, &RawObject)> =
@@ -2022,6 +2031,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                 }
                 sun_on = Some(r.u32(0x110) & 0x100 != 0);
                 chip_sun = Some((r.col(SUN_COLOR).to_array(), r.col(SUN_HALO).to_array()));
+                widget_sun = Some((r.dvec3(SUN_VECTOR).to_array(), r.col(836).to_array()));
                 let c = r.col(SUN_COLOR);
                 if unit(c) {
                     // Sun intensity (sun object +0xbc0) = 287/255 (0x62a9f0, set at 0x5901e0 in the sky
@@ -2040,6 +2050,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                 let r = Rec { d: &o.data, le: best_endian(&o.data, sky_score) };
                 if sky_score(&r) >= 10 {
                     have_sky = true;
+                    widget_sky = Some((r.f64(SKY_LEVEL), r.f64(SKY_AMPLITUDE), r.f64(SKY_FREQUENCY)));
                     let c = |o: usize| r.col(o).to_array();
                     chips = vec![("shadow intensity picker", vec![c(SKY_AMBIENT)]), ("fog height & intensity picker", vec![c(SKY_FOG_COLOR)]), ("haze intensity picker", vec![c(SKY_HAZE_COLOR)]), ("cloud height picker", vec![c(392)]), ("cloud cover picker", vec![c(SKY_COLOR)])];
                     if r.u32(SKY_FLAGS) & 0xf == 9 {
@@ -2852,6 +2863,30 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
         }
     }
     let sky_chips = chips;
+    // The document's object and polygon counts (Bryce 3D.exe 0x42ac0a..0x42ade2): every listed
+    // object but cameras, and the sum of each one's polygon count (vtable +0x180), groups excluded.
+    let info = (!std::env::var_os("REBORN_NOINFO").is_some()).then(|| {
+        let (mut n, mut polys) = (0u32, 0u64);
+        // The sun sits outside the saved object lists but in Bryce's (oldcanyon: 10 terrains + sun = 11).
+        for o in raw.iter().filter(|o| o.class == "C3dSunLight" || !unlisted(o)) {
+            let p: u64 = match o.class.as_str() {
+                "C3dSphere" | "C3dTorusType" | "C3dSphereLight" => 256,
+                "C3dCone" | "C3dCylinder" | "C3dConeLight" | "C3dCylinderLight" => 32,
+                "C3dCube" | "C3dPyramid" | "C3dCubeLight" | "C3dPyramidLight" => 6,
+                "C3dSlab" => 2,
+                "C3dPlane" | "C3dSquare" | "C3dDisk" | "C3dPath" => 1,
+                "C3dSunLight" | "C3dGroupType" => 0,
+                // 2·side² (0x551620: two triangles per grid cell, side from the grid image).
+                "C3dHeightField" => record_endian(&o.data).and_then(|le| heightfield(&Rec { d: &o.data, le })).map_or(0, |f| 2 * (f.res as u64).pow(2)),
+                // The mesh's own triangle count (0x5b8fb0: +0xc00).
+                "C3dTriMeshType2" => record_endian(&o.data).and_then(|le| trimesh(&Rec { d: &o.data, le })).map_or(0, |m| m.tris.len() as u64),
+                _ => continue,
+            };
+            n += 1;
+            polys += p;
+        }
+        (n, polys)
+    });
     let camera_tracks = !in_director && cams.get(pick).or(cams.first()).is_some_and(|c| track_links.iter().any(|(a, _)| *a == c.ptr));
     let camera = match cams.get(pick).or(cams.first()) {
         Some(c) if c.pos.is_finite() && c.fwd.is_finite() => {
@@ -3111,7 +3146,19 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
             }
         }
     }
-    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, sky_chips })
+    let sky_widgets = widget_sky.filter(|_| crate::skywidgets::enabled()).map(|(level, amp, freq)| {
+        let (sun_vector, sun_color) = widget_sun.unwrap_or(([0.0, 1.0, 0.0], [1.0; 3]));
+        crate::skywidgets::SkyWidgetInputs {
+            level,
+            amp,
+            freq,
+            cloud_tex: raw.iter().find(|t| t.class == "C3dTexture" && t.name == "high cloud texture").and_then(|t| textures.get(&t.ptr)).cloned(),
+            perm: perm.clone(),
+            sun_vector,
+            sun_color,
+        }
+    });
+    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, sky_chips, info, sky_widgets })
 }
 
 /// Terrain record: 900-byte header then an N×N grid of 16-bit heights.
