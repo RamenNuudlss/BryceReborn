@@ -30,9 +30,70 @@ use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::window::{Window, WindowId};
 
-/// Bryce 3D's workspace is 800×600; palette positions measured on the original (docs/ui.md).
-const WS_W: usize = 800;
-const WS_H: usize = 600;
+/// Where the workspace sits on the screen. Measured on the original (Wine, 1024×768 desktop,
+/// workdata/ui/open-*.png): Bryce fills the screen with black and centres a workspace of
+/// (area + 160) × (area + 118), shifted 19 pixels down. The area is the document resolution,
+/// at least 480×360 (kairock, a 360×360 document, gets a 480×360 area with paper either side;
+/// calypsospacebase, 800×460, gets a 960×578 workspace at (32, 114)).
+#[derive(Clone, Copy)]
+struct Layout {
+    /// Screen (frame buffer) size.
+    sw: usize,
+    sh: usize,
+    /// Workspace origin on the screen.
+    ox: i32,
+    oy: i32,
+    /// Document resolution.
+    dw: usize,
+    dh: usize,
+    /// View area: the document resolution, at least 480×360.
+    aw: usize,
+    ah: usize,
+}
+
+static LAYOUT: std::sync::Mutex<Layout> = std::sync::Mutex::new(Layout { sw: 1024, sh: 768, ox: 192, oy: 164, dw: 480, dh: 360, aw: 480, ah: 360 });
+
+fn lay() -> Layout {
+    *LAYOUT.lock().unwrap()
+}
+
+/// Set the screen size and/or the document resolution and place the workspace.
+fn set_layout(screen: Option<(usize, usize)>, doc: Option<(usize, usize)>) {
+    let mut l = LAYOUT.lock().unwrap();
+    if let Some((w, h)) = screen {
+        (l.sw, l.sh) = (w.max(1), h.max(1));
+    }
+    if let Some((w, h)) = doc {
+        (l.dw, l.dh) = (w.max(16), h.max(16));
+    }
+    (l.aw, l.ah) = (l.dw.max(480), l.dh.max(360));
+    l.ox = ((l.sw as i32 - (l.aw as i32 + 160)) / 2).max(0);
+    l.oy = ((l.sh as i32 - (l.ah as i32 + 118)) / 2 + 19).max(0);
+}
+
+/// Device pixels per interface pixel (whole numbers only, so the art stays sharp).
+fn pixel_scale(win: &Window) -> usize {
+    (win.scale_factor().round() as usize).max(1)
+}
+
+/// Screen size: every drawing buffer is this big.
+fn ws_w() -> usize {
+    lay().sw
+}
+fn ws_h() -> usize {
+    lay().sh
+}
+
+/// The view area's top-left corner on the screen, and the document's rectangle inside it
+/// (centred): (x, y, w, h).
+fn area_origin() -> (i32, i32) {
+    let l = lay();
+    (l.ox + 140, l.oy + 80)
+}
+fn doc_rect() -> (i32, i32, i32, i32) {
+    let l = lay();
+    (l.ox + 140 + (l.aw - l.dw + 1) as i32 / 2, l.oy + 80 + (l.ah - l.dh + 1) as i32 / 2, l.dw as i32, l.dh as i32)
+}
 
 struct Palette {
     ui: UiFile,
@@ -50,8 +111,8 @@ fn text(px: &mut [[u8; 4]], x: i32, y: i32, s: &str, c: [u8; 4]) {
                 for col in 0..8 {
                     if bits & (1 << col) != 0 {
                         let (xx, yy) = (cx + col, y + row as i32);
-                        if xx >= 0 && yy >= 0 && (xx as usize) < WS_W && (yy as usize) < WS_H {
-                            px[yy as usize * WS_W + xx as usize] = c;
+                        if xx >= 0 && yy >= 0 && (xx as usize) < ws_w() && (yy as usize) < ws_h() {
+                            px[yy as usize * ws_w() + xx as usize] = c;
                         }
                     }
                 }
@@ -62,9 +123,9 @@ fn text(px: &mut [[u8; 4]], x: i32, y: i32, s: &str, c: [u8; 4]) {
 }
 
 fn fill(px: &mut [[u8; 4]], x0: i32, y0: i32, x1: i32, y1: i32, c: [u8; 4]) {
-    for y in y0.max(0)..y1.min(WS_H as i32) {
-        for x in x0.max(0)..x1.min(WS_W as i32) {
-            px[y as usize * WS_W + x as usize] = c;
+    for y in y0.max(0)..y1.min(ws_h() as i32) {
+        for x in x0.max(0)..x1.min(ws_w() as i32) {
+            px[y as usize * ws_w() + x as usize] = c;
         }
     }
 }
@@ -100,13 +161,15 @@ struct Workspace {
     hover: Option<(usize, usize)>,
     /// State image per element name in the top palette (Sky & Fog thumbnails follow the values).
     states: std::collections::HashMap<String, usize>,
+    /// docwindow.dat: the view area's paper tile and the document's chiclets.
+    docwin: Option<UiFile>,
 }
 
 impl Workspace {
     fn load(bryce: &std::path::Path) -> Workspace {
         let data = bryce.join("Data");
-        // (file, x, y) on the 800×600 workspace.
-        let layout = [("controlpalette.dat", 0, 0), ("createpalette.dat", 140, 0), ("timepalette.dat", 300, 560), ("displaypalette.dat", 780, 200)];
+        // Positions are set by relayout().
+        let layout = [("controlpalette.dat", 0, 0), ("createpalette.dat", 0, 0), ("timepalette.dat", 0, 0), ("displaypalette.dat", 0, 0)];
         let mut palettes = Vec::new();
         for (f, x, y) in layout {
             match UiFile::load(&data.join(f)) {
@@ -116,7 +179,23 @@ impl Workspace {
         }
         let tabs = ["editpalette.dat", "skyfogpalette.dat"].iter().filter_map(|f| UiFile::load(&data.join(f)).ok()).collect();
         let menus = reborn_core::ui::load_menus(&data.join("menus.dat")).unwrap_or_default();
-        Workspace { palettes, menus, menubar: false, open_menu: None, menu_hover: None, tabs, doc: None, nano: None, status: Vec::new(), hover: None, states: Default::default() }
+        let docwin = UiFile::load(&data.join("docwindow.dat")).ok();
+        let mut ws = Workspace { palettes, menus, menubar: false, open_menu: None, menu_hover: None, tabs, doc: None, nano: None, status: Vec::new(), hover: None, states: Default::default(), docwin };
+        ws.relayout();
+        ws
+    }
+
+    /// Place the palettes round the view area (measured on the original, workdata/ui/open-*.png):
+    /// the control palette at the workspace's top-left, the create / edit / sky palette at
+    /// (140, 0), the time palette right-aligned under the area and the display palette
+    /// bottom-aligned on its right.
+    fn relayout(&mut self) {
+        let l = lay();
+        let (aw, ah) = (l.aw as i32, l.ah as i32);
+        let pos = [(0, 0), (140, 0), (140 + aw - 480, 80 + ah), (140 + aw, 80 + ah - 360)];
+        for (p, (x, y)) in self.palettes.iter_mut().zip(pos) {
+            (p.x, p.y) = (l.ox + x, l.oy + y);
+        }
     }
 
     /// Show tab `t` (0 create, 1 edit, 2 sky&fog) in the top palette slot.
@@ -159,36 +238,54 @@ impl Workspace {
     }
 
     fn draw(&self) -> Vec<[u8; 4]> {
-        // Workspace backdrop: Bryce's light grey doc area.
-        let mut px = vec![[0u8, 0, 0, 255]; WS_W * WS_H];
-        if let Some(doc) = &self.doc {
-            blit(&mut px, WS_W, WS_H, doc, 140, 80);
-        } else {
-            for y in 80..560 {
-                for x in 140..780 {
-                    px[y * WS_W + x] = [210, 210, 210, 255];
+        // Backdrop, sampled on the original (workdata/ui/open-calypsospacebase.png): the screen
+        // is black; the workspace is white under the control palette and under the view area,
+        // flat grey (106) behind and beside the top palette and above the display palette, and
+        // the view area is tiled with docwindow.dat's "paper" from its top-left corner.
+        let l = lay();
+        let (sw, sh) = (l.sw, l.sh);
+        let mut px = vec![[0u8, 0, 0, 255]; sw * sh];
+        let (aw, ah) = (l.aw as i32, l.ah as i32);
+        let (wx, wy, ww, wh) = (l.ox, l.oy, aw + 160, ah + 118);
+        const WHITE: [u8; 4] = [255, 255, 255, 255];
+        const GREY: [u8; 4] = [106, 106, 106, 255];
+        fill(&mut px, wx, wy, wx + 140, wy + wh, WHITE);
+        fill(&mut px, wx + 140, wy + 80 + ah, wx + ww, wy + wh, WHITE);
+        fill(&mut px, wx + 140, wy, wx + ww, wy + 80, GREY);
+        fill(&mut px, wx + 140 + aw, wy + 80, wx + ww, wy + 80 + ah, GREY);
+        let (ax, ay) = (wx + 140, wy + 80);
+        match self.docwin.as_ref().and_then(|d| d.images.get("paper")) {
+            Some(t) if t.w > 0 && t.h > 0 => {
+                for y in 0..ah.min(sh as i32 - ay).max(0) {
+                    for x in 0..aw.min(sw as i32 - ax).max(0) {
+                        let c = t.px[(y as usize % t.h) * t.w + x as usize % t.w];
+                        px[(ay + y) as usize * sw + (ax + x) as usize] = [c[0], c[1], c[2], 255];
+                    }
                 }
             }
+            _ => fill(&mut px, ax, ay, ax + aw, ay + ah, [216, 216, 216, 255]),
         }
-        // Status panel under the control palette (white in the original; object counts go here).
-        for y in 430..WS_H {
-            for x in 0..140 {
-                px[y * WS_W + x] = [255, 255, 255, 255];
-            }
+        if let Some(doc) = &self.doc {
+            // Centred, rounding down-right (a 115-high render in a 460-high area starts at row
+            // 173), inside a one-pixel mid-grey frame where it is smaller than the area.
+            let (x, y) = (ax + (aw - doc.w as i32 + 1) / 2, ay + (ah - doc.h as i32 + 1) / 2);
+            let (fx0, fy0, fx1, fy1) = ((x - 1).max(ax), (y - 1).max(ay), (x + doc.w as i32 + 1).min(ax + aw), (y + doc.h as i32 + 1).min(ay + ah));
+            fill(&mut px, fx0, fy0, fx1, fy1, [128, 128, 128, 255]);
+            blit(&mut px, sw, sh, doc, x, y);
         }
         for (k, line) in self.status.iter().enumerate() {
-            let x = 70 - line.len() as i32 * 7 / 2;
-            text(&mut px, x, 548 + k as i32 * 11, line, [40, 40, 40, 255]);
+            let x = wx + 70 - line.len() as i32 * 7 / 2;
+            text(&mut px, x, wy + wh - 34 + k as i32 * 11, line, [40, 40, 40, 255]);
         }
         for (pi, p) in self.palettes.iter().enumerate() {
             let Some(base) = p.ui.compose() else { continue };
-            blit(&mut px, WS_W, WS_H, &base, p.x, p.y);
-            // Value-driven state images (Sky & Fog thumbnails).
-            if pi == 1 {
+            blit(&mut px, ws_w(), ws_h(), &base, p.x, p.y);
+            // Value-driven state images (Sky & Fog thumbnails, the view control's current view).
+            {
                 for e in &p.ui.elements {
                     if let Some(&st) = self.states.get(&e.name) {
                         if let Some(img) = p.ui.element_image(e, st) {
-                            blit(&mut px, WS_W, WS_H, img, p.x + e.rect.left, p.y + e.rect.top);
+                            blit(&mut px, ws_w(), ws_h(), img, p.x + e.rect.left, p.y + e.rect.top);
                         }
                     }
                 }
@@ -196,7 +293,7 @@ impl Workspace {
             // Nano preview inside the control palette.
             if pi == 0 {
                 if let (Some(n), Some(e)) = (&self.nano, p.ui.elements.iter().find(|e| e.name == "nano preview")) {
-                    blit(&mut px, WS_W, WS_H, n, p.x + e.rect.left, p.y + e.rect.top);
+                    blit(&mut px, ws_w(), ws_h(), n, p.x + e.rect.left, p.y + e.rect.top);
                 }
             }
             if let Some((hp, he)) = self.hover {
@@ -205,14 +302,14 @@ impl Workspace {
                     // Hilited state image when the element has one.
                     let hil = e.states.iter().position(|s| s.ends_with("hilited")).or_else(|| e.states.iter().position(|s| s.ends_with("selected")));
                     if let Some(img) = hil.and_then(|i| p.ui.element_image(e, i)) {
-                        blit(&mut px, WS_W, WS_H, img, p.x + e.rect.left, p.y + e.rect.top);
+                        blit(&mut px, ws_w(), ws_h(), img, p.x + e.rect.left, p.y + e.rect.top);
                     }
                 }
             }
         }
         // Menu bar (Bryce shows it when the cursor reaches the top edge).
         if self.menubar || self.open_menu.is_some() {
-            fill(&mut px, 0, 0, WS_W as i32, 14, [235, 235, 235, 255]);
+            fill(&mut px, 0, 0, ws_w() as i32, 14, [235, 235, 235, 255]);
             for (i, ((x0, _), m)) in menu_titles(&self.menus).iter().zip(&self.menus).enumerate() {
                 let open = self.open_menu == Some(i);
                 if open {
@@ -413,10 +510,18 @@ struct Snapshot {
     groups: Vec<u32>,
 }
 
-const ATTR_X: i32 = (WS_W as i32 - attrs::W) / 2;
-const ATTR_Y: i32 = (WS_H as i32 - attrs::H) / 2;
-const LAB_X: i32 = (WS_W as i32 - matlab::LAB_W) / 2;
-const LAB_Y: i32 = (WS_H as i32 - matlab::LAB_H) / 2;
+fn attr_x() -> i32 {
+    (ws_w() as i32 - attrs::W) / 2
+}
+fn attr_y() -> i32 {
+    (ws_h() as i32 - attrs::H) / 2
+}
+fn lab_x() -> i32 {
+    (ws_w() as i32 - matlab::LAB_W) / 2
+}
+fn lab_y() -> i32 {
+    (ws_h() as i32 - matlab::LAB_H) / 2
+}
 
 impl App {
     fn load_scene(&mut self) {
@@ -468,6 +573,18 @@ impl App {
                 }
                 self.orig_floor = imp.scene.sky.diffuse_floor;
                 self.deleted.clear();
+                // Document and render resolution from the file's settings block.
+                if let Some((w, h)) = imp.doc_size {
+                    self.doc_res = (w as _, h as _);
+                    self.render_res = 0;
+                    if let Some((rw, _, _)) = imp.scene.screen_render {
+                        if let Some(k) = RENDER_RES.iter().position(|&(n, d)| (w as usize * n / d).abs_diff(rw) <= 1) {
+                            self.render_res = k;
+                        }
+                    }
+                }
+                set_layout(None, Some(self.doc_res));
+                self.ws.relayout();
                 self.scene_data = Some(imp.scene);
             }
             Err(e) => eprintln!("bryce-reborn: {e}"),
@@ -487,9 +604,16 @@ impl App {
                 _ => 0,
             })
             .sum();
-        self.ws.status = vec![format!("{} objects", scene.objects.len()), format!("{polys} polygons"), if self.time_frames { format!("frame {}", (self.time * self.anim[1] as f64).round() as i64) } else { timecode(self.time, self.anim[1]) }];
-        if self.view == 0 && self.camera_name != "Camera" {
-            self.ws.status.insert(0, self.camera_name.clone());
+        // At rest the original shows only the time readout under the control palette.
+        let _ = polys;
+        self.ws.status = vec![if self.time_frames { format!("frame {}", (self.time * self.anim[1] as f64).round() as i64) } else { timecode(self.time, self.anim[1]) }];
+        // The view control shows the current view: "view control 0" is the camera view (the
+        // original's look right after opening a scene).
+        if let Some(e) = self.ws.palettes.first().and_then(|p| p.ui.elements.iter().find(|e| e.name == "view control")) {
+            let want = format!("view control {}", self.view);
+            if let Some(k) = e.states.iter().position(|s| *s == want) {
+                self.ws.states.insert("view control".into(), k);
+            }
         }
         // Nano preview: Bryce keeps an 80×60 render of the camera view up to date.
         // Nano preview options: sky only, and textures off (plain grey materials).
@@ -510,7 +634,9 @@ impl App {
         };
         let nrgb = nsrc.render(&RenderSettings { width: 80, height: 60, aa: 1, max_depth: 2 });
         self.ws.nano = Some(Image { w: 80, h: 60, px: nrgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect() });
-        let (w, h) = (640, 480);
+        // The wireframe fills the document; a render is the render resolution, centred.
+        let (num, den) = RENDER_RES[self.render_res.min(RENDER_RES.len() - 1)];
+        let (w, h) = if self.rendered { ((self.doc_res.0 * num / den).max(8), (self.doc_res.1 * num / den).max(8)) } else { self.doc_res };
         let px = if self.rendered {
             let Some(vis) = self.visible_scene() else { return };
             let rgb = vis.render(&RenderSettings { width: w, height: h, aa: 1, max_depth: reborn_core::render::bryce_max_depth() });
@@ -536,8 +662,8 @@ impl App {
 
     fn ws_cursor(&self) -> (i32, i32) {
         let Some(win) = &self.window else { return (0, 0) };
-        let s = win.inner_size();
-        ((self.cursor.0 * WS_W as f64 / s.width.max(1) as f64) as i32, (self.cursor.1 * WS_H as f64 / s.height.max(1) as f64) as i32)
+        let k = pixel_scale(win);
+        ((self.cursor.0 / k as f64) as i32, (self.cursor.1 / k as f64) as i32)
     }
 
     fn refresh(&mut self) {
@@ -556,8 +682,9 @@ impl App {
     /// selection instead.
     fn pick_add(&mut self, x: i32, y: i32, add: bool) {
         let Some(scene) = &self.scene_data else { return };
-        let (u, v) = ((x - 140) as f32 / 640.0 * 2.0 - 1.0, 1.0 - (y - 80) as f32 / 480.0 * 2.0);
-        let ray = scene.camera.ray(u, v, 640.0 / 480.0);
+        let (dx, dy, dw, dh) = doc_rect();
+        let (u, v) = ((x - dx) as f32 / dw as f32 * 2.0 - 1.0, 1.0 - (y - dy) as f32 / dh as f32 * 2.0);
+        let ray = scene.camera.ray(u, v, dw as f32 / dh as f32);
         let hit = scene.intersect(&ray).map(|h| h.obj);
         if let Some(i) = hit {
             eprintln!("bryce-reborn: selected {}", scene.objects[i].name);
@@ -2174,6 +2301,8 @@ impl App {
                 }
                 let h = h.round().clamp(16.0, 4000.0);
                 self.doc_res = (w as usize, h as usize);
+                set_layout(None, Some(self.doc_res));
+                self.ws.relayout();
                 self.doc_aa = ["check aa", "check aa normal", "check aa fine"].iter().position(|n| f.check(n)).unwrap_or(1) as u32;
                 self.render_res = (0..RENDER_RES.len()).position(|k| f.check(&format!("render res {k}"))).unwrap_or(0);
                 self.report_time = f.check("check report");
@@ -3175,22 +3304,22 @@ impl App {
     fn frame(&self) -> Vec<[u8; 4]> {
         let mut px = self.ws.draw();
         if let Some(lab) = &self.matlab {
-            lab.draw(&mut px, WS_W, WS_H, LAB_X, LAB_Y, &|p, x, y, s, c| text(p, x, y, s, c));
+            lab.draw(&mut px, ws_w(), ws_h(), lab_x(), lab_y(), &|p, x, y, s, c| text(p, x, y, s, c));
         }
         if let Some(a) = &self.attrs {
-            a.draw(&mut px, WS_W, WS_H, ATTR_X, ATTR_Y, &|p, x, y, s, c| text(p, x, y, s, c));
+            a.draw(&mut px, ws_w(), ws_h(), attr_x(), attr_y(), &|p, x, y, s, c| text(p, x, y, s, c));
         }
         if let Some(ed) = &self.tedit {
-            ed.draw(&mut px, WS_W, WS_H, LAB_X, LAB_Y, &|p, x, y, s, c| text(p, x, y, s, c));
+            ed.draw(&mut px, ws_w(), ws_h(), lab_x(), lab_y(), &|p, x, y, s, c| text(p, x, y, s, c));
         }
         if let Some((name, img)) = &self.picture {
             // Open Image: the picture in its own window, scaled down to fit.
-            let k = ((WS_W as f32 - 40.0) / img.w as f32).min((WS_H as f32 - 60.0) / img.h as f32).min(1.0);
+            let k = ((ws_w() as f32 - 40.0) / img.w as f32).min((ws_h() as f32 - 60.0) / img.h as f32).min(1.0);
             let (w, h) = (((img.w as f32 * k) as i32).max(1), ((img.h as f32 * k) as i32).max(1));
-            let (x0, y0) = ((WS_W as i32 - w) / 2, (WS_H as i32 - h) / 2 + 8);
-            for y in (y0 - 18).max(0)..(y0 + h + 1).min(WS_H as i32) {
-                for x in (x0 - 1).max(0)..(x0 + w + 1).min(WS_W as i32) {
-                    px[y as usize * WS_W + x as usize] = if y < y0 { [92, 96, 110, 255] } else { [0, 0, 0, 255] };
+            let (x0, y0) = ((ws_w() as i32 - w) / 2, (ws_h() as i32 - h) / 2 + 8);
+            for y in (y0 - 18).max(0)..(y0 + h + 1).min(ws_h() as i32) {
+                for x in (x0 - 1).max(0)..(x0 + w + 1).min(ws_w() as i32) {
+                    px[y as usize * ws_w() + x as usize] = if y < y0 { [92, 96, 110, 255] } else { [0, 0, 0, 255] };
                 }
             }
             text(&mut px, x0 + 4, y0 - 13, &format!("{name}  {}x{}", img.w, img.h), [255, 255, 255, 255]);
@@ -3198,42 +3327,42 @@ impl App {
                 for x in 0..w {
                     let s = img.px[((y as f32 / k) as usize).min(img.h - 1) * img.w + ((x as f32 / k) as usize).min(img.w - 1)];
                     let (dx, dy) = (x0 + x, y0 + y);
-                    if dx >= 0 && dy >= 0 && (dx as usize) < WS_W && (dy as usize) < WS_H {
-                        px[dy as usize * WS_W + dx as usize] = [s[0], s[1], s[2], 255];
+                    if dx >= 0 && dy >= 0 && (dx as usize) < ws_w() && (dy as usize) < ws_h() {
+                        px[dy as usize * ws_w() + dx as usize] = [s[0], s[1], s[2], 255];
                     }
                 }
             }
         }
         if let Some(d) = &self.dte {
-            d.draw(&mut px, WS_W, WS_H, (WS_W as i32 - dte::W) / 2, (WS_H as i32 - dte::H) / 2, &|p, x, y, s, c| text(p, x, y, s, c));
+            d.draw(&mut px, ws_w(), ws_h(), (ws_w() as i32 - dte::W) / 2, (ws_h() as i32 - dte::H) / 2, &|p, x, y, s, c| text(p, x, y, s, c));
         }
         if let Some(pe) = &self.pictedit {
-            pe.draw(&mut px, WS_W, WS_H, (WS_W as i32 - pictedit::W) / 2, (WS_H as i32 - pictedit::H) / 2, &|p, x, y, s, c| text(p, x, y, s, c));
+            pe.draw(&mut px, ws_w(), ws_h(), (ws_w() as i32 - pictedit::W) / 2, (ws_h() as i32 - pictedit::H) / 2, &|p, x, y, s, c| text(p, x, y, s, c));
         }
         if let Some((_, q)) = &self.qtex {
-            q.draw(&mut px, WS_W, WS_H, (WS_W as i32 - qtex::W) / 2, (WS_H as i32 - qtex::H) / 2, &|p, x, y, s, c| text(p, x, y, s, c));
+            q.draw(&mut px, ws_w(), ws_h(), (ws_w() as i32 - qtex::W) / 2, (ws_h() as i32 - qtex::H) / 2, &|p, x, y, s, c| text(p, x, y, s, c));
         }
         if let Some((_, lab)) = &self.lightlab {
-            lab.draw(&mut px, WS_W, WS_H, (WS_W as i32 - lab.w) / 2, (WS_H as i32 - lab.h) / 2, &|p, x, y, s, c| text(p, x, y, s, c));
+            lab.draw(&mut px, ws_w(), ws_h(), (ws_w() as i32 - lab.w) / 2, (ws_h() as i32 - lab.h) / 2, &|p, x, y, s, c| text(p, x, y, s, c));
         }
         if let Some(tr) = &self.timeroom {
             let tracks = self.tr_tracks();
-            tr.draw(&mut px, WS_W, WS_H, (WS_W as i32 - timeroom::W) / 2, (WS_H as i32 - timeroom::H) / 2, &tracks, self.selected, self.time, self.anim[1] as f64, &|p, x, y, s, c| text(p, x, y, s, c));
+            tr.draw(&mut px, ws_w(), ws_h(), (ws_w() as i32 - timeroom::W) / 2, (ws_h() as i32 - timeroom::H) / 2, &tracks, self.selected, self.time, self.anim[1] as f64, &|p, x, y, s, c| text(p, x, y, s, c));
         }
         if let Some((_, b)) = &self.browse {
-            b.draw(&mut px, WS_W, WS_H, (WS_W as i32 - browser::W) / 2, (WS_H as i32 - browser::H) / 2, &|p, x, y, s, c| text(p, x, y, s, c));
+            b.draw(&mut px, ws_w(), ws_h(), (ws_w() as i32 - browser::W) / 2, (ws_h() as i32 - browser::H) / 2, &|p, x, y, s, c| text(p, x, y, s, c));
         }
         if let Some((_, f)) = &self.form {
-            let (x, y) = ((WS_W as i32 - f.w) / 2, (WS_H as i32 - f.h) / 2);
-            f.draw(&mut px, WS_W, WS_H, x, y, &|p, x, y, s, c| text(p, x, y, s, c));
+            let (x, y) = ((ws_w() as i32 - f.w) / 2, (ws_h() as i32 - f.h) / 2);
+            f.draw(&mut px, ws_w(), ws_h(), x, y, &|p, x, y, s, c| text(p, x, y, s, c));
         }
         if let Some((_, items, x, y)) = &self.popup {
             let (x0, y0, w) = popup_box(items, *x, *y);
             let h = items.len() as i32 * 12 + 6;
-            for yy in y0.max(0)..(y0 + h).min(WS_H as i32) {
-                for xx in x0.max(0)..(x0 + w).min(WS_W as i32) {
+            for yy in y0.max(0)..(y0 + h).min(ws_h() as i32) {
+                for xx in x0.max(0)..(x0 + w).min(ws_w() as i32) {
                     let edge = yy == y0 || xx == x0 || yy == y0 + h - 1 || xx == x0 + w - 1;
-                    px[yy as usize * WS_W + xx as usize] = if edge { [0, 0, 0, 255] } else { [236, 233, 226, 255] };
+                    px[yy as usize * ws_w() + xx as usize] = if edge { [0, 0, 0, 255] } else { [236, 233, 226, 255] };
                 }
             }
             for (k, it) in items.iter().enumerate() {
@@ -3256,17 +3385,17 @@ impl App {
         let lines: Vec<&str> = msg.lines().collect();
         let tw = lines.iter().map(|l| l.len()).max().unwrap_or(0) as i32 * 8 + 24;
         let (iw, ih) = splash.as_ref().map_or((0, 0), |i| (i.w as i32, i.h as i32));
-        let w = tw.max(iw + 16).min(WS_W as i32 - 8);
+        let w = tw.max(iw + 16).min(ws_w() as i32 - 8);
         let h = ih + lines.len() as i32 * 12 + 24;
-        let (x0, y0) = ((WS_W as i32 - w) / 2, (WS_H as i32 - h) / 2);
-        for y in y0.max(0)..(y0 + h).min(WS_H as i32) {
-            for x in x0.max(0)..(x0 + w).min(WS_W as i32) {
+        let (x0, y0) = ((ws_w() as i32 - w) / 2, (ws_h() as i32 - h) / 2);
+        for y in y0.max(0)..(y0 + h).min(ws_h() as i32) {
+            for x in x0.max(0)..(x0 + w).min(ws_w() as i32) {
                 let edge = y == y0 || x == x0 || y == y0 + h - 1 || x == x0 + w - 1;
-                px[y as usize * WS_W + x as usize] = if edge { [0, 0, 0, 255] } else { [214, 210, 200, 255] };
+                px[y as usize * ws_w() + x as usize] = if edge { [0, 0, 0, 255] } else { [214, 210, 200, 255] };
             }
         }
         if let Some(img) = &splash {
-            reborn_core::ui::blit(px, WS_W, WS_H, img, x0 + (w - iw) / 2, y0 + 8);
+            reborn_core::ui::blit(px, ws_w(), ws_h(), img, x0 + (w - iw) / 2, y0 + 8);
         }
         for (k, l) in lines.iter().enumerate() {
             text(px, x0 + 12, y0 + ih + 14 + k as i32 * 12, l, [0, 0, 0, 255]);
@@ -3281,18 +3410,27 @@ impl App {
     }
 
     fn redraw(&mut self) {
-        let frame = self.frame();
-        let (Some(window), Some(surface)) = (&self.window, &mut self.surface) else { return };
+        // The frame buffer is the window itself (the original fills the screen and centres its
+        // workspace); on a high-DPI display each interface pixel covers k×k device pixels.
+        let Some(window) = self.window.clone() else { return };
         let size = window.inner_size();
+        let k = pixel_scale(&window);
+        let want = ((size.width as usize / k).max(1), (size.height as usize / k).max(1));
+        if (lay().sw, lay().sh) != want {
+            set_layout(Some(want), None);
+            self.ws.relayout();
+        }
+        let frame = self.frame();
+        let Some(surface) = &mut self.surface else { return };
         let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else { return };
         surface.resize(w, h).ok();
         let Ok(mut buf) = surface.buffer_mut() else { return };
-        // Nearest-neighbour scale of the 800×600 workspace to the window.
         let (ww, wh) = (size.width as usize, size.height as usize);
+        let (fw, fh) = want;
         for y in 0..wh {
-            let sy = y * WS_H / wh;
+            let sy = (y / k).min(fh - 1);
             for x in 0..ww {
-                let p = frame[sy * WS_W + x * WS_W / ww];
+                let p = frame[sy * fw + (x / k).min(fw - 1)];
                 buf[y * ww + x] = (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32;
             }
         }
@@ -3334,7 +3472,9 @@ impl ApplicationHandler for App {
         if self.window.is_some() {
             return;
         }
-        let attrs = Window::default_attributes().with_title("Bryce Reborn").with_inner_size(LogicalSize::new(WS_W as f64, WS_H as f64));
+        // Bryce takes over the whole screen; REBORN_SCREEN=WxH opens a plain window of that size.
+        let attrs = Window::default_attributes().with_title("Bryce Reborn").with_inner_size(LogicalSize::new(ws_w() as f64, ws_h() as f64));
+        let attrs = if std::env::var_os("REBORN_SCREEN").is_some() { attrs } else { attrs.with_maximized(true) };
         let window = Rc::new(el.create_window(attrs).expect("window"));
         let ctx = softbuffer::Context::new(window.clone()).expect("softbuffer");
         self.surface = Some(softbuffer::Surface::new(&ctx, window.clone()).expect("surface"));
@@ -3350,7 +3490,7 @@ impl ApplicationHandler for App {
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if self.dte.is_some() => {
                 let (cx, cy) = self.ws_cursor();
                 let alt = self.modifiers.alt_key();
-                let r = self.dte.as_mut().unwrap().press(cx - (WS_W as i32 - dte::W) / 2, cy - (WS_H as i32 - dte::H) / 2, alt);
+                let r = self.dte.as_mut().unwrap().press(cx - (ws_w() as i32 - dte::W) / 2, cy - (ws_h() as i32 - dte::H) / 2, alt);
                 self.dte_result(r);
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && self.dte.is_some() => {
@@ -3370,7 +3510,7 @@ impl ApplicationHandler for App {
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } if self.lightlab.is_some() && self.browse.is_none() => {
                 let (cx, cy) = self.ws_cursor();
                 let lab = &mut self.lightlab.as_mut().unwrap().1;
-                let (x, y) = ((WS_W as i32 - lab.w) / 2, (WS_H as i32 - lab.h) / 2);
+                let (x, y) = ((ws_w() as i32 - lab.w) / 2, (ws_h() as i32 - lab.h) / 2);
                 let r = if state == ElementState::Pressed { lab.press(cx - x, cy - y) } else { lab.release() };
                 self.lightlab_result(r);
             }
@@ -3378,7 +3518,7 @@ impl ApplicationHandler for App {
                 self.cursor = (position.x, position.y);
                 let (cx, _) = self.ws_cursor();
                 let lab = &mut self.lightlab.as_mut().unwrap().1;
-                let r = lab.motion(cx - (WS_W as i32 - lab.w) / 2);
+                let r = lab.motion(cx - (ws_w() as i32 - lab.w) / 2);
                 self.lightlab_result(r);
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && self.lightlab.is_some() && self.browse.is_none() => {
@@ -3405,7 +3545,7 @@ impl ApplicationHandler for App {
                     let (cx, cy) = self.ws_cursor();
                     let tracks = self.tr_tracks();
                     let (sel, dur, alt) = (self.selected, self.anim[0] as f64, self.modifiers.alt_key());
-                    let a = self.timeroom.as_mut().unwrap().press(cx - (WS_W as i32 - timeroom::W) / 2, cy - (WS_H as i32 - timeroom::H) / 2, &tracks, sel, dur, alt);
+                    let a = self.timeroom.as_mut().unwrap().press(cx - (ws_w() as i32 - timeroom::W) / 2, cy - (ws_h() as i32 - timeroom::H) / 2, &tracks, sel, dur, alt);
                     self.tr_action(a);
                 } else {
                     self.timeroom.as_mut().unwrap().release();
@@ -3416,12 +3556,12 @@ impl ApplicationHandler for App {
             WindowEvent::CursorMoved { position, .. } if self.timeroom.is_some() => {
                 self.cursor = (position.x, position.y);
                 let (cx, _) = self.ws_cursor();
-                let a = self.timeroom.as_mut().unwrap().motion(cx - (WS_W as i32 - timeroom::W) / 2);
+                let a = self.timeroom.as_mut().unwrap().motion(cx - (ws_w() as i32 - timeroom::W) / 2);
                 self.tr_action(a);
             }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if self.browse.is_some() => {
                 let (cx, cy) = self.ws_cursor();
-                let r = self.browse.as_mut().unwrap().1.press(cx - (WS_W as i32 - browser::W) / 2, cy - (WS_H as i32 - browser::H) / 2);
+                let r = self.browse.as_mut().unwrap().1.press(cx - (ws_w() as i32 - browser::W) / 2, cy - (ws_h() as i32 - browser::H) / 2);
                 self.browse_result(r);
             }
             WindowEvent::MouseWheel { delta, .. } if self.browse.is_some() => {
@@ -3455,7 +3595,7 @@ impl ApplicationHandler for App {
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if self.form.is_some() => {
                 let (cx, cy) = self.ws_cursor();
                 let f = &mut self.form.as_mut().unwrap().1;
-                let (x, y) = ((WS_W as i32 - f.w) / 2, (WS_H as i32 - f.h) / 2);
+                let (x, y) = ((ws_w() as i32 - f.w) / 2, (ws_h() as i32 - f.h) / 2);
                 let r = f.press(cx - x, cy - y);
                 self.form_fired();
                 self.lab_result(r);
@@ -3483,7 +3623,7 @@ impl ApplicationHandler for App {
             }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if self.attrs.is_some() => {
                 let (cx, cy) = self.ws_cursor();
-                let r = self.attrs.as_mut().unwrap().press(cx - ATTR_X, cy - ATTR_Y);
+                let r = self.attrs.as_mut().unwrap().press(cx - attr_x(), cy - attr_y());
                 self.lab_result(r);
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && self.attrs.is_some() => {
@@ -3504,13 +3644,13 @@ impl ApplicationHandler for App {
             WindowEvent::CursorMoved { position, .. } if self.tedit.is_some() => {
                 self.cursor = (position.x, position.y);
                 let (cx, cy) = self.ws_cursor();
-                let r = self.tedit.as_mut().unwrap().motion(cx - LAB_X, cy - LAB_Y);
+                let r = self.tedit.as_mut().unwrap().motion(cx - lab_x(), cy - lab_y());
                 self.lab_result(r);
             }
             WindowEvent::MouseInput { state, button, .. } if self.tedit.is_some() && matches!(button, MouseButton::Left | MouseButton::Right) => {
                 let (cx, cy) = self.ws_cursor();
                 let ed = self.tedit.as_mut().unwrap();
-                let r = if state == ElementState::Pressed { ed.press(cx - LAB_X, cy - LAB_Y, button == MouseButton::Right || self.modifiers.alt_key()) } else { ed.release(cx - LAB_X, cy - LAB_Y) };
+                let r = if state == ElementState::Pressed { ed.press(cx - lab_x(), cy - lab_y(), button == MouseButton::Right || self.modifiers.alt_key()) } else { ed.release(cx - lab_x(), cy - lab_y()) };
                 // Pictures tab ▸ Load: choose an image for that source.
                 if let Some(k) = self.tedit.as_mut().and_then(|e| e.want_load.take()) {
                     self.tpic_src = k;
@@ -3521,12 +3661,12 @@ impl ApplicationHandler for App {
             WindowEvent::CursorMoved { position, .. } if self.matlab.is_some() => {
                 self.cursor = (position.x, position.y);
                 let (cx, cy) = self.ws_cursor();
-                let r = self.matlab.as_mut().unwrap().motion(cx - LAB_X, cy - LAB_Y);
+                let r = self.matlab.as_mut().unwrap().motion(cx - lab_x(), cy - lab_y());
                 self.lab_result(r);
             }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if self.pictedit.is_some() && self.browse.is_none() => {
                 let (cx, cy) = self.ws_cursor();
-                let r = self.pictedit.as_mut().unwrap().press(cx - (WS_W as i32 - pictedit::W) / 2, cy - (WS_H as i32 - pictedit::H) / 2);
+                let r = self.pictedit.as_mut().unwrap().press(cx - (ws_w() as i32 - pictedit::W) / 2, cy - (ws_h() as i32 - pictedit::H) / 2);
                 self.pictedit_result(r);
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && self.pictedit.is_some() && self.browse.is_none() => {
@@ -3546,7 +3686,7 @@ impl ApplicationHandler for App {
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if self.qtex.is_some() => {
                 let (cx, cy) = self.ws_cursor();
                 let q = &mut self.qtex.as_mut().unwrap().1;
-                let r = q.press(cx - (WS_W as i32 - qtex::W) / 2, cy - (WS_H as i32 - qtex::H) / 2);
+                let r = q.press(cx - (ws_w() as i32 - qtex::W) / 2, cy - (ws_h() as i32 - qtex::H) / 2);
                 self.qtex_result(r);
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && self.qtex.is_some() => {
@@ -3571,7 +3711,7 @@ impl ApplicationHandler for App {
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } if self.matlab.is_some() && self.dte.is_none() => {
                 let (cx, cy) = self.ws_cursor();
                 let lab = self.matlab.as_mut().unwrap();
-                let r = if state == ElementState::Pressed { lab.press(cx - LAB_X, cy - LAB_Y) } else { lab.release(cx - LAB_X, cy - LAB_Y) };
+                let r = if state == ElementState::Pressed { lab.press(cx - lab_x(), cy - lab_y()) } else { lab.release(cx - lab_x(), cy - lab_y()) };
                 self.lab_request();
                 self.lab_result(r);
             }
@@ -3652,9 +3792,9 @@ impl ApplicationHandler for App {
                     return;
                 }
                 if let Some(win) = &self.window {
-                    let s = win.inner_size();
-                    let x = (position.x * WS_W as f64 / s.width.max(1) as f64) as i32;
-                    let y = (position.y * WS_H as f64 / s.height.max(1) as f64) as i32;
+                    let k = pixel_scale(win) as f64;
+                    let x = (position.x / k) as i32;
+                    let y = (position.y / k) as i32;
                     let hov = self.ws.element_at(x, y);
                     if hov != self.ws.hover {
                         self.ws.hover = hov;
@@ -3710,7 +3850,8 @@ impl ApplicationHandler for App {
                     }
                     return;
                 }
-                if self.ws.hover.is_none() && (140..780).contains(&cx) && (80..560).contains(&cy) {
+                let (dx, dy, dw, dh) = doc_rect();
+                if self.ws.hover.is_none() && (dx..dx + dw).contains(&cx) && (dy..dy + dh).contains(&cy) {
                     self.pick_add(cx, cy, self.modifiers.shift_key());
                 }
                 if let Some(h) = self.ws.hover {
@@ -3806,6 +3947,10 @@ fn main() {
         let p = Prefs::load();
         p.reopen_last.then_some(p.last_scene).flatten().filter(|s| std::path::Path::new(s).exists())
     });
+    // REBORN_SCREEN=WxH: the screen size (snapshots default to 1024×768, the reference captures' size).
+    if let Some((w, h)) = std::env::var("REBORN_SCREEN").ok().and_then(|v| v.split_once('x').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))) {
+        set_layout(Some((w, h)), None);
+    }
     // Headless check: REBORN_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("REBORN_SNAPSHOT") {
         let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: 0, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
@@ -4174,7 +4319,7 @@ fn main() {
             }
         }
         let frame = app.frame();
-        let mut ppm = format!("P6\n{WS_W} {WS_H}\n255\n").into_bytes();
+        let mut ppm = format!("P6\n{} {}\n255\n", ws_w(), ws_h()).into_bytes();
         for p in frame {
             ppm.extend_from_slice(&p[..3]);
         }
@@ -4288,7 +4433,7 @@ fn decode_png(b: &[u8]) -> Option<Image> {
 fn popup_box(items: &[String], x: i32, y: i32) -> (i32, i32, i32) {
     let w = items.iter().map(|s| s.len()).max().unwrap_or(4) as i32 * 8 + 14;
     let h = items.len() as i32 * 12 + 6;
-    (x.min(WS_W as i32 - w).max(0), y.min(WS_H as i32 - h).max(0), w)
+    (x.min(ws_w() as i32 - w).max(0), y.min(ws_h() as i32 - h).max(0), w)
 }
 
 /// Read a BMP or PNG.

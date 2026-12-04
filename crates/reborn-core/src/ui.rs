@@ -107,13 +107,27 @@ impl UiFile {
         let headers = image_headers(c.raw());
         let mut used = vec![false; headers.len()];
         let (mut images, mut images_by_id) = (HashMap::new(), HashMap::new());
+        // The header that sizes an image is the block after its data (block id + 1); the record's
+        // own "meta" block is the header of the image stored before it. Seen with
+        // examples/uiimgs.rs on createpalette.dat: "stretched cone normal" (336 pixels) has meta
+        // 19x13 and the next record's meta, 12x28, is its size; "pyramid normal" is 23x22, not
+        // the 22x23 a pixel-count match picks.
+        let next_header: HashMap<u32, u32> = c
+            .classes()
+            .into_iter()
+            .filter(|(cl, _, _)| cl == "ImageIV32ARGB")
+            .flat_map(|(_, _, list)| c.block(list).chunks_exact(60).map(|e| (be32(e, 0), be32(e, 8) + 1)).collect::<Vec<_>>())
+            .collect();
         for (id, name, meta, data) in records(&c, "ImageIV32ARGB") {
             let Some(n) = rle2_pixels(data) else { continue };
             let mut wh = None;
-            if meta.len() >= 24 && &meta[..8] == b"imgeiv32" {
-                let (w, h) = (be32(meta, 12) as usize, be32(meta, 20) as usize);
-                if w * h == n {
-                    wh = Some((w, h));
+            let after = next_header.get(&id).map(|&b| c.block(b)).unwrap_or(&[]);
+            for m in [after, meta] {
+                if wh.is_none() && m.len() >= 24 && &m[..8] == b"imgeiv32" {
+                    let (w, h) = (be32(m, 12) as usize, be32(m, 20) as usize);
+                    if w * h == n {
+                        wh = Some((w, h));
+                    }
                 }
             }
             if wh.is_none() {
@@ -184,20 +198,72 @@ impl UiFile {
         let (cw, ch) = if self.canvas.0 > 0 && self.canvas.1 > 0 { self.canvas } else { (root.rect.width(), root.rect.height()) };
         let (w, h) = (cw.max(1) as usize, ch.max(1) as usize);
         let mut px = vec![[0u8, 0, 0, 0]; w * h];
-        for e in &self.elements[1..] {
+        // A palette whose background is not an element of its own (create, edit, sky & fog) has
+        // an image named after it: "create palette background", "sky&fog background".
+        let stem = root.name.trim_end_matches(" root").trim_end_matches(" palette");
+        for n in [format!("{} background", root.name), format!("{stem} palette background"), format!("{stem} background")] {
+            if self.elements.iter().all(|e| e.name != n) {
+                if let Some(img) = self.images.get(&n) {
+                    blit(&mut px, w, h, img, 0, 0);
+                    break;
+                }
+            }
+        }
+        for e in self.draw_order() {
             // Pop-up items (kind 0x100e) are laid out in their own menu, not on the palette.
             if e.kind & 0xf == 0xe {
                 continue;
             }
+            // Tab labels ("edit text") only show while the cursor is over them; the resting
+            // label is part of the background. The pop-up arrows rest at about 15 % (measured
+            // on the original: 50 over 183 shows 163, 40 over 181 shows 160, 55 over 185 shows 166).
+            if e.name.ends_with(" text") {
+                continue;
+            }
+            if e.name.ends_with(" plopup") {
+                if let Some(img) = self.images.get("plopup menu") {
+                    blit_alpha(&mut px, w, h, img, e.rect.left, e.rect.top, 37);
+                }
+                continue;
+            }
             let Some(img) = self.element_image(e, 0) else { continue };
-            blit(&mut px, w, h, img, e.rect.left, e.rect.top);
+            if e.name == "camera XZ control" {
+                // Copied whole (its alpha plane is not an opacity: the cross itself is 1..3).
+                blit_alpha(&mut px, w, h, img, e.rect.left, e.rect.top, OPAQUE);
+            } else {
+                blit(&mut px, w, h, img, e.rect.left, e.rect.top);
+            }
         }
         Some(Image { w, h, px })
+    }
+
+    /// Elements after the root in the order they are painted. File order, except the camera XZ
+    /// control, which the original paints before the YZ and XY controls that overlap its top
+    /// edge (their arrows show in front of it; workdata/ui/pcomp.py on the control palette).
+    fn draw_order(&self) -> Vec<&Element> {
+        let mut v: Vec<&Element> = self.elements.iter().skip(1).collect();
+        if let (Some(xz), Some(yz)) = (v.iter().position(|e| e.name == "camera XZ control"), v.iter().position(|e| e.name == "camera YZ control")) {
+            if xz > yz {
+                let e = v.remove(xz);
+                v.insert(yz, e);
+            }
+        }
+        v
     }
 }
 
 /// Alpha-blend `img` onto an RGBA buffer at (x, y).
 pub fn blit(dst: &mut [[u8; 4]], w: usize, h: usize, img: &Image, x: i32, y: i32) {
+    blit_alpha(dst, w, h, img, x, y, 255)
+}
+
+/// `blit_alpha` opacity that ignores the image's alpha plane and copies every pixel.
+pub const OPAQUE: u32 = u32::MAX;
+
+/// Blend `img` at an overall opacity (255 = the image's own alpha). The blend is
+/// dst + ((src - dst) * a >> 8) with a stretched to 0..=256, so alpha 255 copies the source
+/// exactly (camera XY control over the XZ control on the original: 180 over 175 shows 180).
+pub fn blit_alpha(dst: &mut [[u8; 4]], w: usize, h: usize, img: &Image, x: i32, y: i32, opacity: u32) {
     for sy in 0..img.h {
         let dy = y + sy as i32;
         if dy < 0 || dy >= h as i32 {
@@ -210,9 +276,13 @@ pub fn blit(dst: &mut [[u8; 4]], w: usize, h: usize, img: &Image, x: i32, y: i32
             }
             let s = img.px[sy * img.w + sx];
             let d = &mut dst[dy as usize * w + dx as usize];
-            let a = s[3] as u32;
+            let a = match opacity {
+                OPAQUE => 256,
+                255.. => s[3] as i32 + (s[3] as i32 >> 7),
+                _ => s[3] as i32 * opacity as i32 / 255,
+            };
             for k in 0..3 {
-                d[k] = ((s[k] as u32 * a + d[k] as u32 * (255 - a)) / 255) as u8;
+                d[k] = (d[k] as i32 + (((s[k] as i32 - d[k] as i32) * a) >> 8)) as u8;
             }
             d[3] = d[3].max(s[3]);
         }
