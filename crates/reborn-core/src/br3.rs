@@ -2365,8 +2365,9 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                 let Some(mut x) = Xform::from_world(m, t) else { continue };
                 // The record's doubles, where the placement above is just their rounding (a primitive
                 // outside any group, off any path): see Xform::hi.
-                if !matches!(c, "C3dHeightField" | "C3dTriMeshType2") {
-                    let k = std::env::var("REBORN_PRIMK").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(2.0);
+                if c != "C3dHeightField" && (c != "C3dTriMeshType2" || std::env::var_os("REBORN_MESH32").is_none()) {
+                    // Meshes are placed without the factor 2 (their vertices are in the record's own units).
+                    let k = if c == "C3dTriMeshType2" { 1.0 } else { std::env::var("REBORN_PRIMK").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(2.0) };
                     let (m1, t1, m2, t2) = (r.dmat3(0x11c), r.dvec3(0x164), r.dmat3(0x17c), r.dvec3(0x1c4));
                     let (md, td) = groups.to_world64(o.ptr, m2 * m1 * k, m2 * t1 + t2);
                     if md.as_mat3().abs_diff_eq(m, 1e-5) && td.as_vec3().abs_diff_eq(t, 1e-5) && md.determinant().abs() > 1e-12 {
@@ -3173,9 +3174,14 @@ fn trimesh(r: &Rec) -> Option<crate::mesh::MeshShape> {
         // for the lamp against Bryce's 0.235). Such faces take the flat normal. REBORN_MESHSMOOTH3 keeps
         // the vertex normals.
         let flat = [15, 16, 17].iter().all(|&i| u32_at(o + 4 * i) == 3) && std::env::var_os("REBORN_MESHSMOOTH3").is_none();
-        tris.push(crate::mesh::Tri { v, n, uv, flat });
+        // The face's own normal, doubles at +36 (used for its plane, see mesh::MeshShape::tri_hit).
+        let fnv = r.vec3(o + 36);
+        let fnorm = (fnv.is_finite() && (fnv.length() - 1.0).abs() < 1e-3).then_some(fnv);
+        tris.push(crate::mesh::Tri { v, n, uv, flat, fnorm });
     }
-    Some(crate::mesh::MeshShape::new(verts, normals, uvs, tris))
+    let mut m = crate::mesh::MeshShape::new(verts, normals, uvs, tris);
+    m.verts64 = (0..nv).map(|i| glam::DVec3::new(r.f64(0x35c + 24 * i), r.f64(0x35c + 24 * i + 8), r.f64(0x35c + 24 * i + 16))).collect();
+    Some(m)
 }
 
 /// Group membership: child pointer -> parent group pointer, and each group's own placement.

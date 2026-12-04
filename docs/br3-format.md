@@ -3501,3 +3501,23 @@ disklight.sh with ALL=1, shadowlist.sh); the pixel is (0.68050110, 0.16752766, 0
   lightning twice: T 0.406526 = 0.644068^2 x 0.98, filter 0.69697 = the lightning's 0.97210^2 x the
   ball's interior 0.859^2 (paid at both crossings). With meshes open ours pays a third time on reaching
   the lamp; thelight 97.14 % / 0.158 %.
+
+## Meshes intersected in doubles, faces by their stored plane
+
+- New probe workdata/diskwray.sh scene dx dy dz row: the weighted ray tree (with each hit's member and
+  geometric normal) of the camera ray with that direction, antialiasing samples included (it waits for
+  pixel (639, row) first). thelight pixel (267, 253), antialiasing sample (0.75, 0.25) along
+  (0.48614771, 0.04522054, -0.87270585): Bryce (1.485849, 1.021985, 1.305332), ours (0.6797, 0.6046,
+  0.9183). Bryce's ray from the inner sphere at (-30.86539866, 40.01360613, 57.75781277) meets the
+  lightning (member 0x2496dd8, geometric normal (0.953202, 0.135209, -0.270416)) at (-30.61471076,
+  40.04167641, 57.73007951), within 3e-5 of the edge two of its faces share; ours, in single precision,
+  passed between them (examples/meshnear lists the faces near a point and tests a ray against them).
+- Ported: meshes keep the record's double vertices (MeshShape::verts64) and the object's double placement
+  (Xform::hi, now also for meshes, factor 1), and are always intersected in doubles
+  (MeshShape::intersect64); each face by the plane through its first corner with the stored face normal
+  (record face +36, three doubles) and barycentric coordinates in the coordinate plane that drops the
+  normal's largest axis, accepted from -1e-8 to 1.00000001 (0x5b9510 -> 0x5ba1b5..0x5ba611, constants
+  0x62c038 / 0x62c040). The ray now meets the lightning at (-30.614712, 40.041676, 57.730080).
+  REBORN_MESH32 keeps single precision, REBORN_MESHMT the corners' plane.
+- thelight within 1 level 96.96 -> 96.97 %, more than 16 off 0.128 -> 0.125 %; the other mesh scenes
+  (skeletondream, duck, asteroidcloud, dockworld4, sulfurplanet, statue) unchanged within 0.01.

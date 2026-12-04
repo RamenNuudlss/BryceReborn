@@ -9,6 +9,9 @@ pub struct Tri {
     pub uv: [i32; 3],
     /// The face is shaded with its flat normal (face record words 15..17 all 3; see br3::trimesh).
     pub flat: bool,
+    /// The face normal stored in the record (object space), when there is one: Bryce intersects the face's
+    /// plane with this normal (see MeshShape::tri_hit).
+    pub fnorm: Option<Vec3>,
 }
 
 thread_local! {
@@ -18,6 +21,8 @@ thread_local! {
 
 pub struct MeshShape {
     pub verts: Vec<Vec3>,
+    /// The vertices in the record's doubles (empty when not known): see intersect64.
+    pub verts64: Vec<glam::DVec3>,
     pub normals: Vec<Vec3>,
     pub uvs: Vec<Vec2>,
     pub tris: Vec<Tri>,
@@ -39,7 +44,7 @@ const LEAF: usize = 4;
 
 impl MeshShape {
     pub fn new(verts: Vec<Vec3>, normals: Vec<Vec3>, uvs: Vec<Vec2>, tris: Vec<Tri>) -> Self {
-        let mut m = MeshShape { verts, normals, uvs, tris, nodes: Vec::new(), order: Vec::new() };
+        let mut m = MeshShape { verts, verts64: Vec::new(), normals, uvs, tris, nodes: Vec::new(), order: Vec::new() };
         m.order = (0..m.tris.len() as u32).collect();
         let cent: Vec<Vec3> = m.tris.iter().map(|t| (m.verts[t.v[0] as usize] + m.verts[t.v[1] as usize] + m.verts[t.v[2] as usize]) / 3.0).collect();
         if !m.tris.is_empty() {
@@ -96,6 +101,15 @@ impl MeshShape {
         let mut hit: Option<(u32, f32, f32)> = None;
         let mut stack = [0u32; 64];
         let mut sp = 1;
+        if std::env::var_os("REBORN_MESHBRUTE").is_some() {
+            sp = 0;
+            for ti in 0..self.tris.len() as u32 {
+                if let Some((t, u, v)) = self.tri_hit(ti, ray, best) {
+                    best = t;
+                    hit = Some((ti, u, v));
+                }
+            }
+        }
         while sp > 0 {
             sp -= 1;
             let ni = stack[sp] as usize;
@@ -121,9 +135,107 @@ impl MeshShape {
             }
         }
         let (ti, u, v) = hit?;
+        Some((best, self.finish(ti, u, v, ray.d)))
+    }
+
+    /// The same in doubles, from a ray in the mesh's local frame (the record's double vertices and the
+    /// object's double placement). Bryce's tracer works in doubles: gdb (workdata/diskwray.sh thelight, an
+    /// antialiasing ray of pixel (267, 253)) shows the lightning hit at (-30.61471076, 40.04167641,
+    /// 57.73007951), within 3e-5 of the shared edge of two faces; in single precision our ray passed
+    /// between them. REBORN_MESH32 keeps single precision.
+    pub fn intersect64(&self, o: glam::DVec3, d: glam::DVec3, t_max: f64) -> Option<(f64, Vec3)> {
+        if self.nodes.is_empty() || self.verts64.len() != self.verts.len() {
+            return None;
+        }
+        let inv = glam::DVec3::ONE / d;
+        let mut best = t_max;
+        let mut hit: Option<(u32, f64, f64)> = None;
+        let mut stack = [0u32; 64];
+        let mut sp = 1;
+        while sp > 0 {
+            sp -= 1;
+            let ni = stack[sp] as usize;
+            let n = self.nodes[ni];
+            let pad = glam::DVec3::splat(1e-4);
+            let t0 = (n.lo.as_dvec3() - pad - o) * inv;
+            let t1 = (n.hi.as_dvec3() + pad - o) * inv;
+            let tn = t0.min(t1).max_element();
+            let tf = t0.max(t1).min_element();
+            if tn > tf || tf < 1e-4 || tn > best {
+                continue;
+            }
+            if n.count > 0 {
+                for &ti in &self.order[n.a as usize..(n.a + n.count) as usize] {
+                    if let Some((t, u, v)) = self.tri_hit64(ti, o, d, best) {
+                        best = t;
+                        hit = Some((ti, u, v));
+                    }
+                }
+            } else if sp + 2 <= stack.len() {
+                stack[sp] = n.a;
+                stack[sp + 1] = ni as u32 + 1;
+                sp += 2;
+            }
+        }
+        let (ti, u, v) = hit?;
+        Some((best, self.finish(ti, u as f32, v as f32, d.as_vec3())))
+    }
+
+    fn tri_hit64(&self, ti: u32, o: glam::DVec3, d: glam::DVec3, t_max: f64) -> Option<(f64, f64, f64)> {
+        let t = &self.tris[ti as usize];
+        let a = self.verts64[t.v[0] as usize];
+        let b = self.verts64[t.v[1] as usize];
+        let c = self.verts64[t.v[2] as usize];
+        let (e1, e2) = (b - a, c - a);
+        if let (Some(nf), true) = (t.fnorm, use_fnorm()) {
+            let n = nf.as_dvec3();
+            let den = n.dot(d);
+            if den.abs() < 1e-10 {
+                return None;
+            }
+            let tt = n.dot(a - o) / den;
+            if !(tt > 1e-4 && tt < t_max) {
+                return None;
+            }
+            let q = o + d * tt - a;
+            let ax = n.abs();
+            let (i, j) = if ax.x >= ax.y && ax.x >= ax.z { (1, 2) } else if ax.y >= ax.z { (0, 2) } else { (0, 1) };
+            let det = e1[i] * e2[j] - e2[i] * e1[j];
+            if det.abs() < 1e-300 {
+                return None;
+            }
+            let beta = (q[i] * e2[j] - e2[i] * q[j]) / det;
+            let gamma = (e1[i] * q[j] - q[i] * e1[j]) / det;
+            if beta < -1e-8 || gamma < -1e-8 || beta + gamma > 1.00000001 {
+                return None;
+            }
+            return Some((tt, beta, gamma));
+        }
+        let p = d.cross(e2);
+        let det = e1.dot(p);
+        if det.abs() < 1e-14 {
+            return None;
+        }
+        let id = 1.0 / det;
+        let sv = o - a;
+        let u = sv.dot(p) * id;
+        if !(0.0..=1.0).contains(&u) {
+            return None;
+        }
+        let q = sv.cross(e1);
+        let v = d.dot(q) * id;
+        if v < 0.0 || u + v > 1.0 {
+            return None;
+        }
+        let tt = e2.dot(q) * id;
+        (tt > 1e-4 && tt < t_max).then_some((tt, u, v))
+    }
+
+    fn finish(&self, ti: u32, u: f32, v: f32, rd: Vec3) -> Vec3 {
+        let ray_d = rd;
         let tr = &self.tris[ti as usize];
         let (a, b, c) = (self.verts[tr.v[0] as usize], self.verts[tr.v[1] as usize], self.verts[tr.v[2] as usize]);
-        let geo = (b - a).cross(c - a).normalize_or_zero();
+        let geo = tr.fnorm.filter(|_| use_fnorm()).unwrap_or_else(|| (b - a).cross(c - a).normalize_or_zero());
         let nn = self.normals.len() as u32;
         let mut n = if !tr.flat && tr.n.iter().all(|&k| k < nn) {
             let s = self.normals[tr.n[0] as usize] * (1.0 - u - v) + self.normals[tr.n[1] as usize] * u + self.normals[tr.n[2] as usize] * v;
@@ -147,19 +259,57 @@ impl MeshShape {
         // (0.561825, 0.785070, 0.260802) = the smoothed normal, on G's near side.
         // REBORN_MESHSMOOTHFACE only turns the smoothed normal to face the ray, as before.
         if geo != Vec3::ZERO && std::env::var_os("REBORN_MESHSMOOTHFACE").is_none() {
-            let g = if geo.dot(ray.d) > 0.0 { -geo } else { geo };
+            let g = if geo.dot(ray_d) > 0.0 { -geo } else { geo };
             if n.dot(g) < 0.0 {
                 n = -n;
             }
-        } else if n.dot(ray.d) > 0.0 {
+        } else if n.dot(ray_d) > 0.0 {
             n = -n;
         }
         LAST_GEO.with(|c| c.set(geo));
-        Some((best, n))
+        n
     }
 
     fn tri_hit(&self, ti: u32, ray: &Ray, t_max: f32) -> Option<(f32, f32, f32)> {
         let t = &self.tris[ti as usize];
+        if let (Some(nf), true) = (t.fnorm, use_fnorm()) {
+            // Bryce's face test (0x5b9510 -> 0x5ba1b5..0x5ba611): the plane through the first corner with the
+            // face's stored normal, the hit point on it, and barycentric coordinates in the coordinate plane
+            // that drops the normal's largest axis, accepted from -1e-8 to 1.00000001 (0x62c038, 0x62c040).
+            // gdb (workdata/diskwray.sh thelight, an antialiasing ray of pixel (267, 253)): the lightning is hit
+            // at (-30.61471076, 40.04167641, 57.73007951) with the geometric normal (0.953202, 0.135209,
+            // -0.270416), the stored one; the corners' own normal is (0.95320, 0.13446, -0.27078), and with it
+            // the point lies outside both faces of that edge (w -0.0005 and u -0.0011): our ray passed through
+            // the crack. REBORN_MESHMT keeps the corners' plane (Moller-Trumbore).
+            let (o, d) = (ray.o.as_dvec3(), ray.d.as_dvec3());
+            let n = nf.as_dvec3();
+            let a = self.verts[t.v[0] as usize].as_dvec3();
+            let den = n.dot(d);
+            if den.abs() < 1e-10 {
+                return None;
+            }
+            let tt = n.dot(a - o) / den;
+            if !(tt > 1e-4 && tt < t_max as f64) {
+                return None;
+            }
+            let p = o + d * tt;
+            let ax = n.abs();
+            let (i, j) = if ax.x >= ax.y && ax.x >= ax.z { (1, 2) } else if ax.y >= ax.z { (0, 2) } else { (0, 1) };
+            let b = self.verts[t.v[1] as usize].as_dvec3();
+            let c = self.verts[t.v[2] as usize].as_dvec3();
+            let (e1, e2, q) = (b - a, c - a, p - a);
+            let (u1, v1, u2, v2, qu, qv) = (e1[i], e1[j], e2[i], e2[j], q[i], q[j]);
+            let det = u1 * v2 - u2 * v1;
+            if det.abs() < 1e-300 {
+                return None;
+            }
+            let beta = (qu * v2 - u2 * qv) / det;
+            let gamma = (u1 * qv - qu * v1) / det;
+            if beta < -1e-8 || gamma < -1e-8 || beta + gamma > 1.00000001 {
+                return None;
+            }
+            return Some((tt as f32, beta as f32, gamma as f32));
+        }
         let a = self.verts[t.v[0] as usize];
         let e1 = self.verts[t.v[1] as usize] - a;
         let e2 = self.verts[t.v[2] as usize] - a;
@@ -225,7 +375,7 @@ pub fn stone(seed: u64) -> MeshShape {
     for p in &mut v {
         *p = (*p - c) * s;
     }
-    let tris = f.into_iter().map(|v| Tri { v, n: [u32::MAX; 3], uv: [-1; 3], flat: false }).collect();
+    let tris = f.into_iter().map(|v| Tri { v, n: [u32::MAX; 3], uv: [-1; 3], flat: false, fnorm: None }).collect();
     MeshShape::new(v, Vec::new(), Vec::new(), tris)
 }
 
@@ -249,10 +399,15 @@ pub fn sym_lattice(field: &crate::terrain::HeightField) -> MeshShape {
                 let i = base + (z * n + x) as u32;
                 let (a, b, c, d) = (i, i + 1, i + n as u32, i + n as u32 + 1);
                 let (t1, t2) = if side == 0 { ([a, c, b], [b, c, d]) } else { ([a, b, c], [b, d, c]) };
-                tris.push(Tri { v: t1, n: [u32::MAX; 3], uv: [-1; 3], flat: false });
-                tris.push(Tri { v: t2, n: [u32::MAX; 3], uv: [-1; 3], flat: false });
+                tris.push(Tri { v: t1, n: [u32::MAX; 3], uv: [-1; 3], flat: false, fnorm: None });
+                tris.push(Tri { v: t2, n: [u32::MAX; 3], uv: [-1; 3], flat: false, fnorm: None });
             }
         }
     }
     MeshShape::new(v, Vec::new(), Vec::new(), tris)
+}
+
+fn use_fnorm() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("REBORN_MESHMT").is_none())
 }

@@ -1374,6 +1374,9 @@ impl Scene {
                 _ => eprintln!("  texture: other"),
             }
             eprintln!("  shade[d{depth} p {p:.3} o {:.3} dir {:.3}]: base {base:.3}", ray.o, ray.d);
+            if std::env::var_os("REBORN_PROBEFULL").is_some() {
+                eprintln!("    full: p {p:.8} o {:.8} dir {:.9} lane {:?}", ray.o, ray.d, crate::scene::ray64_of(ray));
+            }
             eprintln!("  shade: fill {fill:.4} lit_spec {lit_spec:.4} spec_c {spec_c:.4} spec_k {spec_k:.4} metallic {metallic:.4}");
             eprintln!("  shade: base {base:.3} diff_k {diff_k:.3} amb_k {amb_k:.3} ambient {ambient:.3} diffuse {diffuse:.3} lit {lit:.3} spec {spec:.3} local {local:.3} kl {kl} kr {kr} kt {kt} ndotl {ndotl:.3} shadow {shadow:.3} n {ns:.3} trans_c {:.3} interior {:.3} ior {} bflags {:#x}", m.trans_color, m.interior, m.ior, m.bflags);
         }

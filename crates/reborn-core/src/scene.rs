@@ -438,7 +438,8 @@ impl Object {
         match &self.xform {
             None => self.intersect_local(ray, t_max),
             Some(x) => {
-                if let (Some((tl, org)), Some((ro, rd))) = (x.hi.filter(|_| !xform32()), ray64_of(ray)) {
+                let r64 = ray64_of(ray).or_else(|| matches!(self.shape, Shape::Mesh(_)).then(|| (ray.o.as_dvec3(), ray.d.as_dvec3())));
+                if let (Some((tl, org)), Some((ro, rd))) = (x.hi.filter(|_| !xform32()), r64) {
                     if let Some(r) = self.intersect_local64(tl * (ro - org), tl * rd, t_max as f64) {
                         let (t, n) = r?;
                         let nw = (tl.transpose() * n).normalize();
@@ -522,6 +523,7 @@ impl Object {
                 let inside = if matches!(self.shape, Shape::Disk) { q.x * q.x + q.z * q.z <= 0.25 } else { q.x.abs() <= 0.5 && q.z.abs() <= 0.5 };
                 inside.then(|| (t, DVec3::new(0.0, -d.y.signum(), 0.0)))
             })(),
+            Shape::Mesh(m) if !m.verts64.is_empty() => m.intersect64(o, d, t_max).map(|(t, n)| (t, n.as_dvec3())),
             _ => return None,
         })
     }

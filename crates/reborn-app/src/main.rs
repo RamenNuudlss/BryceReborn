@@ -634,7 +634,7 @@ impl App {
                 // Square pyramid in the unit cube.
                 let v = vec![Vec3::new(-0.5, -0.5, -0.5), Vec3::new(0.5, -0.5, -0.5), Vec3::new(0.5, -0.5, 0.5), Vec3::new(-0.5, -0.5, 0.5), Vec3::new(0.0, 0.5, 0.0)];
                 let faces = [[0u32, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4], [0, 2, 1], [0, 3, 2]];
-                let tris = faces.iter().map(|f| reborn_core::mesh::Tri { v: *f, n: [u32::MAX; 3], uv: [-1; 3], flat: false }).collect();
+                let tris = faces.iter().map(|f| reborn_core::mesh::Tri { v: *f, n: [u32::MAX; 3], uv: [-1; 3], flat: false, fnorm: None }).collect();
                 let sc = match name {
                     "squashed pyramid" => Vec3::new(2.0, 1.0, 2.0),
                     "stretched pyramid" => Vec3::new(2.0, 4.0, 2.0),
