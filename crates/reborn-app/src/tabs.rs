@@ -26,13 +26,19 @@ pub struct LinkAnim {
     pub align: usize,
     pub play: usize,
     pub extra: [bool; 3],
+    /// Which local axis faces the track object: +X, +Y, +Z, -X, -Y, -Z (real: +Z after a
+    /// target drag, real/targ1).
+    pub orient: usize,
 }
 
+pub const ORIENT: [&str; 6] = ["link orient pos x", "link orient pos y", "link orient pos z", "link orient neg x", "link orient neg y", "link orient neg z"];
+
 /// A new object's options as the real dialog shows them (duck scene, new ellipsoid): no parent or
-/// track, Show When Selected, Show Handles ticked, Do Not Align, Make One-Shot.
+/// track, Show When Selected, Show Handles ticked, Do Not Align, Make One-Shot. After a link drag
+/// the real tab has Distance, Offset, Rotation and Size all ticked (real/link2).
 impl Default for LinkAnim {
     fn default() -> Self {
-        LinkAnim { parent: String::new(), track: String::new(), pos_on_path: 0.0, props: [true, true, true, false, false], traj: 1, show: [true, false, false], align: 0, play: 0, extra: [false; 3] }
+        LinkAnim { parent: String::new(), track: String::new(), pos_on_path: 0.0, props: [true, true, true, true, false], traj: 1, show: [true, false, false], align: 0, play: 0, extra: [false; 3], orient: 2 }
     }
 }
 
@@ -55,6 +61,8 @@ fn rect(ui: &UiFile, name: &str) -> Option<(i32, i32, i32, i32)> {
     let e = ui.elements.iter().find(|e| e.name == name)?;
     let (dx, dy) = if name.starts_with("link check") {
         ui.elements.iter().find(|e| e.name == "link parent back").map_or((0, 0), |p| (p.rect.left, p.rect.top))
+    } else if name.starts_with("link orient") {
+        ui.elements.iter().find(|e| e.name == "link track back").map_or((0, 0), |p| (p.rect.left, p.rect.top))
     } else if name.contains("pos on path") {
         ui.elements.iter().find(|e| e.name == "link path back").map_or((0, 0), |p| (p.rect.left, p.rect.top))
     } else {
@@ -114,18 +122,36 @@ impl Tabs {
                     // White field, bold grey text, "None" without a parent or track (real Linking tab).
                     fill(px, r, [255, 255, 255, 255]);
                     let s = if s.is_empty() { "None".to_string() } else { s };
-                    ftext(px, [ox + r.0 + 5, oy + r.1 - 2, ox + r.2, oy + r.3], &s, "helvetica bold", 12.0, 0xff646464, 0);
+                    ftext(px, [ox + r.0 + 5, oy + r.1, ox + r.2, oy + r.3], &s, "helvetica bold", 12.0, 0xff646464, 0);
                 }
             }
-            // Propagation options only matter with a parent, as in Bryce.
+            // Propagation options only matter with a parent, as in Bryce: the "link parent back"
+            // panel (Propagate and its four switches) shows once there is one, and "link track
+            // back" (Orientation and six axes) once there is a track object (real/link2, targ1).
+            // REBORN_ATTR_OLDTEXT: the drawn labels.
+            let panel = |px: &mut [[u8; 4]], n: &str| -> bool {
+                match (ui.images.get(n).filter(|_| !old), ui.elements.iter().find(|e| e.name == n)) {
+                    (Some(i), Some(e)) => {
+                        blit(px, w, h, &opaque(i), ox + e.rect.left, oy + e.rect.top);
+                        true
+                    }
+                    _ => false,
+                }
+            };
             if !self.v.parent.is_empty() {
-                for (k, n) in PROPS.iter().enumerate() {
-                    if let Some(r) = rect(ui, n) {
+                let img = panel(px, "link parent back");
+                for (k, n) in PROPS.iter().enumerate().take(if img { 4 } else { 5 }) {
+                    if let Some(r) = rect(ui, n).filter(|_| !img) {
                         fill(px, (r.0, r.1, r.0 + 11, r.3), [250, 250, 250, 255]);
                         let label = ["Offset", "Rotation", "Size", "Distance", "Constrain"][k];
                         text(px, ox + r.0 + 14, oy + r.1 + 2, label, [40, 40, 40, 255]);
                     }
                     tick(px, n, self.v.props[k]);
+                }
+            }
+            if !self.v.track.is_empty() && panel(px, "link track back") {
+                for (k, n) in ORIENT.iter().enumerate() {
+                    dot(px, n, self.v.orient == k);
                 }
             }
             // The position on a path shows only for an object on one (real, no path: nothing there).
@@ -204,6 +230,14 @@ impl Tabs {
                 for (k, n) in PROPS.iter().enumerate() {
                     if inside(n) {
                         self.v.props[k] = !self.v.props[k];
+                        return true;
+                    }
+                }
+            }
+            if !self.v.track.is_empty() {
+                for (k, n) in ORIENT.iter().enumerate() {
+                    if inside(n) {
+                        self.v.orient = k;
                         return true;
                     }
                 }

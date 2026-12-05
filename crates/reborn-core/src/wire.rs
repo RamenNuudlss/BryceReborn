@@ -31,6 +31,12 @@ pub struct WireStyle {
     /// new ellipsoid 4.42 / 2.28, while objects loaded from files keep 32 (calypso 1.459 / 1.642,
     /// arrangingobjectscompleted 8.51 / 9.05, selected or not). REBORN_WIRE_NOHALF: 32 for all.
     pub half_res: Vec<usize>,
+    /// A drag from the link or target chiclet: the object under the cursor, if any, and the cursor
+    /// in document pixels. Real Bryce (real/link1, targ1): that object is drawn blue, a blue line
+    /// runs from the selection to the cursor, and the selection loses its box and handles.
+    pub link: Option<(Option<usize>, (f32, f32))>,
+    /// Box matrices of objects turned by tracking (see `selection_box_with`).
+    pub rest: Vec<(usize, Mat3)>,
     /// Ground shadow opacity (0: none) and the height they are dropped onto.
     pub shadow_alpha: f32,
     pub shadow_y: f32,
@@ -39,7 +45,7 @@ pub struct WireStyle {
 impl Default for WireStyle {
     fn default() -> Self {
         // Colours sampled from the original's wireframe view.
-        WireStyle { background: [222, 222, 222, 255], object: [90, 90, 90, 255], ground: [210, 120, 210, 255], selected: [220, 30, 30, 255], depth_cue: false, hidden: Vec::new(), origins: Vec::new(), near: 0.01, near_rel: 0.0, paper: false, sel_light: None, half_res: Vec::new(), shadow_alpha: 0.0, shadow_y: 0.0 }
+        WireStyle { background: [222, 222, 222, 255], object: [90, 90, 90, 255], ground: [210, 120, 210, 255], selected: [220, 30, 30, 255], depth_cue: false, hidden: Vec::new(), origins: Vec::new(), near: 0.01, near_rel: 0.0, paper: false, sel_light: None, half_res: Vec::new(), link: None, rest: Vec::new(), shadow_alpha: 0.0, shadow_y: 0.0 }
     }
 }
 
@@ -337,6 +343,13 @@ pub fn light_box(l: &crate::scene::Light) -> [Vec3; 8] {
 /// object's own box for one object, the world-aligned box around several. None with nothing
 /// selected or only infinite planes.
 pub fn selection_box(scene: &Scene, selected: &[usize], as_box: &[usize]) -> Option<[Vec3; 8]> {
+    selection_box_with(scene, selected, as_box, &[])
+}
+
+/// As `selection_box`, with the box of the objects in `rest` taken from the given matrix instead of
+/// their own: an object turned to face its track object keeps the box it had before (real/targ1:
+/// the new sphere's wire turns towards the duck, its handles stay where they were).
+pub fn selection_box_with(scene: &Scene, selected: &[usize], as_box: &[usize], rest: &[(usize, Mat3)]) -> Option<[Vec3; 8]> {
     // A selected group (its bounding boxes are in the selection, numbered after the objects):
     // the handles sit on the outermost group's own box (real arrangingobjectscompleted, umbrella
     // group selected: the largest red box carries them).
@@ -378,6 +391,7 @@ pub fn selection_box(scene: &Scene, selected: &[usize], as_box: &[usize]) -> Opt
             Some(x) => (x.to_local.inverse(), x.origin),
             None => (Mat3::IDENTITY, Vec3::ZERO),
         };
+        let m = rest.iter().find(|r| r.0 == i).map_or(m, |r| r.1);
         let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
         if as_box.contains(&i) {
             (lo, hi) = (Vec3::splat(-0.5), Vec3::splat(0.5));
@@ -405,6 +419,8 @@ pub fn selection_box(scene: &Scene, selected: &[usize], as_box: &[usize]) -> Opt
         }
     }
 }
+
+const LINK_BLUE: [u8; 4] = [52, 52, 240, 255];
 
 /// One object's strokes, kept apart until the object is done (see `draw_with`).
 struct Layer {
@@ -658,7 +674,11 @@ fn outline_n(shape: &Shape, N: usize) -> Vec<(Vec3, Vec3)> {
             // (wireobjs precision 0.76, 0.92, 0.88 against about 0.65 for neighbouring strides, and
             // 0.29-0.45 for starting offsets 1-3). Together they put N in (304.4, 309.05]: 307.
             // REBORN_WIRE_MSTRIDE=<k> forces a stride (the old rule was triangles / 1500).
-            let stride = std::env::var("REBORN_WIRE_MSTRIDE").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or((m.tris.len() / 307).max(1));
+            // During a drag (N of 8 or less, see `draw_with`) the count drops: the duck's Mesh 2
+            // under a link drag is every 9th triangle (precision 0.994, recall 0.998 on its blue
+            // pixels; 0.48-0.64 for strides 5-8 and 10-20; real/link1), so N in (124.3, 138.1]: 128.
+            let limit = if N <= 8 { 128 } else { 307 };
+            let stride = std::env::var("REBORN_WIRE_MSTRIDE").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or((m.tris.len() / limit).max(1));
             for t in m.tris.iter().step_by(stride) {
                 let v = t.v.map(|i| m.verts[i as usize]);
                 s.push((v[0], v[1]));
@@ -715,6 +735,8 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
     let layered = style.paper && blend != "over";
     // Every object stroke in world space, so the ground shadows can go down first.
     let mut strokes: Vec<(Vec3, Vec3, [u8; 4], usize)> = Vec::new();
+    // For each stroke, whether it is on the near side of a selected object (see below).
+    let mut front: Vec<bool> = Vec::new();
     // Hidden objects (Scene::wire_only) after the others, never selected or flagged.
     for (i, o) in scene.objects.iter().chain(scene.wire_only.iter()).enumerate() {
         let (m, t): (Mat3, Vec3) = match &o.xform {
@@ -742,6 +764,11 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         // The object's family colour (Object::wire), else the view's default.
         let fam = o.wire.map(|c| [c[0], c[1], c[2], 255]);
         let mut col = if selected.contains(&i) { style.selected } else { fam.unwrap_or(style.object) };
+        // The object a link drag is over: (131, 131, 225) on paper 210, (52, 52, 240) at the
+        // usual half opacity (real/link1).
+        if matches!(style.link, Some((Some(k), _)) if k == i) && i < scene.objects.len() {
+            col = LINK_BLUE;
+        }
         if style.depth_cue && !selected.contains(&i) {
             // Fade with distance: half-way to the background at 4x the camera-target distance.
             let near = (scene.camera.target - scene.camera.position).length().max(1.0);
@@ -773,11 +800,37 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             let f = std::env::var("REBORN_WIRE_GROUPALPHA").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.5);
             col[3] = (255.0 * f.clamp(0.0, 1.0)) as u8;
         }
-        let edges = if as_box.contains(&i) { outline(&Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) }) } else if style.half_res.contains(&i) && std::env::var_os("REBORN_WIRE_NOHALF").is_none() { outline_n(&o.shape, 16) } else { outline(&o.shape) };
+        // While a link or target drag is on, everything is drawn coarser. REBORN_WIRE_DRAGN=<steps>
+        // (32: full detail).
+        let dragn = style.link.map(|_| std::env::var("REBORN_WIRE_DRAGN").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(8));
+        let edges = if as_box.contains(&i) { outline(&Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) }) } else if let Some(n) = dragn.filter(|n| *n < 32) { outline_n(&o.shape, n) } else if style.half_res.contains(&i) && std::env::var_os("REBORN_WIRE_NOHALF").is_none() { outline_n(&o.shape, 16) } else { outline(&o.shape) };
+        // The selection is drawn as two layers, the side facing away and the side facing the
+        // camera, each keeping its strongest coverage and the near one blended over the far one, so
+        // its lines only strengthen where front crosses back. Share of line pixels above half
+        // opacity on new objects in the duck scene (real / two layers / one layer / every stroke
+        // blended): sphere 440 / 392 / 9 / 747 of about 4600, cylinder 87 / 103 / 1 / 126, cone
+        // 60 / 85 / 0, torus 442 / 180 / 4 / 1631 (real/new_*). REBORN_WIRE_SEL1: one layer.
+        let two = style.paper && i < scene.objects.len() && selected.contains(&i) && !as_box.contains(&i) && std::env::var_os("REBORN_WIRE_SEL1").is_none() && !matches!(o.shape, Shape::Mesh(_) | Shape::Terrain(_));
+        let nm = if two { m.inverse().transpose() } else { m };
+        let lc = if two { local_bounds(&o.shape).map_or(Vec3::ZERO, |(lo, hi)| (lo + hi) * 0.5) } else { Vec3::ZERO };
         for (a, b) in edges {
+            if two {
+                let mid = (a + b) * 0.5;
+                // Near and far are told apart from the object's centre. For a torus the tube's own
+                // facing was tried too and overshoots (622 pixels above half opacity against the
+                // real 442; from the centre 180), with a worse blurred difference (0.774 / 0.754).
+                let n = mid - lc;
+                let wm = m * mid + t;
+                let to_eye = if pr.ortho.is_some() { -pr.fwd } else { pr.pos - wm };
+                if (nm * n).dot(to_eye) > 0.0 {
+                    front.resize(strokes.len(), false);
+                    front.push(true);
+                }
+            }
             strokes.push((m * a + t, m * b + t, col, i));
         }
     }
+    front.resize(strokes.len(), false);
     // A mesh's triangles are blended one by one, so shared edges and crossings build up, where a
     // primitive's lines never do: a new 142 polygon stone drawn in full has a quarter of its red
     // pixels at green 30-60 over paper 222 (two or three strokes at 0.5), against none below 60
@@ -851,25 +904,49 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         }
     }
     let mut layer = Layer::new(w, h, layered);
-    let (mut prev, mut k) = (usize::MAX, 0usize);
-    for (a, b, c, i) in strokes.into_iter() {
-        k = if i == prev { k + 1 } else { 0 };
-        prev = i;
-        if (per_tri(i) && k % 3 == 0) || sel_over(i) {
-            layer.cur = usize::MAX - 1;
-        }
-        layer.next(i, &mut px);
-        if let Some((sa, sb)) = pr.segment_z(a, b) {
-            layer.line(&mut px, Pen { alpha: pen.alpha * c[3] as f32 / 255.0, ..pen }, sa, sb, [c[0], c[1], c[2], 255]);
+    let mut at = 0usize;
+    while at < strokes.len() {
+        let i = strokes[at].3;
+        let end = at + strokes[at..].iter().take_while(|s| s.3 == i).count();
+        let chunk = &strokes[at..end];
+        let group = &front[at..end];
+        at = end;
+        for pass in [false, true] {
+            if pass && !group.iter().any(|g| *g) {
+                break;
+            }
+            if pass {
+                layer.cur = usize::MAX - 1;
+            }
+            for (k, (a, b, c, _)) in chunk.iter().enumerate() {
+                if group[k] != pass {
+                    continue;
+                }
+                if (per_tri(i) && k % 3 == 0) || sel_over(i) {
+                    layer.cur = usize::MAX - 1;
+                }
+                layer.next(i, &mut px);
+                if let Some((sa, sb)) = pr.segment_z(*a, *b) {
+                    layer.line(&mut px, Pen { alpha: pen.alpha * c[3] as f32 / 255.0, ..pen }, sa, sb, [c[0], c[1], c[2], 255]);
+                }
+            }
         }
     }
     layer.next(usize::MAX, &mut px);
-    if style.paper && std::env::var_os("REBORN_WIRE_NOHANDLES").is_none() {
+    if let Some((_, cur)) = style.link {
+        // From the middle of the selection to the cursor.
+        if let Some(c) = selection_box_with(scene, selected, as_box, &style.rest) {
+            if let Some(a) = pr.point(c.iter().copied().sum::<Vec3>() / 8.0) {
+                line(&mut px, w, h, pen, a, cur, LINK_BLUE);
+            }
+        }
+    }
+    if style.paper && style.link.is_none() && std::env::var_os("REBORN_WIRE_NOHANDLES").is_none() {
         // The selection's bounding box and handles (real duck scene, new sphere selected): faint box
         // edges ((-12, -19, -19) on paper 222: (102, 32, 32) at opacity 0.1), a black 3 x 3 square
         // on each of the eight corners and a 77 grey one on each face centre. REBORN_WIRE_NOHANDLES:
         // none.
-        let sel_box = selection_box(scene, selected, as_box).or_else(|| style.sel_light.and_then(|k| scene.lights.get(k)).map(light_box));
+        let sel_box = selection_box_with(scene, selected, as_box, &style.rest).or_else(|| style.sel_light.and_then(|k| scene.lights.get(k)).map(light_box));
         if let Some(c) = sel_box {
             let bp = Pen { aa: pen.aa, alpha: 0.1, max: false };
             for a in 0..8usize {
