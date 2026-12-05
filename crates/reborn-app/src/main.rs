@@ -632,9 +632,30 @@ impl Workspace {
                     let e = &p.ui.elements[he];
                     // Hilited state image when the element has one.
                     let hil = e.states.iter().position(|s| s.ends_with("hilited")).or_else(|| e.states.iter().position(|s| s.ends_with("selected")));
+                    if std::env::var_os("REBORN_HOVERDEBUG").is_some() {
+                        eprintln!("hover {} states {:?} rest {:?} image {:?} imel {:?}", e.name, e.states, e.rest, e.image, e.imel);
+                    }
+                    // A tab title under the cursor is its own image at half weight over the faint
+                    // title of the background: "Edit" in the Create palette then matches real to
+                    // 0.07 levels on average, 1 at most (full weight 28 / 82; real/hov1).
+                    // REBORN_HOVER_TEXT=<weight of 256>; REBORN_HOVER_FULL: no change, as before.
+                    if let (true, Some(img), None) = (e.states.is_empty() && e.name.ends_with(" text"), p.ui.element_image(e, 0), std::env::var_os("REBORN_HOVER_FULL")) {
+                        let r = p.rect(he);
+                        let k: u32 = std::env::var("REBORN_HOVER_TEXT").ok().and_then(|v| v.parse().ok()).unwrap_or(128);
+                        reborn_core::ui::blit_k(&mut px, ws_w(), ws_h(), img, p.x + r.left, p.y + r.top, k, true);
+                    }
                     if let Some(img) = hil.and_then(|i| p.ui.element_image(e, i)) {
                         let r = p.rect(he);
-                        blit(&mut px, ws_w(), ws_h(), img, p.x + r.left, p.y + r.top);
+                        // Under the cursor the hilited image only shows through faintly: real's
+                        // sphere, terrain and radial light icons are the resting image plus 0.153
+                        // of the difference (residual 0.27 levels; real/hov1, and the older
+                        // st-hover-sphere.png). REBORN_HOVER_FULL: the whole image, as before.
+                        if std::env::var_os("REBORN_HOVER_FULL").is_some() {
+                            blit(&mut px, ws_w(), ws_h(), img, p.x + r.left, p.y + r.top);
+                        } else {
+                            let k: u32 = std::env::var("REBORN_HOVER_K").ok().and_then(|v| v.parse().ok()).unwrap_or(39);
+                            reborn_core::ui::blit_k(&mut px, ws_w(), ws_h(), img, p.x + r.left, p.y + r.top, k, e.blend().1);
+                        }
                     }
                 }
             }

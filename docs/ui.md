@@ -616,3 +616,22 @@ coincide with the real ones; the difference is the blurred mean over the documen
 
 Open: the real terrain's box reaches about two pixels lower than ours; the stone's size and its
 low-polygon look; real draws the ground shadow of a new terrain where ours has none.
+
+### Hover states
+
+Real capture `real/hov1` (duck scene, cursor parked on twelve points) against ours with
+`REBORN_SCRIPT=hover:<x>,<y>`:
+
+- **Create icons** (sphere, terrain, radial light): the hilited image shows through at 39 / 256.
+  Real is the resting icon plus 0.153 of the difference to the hilited one (residual 0.27
+  levels on all three; the older st-hover-sphere.png shows the same faint change), where ours
+  drew the whole hilited image. `REBORN_HOVER_K`, `REBORN_HOVER_FULL`.
+- **Tab titles** ("Edit" in the Create palette): the title's own image at half weight over the
+  faint one in the background; 0.07 levels from real on average, 1 at most (ours drew nothing).
+  `REBORN_HOVER_TEXT`.
+- **Status text** ("Create" over "Sphere", "Flip to" over "Edit", ...) already matched.
+- With these the palette strip differs from real in 4 pixels over 12 levels at all four points.
+- The other eight points (left palette, time controls, document) change nothing in real.
+
+Open: the pressed look of an icon, and hover over the left palette's controls, the Edit and
+Sky & Fog palettes and the dialogs.
