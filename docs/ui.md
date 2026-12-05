@@ -673,8 +673,7 @@ and with `REBORN_HOVERDUMP=<dir>` writes its images (colour beside alpha).
 
 Open: The help line is blank in real on the first
 hover of some elements (marker pen, zoom in once) where ours shows the text. Which display option
-images belong to a rendered view ("image mode 0 / 1"). The pressed look of an icon; hover over
-the Sky & Fog palette and the dialogs.
+images belong to a rendered view ("image mode 0 / 1"). Hover over the dialogs.
 
 ### Edit tools by part
 
@@ -723,3 +722,11 @@ Open: "Sun Control" is a single 21 px line and real draws it 6 px lower than our
 lines such as "Zoom Out" sit right); real keeps "Sun Control" showing with the cursor past the
 palette's right end, and blanks both lines over the palette's empty stretch (540, 290), where
 ours shows the object counts.
+
+### Pressed look
+
+With the mouse held down on it an element shows its "selected" image whole, and an edit tool the
+"selected" image of the part pressed. Real (`real/prs1`, a frame taken with the button down) on
+the YZ camera control, the sphere icon, Resize X+, Resize all and the Rotate X ring: ours has no
+pixel more than 4 levels off on any of the five (it kept the hover look before).
+`REBORN_NOPRESSLOOK`; script `press:x,y`.

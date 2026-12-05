@@ -262,6 +262,8 @@ struct Workspace {
     pointer: Option<(i32, i32)>,
     /// The part of an edit tool the mouse went down on: (palette, element, part).
     pressed_part: Option<(usize, usize, usize)>,
+    /// The element the mouse went down on and still holds: (palette, element).
+    pressed: Option<(usize, usize)>,
     /// The display palette's tools are showing: (the options above, zoom and pan at the foot).
     tools: (bool, bool),
     /// When the cursor came onto `hover` (the highlight pulses from then on).
@@ -302,7 +304,7 @@ impl Workspace {
         let tabs = ["editpalette.dat", "skyfogpalette.dat"].iter().filter_map(|f| UiFile::load(&data.join(f)).ok()).collect();
         let menus = reborn_core::ui::load_menus(&data.join("menus.dat")).unwrap_or_default();
         let docwin = UiFile::load(&data.join("docwindow.dat")).ok();
-        let mut ws = Workspace { palettes, menus, menubar: false, open_menu: None, menu_hover: None, tabs, doc: None, chiclets: Vec::new(), nano: None, status: Vec::new(), info: Vec::new(), hover: None, pointer: None, pressed_part: None, tools: (false, false), hover_since: None, hover_ms: None, options_on: ["plop render mode".to_string(), "hide underground shadows".to_string()].into_iter().collect(), states: Default::default(), chips: Vec::new(), widgets: Vec::new(), docwin, guide_time: (0.0, 0.0), guide_scale: 100.0, fonts: Default::default() };
+        let mut ws = Workspace { palettes, menus, menubar: false, open_menu: None, menu_hover: None, tabs, doc: None, chiclets: Vec::new(), nano: None, status: Vec::new(), info: Vec::new(), hover: None, pointer: None, pressed_part: None, pressed: None, tools: (false, false), hover_since: None, hover_ms: None, options_on: ["plop render mode".to_string(), "hide underground shadows".to_string()].into_iter().collect(), states: Default::default(), chips: Vec::new(), widgets: Vec::new(), docwin, guide_time: (0.0, 0.0), guide_scale: 100.0, fonts: Default::default() };
         for n in ["helvetica", "helvetica bold"] {
             if let Some(f) = reborn_core::font::OutlineFont::load(&data.join("system.dat"), n) {
                 ws.fonts.insert(n.to_string(), f);
@@ -878,6 +880,16 @@ impl Workspace {
                             }
                         }
                     }
+                    // With the mouse down on it an element is its "selected" image, whole: the
+                    // sphere icon and the YZ camera control in real/prs1 (s3, s1).
+                    // REBORN_NOPRESSLOOK: the hover look stays, as before.
+                    let sel = e.states.iter().position(|s| s.ends_with("selected"));
+                    let down = self.pressed == Some((pi, he)) && parts <= 1 && std::env::var_os("REBORN_NOPRESSLOOK").is_none();
+                    if let (true, Some(img)) = (down, sel.and_then(|i| p.ui.element_image(e, i))) {
+                        let r = p.rect(he);
+                        reborn_core::ui::blit_k(&mut px, ws_w(), ws_h(), img, p.x + r.left, p.y + r.top, 256, e.blend().1);
+                    }
+                    let hil = if down && sel.is_some() { None } else { hil };
                     // (Elements of opacity 0 are the display tools, drawn above.)
                     if let Some(img) = hil.filter(|_| !e.imel.is_some_and(|(o, _)| o == 0.0)).and_then(|i| p.ui.element_image(e, i)) {
                         let r = p.rect(he);
@@ -5223,6 +5235,7 @@ impl ApplicationHandler for App {
             WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } => {
                 // Auto-key: finishing a move / rotate / resize records a key at the current time.
                 self.ws.pressed_part = None;
+                self.ws.pressed = None;
                 if let Some(((pi, ei), _)) = self.drag.take() {
                     let n = &self.ws.palettes[pi].ui.elements[ei].name;
                     if self.auto_key && matches!(n.as_str(), "resize" | "rotate" | "reposition") {
@@ -5287,6 +5300,7 @@ impl ApplicationHandler for App {
                 if let Some(h) = self.ws.hover {
                     self.drag = Some((h, (cx, cy)));
                     self.ws.pressed_part = self.ws.part_at(h.0, h.1, cx, cy).map(|k| (h.0, h.1, k));
+                    self.ws.pressed = Some(h);
                     self.edit_acc = 0;
                 }
                 if let Some((pi, ei)) = self.ws.hover {
@@ -5801,6 +5815,13 @@ fn main() {
                     "tab" => app.ws.switch_tab(nums.first().copied().unwrap_or(0) as usize),
                     // hover:x,y — the element under a workspace point, as if the cursor were there.
                     // hover:x,y — x, y in window pixels (the same frame as the cursor).
+                    // press:x,y — the mouse held down on the element at a workspace point (its look only).
+                    "press" if nums.len() == 2 => {
+                        app.ws.hover = app.ws.element_at(nums[0], nums[1]);
+                        app.ws.point_at(nums[0], nums[1]);
+                        app.ws.pressed = app.ws.hover;
+                        app.ws.pressed_part = app.ws.hover.and_then(|h| app.ws.part_at(h.0, h.1, nums[0], nums[1]).map(|k| (h.0, h.1, k)));
+                    }
                     // hover:x,y,ms — the same, the cursor having been there for ms milliseconds.
                     "hover" if nums.len() == 2 || nums.len() == 3 => {
                         app.ws.hover = app.ws.element_at(nums[0], nums[1]);
