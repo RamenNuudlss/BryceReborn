@@ -1102,7 +1102,7 @@ impl App {
         let (cx, cy) = (cx + dx, cy + dy);
         let mut names = vec!["attr", "family", "link", "target", "mat"];
         let first = sel.first().and_then(|&i| scene.objects.get(i));
-        if light.is_some() || (sel.len() == 1 && first.is_some_and(|o| matches!(o.shape, Shape::Terrain(_) | Shape::Torus { .. }))) {
+        if light.is_some() || (sel.len() == 1 && first.is_some_and(|o| matches!(o.shape, Shape::Terrain(_) | Shape::Torus { .. }) || (matches!(o.shape, Shape::Mesh(_)) && std::env::var_os("REBORN_NOMESHEDIT").is_none()))) {
             names.push("edit");
         }
         let g = sel.first().and_then(|&i| self.groups.get(i)).copied().unwrap_or(0);
@@ -1112,9 +1112,14 @@ impl App {
             names.push(if whole { "ungroup" } else { "group" });
         }
         let low = corners.iter().map(|c| c.y).fold(f32::MAX, f32::min);
+        // Real shows no land chiclet for new stones whose boxes reach 0.65, 0.85 and 1.37 Bryce
+        // units under the ground (real/stone4, 7, 2), and one for two taller stones whose depth
+        // was not read. The 1.5 unit tolerance is an assumption inside that evidence.
+        // REBORN_LAND_EXACT: any depth.
+        let land_tol = if std::env::var_os("REBORN_LAND_EXACT").is_some() { 1e-3 } else { 1.5 / 10.24 };
         if low > 1e-3 {
             names.push("land down");
-        } else if low < -1e-3 {
+        } else if low < -land_tol {
             names.push("land up");
         }
         let n = names.len() as i32;
@@ -1270,6 +1275,7 @@ impl App {
             self.refresh();
             return true;
         }
+        let mut stone_at = None;
         let (shape, scale) = match name {
             "sphere" => (Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, Vec3::splat(2.0)),
             // Upright, 1 x 2 x 1: real duck scene, the Create palette's ellipsoid selected right after the
@@ -1336,7 +1342,13 @@ impl App {
             }
             "stone" => {
                 let seed = self.scene_data.as_ref().map_or(1, |s| s.objects.len() as u64 * 7919 + 3);
-                (Shape::Mesh(std::sync::Arc::new(reborn_core::mesh::stone(seed))), Vec3::splat(2.0))
+                if std::env::var_os("REBORN_OLDSTONE").is_some() {
+                    (Shape::Mesh(std::sync::Arc::new(reborn_core::mesh::stone(seed))), Vec3::splat(2.0))
+                } else {
+                    let (m, size, at) = reborn_core::mesh::stone_placed(seed);
+                    stone_at = Some(at);
+                    (Shape::Mesh(std::sync::Arc::new(m)), size)
+                }
             }
             "sym lattice" => {
                 let seed = self.scene_data.as_ref().map_or(1, |s| s.objects.len() as u64 + 11);
@@ -1374,7 +1386,9 @@ impl App {
             "water plane" => 0.2,
             "cloud plane" => 12.0,
             _ if matches!(shape, Shape::Plane { .. }) => 0.0,
-            // A stone rests on the ground on its own lowest point (real: no land chiclet).
+            // A stone's box sits where its lump puts it (mesh::stone_placed).
+            "stone" if stone_at.is_some() => stone_at.map_or(0.0, |a: Vec3| a.y),
+            // REBORN_OLDSTONE: resting on the ground on its own lowest point.
             "stone" => match reborn_core::wire::local_bounds(&shape) {
                 Some((lo, _)) => -lo.y * scale.y,
                 None => scale.y * 0.5,
@@ -1395,6 +1409,8 @@ impl App {
                 "pyramid" | "squashed pyramid" | "stretched pyramid" => "Pyramid",
                 "cube" | "brickoid" | "stretched cube" => "Cube",
                 "torus" | "tuboid" => "Torus",
+                // "Stone 1" in the real status line and Object Attributes (real/stone2..8).
+                "stone" => "Stone",
                 n => n,
             }
         };
@@ -1408,6 +1424,7 @@ impl App {
         } else {
             Vec3::new(0.0, y, 0.0)
         };
+        let at = at + stone_at.map_or(Vec3::ZERO, |a| Vec3::new(a.x, 0.0, a.z));
         scene.objects.push(Object {
             csg: None, name: format!("{label} {n}"),
             shape,
@@ -1426,7 +1443,9 @@ impl App {
                 },
                 at,
             ),
-            wire: None,
+            // A new stone comes in the family colour (126, 0, 57), "Family 21", where every other
+            // new object is the default grey (eight real captures, real/new_stone and stone2..8).
+            wire: stone_at.map(|_| [126, 0, 57]),
         });
         self.selected = Some(scene.objects.len() - 1);
         self.also.clear();

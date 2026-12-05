@@ -778,6 +778,15 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             strokes.push((m * a + t, m * b + t, col, i));
         }
     }
+    // A mesh's triangles are blended one by one, so shared edges and crossings build up, where a
+    // primitive's lines never do: a new 142 polygon stone drawn in full has a quarter of its red
+    // pixels at green 30-60 over paper 222 (two or three strokes at 0.5), against none below 60
+    // for ours when the whole mesh shared one layer (real/stone7). REBORN_WIRE_MESHMAX: one layer.
+    let mesh_acc = std::env::var_os("REBORN_WIRE_MESHMAX").is_none();
+    let nobj = scene.objects.len();
+    let per_tri = |i: usize| mesh_acc && i < nobj && matches!(scene.objects[i].shape, Shape::Mesh(_)) && !as_box.contains(&i);
+    let sel_acc = std::env::var_os("REBORN_WIRE_SELOVER").is_some();
+    let sel_over = |i: usize| sel_acc && selected.contains(&i);
     if style.paper && style.shadow_alpha > 0.0 {
         // Ground shadows: each stroke dropped straight down onto y 0, drawn faintly in its own colour
         // under everything. Real duck wireframe: a grey copy of the duck and a pale pink copy of the
@@ -788,8 +797,27 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         let sp = Pen { aa: pen.aa, alpha: style.shadow_alpha, max: false };
         let g = style.shadow_y;
         let below = std::env::var_os("REBORN_WIRE_SHBELOW").is_none();
+        // The selection's shadow is darker and builds up to a flat tone: the box-edge colour
+        // (102, 32, 32), its strokes blended over each other and the result laid down at 0.3. Under a
+        // new sphere in the duck scene the paper drops by (18.4, 32.2, 32.2) on average, red / green
+        // 0.57 ((102, 32, 32) on paper 211: 0.61), where one layer of the selection red at 0.1 gave
+        // (1, 12.5, 12.5); under a new torus and new stones, whose strokes pile up, it settles at
+        // (181, 156, 156), which is 0.28-0.31 of that colour (real/new_sphere, new_torus, stone4).
+        // REBORN_WIRE_SELSHADOW=<cap>[,<stroke opacity>]; 0: as every other object's.
+        let sel_shadow = {
+            let v: Vec<f32> = std::env::var("REBORN_WIRE_SELSHADOW").map(|s| s.split(',').filter_map(|t| t.parse().ok()).collect()).unwrap_or_default();
+            Some((v.first().copied().unwrap_or(0.3), v.get(1).copied().unwrap_or(0.5))).filter(|a| a.0 > 0.0)
+        };
+        let mut selsh: Vec<[u8; 4]> = Vec::new();
         let mut layer = Layer::new(w, h, layered);
-        for (a, b, c, i) in &strokes {
+        let (mut prev, mut k) = (usize::MAX, 0usize);
+        for (a, b, c, i) in strokes.iter() {
+            k = if *i == prev { k + 1 } else { 0 };
+            prev = *i;
+            let sel_sh = sel_shadow.is_some() && selected.contains(i);
+            if (per_tri(*i) && k % 3 == 0) || sel_over(*i) {
+                layer.cur = usize::MAX - 1;
+            }
             layer.next(*i, &mut px);
             // A stroke already lying on the ground is its own shadow (a ground plane at y 0 would
             // otherwise draw over itself twice).
@@ -802,13 +830,34 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                 continue;
             }
             if let Some((sa, sb)) = pr.segment(Vec3::new(a.x, g, a.z), Vec3::new(b.x, g, b.z)) {
-                layer.line(&mut px, Pen { alpha: sp.alpha * c[3] as f32 / 255.0, ..sp }, sa, sb, [c[0], c[1], c[2], 255]);
+                match sel_shadow.filter(|_| sel_sh) {
+                    Some((_, st)) => {
+                        if selsh.is_empty() {
+                            selsh = vec![[0u8; 4]; w * h];
+                        }
+                        line(&mut selsh, w, h, Pen { alpha: st * c[3] as f32 / 255.0, ..sp }, sa, sb, [102, 32, 32, 255]);
+                    }
+                    None => layer.line(&mut px, Pen { alpha: sp.alpha * c[3] as f32 / 255.0, ..sp }, sa, sb, [c[0], c[1], c[2], 255]),
+                }
             }
         }
         layer.next(usize::MAX, &mut px);
+        if let Some((cap, _)) = sel_shadow {
+            for (k, l) in selsh.iter().enumerate() {
+                if l[3] > 0 {
+                    plot(&mut px, w, h, (k % w) as i32, (k / w) as i32, [102, 32, 32, 255], cap * l[3] as f32 / 255.0, false);
+                }
+            }
+        }
     }
     let mut layer = Layer::new(w, h, layered);
-    for (a, b, c, i) in strokes {
+    let (mut prev, mut k) = (usize::MAX, 0usize);
+    for (a, b, c, i) in strokes.into_iter() {
+        k = if i == prev { k + 1 } else { 0 };
+        prev = i;
+        if (per_tri(i) && k % 3 == 0) || sel_over(i) {
+            layer.cur = usize::MAX - 1;
+        }
         layer.next(i, &mut px);
         if let Some((sa, sb)) = pr.segment_z(a, b) {
             layer.line(&mut px, Pen { alpha: pen.alpha * c[3] as f32 / 255.0, ..pen }, sa, sb, [c[0], c[1], c[2], 255]);
@@ -832,13 +881,21 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                     }
                 }
             }
+            let solid = std::env::var_os("REBORN_WIRE_SOLIDHANDLES").is_some();
             let mut dot = |p: Vec3, col: [u8; 4]| {
                 if let Some((x, y)) = pr.point(p) {
                     // Real handles sit at floor + 1 of the projected point (all eight corners of the
                     // duck scene's new ellipsoid; rounding to nearest misses four of them by one).
                     let (x, y) = (x.floor() as i32 + 1, y.floor() as i32 + 1);
+                    // A handle under the ground is a ring: the four lower corners and the lower face
+                    // centre of new stones whose boxes dip 0.65 to 1.37 Bryce units below it
+                    // (real/stone6, 7: centre pixel untouched). REBORN_WIRE_SOLIDHANDLES: all solid.
+                    let ring = p.y < -1e-4 && !solid;
                     for yy in y - 1..=y + 1 {
                         for xx in x - 1..=x + 1 {
+                            if ring && xx == x && yy == y {
+                                continue;
+                            }
                             if xx >= 0 && yy >= 0 && (xx as usize) < w && (yy as usize) < h {
                                 px[yy as usize * w + xx as usize] = col;
                             }

@@ -352,7 +352,8 @@ pub fn stone(seed: u64) -> MeshShape {
         [0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11], [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8],
         [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9], [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1],
     ];
-    for _ in 0..3 {
+    // Two subdivisions (320 triangles; real stones have 142 to 766). REBORN_OLDSTONE: three.
+    for _ in 0..if std::env::var_os("REBORN_OLDSTONE").is_some() { 3 } else { 2 } {
         let mut mid = std::collections::HashMap::new();
         let mut nf = Vec::with_capacity(f.len() * 4);
         let mut m = |a: u32, b: u32, v: &mut Vec<Vec3>| -> u32 {
@@ -367,8 +368,13 @@ pub fn stone(seed: u64) -> MeshShape {
         }
         f = nf;
     }
+    // Real stones are angular lumps (real/stone4, 7), so the bumps are a little tighter and deeper
+    // than the first guess. REBORN_STONE_NOISE=<frequency>,<depth> (the old shape: 1.6,0.35).
+    let nz: Vec<f32> = std::env::var("REBORN_STONE_NOISE").map(|s| s.split(',').filter_map(|t| t.parse().ok()).collect()).unwrap_or_default();
+    let old = std::env::var_os("REBORN_OLDSTONE").is_some();
+    let (fq, amp) = (nz.first().copied().unwrap_or(if old { 1.6 } else { 2.4 }), nz.get(1).copied().unwrap_or(if old { 0.35 } else { 0.45 }));
     for p in &mut v {
-        let k = 1.0 + 0.35 * noise.fbm(*p * 1.6, 4, 2.0, 0.5);
+        let k = 1.0 + amp * noise.fbm(*p * fq, 4, 2.0, 0.5);
         *p *= 0.5 * k.max(0.4);
     }
     // Refit into the unit cube.
@@ -379,6 +385,31 @@ pub fn stone(seed: u64) -> MeshShape {
     }
     let tris = f.into_iter().map(|v| Tri { v, n: [u32::MAX; 3], uv: [-1; 3], flat: false, fnorm: None }).collect();
     MeshShape::new(v, Vec::new(), Vec::new(), tris)
+}
+
+/// A stone as real Bryce places one: the mesh refitted to the unit cube on each axis, with the
+/// size and the centre of its box in our units. Real Object Attributes of new stones (Bryce units,
+/// 10.24 per unit; real/stone2, 4, 7): position (0.63, 6.27, 0.60) size (23.16, 15.28, 16.89);
+/// (0.14, 6.51, 0.57) / (20.84, 14.32, 16.74); (0.84, 2.91, 0.56) / (24.06, 7.52, 16.71). So about
+/// 2 units wide, 1.6 deep and anything from flat to 1.5 high, the box a little off the world
+/// axis and reaching 0.65 to 1.37 Bryce units under the ground. Modelled as a lump of radii
+/// (1, r, 0.75), r in 0.3..0.7, resting on the ground, with the noise pushing its box out. The
+/// real shapes come from Bryce's own random sequence (142 to 766 polygons) and are not reproduced.
+pub fn stone_placed(seed: u64) -> (MeshShape, Vec3, Vec3) {
+    let m = stone(seed);
+    let mut h = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x5851_F42D_4C95_7F2D;
+    h ^= h >> 29;
+    h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    h ^= h >> 32;
+    let r = 0.3 + 0.4 * ((h >> 11) as f64 / (1u64 << 53) as f64) as f32;
+    // `stone` fits its longest side to 1; the lump's nominal diameter there is about 1 / 1.12.
+    let k = Vec3::new(2.0, 2.0 * r, 1.5) * 1.12;
+    let pts: Vec<Vec3> = m.verts.iter().map(|p| *p * k).collect();
+    let (lo, hi) = pts.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(a, b), p| (a.min(*p), b.max(*p)));
+    let (size, c) = (hi - lo, (lo + hi) * 0.5);
+    let verts = pts.iter().map(|p| (*p - c) / size).collect();
+    let tris = m.tris.iter().map(|t| Tri { v: t.v, n: [u32::MAX; 3], uv: [-1; 3], flat: false, fnorm: None }).collect();
+    (MeshShape::new(verts, Vec::new(), Vec::new(), tris), size, Vec3::new(c.x, c.y + r, c.z))
 }
 
 /// Create ▸ Symmetrical Lattice: a terrain grid mirrored about its base, so the heights rise
