@@ -638,12 +638,23 @@ third number being how long the cursor has been there:
 - **Tab titles** ("Edit" in the Create palette) do not pulse (`pul3`: one picture for 2.6 s):
   the title's own image at half weight over the faint one in the background, 0.03 levels from
   real on average, 1 at most. `REBORN_HOVER_TEXT`.
-- **Display palette tools** (zoom in, zoom out, pan; elements of opacity 0, so invisible at rest):
-  with the cursor on one of them the foot of the palette is the image "display tools bottom",
-  which holds the three tools drawn bright, and the tool under the cursor is its "prelite" image
-  over that, clipped to the palette (its rectangle starts one column left of it). No pulse
-  (`pul4`). Ours then matches real to the level on all three (`hov4` s1-s3); it drew nothing
-  before. `REBORN_HOVER_NOREVEAL`.
+- **Display palette.** The strip right of the document is bare until the cursor comes to it:
+  its tools are elements of opacity 0. Real shows them in two parts (`hov4`, `hov5`, `hov7`,
+  `pul4`, `pul5`; the cursor jumps from point to point in these captures):
+  - the options above the foot, once the cursor is on that part of the strip: the image
+    "tools background" replaces the strip, and each option that is on draws its own image over
+    it. In the duck scene "plop render mode" and "hide underground shadows" are on; the other
+    seven are as the background has them. An option that is off shows its image at half weight
+    under the cursor (depth cue: 162 to 174 of 186).
+  - zoom in, zoom out and pan at the foot ("display top", 20 x 66), once the cursor is on the
+    foot or within 8 px of it: the image "display tools bottom", and the tool under the cursor
+    in its "prelite" image over that, clipped to the palette. Steady, no pulse.
+  - a part that shows stays while the cursor is on the other; both go when the cursor is beside
+    the palette ((1070,600), (1070,760), (1029,800)). After a jump far away real leaves them
+    showing ((300,300), (1100,500), (1029,850)), which a mouse cannot do, so ours hides both
+    anywhere off the palette's 8 px surround.
+  Eight cursor paths against real: the strip (40 x 375 px) differs in one pixel each. It showed
+  nothing before. `REBORN_HOVER_NOREVEAL`, `REBORN_TOOLS_ALLON`.
 - **Help text** in the status lines: the bytes are Mac Roman and the outline fonts are indexed
   by byte, so "Render Options" now ends in its ellipsis (0xC9) instead of a breve. The help is
   drawn one pixel right, as the object counts already were: the sum of the two lines' mean
@@ -660,6 +671,10 @@ Measuring tools: `REBORN_SCRIPT=elems` lists the elements that react to the curs
 every element) with their rectangles; `REBORN_HOVERDEBUG` prints the hovered element's palette,
 and with `REBORN_HOVERDUMP=<dir>` writes its images (colour beside alpha).
 
-Open: real keeps the three display tools bright with the cursor just right of the palette
-(1045, 760) and drops them below it (1029, 800), so the region that reveals them is larger than
-the icons; the pressed look of an icon; hover over the Edit and Sky & Fog palettes and the dialogs.
+Open: the Edit palette's Resize, Rotate and Reposition tools have a "normal" and a "selected"
+image for every axis part (`resize x+ normal`, ...); real blends the part under the cursor, where
+ours takes the tool as one piece (`real/hov6`: materials and terrain edit fit our highlight at
+weights 99 and 79, the three axis tools do not fit). The help line is blank in real on the first
+hover of some elements (marker pen, zoom in once) where ours shows the text. Which display option
+images belong to a rendered view ("image mode 0 / 1"). The pressed look of an icon; hover over
+the Sky & Fog palette and the dialogs.

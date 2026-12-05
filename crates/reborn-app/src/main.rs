@@ -258,12 +258,18 @@ struct Workspace {
     /// Status lines when no help is up (App::info_lines).
     info: Vec<String>,
     hover: Option<(usize, usize)>,
+    /// The cursor in workspace pixels, when known.
+    pointer: Option<(i32, i32)>,
+    /// The display palette's tools are showing: (the options above, zoom and pan at the foot).
+    tools: (bool, bool),
     /// When the cursor came onto `hover` (the highlight pulses from then on).
     hover_since: Option<std::time::Instant>,
     /// Fixed age of the hover in milliseconds (scripts: `hover:x,y,ms`).
     hover_ms: Option<f32>,
     /// State image per element name in the top palette (Sky & Fog thumbnails follow the values).
     states: std::collections::HashMap<String, usize>,
+    /// Display palette options that are on (their images show with the palette's tools).
+    options_on: std::collections::HashSet<String>,
     /// Sky & Fog colour chips: picker element -> colours filling it in equal parts (Import::sky_chips).
     chips: Vec<(String, Vec<[u8; 3]>)>,
     /// Sky & Fog drawn widgets (reborn_core::skywidgets): element -> (width, pixels; alpha 0 =
@@ -294,7 +300,7 @@ impl Workspace {
         let tabs = ["editpalette.dat", "skyfogpalette.dat"].iter().filter_map(|f| UiFile::load(&data.join(f)).ok()).collect();
         let menus = reborn_core::ui::load_menus(&data.join("menus.dat")).unwrap_or_default();
         let docwin = UiFile::load(&data.join("docwindow.dat")).ok();
-        let mut ws = Workspace { palettes, menus, menubar: false, open_menu: None, menu_hover: None, tabs, doc: None, chiclets: Vec::new(), nano: None, status: Vec::new(), info: Vec::new(), hover: None, hover_since: None, hover_ms: None, states: Default::default(), chips: Vec::new(), widgets: Vec::new(), docwin, guide_time: (0.0, 0.0), guide_scale: 100.0, fonts: Default::default() };
+        let mut ws = Workspace { palettes, menus, menubar: false, open_menu: None, menu_hover: None, tabs, doc: None, chiclets: Vec::new(), nano: None, status: Vec::new(), info: Vec::new(), hover: None, pointer: None, tools: (false, false), hover_since: None, hover_ms: None, options_on: ["plop render mode".to_string(), "hide underground shadows".to_string()].into_iter().collect(), states: Default::default(), chips: Vec::new(), widgets: Vec::new(), docwin, guide_time: (0.0, 0.0), guide_scale: 100.0, fonts: Default::default() };
         for n in ["helvetica", "helvetica bold"] {
             if let Some(f) = reborn_core::font::OutlineFont::load(&data.join("system.dat"), n) {
                 ws.fonts.insert(n.to_string(), f);
@@ -474,7 +480,7 @@ impl Workspace {
             for (ei, e) in order {
                 // Placed by the element tree: the rectangle is already in palette coordinates.
                 if p.placed.get(ei).copied().flatten().is_some() {
-                    if e.kind & 0xf != 0xe && (!e.states.is_empty() || e.name.ends_with(" text")) && p.rect(ei).contains(x - p.x, y - p.y) {
+                    if e.kind & 0xf != 0xe && (!e.states.is_empty() || e.name.ends_with(" text") || (e.imel.is_some_and(|(o, _)| o == 0.0) && p.ui.help.contains_key(&e.name))) && p.rect(ei).contains(x - p.x, y - p.y) {
                         return Some((pi, ei));
                     }
                     continue;
@@ -515,6 +521,32 @@ impl Workspace {
             let e = &self.palettes[p].ui.elements[e];
             !e.imel.is_some_and(|(o, _)| o == 0.0) && e.states.iter().any(|s| s.ends_with("hilited") || s.ends_with("selected"))
         })
+    }
+
+    /// The cursor is at (x, y): note it, and which parts of the display palette show their tools.
+    ///
+    /// Real (cursor jumped from point to point, real/hov4, hov5, hov7): the options show once the
+    /// cursor is on the strip above its foot ((1029,600), (1029,710), (1029,440)), zoom and pan
+    /// once it is on the foot or within 8 px of it ((1029,730), (1012,760), (1029,795) and
+    /// (1045,760), where they stayed for 150 s). A part that shows stays while the cursor is on
+    /// the other one ((1029,600) to (1029,762) and back: both show). Both go when the cursor is
+    /// beside the palette: (1070,600), (1070,760), (1029,800). After a jump far away ((300,300),
+    /// (1100,500), (1029,850)) real leaves them showing, which a mouse cannot do: it has to cross
+    /// the band beside the palette, so here anywhere off the palette's 8 px surround hides both.
+    fn point_at(&mut self, x: i32, y: i32) {
+        self.pointer = Some((x, y));
+        for p in &self.palettes {
+            let Some(k) = p.ui.elements.iter().position(|o| o.name == "display tools bottom") else { continue };
+            let (all, foot) = (p.rect(0), p.rect(k));
+            let (px, py) = (x - p.x, y - p.y);
+            if px < all.left - 8 || px >= all.right + 8 || py < all.top - 8 || py >= all.bottom + 8 {
+                self.tools = (false, false);
+            } else if py >= foot.top {
+                self.tools.1 = true;
+            } else if px >= all.left && px < all.right && py >= all.top {
+                self.tools.0 = true;
+            }
+        }
     }
 
     fn draw(&self) -> Vec<[u8; 4]> {
@@ -688,6 +720,75 @@ impl Workspace {
                     blit(&mut px, ws_w(), ws_h(), n, p.x + r.left, p.y + r.top);
                 }
             }
+            // The display palette is a bare strip until the cursor comes to it: its tools are
+            // elements of opacity 0. Real then shows them in two parts (real/hov4, hov5, hov7,
+            // pul4, pul5; `Workspace::point_at` has the rule for when):
+            // - the options above: the image "tools background" over the strip, and each hidden
+            //   element's own image on it;
+            // - zoom in, zoom out and pan at the foot ("display top", 20 x 66): the image
+            //   "display tools bottom", the same rectangle with the three drawn bright, and the
+            //   one under the cursor in its first ("prelite") state over it, clipped to the
+            //   palette, whose left edge is one column right of the icons'. Steady, no pulse.
+            // REBORN_HOVER_NOREVEAL: nothing, as before.
+            if let (Some(k), None) = (p.ui.elements.iter().position(|o| o.name == "display tools bottom"), std::env::var_os("REBORN_HOVER_NOREVEAL")) {
+                let hidden = |e: &reborn_core::ui::Element| e.imel.is_some_and(|(o, _)| o == 0.0);
+                let r = p.rect(k);
+                let clip = p.rect(0);
+                // Blit clipped to the palette's own rectangle.
+                let put = |px: &mut Vec<[u8; 4]>, img: &reborn_core::picture::Image, x: i32, y: i32, blend: bool| {
+                    let keep: Vec<(usize, [u8; 4])> = (y..y + img.h as i32)
+                        .flat_map(|yy| (x..x + img.w as i32).map(move |xx| (xx, yy)))
+                        .filter(|&(xx, yy)| !clip.contains(xx, yy))
+                        .filter_map(|(xx, yy)| {
+                            let (xx, yy) = (p.x + xx, p.y + yy);
+                            (xx >= 0 && yy >= 0 && xx < ws_w() as i32 && yy < ws_h() as i32).then(|| yy as usize * ws_w() as usize + xx as usize)
+                        })
+                        .map(|i| (i, px[i]))
+                        .collect();
+                    if blend {
+                        reborn_core::ui::blit_k(px, ws_w(), ws_h(), img, p.x + x, p.y + y, 256, true);
+                    } else {
+                        blit(px, ws_w(), ws_h(), img, p.x + x, p.y + y);
+                    }
+                    for (i, c) in keep {
+                        px[i] = c;
+                    }
+                };
+                if self.tools.0 {
+                    if let Some(img) = p.ui.images.get("tools background") {
+                        put(&mut px, img, clip.left, clip.top, false);
+                    }
+                    if let (false, Some(img)) = (self.tools.1, p.ui.images.get("display top")) {
+                        put(&mut px, img, r.left, r.top, false);
+                    }
+                    // An option's own image is its "on" look, drawn only while it is on: in the
+                    // duck scene real has "plop render mode" and "hide underground shadows" on
+                    // (their images to 0.43 levels) and the other seven as the background has
+                    // them (0.0; real/hov7 s2). REBORN_TOOLS_ALLON draws every one.
+                    for (ei, o) in p.ui.elements.iter().enumerate().filter(|(ei, o)| hidden(o) && o.states.is_empty() && p.rect(*ei).top < r.top) {
+                        let on = self.options_on.contains(&o.name) || std::env::var_os("REBORN_TOOLS_ALLON").is_some();
+                        let er = p.rect(ei);
+                        if let (true, Some(img)) = (on, p.ui.images.get(&o.name)) {
+                            put(&mut px, img, er.left, er.top, true);
+                        } else if let (true, Some(img)) = (self.hover == Some((pi, ei)), p.ui.images.get(&o.name)) {
+                            // Under the cursor an option that is off shows its image at half
+                            // weight: depth cue's face goes from 162 to 174, the image has 186
+                            // (real/hov7 s1 against s2).
+                            reborn_core::ui::blit_k(&mut px, ws_w(), ws_h(), img, p.x + er.left, p.y + er.top, 128, true);
+                        }
+                    }
+                }
+                if self.tools.1 {
+                    if let Some(img) = p.ui.images.get("display tools bottom") {
+                        put(&mut px, img, r.left, r.top, false);
+                    }
+                    let on = self.hover.filter(|&(hp, he)| hp == pi && hidden(&p.ui.elements[he]) && p.rect(he).top >= r.top).map(|(_, he)| he);
+                    if let Some((he, img)) = on.and_then(|he| Some((he, p.ui.element_image(&p.ui.elements[he], 0)?))) {
+                        let er = p.rect(he);
+                        put(&mut px, img, er.left, er.top, true);
+                    }
+                }
+            }
             if let Some((hp, he)) = self.hover {
                 if hp == pi {
                     let e = &p.ui.elements[he];
@@ -727,38 +828,8 @@ impl Workspace {
                         let k: u32 = std::env::var("REBORN_HOVER_TEXT").ok().and_then(|v| v.parse().ok()).unwrap_or(128);
                         reborn_core::ui::blit_k(&mut px, ws_w(), ws_h(), img, p.x + r.left, p.y + r.top, k, true);
                     }
-                    // Elements drawn at opacity 0 (the display palette's zoom in, zoom out and pan)
-                    // only exist under the cursor. With the cursor on one of them real swaps the
-                    // foot of the palette ("display top") for "display tools bottom", the same
-                    // rectangle with the three tools drawn bright (real/hov4 s4: that image to
-                    // the level), and draws the one under the cursor in its first ("prelite")
-                    // state over it, clipped to the palette, whose left edge is one column right
-                    // of the icons' (real/hov4 s1-s3, real/pul4: steady for 2.6 s, no pulse).
-                    // REBORN_HOVER_NOREVEAL: nothing, as before.
-                    let hidden = |e: &reborn_core::ui::Element| e.imel.is_some_and(|(o, _)| o == 0.0) && !e.states.is_empty();
-                    if hidden(e) && std::env::var_os("REBORN_HOVER_NOREVEAL").is_none() {
-                        if let Some((k, img)) = p.ui.elements.iter().position(|o| o.name == "display tools bottom").and_then(|k| Some((k, p.ui.images.get("display tools bottom")?))) {
-                            let r = p.rect(k);
-                            blit(&mut px, ws_w(), ws_h(), img, p.x + r.left, p.y + r.top);
-                        }
-                        if let Some(img) = p.ui.element_image(e, 0) {
-                            let (r, clip) = (p.rect(he), p.rect(0));
-                            let keep: Vec<(usize, [u8; 4])> = (r.top..r.top + img.h as i32)
-                                .flat_map(|y| (r.left..r.left + img.w as i32).map(move |x| (x, y)))
-                                .filter(|&(x, y)| !clip.contains(x, y))
-                                .filter_map(|(x, y)| {
-                                    let (x, y) = (p.x + x, p.y + y);
-                                    (x >= 0 && y >= 0 && x < ws_w() as i32 && y < ws_h() as i32).then(|| y as usize * ws_w() as usize + x as usize)
-                                })
-                                .map(|i| (i, px[i]))
-                                .collect();
-                            reborn_core::ui::blit_k(&mut px, ws_w(), ws_h(), img, p.x + r.left, p.y + r.top, 256, true);
-                            for (i, c) in keep {
-                                px[i] = c;
-                            }
-                        }
-                    } else
-                    if let Some(img) = hil.and_then(|i| p.ui.element_image(e, i)) {
+                    // (Elements of opacity 0 are the display tools, drawn above.)
+                    if let Some(img) = hil.filter(|_| !e.imel.is_some_and(|(o, _)| o == 0.0)).and_then(|i| p.ui.element_image(e, i)) {
                         let r = p.rect(he);
                         // Under the cursor the hilited image pulses over the resting one (see
                         // `hover_weight`). REBORN_HOVER_K=<weight of 256>: a fixed weight;
@@ -2437,6 +2508,11 @@ impl App {
             }
             "depth cue control" => {
                 self.depth_cue = !self.depth_cue;
+                if self.depth_cue {
+                    self.ws.options_on.insert("depth cue control".into());
+                } else {
+                    self.ws.options_on.remove("depth cue control");
+                }
                 self.update_doc();
                 false
             }
@@ -5020,6 +5096,11 @@ impl ApplicationHandler for App {
                 if let Some(win) = &self.window {
                     let (x, y) = to_ws(position.x, position.y);
                     let hov = self.ws.element_at(x, y);
+                    let before = self.ws.tools;
+                    self.ws.point_at(x, y);
+                    if before != self.ws.tools {
+                        win.request_redraw();
+                    }
                     if hov != self.ws.hover {
                         self.ws.hover = hov;
                         self.ws.hover_since = Some(std::time::Instant::now());
@@ -5612,6 +5693,7 @@ fn main() {
                     // hover:x,y,ms — the same, the cursor having been there for ms milliseconds.
                     "hover" if nums.len() == 2 || nums.len() == 3 => {
                         app.ws.hover = app.ws.element_at(nums[0], nums[1]);
+                        app.ws.point_at(nums[0], nums[1]);
                         app.ws.hover_ms = nums.get(2).map(|&n| n as f32);
                     }
                     "render" => {
