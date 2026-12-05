@@ -73,6 +73,23 @@ impl OutlineFont {
         s.chars().map(|c| self.adv.get(self.glyph(c)).copied().unwrap_or(0.0) * size).sum()
     }
 
+    /// Left and right ink edges of a string in pixels from its pen start, at `size` px per em
+    /// (control points included, so a hair generous on curves).
+    pub fn ink(&self, s: &str, size: f32) -> (f32, f32) {
+        let (mut lo, mut hi, mut pen) = (f32::MAX, f32::MIN, 0.0);
+        for c in s.chars() {
+            let g = self.glyph(c);
+            for cont in self.contours(g) {
+                for (p, _) in cont {
+                    lo = lo.min(pen + p[0] * size);
+                    hi = hi.max(pen + p[0] * size);
+                }
+            }
+            pen += self.adv.get(g).copied().unwrap_or(0.0) * size;
+        }
+        (lo, hi)
+    }
+
     /// The glyph's contours as point lists with on-curve flags.
     fn contours(&self, g: usize) -> Vec<Vec<([f32; 2], bool)>> {
         let a = self.loca.get(g).copied().unwrap_or(0) as usize;

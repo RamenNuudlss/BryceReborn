@@ -189,6 +189,26 @@ fn fill(px: &mut [[u8; 4]], x0: i32, y0: i32, x1: i32, y1: i32, c: [u8; 4]) {
     }
 }
 
+/// See `Workspace::hover_weight`.
+fn hover_weight_at(ms: f32) -> u32 {
+    let n = ((ms - 1043.0) / 51.3).floor();
+    if n < 1.0 || std::env::var_os("REBORN_HOVER_STILL").is_some() {
+        return 140;
+    }
+    let n = n as u32;
+    if n <= 7 {
+        return 140 - 20 * n;
+    }
+    // Step 8 is the second 0; from there 26 steps a turn.
+    let k = (n - 8) % 26;
+    match k {
+        0 => 0,
+        1..=12 => 20 * k,
+        13 => 256,
+        _ => 256 - 20 * (k - 13),
+    }
+}
+
 /// Menu bar layout: title x positions.
 fn menu_titles(menus: &[reborn_core::ui::Menu]) -> Vec<(i32, i32)> {
     let mut x = 8;
@@ -238,6 +258,10 @@ struct Workspace {
     /// Status lines when no help is up (App::info_lines).
     info: Vec<String>,
     hover: Option<(usize, usize)>,
+    /// When the cursor came onto `hover` (the highlight pulses from then on).
+    hover_since: Option<std::time::Instant>,
+    /// Fixed age of the hover in milliseconds (scripts: `hover:x,y,ms`).
+    hover_ms: Option<f32>,
     /// State image per element name in the top palette (Sky & Fog thumbnails follow the values).
     states: std::collections::HashMap<String, usize>,
     /// Sky & Fog colour chips: picker element -> colours filling it in equal parts (Import::sky_chips).
@@ -270,7 +294,7 @@ impl Workspace {
         let tabs = ["editpalette.dat", "skyfogpalette.dat"].iter().filter_map(|f| UiFile::load(&data.join(f)).ok()).collect();
         let menus = reborn_core::ui::load_menus(&data.join("menus.dat")).unwrap_or_default();
         let docwin = UiFile::load(&data.join("docwindow.dat")).ok();
-        let mut ws = Workspace { palettes, menus, menubar: false, open_menu: None, menu_hover: None, tabs, doc: None, chiclets: Vec::new(), nano: None, status: Vec::new(), info: Vec::new(), hover: None, states: Default::default(), chips: Vec::new(), widgets: Vec::new(), docwin, guide_time: (0.0, 0.0), guide_scale: 100.0, fonts: Default::default() };
+        let mut ws = Workspace { palettes, menus, menubar: false, open_menu: None, menu_hover: None, tabs, doc: None, chiclets: Vec::new(), nano: None, status: Vec::new(), info: Vec::new(), hover: None, hover_since: None, hover_ms: None, states: Default::default(), chips: Vec::new(), widgets: Vec::new(), docwin, guide_time: (0.0, 0.0), guide_scale: 100.0, fonts: Default::default() };
         for n in ["helvetica", "helvetica bold"] {
             if let Some(f) = reborn_core::font::OutlineFont::load(&data.join("system.dat"), n) {
                 ws.fonts.insert(n.to_string(), f);
@@ -356,7 +380,18 @@ impl Workspace {
         let Some(st) = p.ui.styles.get(style) else { return };
         let Some(font) = self.fonts.get(&st.font) else { return };
         let w = font.width(s, size);
-        let x = if flags & 0x80 != 0 { (p.x + r.left) as f32 + ((r.width() as f32 - w) / 2.0).round() } else { (p.x + r.left) as f32 };
+        let half = (r.width() as f32 - w) / 2.0;
+        if std::env::var_os("REBORN_TEXTDEBUG").is_some() {
+            eprintln!("text {s:?} size {size} w {w} rect {} {} ink {:?} half {half}", r.left, r.width(), font.ink(s, size));
+        }
+        // REBORN_TEXT_CENTRE=ceil | floor | frac<offset> (unrounded): measuring alternatives.
+        let half = match std::env::var("REBORN_TEXT_CENTRE").ok().as_deref() {
+            Some("ceil") => half.ceil(),
+            Some("floor") => half.floor(),
+            Some(v) if v.starts_with("frac") => half + v[4..].parse::<f32>().unwrap_or(0.0),
+            _ => half.round(),
+        };
+        let x = if flags & 0x80 != 0 { (p.x + r.left) as f32 + half } else { (p.x + r.left) as f32 };
         let base = (p.y + r.top) as f32 + (0.75 * size).ceil();
         font.draw(px, ws_w(), ws_h(), x, base, s, size, st.argb);
     }
@@ -459,6 +494,27 @@ impl Workspace {
             }
         }
         None
+    }
+
+    /// Weight (of 256) of the highlight under the cursor, by the age of the hover.
+    ///
+    /// Measured on real Bryce with the cursor parked on the Create palette's sphere icon and the
+    /// icon grabbed every 51 ms and every 256 ms (real/pul1, real/pul2; the weight is the least
+    /// squares fit of real - idle on hilited - idle): 140 from the moment the cursor arrives, held
+    /// for about 1.05 s, then one step of 20 every 51.3 ms (104 steps in 5.33 s), first down to 0
+    /// (140, 120 .. 20, 0, 0), then bouncing between 0 and full: 20 .. 240, 256, 236 .. 16, 0,
+    /// 20 .. — 26 steps, 1.33 s, a turn. REBORN_HOVER_STILL: stay at 140.
+    fn hover_weight(&self) -> u32 {
+        let ms = self.hover_ms.or(self.hover_since.map(|t| t.elapsed().as_secs_f32() * 1000.0)).unwrap_or(0.0);
+        hover_weight_at(ms)
+    }
+
+    /// Whether the element under the cursor has a highlight that pulses (so needs redrawing).
+    fn hover_pulses(&self) -> bool {
+        self.hover.is_some_and(|(p, e)| {
+            let e = &self.palettes[p].ui.elements[e];
+            !e.imel.is_some_and(|(o, _)| o == 0.0) && e.states.iter().any(|s| s.ends_with("hilited") || s.ends_with("selected"))
+        })
     }
 
     fn draw(&self) -> Vec<[u8; 4]> {
@@ -599,7 +655,12 @@ impl Workspace {
                 // the same text: fitted on all four lines of the oldcanyon and earth captures
                 // (mean error 11-30 -> 6-11); REBORN_INFO_NOSHIFT drops it.
                 // The link / target drag status sits there too (real/link1: best alignment with the shift).
-                let shift = if help.is_none() && std::env::var_os("REBORN_INFO_NOSHIFT").is_none() { 1 } else { 0 };
+                // Hover help takes the same pixel: over ten left-palette and display-palette
+                // helps the two lines' mean error falls from 249 to 132 in sum (real/hov2; an
+                // unrounded pen 1 px right scores the same 131, half a pixel either way worse),
+                // and the Create palette's object names from 9 to 3-7 (real/hov1) while its
+                // "Create" title ties (4.6 / 4.8). REBORN_HELP_NOSHIFT: help unshifted, as before.
+                let shift = if std::env::var_os("REBORN_INFO_NOSHIFT").is_some() || (help.is_some() && std::env::var_os("REBORN_HELP_NOSHIFT").is_some()) { 0 } else { 1 };
                 for (elem, txt, size, r) in self.help_lines(help.as_ref().unwrap_or(&self.info)) {
                     self.draw_text(&mut px, 0, elem, &txt, size, reborn_core::ui::Rect { left: r.left + shift, right: r.right + shift, ..r });
                 }
@@ -634,26 +695,78 @@ impl Workspace {
                     let hil = e.states.iter().position(|s| s.ends_with("hilited")).or_else(|| e.states.iter().position(|s| s.ends_with("selected")));
                     if std::env::var_os("REBORN_HOVERDEBUG").is_some() {
                         eprintln!("hover {} states {:?} rest {:?} image {:?} imel {:?}", e.name, e.states, e.rest, e.image, e.imel);
+                        for o in &p.ui.elements {
+                            eprintln!("  elem {:?} kind {:x} states {:?} rest {:?} image {:?} imel {:?} layer {:?}", o.name, o.kind, o.states, o.rest, o.image, o.imel, o.layer);
+                        }
+                        for (i, (n, img)) in p.ui.images.iter().enumerate() {
+                            {
+                                eprintln!("  image {i} {n} {}x{}", img.w, img.h);
+                                if let Some(dir) = std::env::var_os("REBORN_HOVERDUMP") {
+                                    let mut ppm = format!("P6 {} {} 255
+", img.w * 2, img.h).into_bytes();
+                                    for y in 0..img.h as usize {
+                                        for half in 0..2 {
+                                            for x in 0..img.w as usize {
+                                                let c = img.px[y * img.w as usize + x];
+                                                ppm.extend_from_slice(&if half == 0 { [c[0], c[1], c[2]] } else { [c[3], c[3], c[3]] });
+                                            }
+                                        }
+                                    }
+                                    let _ = std::fs::write(std::path::Path::new(&dir).join(format!("{}.ppm", n.replace(' ', "_"))), ppm);
+                                }
+                            }
+                        }
                     }
                     // A tab title under the cursor is its own image at half weight over the faint
                     // title of the background: "Edit" in the Create palette then matches real to
-                    // 0.07 levels on average, 1 at most (full weight 28 / 82; real/hov1).
+                    // 0.07 levels on average, 1 at most (full weight 28 / 82; real/hov1). It does
+                    // not pulse as the icons do (real/pul3: one picture for 2.6 s).
                     // REBORN_HOVER_TEXT=<weight of 256>; REBORN_HOVER_FULL: no change, as before.
                     if let (true, Some(img), None) = (e.states.is_empty() && e.name.ends_with(" text"), p.ui.element_image(e, 0), std::env::var_os("REBORN_HOVER_FULL")) {
                         let r = p.rect(he);
                         let k: u32 = std::env::var("REBORN_HOVER_TEXT").ok().and_then(|v| v.parse().ok()).unwrap_or(128);
                         reborn_core::ui::blit_k(&mut px, ws_w(), ws_h(), img, p.x + r.left, p.y + r.top, k, true);
                     }
+                    // Elements drawn at opacity 0 (the display palette's zoom in, zoom out and pan)
+                    // only exist under the cursor. With the cursor on one of them real swaps the
+                    // foot of the palette ("display top") for "display tools bottom", the same
+                    // rectangle with the three tools drawn bright (real/hov4 s4: that image to
+                    // the level), and draws the one under the cursor in its first ("prelite")
+                    // state over it, clipped to the palette, whose left edge is one column right
+                    // of the icons' (real/hov4 s1-s3, real/pul4: steady for 2.6 s, no pulse).
+                    // REBORN_HOVER_NOREVEAL: nothing, as before.
+                    let hidden = |e: &reborn_core::ui::Element| e.imel.is_some_and(|(o, _)| o == 0.0) && !e.states.is_empty();
+                    if hidden(e) && std::env::var_os("REBORN_HOVER_NOREVEAL").is_none() {
+                        if let Some((k, img)) = p.ui.elements.iter().position(|o| o.name == "display tools bottom").and_then(|k| Some((k, p.ui.images.get("display tools bottom")?))) {
+                            let r = p.rect(k);
+                            blit(&mut px, ws_w(), ws_h(), img, p.x + r.left, p.y + r.top);
+                        }
+                        if let Some(img) = p.ui.element_image(e, 0) {
+                            let (r, clip) = (p.rect(he), p.rect(0));
+                            let keep: Vec<(usize, [u8; 4])> = (r.top..r.top + img.h as i32)
+                                .flat_map(|y| (r.left..r.left + img.w as i32).map(move |x| (x, y)))
+                                .filter(|&(x, y)| !clip.contains(x, y))
+                                .filter_map(|(x, y)| {
+                                    let (x, y) = (p.x + x, p.y + y);
+                                    (x >= 0 && y >= 0 && x < ws_w() as i32 && y < ws_h() as i32).then(|| y as usize * ws_w() as usize + x as usize)
+                                })
+                                .map(|i| (i, px[i]))
+                                .collect();
+                            reborn_core::ui::blit_k(&mut px, ws_w(), ws_h(), img, p.x + r.left, p.y + r.top, 256, true);
+                            for (i, c) in keep {
+                                px[i] = c;
+                            }
+                        }
+                    } else
                     if let Some(img) = hil.and_then(|i| p.ui.element_image(e, i)) {
                         let r = p.rect(he);
-                        // Under the cursor the hilited image only shows through faintly: real's
-                        // sphere, terrain and radial light icons are the resting image plus 0.153
-                        // of the difference (residual 0.27 levels; real/hov1, and the older
-                        // st-hover-sphere.png). REBORN_HOVER_FULL: the whole image, as before.
+                        // Under the cursor the hilited image pulses over the resting one (see
+                        // `hover_weight`). REBORN_HOVER_K=<weight of 256>: a fixed weight;
+                        // REBORN_HOVER_FULL: the whole image, as before.
                         if std::env::var_os("REBORN_HOVER_FULL").is_some() {
                             blit(&mut px, ws_w(), ws_h(), img, p.x + r.left, p.y + r.top);
                         } else {
-                            let k: u32 = std::env::var("REBORN_HOVER_K").ok().and_then(|v| v.parse().ok()).unwrap_or(39);
+                            let k: u32 = std::env::var("REBORN_HOVER_K").ok().and_then(|v| v.parse().ok()).unwrap_or(self.hover_weight());
                             reborn_core::ui::blit_k(&mut px, ws_w(), ws_h(), img, p.x + r.left, p.y + r.top, k, e.blend().1);
                         }
                     }
@@ -4513,6 +4626,14 @@ impl ApplicationHandler for App {
             self.set_time(t);
             let frame = std::time::Duration::from_secs_f64(1.0 / self.anim[1].max(1.0) as f64);
             el.set_control_flow(ControlFlow::WaitUntil(std::time::Instant::now() + frame));
+        } else if self.ws.hover_pulses() && self.ws.hover_since.is_some() && std::env::var_os("REBORN_HOVER_STILL").is_none() {
+            // The highlight under the cursor pulses (Workspace::hover_weight): one step every 51 ms.
+            if self.ws.hover_since.is_some_and(|t| t.elapsed().as_millis() > 1000) {
+                if let Some(w) = &self.window {
+                    w.request_redraw();
+                }
+            }
+            el.set_control_flow(ControlFlow::WaitUntil(std::time::Instant::now() + std::time::Duration::from_millis(51)));
         } else {
             el.set_control_flow(ControlFlow::Wait);
         }
@@ -4831,6 +4952,17 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
+            // The drags come first: the general arm below takes every other move.
+            WindowEvent::CursorMoved { position, .. } if self.obj_drag.is_some() => {
+                self.cursor = (position.x, position.y);
+                let (cx, cy) = self.ws_cursor();
+                self.obj_move(cx, cy);
+            }
+            WindowEvent::CursorMoved { position, .. } if self.link_drag.is_some() => {
+                self.cursor = (position.x, position.y);
+                let (cx, cy) = self.ws_cursor();
+                self.link_move(cx, cy);
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = (position.x, position.y);
                 // The native bar shows when the cursor touches the top edge of the screen and
@@ -4890,6 +5022,7 @@ impl ApplicationHandler for App {
                     let hov = self.ws.element_at(x, y);
                     if hov != self.ws.hover {
                         self.ws.hover = hov;
+                        self.ws.hover_since = Some(std::time::Instant::now());
                         win.request_redraw();
                     }
                 }
@@ -4899,16 +5032,6 @@ impl ApplicationHandler for App {
             }
             WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } if self.obj_drag.is_some() => {
                 self.obj_drop();
-            }
-            WindowEvent::CursorMoved { position, .. } if self.obj_drag.is_some() => {
-                self.cursor = (position.x, position.y);
-                let (cx, cy) = self.ws_cursor();
-                self.obj_move(cx, cy);
-            }
-            WindowEvent::CursorMoved { position, .. } if self.link_drag.is_some() => {
-                self.cursor = (position.x, position.y);
-                let (cx, cy) = self.ws_cursor();
-                self.link_move(cx, cy);
             }
             WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } => {
                 // Auto-key: finishing a move / rotate / resize records a key at the current time.
@@ -5406,6 +5529,18 @@ fn main() {
                         }
                     }
                     "linkdrop" => app.link_drop(),
+                    // elems: list every palette element that reacts to the cursor (elems:1: every element), with its
+                    // workspace rectangle (measuring tool for hover captures).
+                    "elems" => {
+                        for (pi, p) in app.ws.palettes.iter().enumerate() {
+                            for (ei, e) in p.ui.elements.iter().enumerate() {
+                                let r = p.rect(ei);
+                                if nums.first() == Some(&1) || app.ws.element_at(p.x + (r.left + r.right) / 2, p.y + (r.top + r.bottom) / 2) == Some((pi, ei)) {
+                                    eprintln!("elem {pi} {:4} {:4} {:4} {:4} {:?} states {} help {}", p.x + r.left, p.y + r.top, r.width(), r.height(), e.name, e.states.len(), p.ui.help.contains_key(&e.name));
+                                }
+                            }
+                        }
+                    }
                     // objdrag:<x0>,<y0>,<x1>,<y1>: press on the object at (x0, y0) and drag it to
                     // (x1, y1), still held; objdrop: let go.
                     "objdrag" => {
@@ -5474,7 +5609,11 @@ fn main() {
                     "tab" => app.ws.switch_tab(nums.first().copied().unwrap_or(0) as usize),
                     // hover:x,y — the element under a workspace point, as if the cursor were there.
                     // hover:x,y — x, y in window pixels (the same frame as the cursor).
-                    "hover" if nums.len() == 2 => app.ws.hover = app.ws.element_at(nums[0], nums[1]),
+                    // hover:x,y,ms — the same, the cursor having been there for ms milliseconds.
+                    "hover" if nums.len() == 2 || nums.len() == 3 => {
+                        app.ws.hover = app.ws.element_at(nums[0], nums[1]);
+                        app.ws.hover_ms = nums.get(2).map(|&n| n as f32);
+                    }
                     "render" => {
                         app.rendered = true;
                         app.update_doc();

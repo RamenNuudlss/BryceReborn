@@ -308,7 +308,10 @@ impl UiFile {
                     if n == 0 || o + 2 + n > d.len() {
                         break;
                     }
-                    v.push(String::from_utf8_lossy(&d[o + 2..o + 2 + n]).into_owned());
+                    // The bytes are Mac Roman (0xC9 ends "Render Options", controlpalette.dat: real
+                    // draws an ellipsis there, real/hov2) and the outline fonts' character maps are
+                    // indexed by byte (font.rs), so each byte passes as the char of that value.
+                    v.push(d[o + 2..o + 2 + n].iter().map(|&b| b as char).collect());
                     o += (2 + n + 1 + 1) & !1;
                 }
                 (name, v)

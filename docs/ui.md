@@ -619,19 +619,47 @@ low-polygon look; real draws the ground shadow of a new terrain where ours has n
 
 ### Hover states
 
-Real capture `real/hov1` (duck scene, cursor parked on twelve points) against ours with
-`REBORN_SCRIPT=hover:<x>,<y>`:
+Real captures `real/hov1` (duck scene, cursor parked on twelve points of the Create palette, the
+time controls and the document), `real/hov2` (eighteen points of the left palette and the display
+palette), `real/hov4` (the display palette's tools) and the time series `real/pul1`-`pul4` (one
+element grabbed every 51 or 256 ms) against ours with `REBORN_SCRIPT=hover:<x>,<y>[,<ms>]`, the
+third number being how long the cursor has been there:
 
-- **Create icons** (sphere, terrain, radial light): the hilited image shows through at 39 / 256.
-  Real is the resting icon plus 0.153 of the difference to the hilited one (residual 0.27
-  levels on all three; the older st-hover-sphere.png shows the same faint change), where ours
-  drew the whole hilited image. `REBORN_HOVER_K`, `REBORN_HOVER_FULL`.
-- **Tab titles** ("Edit" in the Create palette): the title's own image at half weight over the
-  faint one in the background; 0.07 levels from real on average, 1 at most (ours drew nothing).
-  `REBORN_HOVER_TEXT`.
-- **Status text** ("Create" over "Sphere", "Flip to" over "Edit", ...) already matched.
-- With these the palette strip differs from real in 4 pixels over 12 levels at all four points.
-- The other eight points (left palette, time controls, document) change nothing in real.
+- **Icons pulse.** The hilited image of an icon under the cursor (Create palette objects, the
+  left palette's camera controls) is blended over the resting one with a weight that moves in
+  time: 140 / 256 when the cursor arrives, held about 1.05 s, then one step of 20 every 51.3 ms
+  (104 steps in 5.33 s): down to 0, then bouncing between 0 and the whole image, 26 steps
+  (1.33 s) a turn. Measured on the sphere icon as the least squares weight of real - idle on
+  hilited - idle (`pul1`, 60 frames; `pul2`, 30 frames at a quarter of the rate, which shows the
+  steps follow the clock and not the grabbing). Ours at 500, 1300, 2150 and 2500 ms against the
+  real frames of those times: 0.003 to 0.028 levels on average, 9 at most. The first version drew
+  a fixed 39 / 256, which was one sample of the pulse. `REBORN_HOVER_STILL` keeps 140,
+  `REBORN_HOVER_K=<weight>` any fixed weight, `REBORN_HOVER_FULL` the whole image.
+- **Tab titles** ("Edit" in the Create palette) do not pulse (`pul3`: one picture for 2.6 s):
+  the title's own image at half weight over the faint one in the background, 0.03 levels from
+  real on average, 1 at most. `REBORN_HOVER_TEXT`.
+- **Display palette tools** (zoom in, zoom out, pan; elements of opacity 0, so invisible at rest):
+  with the cursor on one of them the foot of the palette is the image "display tools bottom",
+  which holds the three tools drawn bright, and the tool under the cursor is its "prelite" image
+  over that, clipped to the palette (its rectangle starts one column left of it). No pulse
+  (`pul4`). Ours then matches real to the level on all three (`hov4` s1-s3); it drew nothing
+  before. `REBORN_HOVER_NOREVEAL`.
+- **Help text** in the status lines: the bytes are Mac Roman and the outline fonts are indexed
+  by byte, so "Render Options" now ends in its ellipsis (0xC9) instead of a breve. The help is
+  drawn one pixel right, as the object counts already were: the sum of the two lines' mean
+  error over ten helps falls from 249 to 132 and every one of the eighteen `hov2` frames gets
+  closer or ties. `REBORN_HELP_NOSHIFT`. Real's glyphs still sit up to half a pixel from ours
+  (best unrounded offsets run from 0.5 to 1.5 px by string), so its centring rule is not found;
+  `REBORN_TEXT_CENTRE` and `REBORN_TEXTDEBUG` are there to measure it.
+- The view control, the buttons and the option menus of the left palette change nothing in real
+  or ours; neither do the time controls or the document.
+- Mouse drags of an object in the view and of the link and target chiclets never reached their
+  handlers (the general cursor arm matched first; only scripted drags worked). They come first now.
 
-Open: the pressed look of an icon, and hover over the left palette's controls, the Edit and
-Sky & Fog palettes and the dialogs.
+Measuring tools: `REBORN_SCRIPT=elems` lists the elements that react to the cursor (`elems:1`
+every element) with their rectangles; `REBORN_HOVERDEBUG` prints the hovered element's palette,
+and with `REBORN_HOVERDUMP=<dir>` writes its images (colour beside alpha).
+
+Open: real keeps the three display tools bright with the cursor just right of the palette
+(1045, 760) and drops them below it (1029, 800), so the region that reveals them is larger than
+the icons; the pressed look of an icon; hover over the Edit and Sky & Fog palettes and the dialogs.
