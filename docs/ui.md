@@ -714,6 +714,19 @@ The alpha part map is confirmed on the other two tools as well: Rotate on all 34
 `real/grid_ro`, Reposition on all 80 points of `real/grid_rp` (a 7 px grid over the tool; 27 on
 an arrow, each lighting the arrow the map names, 53 on none and lighting nothing).
 
+The part under the cursor pulses, as an icon's highlight does but from the top (`real/pul6`:
+cursor parked on Resize's X+ handle, 70 frames 51 ms apart): the "normal" state whole until
+0.94 s, then 20 of 256 less each 51.3 ms tick down to nothing (1.60 s), up to whole (2.26 s) and
+so on, 26 ticks a turn. Ours drew it whole and steady; with the first tick 896 ms in it is
+within 5 of 256 of real on all 70 frames (`REBORN_PART_STILL`: as before). The mouse held down
+on a part shows its "selected" state whole.
+
+With Alt held a handle shows the state of its axis both ways (`real/alt1`): "resize y normal" on
+Y- as Alt goes down, whole (ours now the same picture, 0 difference), "resize z normal" on Z+
+and Z-, and the cube still "resize all normal" (the last three caught mid-pulse at weight 0.14,
+residual 0.11-0.16). `REBORN_NOALTLOOK`. Open: the X handles and Y+ with Alt were caught at
+weight 0, and the pressed look with Alt was not captured.
+
 ### Sky & Fog palette under the cursor
 
 Real, cursor on ten points along the palette (`real/hov8`): no picture changes at all, only the

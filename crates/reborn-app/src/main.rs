@@ -209,6 +209,27 @@ fn hover_weight_at(ms: f32) -> u32 {
     }
 }
 
+/// Weight (of 256) of the part of an edit tool under the cursor, `ms` after the cursor came
+/// onto it. Real, cursor parked on Resize's X+ handle and the tool grabbed every 51 ms
+/// (real/pul6, 70 frames, least-squares weight of "resize x+ normal" over the resting tool):
+/// full until the frame at 0.94 s, then the same steps of 20 a tick as an icon's highlight
+/// (`hover_weight_at`), from the top: 236 .. 16, 0, 20 .. 240, 256, 236 .. (0 at 1.60 s and
+/// 2.90 s, full at 2.26 s and 3.59 s: 26 ticks, 1.30 s, a turn). With the first tick 896 ms
+/// in, all 70 frames come within 5 of 256 (892 to 900: at most 2 off).
+fn part_weight_at(ms: f32) -> u32 {
+    let n = ((ms - 896.0) / 51.3).floor();
+    if n < 1.0 || std::env::var_os("REBORN_HOVER_STILL").is_some() {
+        return 256;
+    }
+    let k = (n as u32 + 13) % 26;
+    match k {
+        0 => 0,
+        1..=12 => 20 * k,
+        13 => 256,
+        _ => 256 - 20 * (k - 13),
+    }
+}
+
 /// Menu bar layout: title x positions.
 fn menu_titles(menus: &[reborn_core::ui::Menu]) -> Vec<(i32, i32)> {
     let mut x = 8;
@@ -267,6 +288,10 @@ struct Workspace {
     /// The help lines went blank when the cursor left an element with help: the object counts
     /// (`info`) as they were then. See `help_track`.
     help_gone: Option<Vec<String>>,
+    /// The part of an edit tool under the cursor (palette, element, part) and since when.
+    part_since: Option<((usize, usize, usize), std::time::Instant)>,
+    /// Alt is held (an edit tool's handle then shows its both-ways state).
+    alt: bool,
     /// The display palette's tools are showing: (the options above, zoom and pan at the foot).
     tools: (bool, bool),
     /// When the cursor came onto `hover` (the highlight pulses from then on).
@@ -307,7 +332,7 @@ impl Workspace {
         let tabs = ["editpalette.dat", "skyfogpalette.dat"].iter().filter_map(|f| UiFile::load(&data.join(f)).ok()).collect();
         let menus = reborn_core::ui::load_menus(&data.join("menus.dat")).unwrap_or_default();
         let docwin = UiFile::load(&data.join("docwindow.dat")).ok();
-        let mut ws = Workspace { palettes, menus, menubar: false, open_menu: None, menu_hover: None, tabs, doc: None, chiclets: Vec::new(), nano: None, status: Vec::new(), info: Vec::new(), hover: None, pointer: None, pressed_part: None, pressed: None, help_gone: None, tools: (false, false), hover_since: None, hover_ms: None, options_on: ["plop render mode".to_string(), "hide underground shadows".to_string()].into_iter().collect(), states: Default::default(), chips: Vec::new(), widgets: Vec::new(), docwin, guide_time: (0.0, 0.0), guide_scale: 100.0, fonts: Default::default() };
+        let mut ws = Workspace { palettes, menus, menubar: false, open_menu: None, menu_hover: None, tabs, doc: None, chiclets: Vec::new(), nano: None, status: Vec::new(), info: Vec::new(), hover: None, pointer: None, pressed_part: None, pressed: None, help_gone: None, part_since: None, alt: false, tools: (false, false), hover_since: None, hover_ms: None, options_on: ["plop render mode".to_string(), "hide underground shadows".to_string()].into_iter().collect(), states: Default::default(), chips: Vec::new(), widgets: Vec::new(), docwin, guide_time: (0.0, 0.0), guide_scale: 100.0, fonts: Default::default() };
         for n in ["helvetica", "helvetica bold"] {
             if let Some(f) = reborn_core::font::OutlineFont::load(&data.join("system.dat"), n) {
                 ws.fonts.insert(n.to_string(), f);
@@ -550,6 +575,9 @@ impl Workspace {
     fn hover_pulses(&self) -> bool {
         self.hover.is_some_and(|(p, e)| {
             let e = &self.palettes[p].ui.elements[e];
+            if self.part_since.is_some() && self.pressed_part.is_none() {
+                return true;
+            }
             !e.imel.is_some_and(|(o, _)| o == 0.0) && e.states.iter().filter(|n| n.ends_with(" normal")).count() <= 1 && e.states.iter().any(|s| s.ends_with("hilited") || s.ends_with("selected"))
         })
     }
@@ -610,6 +638,11 @@ impl Workspace {
     fn point_at(&mut self, x: i32, y: i32) {
         self.pointer = Some((x, y));
         self.help_track(x, y);
+        // The part of a tool under the cursor, and since when (its highlight pulses).
+        let part = self.element_at(x, y).and_then(|(pi, ei)| self.part_at(pi, ei, x, y).map(|k| (pi, ei, k)));
+        if part != self.part_since.map(|p| p.0) {
+            self.part_since = part.map(|k| (k, std::time::Instant::now()));
+        }
         for p in &self.palettes {
             let Some(k) = p.ui.elements.iter().position(|o| o.name == "display tools bottom") else { continue };
             let (all, foot) = (p.rect(0), p.rect(k));
@@ -905,20 +938,33 @@ impl Workspace {
                         let k: u32 = std::env::var("REBORN_HOVER_TEXT").ok().and_then(|v| v.parse().ok()).unwrap_or(128);
                         reborn_core::ui::blit_k(&mut px, ws_w(), ws_h(), img, p.x + r.left, p.y + r.top, k, true);
                     }
-                    // A tool made of parts shows the part under the cursor in its "normal" state
-                    // and the part the mouse is down on in its "selected" one, whole and steady
+                    // A tool made of parts shows the part under the cursor in its "normal" state,
+                    // pulsing (`part_weight_at`; REBORN_PART_STILL: whole and steady, as before),
+                    // and the part the mouse is down on in its "selected" one, whole
                     // (`part_at`). REBORN_EDIT_WHOLE: the tool as one piece, as before.
                     let parts = e.states.iter().filter(|n| n.ends_with(" normal")).count();
                     let part = match self.pressed_part {
                         Some((pp, pe, k)) if (pp, pe) == (pi, he) => Some(k + e.states.iter().position(|n| n.ends_with(" selected")).unwrap_or(0) - 1),
                         Some(_) => None,
-                        None => self.pointer.and_then(|(x, y)| self.part_at(pi, he, x, y)),
+                        // With Alt held a handle shows the state of its axis both ways: real has
+                        // "resize y normal" on Y- the moment Alt goes down and "resize z normal"
+                        // on Z+ and Z- (real/alt1 s9, s13, s14); the cube stays "all" (s10).
+                        // REBORN_NOALTLOOK: the handle's own state, as before.
+                        None => self.pointer.and_then(|(x, y)| self.part_at(pi, he, x, y)).map(|k| {
+                            let both = e.states.get(k).map(|n| n.replace(['+', '-'], ""));
+                            match both.and_then(|b| e.states.iter().position(|n| *n == b)) {
+                                Some(i) if self.alt && std::env::var_os("REBORN_NOALTLOOK").is_none() => i,
+                                _ => k,
+                            }
+                        }),
                     };
                     let whole = std::env::var_os("REBORN_EDIT_WHOLE").is_some();
                     let hil = if parts > 1 && !whole { None } else { hil };
                     if let (true, false, Some(img)) = (parts > 1, whole, part.and_then(|k| p.ui.images.get(e.states.get(k)?))) {
                         let r = p.rect(he);
-                        blit(&mut px, ws_w(), ws_h(), img, p.x + r.left, p.y + r.top);
+                        let ms = self.hover_ms.or(self.part_since.map(|t| t.1.elapsed().as_secs_f32() * 1000.0)).unwrap_or(0.0);
+                        let k = if self.pressed_part.is_some() || std::env::var_os("REBORN_PART_STILL").is_some() { 256 } else { part_weight_at(ms) };
+                        reborn_core::ui::blit_k(&mut px, ws_w(), ws_h(), img, p.x + r.left, p.y + r.top, k, false);
                         // The tool's options triangle lies over it and stays as it is.
                         let opt = format!("{} options", e.name);
                         if let Some((k, o)) = p.ui.elements.iter().enumerate().find(|(_, o)| o.name == opt) {
@@ -4864,7 +4910,7 @@ impl ApplicationHandler for App {
             el.set_control_flow(ControlFlow::WaitUntil(std::time::Instant::now() + frame));
         } else if self.ws.hover_pulses() && self.ws.hover_since.is_some() && std::env::var_os("REBORN_HOVER_STILL").is_none() {
             // The highlight under the cursor pulses (Workspace::hover_weight): one step every 51 ms.
-            if self.ws.hover_since.is_some_and(|t| t.elapsed().as_millis() > 1000) {
+            if self.ws.hover_since.is_some_and(|t| t.elapsed().as_millis() > 850) {
                 if let Some(w) = &self.window {
                     w.request_redraw();
                 }
@@ -5187,7 +5233,19 @@ impl ApplicationHandler for App {
                     w.request_redraw();
                 }
             }
-            WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
+            WindowEvent::ModifiersChanged(m) => {
+                self.modifiers = m.state();
+                if self.ws.alt != self.modifiers.alt_key() {
+                    self.ws.alt = self.modifiers.alt_key();
+                    // The highlight starts over, full (real/alt1 s9: weight 256 as Alt goes down).
+                    if let Some(p) = &mut self.ws.part_since {
+                        p.1 = std::time::Instant::now();
+                    }
+                    if let Some(w) = &self.window {
+                        w.request_redraw();
+                    }
+                }
+            }
             // The drags come first: the general arm below takes every other move.
             WindowEvent::CursorMoved { position, .. } if self.obj_drag.is_some() => {
                 self.cursor = (position.x, position.y);
@@ -5762,6 +5820,8 @@ fn main() {
                         app.drag_sky(name, dx, dy);
                     }
                     "attrs" => app.open_attrs(),
+                    // alt: Alt held from here on (the look of the edit tools only).
+                    "alt" => app.ws.alt = true,
                     // familypick:<0..24>, familyok: choose in the open Family dialog and accept.
                     "familypick" => {
                         if let Some((f, _, _)) = app.family.as_mut() {
