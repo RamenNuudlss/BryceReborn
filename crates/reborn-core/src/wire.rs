@@ -134,6 +134,8 @@ impl Projector {
 struct Pen {
     aa: bool,
     alpha: f32,
+    /// Keep each pixel's strongest coverage instead of blending over it (strokes of one object).
+    max: bool,
 }
 
 thread_local! {
@@ -144,7 +146,7 @@ thread_local! {
 
 /// Blend colour `c` at opacity `a` over the pixel (straight alpha, "over"): the buffer starts transparent
 /// and the workspace composites it onto the paper, so overlapping strokes darken as they do in Bryce.
-fn plot(px: &mut [[u8; 4]], w: usize, h: usize, x: i32, y: i32, c: [u8; 4], a: f32) {
+fn plot(px: &mut [[u8; 4]], w: usize, h: usize, x: i32, y: i32, c: [u8; 4], a: f32, max: bool) {
     if x < 0 || y < 0 || x as usize >= w || y as usize >= h || a <= 0.0 {
         return;
     }
@@ -159,6 +161,12 @@ fn plot(px: &mut [[u8; 4]], w: usize, h: usize, x: i32, y: i32, c: [u8; 4], a: f
     });
     let d = &mut px[y as usize * w + x as usize];
     let da = d[3] as f32 / 255.0;
+    if max {
+        if a > da {
+            *d = [c[0], c[1], c[2], (a * 255.0).round() as u8];
+        }
+        return;
+    }
     let oa = a + da * (1.0 - a);
     for k in 0..3 {
         d[k] = ((c[k] as f32 * a + d[k] as f32 * da * (1.0 - a)) / oa).round().clamp(0.0, 255.0) as u8;
@@ -194,11 +202,11 @@ fn line(px: &mut [[u8; 4]], w: usize, h: usize, pen: Pen, a: (f32, f32), b: (f32
             let f = yf - yi;
             let (p, q) = (yi as i32, yi as i32 + 1);
             if steep {
-                plot(px, w, h, p, x, c, pen.alpha * (1.0 - f));
-                plot(px, w, h, q, x, c, pen.alpha * f);
+                plot(px, w, h, p, x, c, pen.alpha * (1.0 - f), pen.max);
+                plot(px, w, h, q, x, c, pen.alpha * f, pen.max);
             } else {
-                plot(px, w, h, x, p, c, pen.alpha * (1.0 - f));
-                plot(px, w, h, x, q, c, pen.alpha * f);
+                plot(px, w, h, x, p, c, pen.alpha * (1.0 - f), pen.max);
+                plot(px, w, h, x, q, c, pen.alpha * f, pen.max);
             }
         }
         return;
@@ -213,6 +221,63 @@ fn line(px: &mut [[u8; 4]], w: usize, h: usize, pen: Pen, a: (f32, f32), b: (f32
         if x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h {
             px[y as usize * w + x as usize] = c;
         }
+    }
+}
+
+/// One object's strokes, kept apart until the object is done (see `draw_with`).
+struct Layer {
+    on: bool,
+    w: usize,
+    h: usize,
+    buf: Vec<[u8; 4]>,
+    /// Object being drawn, and the dirty rectangle (x0, y0, x1, y1) of its strokes.
+    cur: usize,
+    rect: (i32, i32, i32, i32),
+}
+
+impl Layer {
+    fn new(w: usize, h: usize, on: bool) -> Layer {
+        Layer { on, w, h, buf: if on { vec![[0; 4]; w * h] } else { Vec::new() }, cur: usize::MAX, rect: (i32::MAX, i32::MAX, i32::MIN, i32::MIN) }
+    }
+
+    /// Start object `i`'s strokes, blending the previous object's layer into `px` first.
+    fn next(&mut self, i: usize, px: &mut [[u8; 4]]) {
+        if !self.on || (i == self.cur && i != usize::MAX) {
+            return;
+        }
+        let one = std::env::var("REBORN_WIRE_BLEND").map(|b| b == "max").unwrap_or(false);
+        if one && i != usize::MAX {
+            self.cur = i;
+            return;
+        }
+        let (x0, y0, x1, y1) = self.rect;
+        if x0 <= x1 {
+            for y in y0.max(0)..=y1.min(self.h as i32 - 1) {
+                for x in x0.max(0)..=x1.min(self.w as i32 - 1) {
+                    let k = y as usize * self.w + x as usize;
+                    let l = self.buf[k];
+                    if l[3] > 0 {
+                        plot(px, self.w, self.h, x, y, l, l[3] as f32 / 255.0, false);
+                        self.buf[k] = [0; 4];
+                    }
+                }
+            }
+        }
+        self.cur = i;
+        self.rect = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+    }
+
+    fn line(&mut self, px: &mut [[u8; 4]], pen: Pen, a: (f32, f32), b: (f32, f32), c: [u8; 4]) {
+        if !self.on {
+            line(px, self.w, self.h, pen, a, b, c);
+            return;
+        }
+        let r = &mut self.rect;
+        r.0 = r.0.min(a.0.min(b.0).floor() as i32 - 2);
+        r.1 = r.1.min(a.1.min(b.1).floor() as i32 - 2);
+        r.2 = r.2.max(a.0.max(b.0).ceil() as i32 + 2);
+        r.3 = r.3.max(a.1.max(b.1).ceil() as i32 + 2);
+        line(&mut self.buf, self.w, self.h, Pen { max: true, ..pen }, a, b, c);
     }
 }
 
@@ -377,7 +442,7 @@ pub fn draw(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected: &[us
 /// `paths` are motion paths (Objects ▸ Create Path), drawn as polylines with a dot at each key.
 pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected: &[usize], as_box: &[usize], paths: &[Vec<Vec3>]) -> Vec<[u8; 4]> {
     let mut px = vec![if style.paper { [0, 0, 0, 0] } else { style.background }; w * h];
-    let pen = Pen { aa: style.paper, alpha: 0.5 };
+    let pen = Pen { aa: style.paper, alpha: 0.5, max: false };
     let dump = std::env::var("REBORN_WIRE_DEPTHDUMP").ok();
     DEPTH.with(|d| d.borrow_mut().0 = if dump.is_some() { vec![0.0; w * h] } else { Vec::new() });
     let mut pr = Projector::new(&scene.camera, w, h);
@@ -399,8 +464,19 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             }
         }
     }
+    // Strokes of one object don't darken each other: each object is drawn into a layer keeping every
+    // pixel's strongest coverage, and the layer is then blended over the others. Real Bryce: dense
+    // single objects stay at the half-opacity tone (lighttut's lighthouse, oldcanyon's terrain band,
+    // arrangingobjectscompleted's beach ball), which is what read as per-scene "opacity" before
+    // (blurred diff, every stroke blended → per-object layers: oldcanyon 14.20 → 7.81, thelight 24.3 →
+    // 19.8, lighttut 0.78 → 0.51, arrangingobjectscompleted 1.25 → 1.16, duck 0.238 → 0.214, statue
+    // 0.221 → 0.174, calypso 1.671 → 1.678). One layer for the whole view scores about the same
+    // except calypso (1.80), whose stacked dish parts do darken each other; one layer per family
+    // colour 1.76. REBORN_WIRE_BLEND=over: every stroke blended (the old look); =max: one layer.
+    let blend = std::env::var("REBORN_WIRE_BLEND").unwrap_or_default();
+    let layered = style.paper && blend != "over";
     // Every object stroke in world space, so the ground shadows can go down first.
-    let mut strokes: Vec<(Vec3, Vec3, [u8; 4])> = Vec::new();
+    let mut strokes: Vec<(Vec3, Vec3, [u8; 4], usize)> = Vec::new();
     // Hidden objects (Scene::wire_only) after the others, never selected or flagged.
     for (i, o) in scene.objects.iter().chain(scene.wire_only.iter()).enumerate() {
         let (m, t): (Mat3, Vec3) = match &o.xform {
@@ -444,14 +520,14 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             for k in -n..=n {
                 let f = k as f32 * ext / n as f32;
                 for (a, b) in [(Vec3::new(f, y, -ext), Vec3::new(f, y, ext)), (Vec3::new(-ext, y, f), Vec3::new(ext, y, f))] {
-                    strokes.push((m * a + t, m * b + t, if selected.contains(&i) { style.selected } else { fam.unwrap_or(style.ground) }));
+                    strokes.push((m * a + t, m * b + t, if selected.contains(&i) { style.selected } else { fam.unwrap_or(style.ground) }, i));
                 }
             }
             continue;
         }
         let edges = if as_box.contains(&i) { outline(&Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) }) } else { outline(&o.shape) };
         for (a, b) in edges {
-            strokes.push((m * a + t, m * b + t, col));
+            strokes.push((m * a + t, m * b + t, col, i));
         }
     }
     if style.paper && style.shadow_alpha > 0.0 {
@@ -461,10 +537,12 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         // filled ellipses under the dishes. Fitted on duck and calypso: ground y 0 (blurred diff
         // 0.24 / 1.68 against 0.40 / 1.81 at -0.5 and 0.40 / 1.85 at 0.5), opacity 0.1 (0.15: 0.27 /
         // 1.72; none: 0.34 / 1.99). REBORN_WIRE_SHADOW=<alpha>[,<ground y>] in the app; 0 hides them.
-        let sp = Pen { aa: pen.aa, alpha: style.shadow_alpha };
+        let sp = Pen { aa: pen.aa, alpha: style.shadow_alpha, max: false };
         let g = style.shadow_y;
         let below = std::env::var_os("REBORN_WIRE_SHBELOW").is_none();
-        for (a, b, c) in &strokes {
+        let mut layer = Layer::new(w, h, layered);
+        for (a, b, c, i) in &strokes {
+            layer.next(*i, &mut px);
             // A stroke already lying on the ground is its own shadow (a ground plane at y 0 would
             // otherwise draw over itself twice).
             if (a.y - g).abs() < 1e-3 && (b.y - g).abs() < 1e-3 {
@@ -476,15 +554,19 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                 continue;
             }
             if let Some((sa, sb)) = pr.segment(Vec3::new(a.x, g, a.z), Vec3::new(b.x, g, b.z)) {
-                line(&mut px, w, h, sp, sa, sb, *c);
+                layer.line(&mut px, sp, sa, sb, *c);
             }
         }
+        layer.next(usize::MAX, &mut px);
     }
-    for (a, b, c) in strokes {
+    let mut layer = Layer::new(w, h, layered);
+    for (a, b, c, i) in strokes {
+        layer.next(i, &mut px);
         if let Some((sa, sb)) = pr.segment_z(a, b) {
-            line(&mut px, w, h, pen, sa, sb, c);
+            layer.line(&mut px, pen, sa, sb, c);
         }
     }
+    layer.next(usize::MAX, &mut px);
     for path in paths {
         for seg in path.windows(2) {
             if let Some((a, b)) = pr.segment(seg[0], seg[1]) {

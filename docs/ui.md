@@ -106,6 +106,16 @@ outside the repo).
   * the duck horizon fills row 552 alone.
   REBORN_WIRE_SOLID gives the old solid lines on flat grey; REBORN_WIRE_HALFPX centres pixels at
   k + 0.5.
+* **Overlaps.** Strokes of one object don't darken each other. Each object is drawn into its own
+  layer that keeps every pixel's strongest coverage, and the layer is then blended over the
+  others, so dense single objects (lighttut's lighthouse, oldcanyon's terrain band, the beach
+  ball) stay at the half-opacity tone while separate objects stacked on each other (calypso's
+  dish parts) still darken. This is what read before as line opacity varying by scene. Blurred
+  diff, every stroke blended → per-object layers: oldcanyon 14.20 → 7.81, thelight 24.3 → 19.8,
+  lighttut 0.78 → 0.51, arrangingobjectscompleted 1.25 → 1.16, duck 0.238 → 0.214, statue
+  0.221 → 0.174, calypso 1.671 → 1.678. One layer for the whole view scores about the same
+  except calypso (1.80); one layer per family colour gives calypso 1.76. REBORN_WIRE_BLEND=over
+  for the old look, =max for one layer.
 * **Paper.** The document is transparent. The workspace paper shows through it, tiled from the
   document's own top-left corner: real oldcanyon inside the frame is the workspace tiling shifted
   by (8, −26), and now matches pixel for pixel. Only the 128 frame's edges are drawn.
@@ -152,16 +162,21 @@ outside the repo).
   * Examples: `wireobjs` (per-object line precision against a capture), `wirecam`, `families`,
     `camposes`.
 * **Result.** Blurred mean difference inside the document, old → new:
-  * oldcanyon 20.2 → 14.2
-  * arrangingobjectscompleted 2.00 → 1.25
-  * duck 2.86 → 0.24
-  * calypso 4.90 → 1.67
-  * lighttut 1.62 → 0.78
+  * oldcanyon 20.2 → 7.81
+  * arrangingobjectscompleted 2.00 → 1.16
+  * duck 2.86 → 0.21
+  * calypso 4.90 → 1.68
+  * lighttut 1.62 → 0.51
 * **Open.**
-  * Real line opacity differs by scene in a way neither depth nor colour explains. Against ours
-    (0.5) it is about 0.85× in calypso, 0.65× in oldcanyon, 0.52× in duck and 0.37× in lighttut,
-    with no trend with depth inside a scene. This is why the oldcanyon terrain band is darker
-    than real.
+  * The near clip contradicts thelight. Real thelight draws spheres 4.4 units in front of a
+    camera 80 units from the origin, which the quarter-distance clip removes (thelight 24.3
+    with it, 13.1 without; oldcanyon needs it). Ruled out with real captures of patched copies of
+    thelight: field of view (1.89, oldcanyon's) and 2D zoom (0.60) leave the spheres in place.
+    Ruled out by scoring: a fraction of the scene's far depth, of its bounding-box centre
+    distance or diagonal, of each object's size (drops calypso's near terrain, which real
+    draws), dropping segments that leave the screen, and skipping objects whose box holds the
+    camera.
+  * Real lighttut draws a box around the lighthouse.
   * Real arrangingobjectscompleted shows no terrain shadows where calypso does; nothing in the
     file explains the difference yet.
   * Real calypso's cone lights are much smaller than our white light cones.
