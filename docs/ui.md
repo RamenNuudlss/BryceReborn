@@ -559,3 +559,27 @@ real/attr). Mean difference over the dialog 36.2 before, 3.0 after.
 
 Open: the field font is Bryce's helvetica at 8 px where real uses a lighter face; the Linking and
 Animation tabs and the coordinate menu are not yet compared.
+
+### Linking and Animation tabs
+
+Real captures real/attr2 (same steps, then a click on each tab). Difference over the dialog:
+Linking 14.1 before the tab could be scripted, 2.45 with it, 1.21 now; Animation 1.14 -> 0.86.
+
+- Set options carry Bryce's own marks: the red "radio on" dot for one-of-several and the red
+  "check on" tick for switches (also the General tab's flags), not black squares.
+- A new object has Show Handles ticked, Show When Selected, Do Not Align and Make One-Shot.
+- The parent and track fields are white with bold grey text, "None" when empty; the position on
+  a path shows only for an object that has one.
+
+## Family dialog
+
+The family chiclet opens the Family dialog beside it (chiclet at (703, 517), dialog at (725,
+529): the same (22, 12) offset as Object Attributes). Art and layout from Data/editfamily.dat;
+the 25 swatch colours are read off the real capture real/fam (each swatch one flat colour; family
+0 is the default grey 85, and the umbrella group's (0, 102, 83) is family 22). Each swatch is its
+element's rectangle with a one-pixel outline, red on the chosen family; the bar's slot shows the
+chosen colour and the status line "Default Family". Difference over the dialog 1.5. OK gives
+every selected object the family's wire colour.
+
+Open: the names of families 1-24 are not captured (ours says "Family N"); the choice is not
+written back on save; the colour slot does not open the colour picker.

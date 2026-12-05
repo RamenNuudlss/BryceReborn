@@ -28,9 +28,11 @@ pub struct LinkAnim {
     pub extra: [bool; 3],
 }
 
+/// A new object's options as the real dialog shows them (duck scene, new ellipsoid): no parent or
+/// track, Show When Selected, Show Handles ticked, Do Not Align, Make One-Shot.
 impl Default for LinkAnim {
     fn default() -> Self {
-        LinkAnim { parent: String::new(), track: String::new(), pos_on_path: 0.0, props: [true, true, true, false, false], traj: 1, show: [false; 3], align: 0, play: 0, extra: [false; 3] }
+        LinkAnim { parent: String::new(), track: String::new(), pos_on_path: 0.0, props: [true, true, true, false, false], traj: 1, show: [true, false, false], align: 0, play: 0, extra: [false; 3] }
     }
 }
 
@@ -68,7 +70,7 @@ impl Tabs {
     }
 
     /// Draw tabs 2 and 3 (tab 1 is the dialog's own page). Returns false on tab 1.
-    pub fn draw(&self, ui: &UiFile, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, text: &dyn Fn(&mut [[u8; 4]], i32, i32, &str, [u8; 4])) -> bool {
+    pub fn draw(&self, ui: &UiFile, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, text: &dyn Fn(&mut [[u8; 4]], i32, i32, &str, [u8; 4]), ftext: crate::attrs::FText) -> bool {
         if self.tab == 0 {
             return false;
         }
@@ -82,12 +84,22 @@ impl Tabs {
                 }
             }
         };
-        let dot = |px: &mut [[u8; 4]], name: &str, on: bool| {
+        // Set options carry Bryce's own marks: the red "radio on" dot for one-of-several, the red
+        // "check on" tick for switches (real Animation tab). REBORN_ATTR_OLDTEXT: black squares.
+        let old = std::env::var_os("REBORN_ATTR_OLDTEXT").is_some();
+        let mark = |px: &mut [[u8; 4]], name: &str, on: bool, img: &str| {
             if let (true, Some(r)) = (on, rect(ui, name)) {
-                let s = (r.3 - r.1).min(12);
-                fill(px, (r.0 + 3, r.1 + 3, r.0 + s - 3, r.1 + s - 3), [20, 20, 20, 255]);
+                match ui.images.get(img).filter(|_| !old) {
+                    Some(i) => blit(px, w, h, i, ox + r.0, oy + r.1),
+                    None => {
+                        let s = (r.3 - r.1).min(12);
+                        fill(px, (r.0 + 3, r.1 + 3, r.0 + s - 3, r.1 + s - 3), [20, 20, 20, 255]);
+                    }
+                }
             }
         };
+        let dot = |px: &mut [[u8; 4]], name: &str, on: bool| mark(px, name, on, "radio on");
+        let tick = |px: &mut [[u8; 4]], name: &str, on: bool| mark(px, name, on, "check on");
         if self.tab == 1 {
             for (k, n) in ["link text parent", "link text track"].iter().enumerate() {
                 let Some(r) = rect(ui, n) else { continue };
@@ -95,8 +107,15 @@ impl Tabs {
                     Some((e, t)) if *e == k => format!("{t}_"),
                     _ => if k == 0 { self.v.parent.clone() } else { self.v.track.clone() },
                 };
-                fill(px, r, if matches!(self.editing, Some((e, _)) if e == k) { [255, 255, 255, 255] } else { [240, 240, 240, 255] });
-                text(px, ox + r.0 + 3, oy + r.1 + 2, &s, [0, 0, 0, 255]);
+                if old {
+                    fill(px, r, if matches!(self.editing, Some((e, _)) if e == k) { [255, 255, 255, 255] } else { [240, 240, 240, 255] });
+                    text(px, ox + r.0 + 3, oy + r.1 + 2, &s, [0, 0, 0, 255]);
+                } else {
+                    // White field, bold grey text, "None" without a parent or track (real Linking tab).
+                    fill(px, r, [255, 255, 255, 255]);
+                    let s = if s.is_empty() { "None".to_string() } else { s };
+                    ftext(px, [ox + r.0 + 5, oy + r.1 - 2, ox + r.2, oy + r.3], &s, "helvetica bold", 12.0, 0xff646464, 0);
+                }
             }
             // Propagation options only matter with a parent, as in Bryce.
             if !self.v.parent.is_empty() {
@@ -106,10 +125,11 @@ impl Tabs {
                         let label = ["Offset", "Rotation", "Size", "Distance", "Constrain"][k];
                         text(px, ox + r.0 + 14, oy + r.1 + 2, label, [40, 40, 40, 255]);
                     }
-                    dot(px, n, self.v.props[k]);
+                    tick(px, n, self.v.props[k]);
                 }
             }
-            if let Some(r) = rect(ui, "link text pos on path") {
+            // The position on a path shows only for an object on one (real, no path: nothing there).
+            if let Some(r) = rect(ui, "link text pos on path").filter(|_| old || self.v.pos_on_path != 0.0 || matches!(self.editing, Some((2, _)))) {
                 let s = match &self.editing {
                     Some((2, t)) => format!("{t}_"),
                     _ => format!("{:.0}%", self.v.pos_on_path),
@@ -122,7 +142,7 @@ impl Tabs {
                 dot(px, n, self.v.traj == k);
             }
             for (k, n) in SHOW.iter().enumerate() {
-                dot(px, n, self.v.show[k]);
+                tick(px, n, self.v.show[k]);
             }
             for (k, n) in ALIGN.iter().enumerate() {
                 dot(px, n, self.v.align == k);
@@ -137,7 +157,7 @@ impl Tabs {
                         fill(px, (r.0, r.1, r.0 + 11, r.3), [250, 250, 250, 255]);
                         text(px, ox + r.0 + 14, oy + r.1 + 2, ["Twist", "Auto Bank", "Camera Up"][k], [40, 40, 40, 255]);
                     }
-                    dot(px, n, self.v.extra[k]);
+                    tick(px, n, self.v.extra[k]);
                 }
             }
         }

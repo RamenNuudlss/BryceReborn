@@ -105,7 +105,7 @@ impl Attrs {
 
     pub fn draw(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, text: &dyn Fn(&mut [[u8; 4]], i32, i32, &str, [u8; 4]), ftext: FText) {
         blit(px, w, h, &self.background, ox, oy);
-        if self.tabs.draw(&self.ui, px, w, h, ox, oy, text) {
+        if self.tabs.draw(&self.ui, px, w, h, ox, oy, text, ftext) {
             return;
         }
         let fill = |px: &mut [[u8; 4]], r: (i32, i32, i32, i32), c: [u8; 4]| {
@@ -120,7 +120,11 @@ impl Attrs {
         }
         for (k, n) in FLAGS.iter().enumerate() {
             if let (true, Some(r)) = (self.flags[k], self.rect(n)) {
-                fill(px, (r.0 + 3, r.1 + 3, r.0 + 9, r.1 + 9), [20, 20, 20, 255]);
+                // Bryce's red tick (image "check on"), as on the Animation tab.
+                match self.ui.images.get("check on").filter(|_| std::env::var_os("REBORN_ATTR_OLDTEXT").is_none()) {
+                    Some(i) => blit(px, w, h, i, ox + r.0, oy + r.1),
+                    None => fill(px, (r.0 + 3, r.1 + 3, r.0 + 9, r.1 + 9), [20, 20, 20, 255]),
+                }
             }
         }
         // Selected boolean role: the radio's "on" dot over its check box.

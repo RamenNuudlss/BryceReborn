@@ -123,7 +123,10 @@ impl Form {
     pub fn draw(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, text: &dyn Fn(&mut [[u8; 4]], i32, i32, &str, [u8; 4])) {
         blit(px, w, h, &self.background, ox, oy);
         if let Some(t) = &self.tabs {
-            if t.draw(&self.ui, px, w, h, ox, oy, text) {
+            if t.draw(&self.ui, px, w, h, ox, oy, text, &|p, r, s, _f, _size, argb, _flags| {
+                text(p, r[0], r[1] + 2, s, [(argb >> 16) as u8, (argb >> 8) as u8, argb as u8, 255]);
+                true
+            }) {
                 return;
             }
         }
