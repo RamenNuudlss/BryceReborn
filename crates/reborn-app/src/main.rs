@@ -474,6 +474,9 @@ impl Workspace {
         self.palettes[1].place();
     }
 
+    /// The element under a workspace point: one with states, a tab title, or any element that
+    /// has help (real shows "Clouds / Frequency/Amplitude" and "Sun Control" over Sky & Fog
+    /// controls that have no states; real/hov8). REBORN_HOVER_STATESONLY: without those.
     fn element_at(&self, x: i32, y: i32) -> Option<(usize, usize)> {
         for (pi, p) in self.palettes.iter().enumerate().rev() {
             // Small buttons nested in a tool (align's) win over the tool itself.
@@ -482,7 +485,8 @@ impl Workspace {
             for (ei, e) in order {
                 // Placed by the element tree: the rectangle is already in palette coordinates.
                 if p.placed.get(ei).copied().flatten().is_some() {
-                    if e.kind & 0xf != 0xe && (!e.states.is_empty() || e.name.ends_with(" text") || (e.imel.is_some_and(|(o, _)| o == 0.0) && p.ui.help.contains_key(&e.name))) && p.rect(ei).contains(x - p.x, y - p.y) {
+                    let helped = p.ui.help.contains_key(&e.name) && std::env::var_os("REBORN_HOVER_STATESONLY").is_none();
+                    if (helped || (e.kind & 0xf != 0xe && (!e.states.is_empty() || e.name.ends_with(" text")))) && p.rect(ei).contains(x - p.x, y - p.y) {
                         return Some((pi, ei));
                     }
                     continue;
@@ -496,7 +500,8 @@ impl Workspace {
                 } else {
                     (0, 0)
                 };
-                if e.kind & 0xf != 0xe && (!e.states.is_empty() || e.name.ends_with(" text")) && e.rect.contains(x - p.x - ox, y - p.y - oy) {
+                let helped = p.ui.help.contains_key(&e.name) && std::env::var_os("REBORN_HOVER_STATESONLY").is_none();
+                if (helped || (e.kind & 0xf != 0xe && (!e.states.is_empty() || e.name.ends_with(" text")))) && e.rect.contains(x - p.x - ox, y - p.y - oy) {
                     return Some((pi, ei));
                 }
             }
@@ -5181,6 +5186,12 @@ impl ApplicationHandler for App {
                     }
                     if name == "randomize control" {
                         self.random_amount = (self.random_amount + (now.0 - last.0) as f32 * 0.01).clamp(0.02, 1.0);
+                        return;
+                    }
+                    // A drag that starts on a tool made of parts but on none of them does
+                    // nothing (real/ed10: the sphere as it was). REBORN_EDIT_WHOLE: as before.
+                    let parts = self.ws.palettes[pi].ui.elements[ei].states.iter().filter(|n| n.ends_with(" normal")).count();
+                    if parts > 1 && matches!(name.as_str(), "resize" | "rotate" | "reposition") && self.ws.pressed_part.is_none() && std::env::var_os("REBORN_EDIT_WHOLE").is_none() {
                         return;
                     }
                     if !self.drag_edit(&name, now.0 - last.0, now.1 - last.1, self.ws.pressed_part.map_or(0, |p| p.2), self.modifiers.alt_key()) {

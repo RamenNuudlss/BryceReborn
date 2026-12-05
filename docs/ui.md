@@ -707,5 +707,19 @@ arrows. Ours took each tool as one piece (one highlight, one kind of drag).
 Object Attributes shows two decimals and a bare 0 (real: 25.60, 15.00, -15.00, 0; `ed4`-`ed8`),
 where ours dropped trailing zeros. `REBORN_ATTR_TRIM`.
 
-Not captured: the modifier that resizes both ways (states "resize x normal", ...; ours: Alt) and
-a drag off any part.
+With Alt held the X+ handle resizes both ways about the centre (30 px: size X 26.62, origin X
+0; `ed9`), as ours does. A drag that starts on the tool but on none of its parts does nothing
+(`ed10`); ours resized there.
+
+### Sky & Fog palette under the cursor
+
+Real, cursor on ten points along the palette (`real/hov8`): no picture changes at all, only the
+help lines. Ours agrees on the picture. Elements that have help but no states (the cloud
+frequency graph, the sun control) were not found under the cursor, so their help did not show;
+now every element with help is (`REBORN_HOVER_STATESONLY`: as before). "Clouds /
+Frequency/Amplitude" then matches real.
+
+Open: "Sun Control" is a single 21 px line and real draws it 6 px lower than ours (12 px single
+lines such as "Zoom Out" sit right); real keeps "Sun Control" showing with the cursor past the
+palette's right end, and blanks both lines over the palette's empty stretch (540, 290), where
+ours shows the object counts.
