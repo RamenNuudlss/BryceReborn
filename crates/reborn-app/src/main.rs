@@ -260,6 +260,8 @@ struct Workspace {
     hover: Option<(usize, usize)>,
     /// The cursor in workspace pixels, when known.
     pointer: Option<(i32, i32)>,
+    /// The part of an edit tool the mouse went down on: (palette, element, part).
+    pressed_part: Option<(usize, usize, usize)>,
     /// The display palette's tools are showing: (the options above, zoom and pan at the foot).
     tools: (bool, bool),
     /// When the cursor came onto `hover` (the highlight pulses from then on).
@@ -300,7 +302,7 @@ impl Workspace {
         let tabs = ["editpalette.dat", "skyfogpalette.dat"].iter().filter_map(|f| UiFile::load(&data.join(f)).ok()).collect();
         let menus = reborn_core::ui::load_menus(&data.join("menus.dat")).unwrap_or_default();
         let docwin = UiFile::load(&data.join("docwindow.dat")).ok();
-        let mut ws = Workspace { palettes, menus, menubar: false, open_menu: None, menu_hover: None, tabs, doc: None, chiclets: Vec::new(), nano: None, status: Vec::new(), info: Vec::new(), hover: None, pointer: None, tools: (false, false), hover_since: None, hover_ms: None, options_on: ["plop render mode".to_string(), "hide underground shadows".to_string()].into_iter().collect(), states: Default::default(), chips: Vec::new(), widgets: Vec::new(), docwin, guide_time: (0.0, 0.0), guide_scale: 100.0, fonts: Default::default() };
+        let mut ws = Workspace { palettes, menus, menubar: false, open_menu: None, menu_hover: None, tabs, doc: None, chiclets: Vec::new(), nano: None, status: Vec::new(), info: Vec::new(), hover: None, pointer: None, pressed_part: None, tools: (false, false), hover_since: None, hover_ms: None, options_on: ["plop render mode".to_string(), "hide underground shadows".to_string()].into_iter().collect(), states: Default::default(), chips: Vec::new(), widgets: Vec::new(), docwin, guide_time: (0.0, 0.0), guide_scale: 100.0, fonts: Default::default() };
         for n in ["helvetica", "helvetica bold"] {
             if let Some(f) = reborn_core::font::OutlineFont::load(&data.join("system.dat"), n) {
                 ws.fonts.insert(n.to_string(), f);
@@ -519,8 +521,28 @@ impl Workspace {
     fn hover_pulses(&self) -> bool {
         self.hover.is_some_and(|(p, e)| {
             let e = &self.palettes[p].ui.elements[e];
-            !e.imel.is_some_and(|(o, _)| o == 0.0) && e.states.iter().any(|s| s.ends_with("hilited") || s.ends_with("selected"))
+            !e.imel.is_some_and(|(o, _)| o == 0.0) && e.states.iter().filter(|n| n.ends_with(" normal")).count() <= 1 && e.states.iter().any(|s| s.ends_with("hilited") || s.ends_with("selected"))
         })
+    }
+
+    /// The part of a tool under workspace point (x, y), for tools made of parts.
+    ///
+    /// The alpha of the tool's resting image is a map of its parts: in "resize" it is 255 around
+    /// the tool and 1..7 on the cube and its six handles, which are the indexes of the states
+    /// "resize all normal", "resize x+ normal", "x-", "z+", "z-", "y+", "y-". Real, cursor parked
+    /// on 80 points over the tool (real/grid_rs): the 29 points that change the picture show
+    /// exactly the state the alpha under them names, at full weight, and the other 51 have 255.
+    fn part_at(&self, pi: usize, ei: usize, x: i32, y: i32) -> Option<usize> {
+        let p = self.palettes.get(pi)?;
+        let e = p.ui.elements.get(ei)?;
+        let img = e.rest.as_ref().and_then(|n| p.ui.images.get(n))?;
+        let r = p.rect(ei);
+        let (lx, ly) = (x - p.x - r.left, y - p.y - r.top);
+        if lx < 0 || ly < 0 || lx >= img.w as i32 || ly >= img.h as i32 {
+            return None;
+        }
+        let a = img.px[ly as usize * img.w as usize + lx as usize][3] as usize;
+        (a >= 1 && a < 255 && e.states.get(a).is_some_and(|n| n.ends_with(" normal"))).then_some(a)
     }
 
     /// The cursor is at (x, y): note it, and which parts of the display palette show their tools.
@@ -828,6 +850,29 @@ impl Workspace {
                         let k: u32 = std::env::var("REBORN_HOVER_TEXT").ok().and_then(|v| v.parse().ok()).unwrap_or(128);
                         reborn_core::ui::blit_k(&mut px, ws_w(), ws_h(), img, p.x + r.left, p.y + r.top, k, true);
                     }
+                    // A tool made of parts shows the part under the cursor in its "normal" state
+                    // and the part the mouse is down on in its "selected" one, whole and steady
+                    // (`part_at`). REBORN_EDIT_WHOLE: the tool as one piece, as before.
+                    let parts = e.states.iter().filter(|n| n.ends_with(" normal")).count();
+                    let part = match self.pressed_part {
+                        Some((pp, pe, k)) if (pp, pe) == (pi, he) => Some(k + e.states.iter().position(|n| n.ends_with(" selected")).unwrap_or(0) - 1),
+                        Some(_) => None,
+                        None => self.pointer.and_then(|(x, y)| self.part_at(pi, he, x, y)),
+                    };
+                    let whole = std::env::var_os("REBORN_EDIT_WHOLE").is_some();
+                    let hil = if parts > 1 && !whole { None } else { hil };
+                    if let (true, false, Some(img)) = (parts > 1, whole, part.and_then(|k| p.ui.images.get(e.states.get(k)?))) {
+                        let r = p.rect(he);
+                        blit(&mut px, ws_w(), ws_h(), img, p.x + r.left, p.y + r.top);
+                        // The tool's options triangle lies over it and stays as it is.
+                        let opt = format!("{} options", e.name);
+                        if let Some((k, o)) = p.ui.elements.iter().enumerate().find(|(_, o)| o.name == opt) {
+                            if let Some(img) = p.ui.element_image(o, 0) {
+                                let r = p.rect(k);
+                                reborn_core::ui::blit_k(&mut px, ws_w(), ws_h(), img, p.x + r.left, p.y + r.top, o.blend().0, o.blend().1);
+                            }
+                        }
+                    }
                     // (Elements of opacity 0 are the display tools, drawn above.)
                     if let Some(img) = hil.filter(|_| !e.imel.is_some_and(|(o, _)| o == 0.0)).and_then(|i| p.ui.element_image(e, i)) {
                         let r = p.rect(he);
@@ -977,6 +1022,8 @@ struct App {
     /// The selection being dragged in the document: the last cursor position and whether it has
     /// moved since the press (real/drag1). REBORN_NOOBJDRAG: clicks only select.
     obj_drag: Option<((i32, i32), bool)>,
+    /// Pixels an Edit tool's part has been dragged since the mouse went down.
+    edit_acc: i32,
     /// World matrix each tracking object had before it was turned to its track object: its
     /// selection box stays on that (real/targ1). REBORN_TRACKBOX: the box turns with the object.
     track_rest: std::collections::HashMap<usize, Mat3>,
@@ -1747,7 +1794,19 @@ impl App {
         }
     }
 
-    fn drag_edit(&mut self, el: &str, dx: i32, dy: i32) -> bool {
+    /// Drag on an Edit palette tool by (dx, dy) pixels; `part` is the tool's part the mouse went
+    /// down on (`Workspace::part_at`; 0: the tool as one piece, as before), `both` the modifier
+    /// that works both ways.
+    ///
+    /// Real with a new sphere (size 20.48, origin 0, 10.24, 0), numbers read off Object
+    /// Attributes after the drag (real/ed1-ed4):
+    /// - Resize, X+ handle 30 px right: size X 26.62, origin X 3.07, so 1 % of the size a pixel
+    ///   and the far side stays; 30 px up changes nothing; the X- handle 30 px right grows the
+    ///   other side. The cube 20 px right: size 24.58 on all three, origin unmoved.
+    /// - Rotate, Y ring 30 px right: rotate Y 15.00, half a degree a pixel.
+    /// - Reposition, X+, Y+ and Z+ arrows 30 px right: the wireframe lands where ours does at one
+    ///   Bryce unit a pixel along +X, +Y and +Z (bounding boxes within 11 px on a 130 px move).
+    fn drag_edit(&mut self, el: &str, dx: i32, dy: i32, part: usize, both: bool) -> bool {
         use reborn_core::glam::{Mat3, Vec3};
         use reborn_core::scene::Xform;
         if !matches!(el, "resize" | "rotate" | "reposition") {
@@ -1768,17 +1827,47 @@ impl App {
         // Several objects turn and scale about their common centre.
         let c = sel.iter().map(|&i| place(&scene.objects[i]).1).sum::<Vec3>() / sel.len() as f32;
         let cam = scene.camera.clone();
+        let acc = self.edit_acc;
+        self.edit_acc += dx;
         for &i in &sel {
             let obj = &mut scene.objects[i];
             let (m, t) = place(obj);
             let (m, t) = match el {
+                "resize" if part >= 1 => {
+                    // One hundredth of the size at mouse down a pixel (REBORN_EDIT_RATE).
+                    let rate: f32 = std::env::var("REBORN_EDIT_RATE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.01);
+                    let k = ((1.0 + rate * (acc + dx) as f32).max(0.01) / (1.0 + rate * acc as f32).max(0.01)).clamp(0.05, 20.0);
+                    if part == 1 {
+                        (m * Mat3::from_diagonal(Vec3::splat(k)), c + (t - c) * k)
+                    } else {
+                        // States 2..7: x+, x-, z+, z-, y+, y-. The far side stays where it is.
+                        let (axis, sign) = ([0, 0, 2, 2, 1, 1][(part - 2).min(5)], if part % 2 == 0 { 1.0 } else { -1.0 });
+                        let mut d = Vec3::ONE;
+                        d[axis] = k;
+                        let shift = if both { Vec3::ZERO } else { m.col(axis) * (sign * (k - 1.0) * 0.5) };
+                        (m * Mat3::from_diagonal(d), t + shift)
+                    }
+                }
                 "resize" => {
                     let k = (1.0 + (dx - dy) as f32 * 0.01).clamp(0.5, 2.0);
                     (m * Mat3::from_diagonal(Vec3::splat(k)), c + (t - c) * k)
                 }
+                "rotate" if part >= 1 => {
+                    // States 1..3: the rings about y, x and z; half a degree a pixel.
+                    let a = (dx as f32 * 0.5).to_radians();
+                    let r = [Mat3::from_rotation_y(a), Mat3::from_rotation_x(a), Mat3::from_rotation_z(a)][(part - 1).min(2)];
+                    (r * m, c + r * (t - c))
+                }
                 "rotate" => {
                     let r = Mat3::from_rotation_y(dx as f32 * 0.02) * Mat3::from_rotation_x(dy as f32 * 0.02);
                     (r * m, c + r * (t - c))
+                }
+                "reposition" if part >= 1 => {
+                    // States 1..6: the arrows x+, x-, y+, y-, z+, z-.
+                    let axis = [Vec3::X, Vec3::X, Vec3::Y, Vec3::Y, Vec3::Z, Vec3::Z][(part - 1).min(5)];
+                    // REBORN_MOVE_RATE: Bryce units a pixel.
+                    let k = std::env::var("REBORN_MOVE_RATE").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0) / 10.24;
+                    (m, t + axis * (dx as f32 * k))
                 }
                 _ => {
                     let fwd = (cam.target - cam.position).normalize();
@@ -5088,7 +5177,7 @@ impl ApplicationHandler for App {
                         self.random_amount = (self.random_amount + (now.0 - last.0) as f32 * 0.01).clamp(0.02, 1.0);
                         return;
                     }
-                    if !self.drag_edit(&name, now.0 - last.0, now.1 - last.1) {
+                    if !self.drag_edit(&name, now.0 - last.0, now.1 - last.1, self.ws.pressed_part.map_or(0, |p| p.2), self.modifiers.alt_key()) {
                         self.drag_camera(&name, now.0 - last.0, now.1 - last.1);
                     }
                     return;
@@ -5116,6 +5205,7 @@ impl ApplicationHandler for App {
             }
             WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } => {
                 // Auto-key: finishing a move / rotate / resize records a key at the current time.
+                self.ws.pressed_part = None;
                 if let Some(((pi, ei), _)) = self.drag.take() {
                     let n = &self.ws.palettes[pi].ui.elements[ei].name;
                     if self.auto_key && matches!(n.as_str(), "resize" | "rotate" | "reposition") {
@@ -5179,6 +5269,8 @@ impl ApplicationHandler for App {
                 }
                 if let Some(h) = self.ws.hover {
                     self.drag = Some((h, (cx, cy)));
+                    self.ws.pressed_part = self.ws.part_at(h.0, h.1, cx, cy).map(|k| (h.0, h.1, k));
+                    self.edit_acc = 0;
                 }
                 if let Some((pi, ei)) = self.ws.hover {
                     let name = self.ws.palettes[pi].ui.elements[ei].name.clone();
@@ -5283,7 +5375,7 @@ fn main() {
     }
     // Headless check: REBORN_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("REBORN_SNAPSHOT") {
-        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_tracks: false, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: 0, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, track_rest: Default::default(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_tracks: false, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: 0, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
         app.render_doc();
         // REBORN_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
         if let Ok(script) = std::env::var("REBORN_SCRIPT") {
@@ -5562,9 +5654,11 @@ fn main() {
                         let n = app.scene_data.as_ref().map_or(0, |s| s.objects.len());
                         app.set_selection((0..n).collect());
                     }
-                    "resize" | "rotate" | "reposition" if nums.len() == 2 => {
+                    "resize" | "rotate" | "reposition" if nums.len() >= 2 => {
                         app.checkpoint();
-                        app.drag_edit(op, nums[0], nums[1]);
+                        // resize:dx,dy[,part[,1 = both ways]] — part as in the tool's states (0: none).
+                        app.edit_acc = 0;
+                        app.drag_edit(op, nums[0], nums[1], nums.get(2).map_or(0, |&n| n as usize), nums.get(3) == Some(&1));
                     }
                     "view" => app.next_view(),
                     "matlab" => app.open_matlab(),
@@ -5719,7 +5813,7 @@ fn main() {
     }
     let el = EventLoop::new().expect("event loop");
     PROXY.set(std::sync::Mutex::new(el.create_proxy())).ok();
-    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_tracks: false, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: 0, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, track_rest: Default::default(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_tracks: false, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: 0, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
     el.run_app(&mut app).expect("run");
 }
 

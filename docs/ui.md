@@ -671,10 +671,36 @@ Measuring tools: `REBORN_SCRIPT=elems` lists the elements that react to the curs
 every element) with their rectangles; `REBORN_HOVERDEBUG` prints the hovered element's palette,
 and with `REBORN_HOVERDUMP=<dir>` writes its images (colour beside alpha).
 
-Open: the Edit palette's Resize, Rotate and Reposition tools have a "normal" and a "selected"
-image for every axis part (`resize x+ normal`, ...); real blends the part under the cursor, where
-ours takes the tool as one piece (`real/hov6`: materials and terrain edit fit our highlight at
-weights 99 and 79, the three axis tools do not fit). The help line is blank in real on the first
+Open: The help line is blank in real on the first
 hover of some elements (marker pen, zoom in once) where ours shows the text. Which display option
 images belong to a rendered view ("image mode 0 / 1"). The pressed look of an icon; hover over
 the Sky & Fog palette and the dialogs.
+
+### Edit tools by part
+
+Resize, Rotate and Reposition are made of parts: the cube and its six handles, three rings, six
+arrows. Ours took each tool as one piece (one highlight, one kind of drag).
+
+- **Which part.** The alpha of a tool's resting image is the map: 255 around the tool, and on
+  it the index of the state that belongs to the part ("resize": 1 all, 2 x+, 3 x-, 4 z+, 5 z-,
+  6 y+, 7 y-; "rotate": 1 y, 2 x, 3 z; "reposition": 1 x+, 2 x-, 3 y+, 4 y-, 5 z+, 6 z-).
+  Real with the cursor parked on 80 points over Resize (`real/grid_rs`): the 29 points that
+  change the picture show exactly the state the alpha under them names, the other 51 have 255.
+- **Hover** shows that part's "normal" image whole and steady (weight 254-255 of 256 at 0.45 s,
+  no pulse), with the tool's options triangle left over it; the pressed part shows its
+  "selected" image. Ours against the real frames at ten of the points: nothing differs on the
+  tool. `REBORN_EDIT_WHOLE`: one piece, as before.
+- **Drags**, numbers read off real's Object Attributes after dragging on a new sphere (size
+  20.48, origin 0 / 10.24 / 0; `real/ed1`-`ed4`), ours reads the same:
+  - Resize X+ handle, 30 px right: size X 26.62, origin X 3.07. One hundredth of the size at
+    mouse down a pixel, the far side stays put. 30 px up changes nothing. The X- handle grows
+    the other side. The cube, 20 px right: 24.58 on all three axes about the centre.
+  - Rotate Y ring, 30 px right: Rotate Y 15, half a degree a pixel (ours was 1.15).
+  - Reposition X+, Y+, Z+ arrows, 30 px right: one Bryce unit a pixel along that axis; the
+    wireframe's bounding box lands within 11 px of real's after three moves of up to 130 px
+    (ours moved a fifth of that, in the view plane).
+  `REBORN_EDIT_RATE`, `REBORN_MOVE_RATE`; script `resize:dx,dy,part[,1]`.
+
+Not captured: the X and Z rings' sense, the "-" arrows' sense, vertical drags on Rotate and
+Reposition, the modifier that resizes both ways (states "resize x normal", ...; ours: Alt), a
+drag off any part, and real shows "15.00" where ours shows "15".
