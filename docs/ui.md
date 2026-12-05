@@ -535,3 +535,27 @@ but oldcanyon 9.349 and calypso 2.163). The default stays 32 until the rule is f
 Also open in arrangingobjectscompleted: real draws a blue square with a cross and dotted lines at
 the top left of the document, which looks like the scene's camera seen from the director's view;
 we draw no camera object.
+
+## Object Attributes dialog
+
+Compared with real Bryce 3D: duck scene, new ellipsoid, click on its A chiclet (capture
+real/attr). Mean difference over the dialog 36.2 before, 3.0 after.
+
+- **Place.** Opened from the A chiclet the dialog hangs off it: chiclet at (703, 504), dialog at
+  (725, 516), so chiclet + (22, 12), kept on the screen. From the menu it stays centred (not yet
+  captured). `REBORN_ATTR_CENTRE` centres it always. It casts the dialogs' drop shadow.
+- **Fields** are white with small centred text; values are in Bryce units, 10.24 to one of ours,
+  with at most two decimals and no trailing zeros: the 2 x 4 x 2 ellipsoid resting on the ground
+  reads Origin and Position 0 / 20.48 / 0, Rotate 0 / 0 / 0, Size 20.48 / 40.96 / 20.48. Typed
+  values are taken in the same units. `REBORN_ATTR_RAWUNITS` shows ours, `REBORN_ATTR_OLDTEXT`
+  the old grey fields.
+- **Name.** The name is selected when the dialog opens (white on navy) and typing replaces it.
+  A new ellipsoid in a scene with one sphere is "Sphere 2": spheres and ellipsoids are named
+  after their class (`REBORN_OLDNAMES` keeps the palette name). Other classes' names are not yet
+  captured.
+- **Labels.** "Transfer Material of Negative Boolean" is the image element "transfer negative" at
+  its opacity of 0.5 (full when the role is negative); "Absolute Coordinates" is drawn greyed
+  beside the menu triangle. The bottom strip takes its colour element (113 grey).
+
+Open: the field font is Bryce's helvetica at 8 px where real uses a lighter face; the Linking and
+Animation tabs and the coordinate menu are not yet compared.

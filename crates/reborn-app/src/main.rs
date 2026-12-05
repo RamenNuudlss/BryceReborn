@@ -853,11 +853,24 @@ struct Snapshot {
     file_groups: Vec<u32>,
 }
 
+/// Where the Object Attributes dialog was opened from (its A chiclet's top left), if not the menu.
+static ATTR_AT: std::sync::Mutex<Option<(i32, i32)>> = std::sync::Mutex::new(None);
+
+/// The Object Attributes dialog's place: opened from the A chiclet it hangs off the chiclet (real
+/// duck scene, new ellipsoid: chiclet at (703, 504), dialog at (725, 516)), kept on the screen;
+/// from the menu it is centred. REBORN_ATTR_CENTRE: always centred.
+fn attr_xy() -> (i32, i32) {
+    let at = ATTR_AT.lock().ok().and_then(|g| *g).filter(|_| std::env::var_os("REBORN_ATTR_CENTRE").is_none());
+    match at {
+        Some((x, y)) => ((x + 22).clamp(0, (ws_w() as i32 - attrs::W).max(0)), (y + 12).clamp(0, (ws_h() as i32 - attrs::H).max(0))),
+        None => ((ws_w() as i32 - attrs::W) / 2, (ws_h() as i32 - attrs::H) / 2),
+    }
+}
 fn attr_x() -> i32 {
-    (ws_w() as i32 - attrs::W) / 2
+    attr_xy().0
 }
 fn attr_y() -> i32 {
-    (ws_h() as i32 - attrs::H) / 2
+    attr_xy().1
 }
 fn lab_x() -> i32 {
     (ws_w() as i32 - matlab::LAB_W) / 2
@@ -1111,7 +1124,13 @@ impl App {
     /// A click on a chiclet: what Bryce opens or does for it.
     fn chiclet_click(&mut self, name: &str) {
         match name {
-            "attr" => self.open_attrs(),
+            "attr" => {
+                let at = self.ws.chiclets.iter().find(|c| c.0 == "attr").map(|c| (c.1, c.2));
+                self.open_attrs();
+                if let Ok(mut g) = ATTR_AT.lock() {
+                    *g = at;
+                }
+            }
             "mat" => {
                 self.command_core("emat");
             }
@@ -1289,6 +1308,9 @@ impl App {
             _ if matches!(shape, Shape::Plane { .. }) => 0.0,
             _ => scale.y * 0.5,
         };
+        // Bryce names a new object after its class: a new ellipsoid in the duck scene, which has one
+        // sphere, is "Sphere 2" (real Object Attributes capture). REBORN_OLDNAMES: the palette name.
+        let name = if matches!(name, "sphere" | "ellipsoid" | "squashed sphere") && std::env::var_os("REBORN_OLDNAMES").is_none() { "Sphere" } else { name };
         let n = scene.objects.iter().filter(|o| o.name.starts_with(name)).count() + 1;
         // Preferences ▸ Create objects in view: centre new objects where the camera looks.
         let at = if self.prefs.create_in_view && !matches!(shape, Shape::Plane { .. }) {
@@ -3675,6 +3697,9 @@ impl App {
         let mut flags = self.obj_flags.get(&i).copied().unwrap_or_default();
         flags[2] = self.as_box.contains(&i);
         let la = self.obj_la.get(&i).cloned().unwrap_or_default();
+        if let Ok(mut g) = ATTR_AT.lock() {
+            *g = None;
+        }
         self.attrs = attrs::Attrs::open(&self.bryce, &o.name, m, t, role, flags, la);
     }
 
@@ -3897,7 +3922,8 @@ impl App {
             lab.draw(&mut px, ws_w(), ws_h(), lab_x(), lab_y(), &|p, x, y, s, c| text(p, x, y, s, c), &|p, r, s, f, size, argb, flags| self.ws.ftext(p, r, s, f, size, argb, flags));
         }
         if let Some(a) = &self.attrs {
-            a.draw(&mut px, ws_w(), ws_h(), attr_x(), attr_y(), &|p, x, y, s, c| text(p, x, y, s, c));
+            drop_shadow(&mut px, ws_w(), ws_h(), (attr_x(), attr_y(), attrs::W, attrs::H));
+            a.draw(&mut px, ws_w(), ws_h(), attr_x(), attr_y(), &|p, x, y, s, c| text(p, x, y, s, c), &|p, r, s, f, size, argb, flags| self.ws.ftext(p, r, s, f, size, argb, flags));
         }
         if let Some(ed) = &self.tedit {
             // Like the lab, the editor takes the whole screen (real oldcanyon capture: black
@@ -5016,6 +5042,11 @@ fn main() {
                         app.drag_sky(name, dx, dy);
                     }
                     "attrs" => app.open_attrs(),
+                    // chiclet:<name>: click one of the selection's chiclets (attr, mat, edit, ...).
+                    "chiclet" => {
+                        app.ws.chiclets = app.chiclets();
+                        app.chiclet_click(arg);
+                    }
                     "attr" => {
                         if let (Some(a), Some((n, v))) = (&mut app.attrs, arg.rsplit_once(',')) {
                             a.set_named(n, v.parse().unwrap_or(0.0));

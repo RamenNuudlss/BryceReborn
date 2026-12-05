@@ -28,7 +28,27 @@ pub struct Attrs {
     pub tabs: Tabs,
     /// Transfer: the boolean role is passed to every member of the object's group.
     pub transfer: bool,
+    /// The name is still selected, as the dialog opens (real: white on navy); typing replaces it.
+    fresh: bool,
 }
+
+/// Bryce shows positions and sizes in its own units, 10.24 to one of ours: a new ellipsoid, 2 x 4
+/// x 2 here and resting on the ground, reads Position 0 / 20.48 / 0 and Size 20.48 / 40.96 /
+/// 20.48 in real Bryce 3D. REBORN_ATTR_RAWUNITS shows ours.
+pub fn unit(k: usize) -> f32 {
+    if (3..6).contains(&k) || std::env::var_os("REBORN_ATTR_RAWUNITS").is_some() { 1.0 } else { 10.24 }
+}
+
+/// A value as the fields show it: two decimals at most, trailing zeros dropped ("0", "20.48").
+fn shown(v: f32) -> String {
+    let t = format!("{:.2}", v);
+    let t = t.trim_end_matches('0').trim_end_matches('.');
+    if t == "-0" || t.is_empty() { "0".into() } else { t.to_string() }
+}
+
+/// Text drawn in one of Bryce's outline fonts: (pixels, [left, top, right, bottom], text, font,
+/// size, argb, txel flags) -> drawn.
+pub type FText<'a> = &'a dyn Fn(&mut [[u8; 4]], [i32; 4], &str, &str, f32, u32, u32) -> bool;
 
 pub const FLAGS: [&str; 4] = ["hidden check", "locked check", "show as box check", "show origin check"];
 
@@ -58,6 +78,14 @@ impl Attrs {
                 blit(&mut bg.px, bg.w, bg.h, &opaque(i), x, y);
             }
         }
+        // The strip beside the buttons takes its colour element (as the Light Lab's does).
+        if let Some(c) = ui.colors.get("bottom color strip") {
+            for y in 302..H {
+                for x in 0..195 {
+                    bg.px[(y * W + x) as usize] = [c[0], c[1], c[2], 255];
+                }
+            }
+        }
         for (n, x, y) in [("cancel normal", 195, 302), ("ok normal", 215, 302)] {
             if let Some(i) = ui.images.get(n) {
                 blit(&mut bg.px, bg.w, bg.h, i, x, y);
@@ -68,14 +96,14 @@ impl Attrs {
         vals[..9].copy_from_slice(&d);
         vals[9..].copy_from_slice(&d[..3]);
         let tabs = Tabs::new(&ui, la);
-        Some(Attrs { ui, background: bg, name: name.to_string(), vals, role, editing: None, flags, tabs, transfer: false })
+        Some(Attrs { ui, background: bg, name: name.to_string(), vals, role, editing: None, flags, tabs, transfer: false, fresh: true })
     }
 
     fn rect(&self, name: &str) -> Option<(i32, i32, i32, i32)> {
         self.ui.elements.iter().find(|e| e.name == name).map(|e| (e.rect.left, e.rect.top, e.rect.right, e.rect.bottom))
     }
 
-    pub fn draw(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, text: &dyn Fn(&mut [[u8; 4]], i32, i32, &str, [u8; 4])) {
+    pub fn draw(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, text: &dyn Fn(&mut [[u8; 4]], i32, i32, &str, [u8; 4]), ftext: FText) {
         blit(px, w, h, &self.background, ox, oy);
         if self.tabs.draw(&self.ui, px, w, h, ox, oy, text) {
             return;
@@ -99,24 +127,49 @@ impl Attrs {
         if let (Some(r), Some(dot)) = (self.rect(ROLES[self.role]), self.ui.images.get("radio on")) {
             blit(px, w, h, dot, ox + r.0, oy + r.1);
         }
+        // "Transfer Material of Negative Boolean": its label is an image at half strength unless the
+        // role is negative (element "transfer negative", opacity 0.5; real capture, neutral sphere).
+        if let (Some(r), Some(i)) = (self.rect("transfer negative"), self.ui.images.get("transfer negative")) {
+            reborn_core::ui::blit_alpha(px, w, h, i, ox + r.0, oy + r.1, if self.role == 2 { 256 } else { 128 });
+        }
+        let old = std::env::var_os("REBORN_ATTR_OLDTEXT").is_some();
+        // "Absolute Coordinates" beside the menu triangle, greyed (real: 114 px of bold text ending
+        // at x 198 of the dialog).
+        if let (false, Some(r)) = (old, self.rect("hierarchy text")) {
+            ftext(px, [ox + r.0, oy + r.1, ox + 200, oy + r.3], "Absolute Coordinates", "helvetica bold", 11.0, 0xffc8c8c8, 0x20);
+        }
+        // Fields are white with small centred text; the name is selected when the dialog opens.
         if let Some(r) = self.rect("object name") {
             let active = matches!(self.editing, Some((12, _)));
-            fill(px, r, if active { [255, 255, 255, 255] } else { [225, 225, 225, 255] });
+            fill(px, r, if active || !old { [255, 255, 255, 255] } else { [225, 225, 225, 255] });
             let s = match &self.editing {
                 Some((12, t)) => format!("{t}_"),
                 _ => self.name.clone(),
             };
-            text(px, ox + r.0 + 2, oy + r.1 + 2, &s, [0, 0, 0, 255]);
+            if old {
+                text(px, ox + r.0 + 2, oy + r.1 + 2, &s, [0, 0, 0, 255]);
+            } else {
+                let sel = self.fresh && self.editing.is_none();
+                if sel {
+                    fill(px, (r.0 + 1, r.1 + 1, r.0 + 3 + 5 * s.len() as i32, r.3 - 1), [0, 0, 128, 255]);
+                }
+                ftext(px, [ox + r.0 + 2, oy + r.1 + 1, ox + r.2, oy + r.3], &s, "helvetica", 8.0, if sel { 0xffffffff } else { 0xff000000 }, 0);
+            }
         }
         for (i, f) in FIELDS.iter().enumerate() {
             let Some(r) = self.rect(f) else { continue };
             let active = matches!(&self.editing, Some((k, _)) if *k == i);
-            fill(px, r, if active { [255, 255, 255, 255] } else { [225, 225, 225, 255] });
+            fill(px, r, if active || !old { [255, 255, 255, 255] } else { [225, 225, 225, 255] });
             let s = match &self.editing {
                 Some((k, t)) if *k == i => format!("{t}_"),
-                _ => format!("{:.2}", self.vals[i]),
+                _ if old => format!("{:.2}", self.vals[i]),
+                _ => shown(self.vals[i] * unit(i)),
             };
-            text(px, ox + r.0 + 2, oy + r.1 + 2, &s, [0, 0, 0, 255]);
+            if old {
+                text(px, ox + r.0 + 2, oy + r.1 + 2, &s, [0, 0, 0, 255]);
+            } else {
+                ftext(px, [ox + r.0, oy + r.1 + 1, ox + r.2, oy + r.3], &s, "helvetica", 8.0, 0xff000000, 0x80);
+            }
         }
     }
 
@@ -127,7 +180,7 @@ impl Attrs {
                     self.name = t;
                 }
             } else if let Ok(v) = t.trim().parse::<f32>() {
-                self.set(k, v);
+                self.set(k, v / unit(k));
             }
         }
     }
@@ -150,6 +203,7 @@ impl Attrs {
     }
 
     pub fn press(&mut self, x: i32, y: i32) -> LabResult {
+        self.fresh = false;
         let inside = |r: Option<(i32, i32, i32, i32)>| r.is_some_and(|r| x >= r.0 && x < r.2 && y >= r.1 && y < r.3);
         self.commit();
         if inside(self.rect("ok")) {
@@ -211,6 +265,11 @@ impl Attrs {
             self.editing = Some((next, String::new()));
             return LabResult::Redraw;
         }
+        if self.fresh && self.editing.is_none() && (backspace || !s.is_empty()) {
+            // Typing over the selected name replaces it.
+            self.editing = Some((12, String::new()));
+        }
+        self.fresh = false;
         if let Some((_, t)) = &mut self.editing {
             if backspace {
                 t.pop();
