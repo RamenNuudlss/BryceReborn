@@ -731,10 +731,19 @@ fitted baseline is 3 px above its bottom, so 0x100 would be bottom alignment. Re
 half-pixel spread between strings of one size is not explained. The Rotate tool agrees with the
 alpha part map on all 34 points of `real/grid_ro`.
 
-Open: real keeps "Sun Control" showing with the cursor past the palette's right end, and blanks
-both lines over the palette's empty stretch (540, 290), where ours shows the object counts; real
-also shows no help on the first visit to some elements after a jump of the cursor (`real/hov9`
-s1, s3-s5).
+Off every element with help the lines keep one of two states (`real/hov11`, `real/hov12`: the
+cursor glided 5 px at a time, 31 stops). Leaving an element with help blanks both lines, and
+they stay blank over palette background and beside the palettes (Render to (300,700); Sun
+Control to (540,290) and on to (900,270); (800,822) to (450,800)). The view area brings the
+object counts back (Sphere to (600,330); (450,800) to (640,228) across it), and from there they
+stay over palette background ((370,760), (900,270), (1000,270), (699,797)). Ours showed the
+counts whenever no help did; now it follows this (`REBORN_HELP_NOBLANK`), the five states
+compared matching real (blank exactly; counts and "Render" at the text's usual 3.5-4.1).
+
+When the cursor is jumped from point to point instead, real often shows no help at all on
+arrival (`real/hov9`, `real/hov10`: 8 of 13 and 9 of 12 stops blank, not repeatable for the same
+element) and can keep a help showing where a glide would have blanked it (`real/hov8`). A mouse
+cannot jump, so this is not modelled; captures of help need the glide (`real/shot3.sh`).
 
 ### Pressed look
 

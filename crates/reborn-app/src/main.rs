@@ -264,6 +264,9 @@ struct Workspace {
     pressed_part: Option<(usize, usize, usize)>,
     /// The element the mouse went down on and still holds: (palette, element).
     pressed: Option<(usize, usize)>,
+    /// The help lines went blank when the cursor left an element with help: the object counts
+    /// (`info`) as they were then. See `help_track`.
+    help_gone: Option<Vec<String>>,
     /// The display palette's tools are showing: (the options above, zoom and pan at the foot).
     tools: (bool, bool),
     /// When the cursor came onto `hover` (the highlight pulses from then on).
@@ -304,7 +307,7 @@ impl Workspace {
         let tabs = ["editpalette.dat", "skyfogpalette.dat"].iter().filter_map(|f| UiFile::load(&data.join(f)).ok()).collect();
         let menus = reborn_core::ui::load_menus(&data.join("menus.dat")).unwrap_or_default();
         let docwin = UiFile::load(&data.join("docwindow.dat")).ok();
-        let mut ws = Workspace { palettes, menus, menubar: false, open_menu: None, menu_hover: None, tabs, doc: None, chiclets: Vec::new(), nano: None, status: Vec::new(), info: Vec::new(), hover: None, pointer: None, pressed_part: None, pressed: None, tools: (false, false), hover_since: None, hover_ms: None, options_on: ["plop render mode".to_string(), "hide underground shadows".to_string()].into_iter().collect(), states: Default::default(), chips: Vec::new(), widgets: Vec::new(), docwin, guide_time: (0.0, 0.0), guide_scale: 100.0, fonts: Default::default() };
+        let mut ws = Workspace { palettes, menus, menubar: false, open_menu: None, menu_hover: None, tabs, doc: None, chiclets: Vec::new(), nano: None, status: Vec::new(), info: Vec::new(), hover: None, pointer: None, pressed_part: None, pressed: None, help_gone: None, tools: (false, false), hover_since: None, hover_ms: None, options_on: ["plop render mode".to_string(), "hide underground shadows".to_string()].into_iter().collect(), states: Default::default(), chips: Vec::new(), widgets: Vec::new(), docwin, guide_time: (0.0, 0.0), guide_scale: 100.0, fonts: Default::default() };
         for n in ["helvetica", "helvetica bold"] {
             if let Some(f) = reborn_core::font::OutlineFont::load(&data.join("system.dat"), n) {
                 ws.fonts.insert(n.to_string(), f);
@@ -571,6 +574,29 @@ impl Workspace {
         (a >= 1 && a < 255 && e.states.get(a).is_some_and(|n| n.ends_with(" normal"))).then_some(a)
     }
 
+    /// What the help lines show once the cursor is off every element with help. Real, the
+    /// cursor gliding 5 px at a time (real/hov11, real/hov12, 31 stops): leaving an element with
+    /// help blanks both lines (Render to (300,700) on the control palette; Sun Control to
+    /// (540,290) and on to (900,270), right of the Sky & Fog palette; (800,822) to (450,800)),
+    /// and they stay blank until the cursor is over the view area, which brings the object
+    /// counts back (Sphere to (600,330); (450,800) to (640,228) across it). Coming from the view
+    /// area the counts stay over palette background ((370,760), (900,270), (1000,270),
+    /// (699,797)). Called with the element last under the cursor still in `hover`.
+    /// The 0x4062F0 branch for a message with no first line writes the empty string at
+    /// 0x62f490 to both. A change of the counts shows them again (assumed: message 4 draws
+    /// them). REBORN_HELP_NOBLANK: counts whenever no help shows, as before.
+    fn help_track(&mut self, x: i32, y: i32) {
+        let helped = |h: Option<(usize, usize)>| h.is_some_and(|(pi, ei)| self.palettes.get(pi).is_some_and(|p| p.ui.elements.get(ei).is_some_and(|e| p.ui.help.contains_key(&e.name))));
+        let now = self.element_at(x, y);
+        let l = lay();
+        let (ax, ay) = (l.ox + 140, l.oy + 80);
+        if helped(now) || (x >= ax && x < ax + l.aw as i32 && y >= ay && y < ay + l.ah as i32) {
+            self.help_gone = None;
+        } else if helped(self.hover) && std::env::var_os("REBORN_HELP_NOBLANK").is_none() {
+            self.help_gone = Some(self.info.clone());
+        }
+    }
+
     /// The cursor is at (x, y): note it, and which parts of the display palette show their tools.
     ///
     /// Real (cursor jumped from point to point, real/hov4, hov5, hov7): the options show once the
@@ -583,6 +609,7 @@ impl Workspace {
     /// the band beside the palette, so here anywhere off the palette's 8 px surround hides both.
     fn point_at(&mut self, x: i32, y: i32) {
         self.pointer = Some((x, y));
+        self.help_track(x, y);
         for p in &self.palettes {
             let Some(k) = p.ui.elements.iter().position(|o| o.name == "display tools bottom") else { continue };
             let (all, foot) = (p.rect(0), p.rect(k));
@@ -741,7 +768,9 @@ impl Workspace {
                 // and the Create palette's object names from 9 to 3-7 (real/hov1) while its
                 // "Create" title ties (4.6 / 4.8). REBORN_HELP_NOSHIFT: help unshifted, as before.
                 let shift = if std::env::var_os("REBORN_INFO_NOSHIFT").is_some() || (help.is_some() && std::env::var_os("REBORN_HELP_NOSHIFT").is_some()) { 0 } else { 1 };
-                for (elem, txt, size, r) in self.help_lines(help.as_ref().unwrap_or(&self.info)) {
+                let blank = help.is_none() && self.help_gone.as_ref() == Some(&self.info);
+                let none = Vec::new();
+                for (elem, txt, size, r) in self.help_lines(if blank { &none } else { help.as_ref().unwrap_or(&self.info) }) {
                     self.draw_text(&mut px, 0, elem, &txt, size, reborn_core::ui::Rect { left: r.left + shift, right: r.right + shift, ..r });
                 }
                 match (smpte, style, style.and_then(|st| self.fonts.get(&st.font))) {
@@ -5841,15 +5870,15 @@ fn main() {
                     // hover:x,y — x, y in window pixels (the same frame as the cursor).
                     // press:x,y — the mouse held down on the element at a workspace point (its look only).
                     "press" if nums.len() == 2 => {
-                        app.ws.hover = app.ws.element_at(nums[0], nums[1]);
                         app.ws.point_at(nums[0], nums[1]);
+                        app.ws.hover = app.ws.element_at(nums[0], nums[1]);
                         app.ws.pressed = app.ws.hover;
                         app.ws.pressed_part = app.ws.hover.and_then(|h| app.ws.part_at(h.0, h.1, nums[0], nums[1]).map(|k| (h.0, h.1, k)));
                     }
                     // hover:x,y,ms — the same, the cursor having been there for ms milliseconds.
                     "hover" if nums.len() == 2 || nums.len() == 3 => {
-                        app.ws.hover = app.ws.element_at(nums[0], nums[1]);
                         app.ws.point_at(nums[0], nums[1]);
+                        app.ws.hover = app.ws.element_at(nums[0], nums[1]);
                         app.ws.hover_ms = nums.get(2).map(|&n| n as f32);
                     }
                     "render" => {
