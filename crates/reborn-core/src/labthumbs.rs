@@ -51,6 +51,11 @@ pub fn tray_thumbnails(tex: &Texture, perm: &Perm) -> [Vec<[u8; 4]>; 3] {
 
 /// As `tray_thumbnails`, for an N x N image.
 pub fn thumbnails_sized(tex: &Texture, perm: &Perm, n: usize) -> [Vec<[u8; 4]>; 3] {
+    thumbnails_scaled(tex, perm, n, 0.2)
+}
+
+/// As `thumbnails_sized`, the point being (u * scale, v * scale, 0).
+pub fn thumbnails_scaled(tex: &Texture, perm: &Perm, n: usize, scale: f64) -> [Vec<[u8; 4]>; 3] {
     // 0x5b0b64: the output word gets bit 1 (colour) for the thumbnail evaluation.
     let mut t = tex.clone();
     t.outputs |= 2;
@@ -62,7 +67,7 @@ pub fn thumbnails_sized(tex: &Texture, perm: &Perm, n: usize) -> [Vec<[u8; 4]>; 
         for col in 0..n {
             let u = col as f64 / nf;
             let g = Globals { g358: u.abs(), g500: v, g388: 1.0 - u.abs() };
-            let p = [u * 0.2, v * 0.2, 0.0];
+            let p = [u * scale, v * scale, 0.0];
             let (val, bgr) = t.eval(perm, p, &g);
             let i = row * n + col;
             out[0][i] = [bgr[2], bgr[1], bgr[0], 255];

@@ -4666,7 +4666,7 @@ impl App {
             }
         }
         if let Some(d) = &self.dte {
-            d.draw(&mut px, ws_w(), ws_h(), (ws_w() as i32 - dte::W) / 2, (ws_h() as i32 - dte::H) / 2, &|p, x, y, s, c| text(p, x, y, s, c));
+            d.draw(&mut px, ws_w(), ws_h(), (ws_w() as i32 - dte::W) / 2, (ws_h() as i32 - dte::H) / 2, &|p, x, y, s, c| text(p, x, y, s, c), &|p, r, s, f, size, argb, flags| self.ws.ftext(p, r, s, f, size, argb, flags));
         }
         if let Some(pe) = &self.pictedit {
             pe.draw(&mut px, ws_w(), ws_h(), (ws_w() as i32 - pictedit::W) / 2, (ws_h() as i32 - pictedit::H) / 2, &|p, x, y, s, c| text(p, x, y, s, c));

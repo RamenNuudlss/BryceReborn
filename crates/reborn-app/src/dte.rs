@@ -41,6 +41,10 @@ pub struct Dte {
     pub shape: usize,
     /// Which panel the "rocks" show: 0 noise, 1 filter, 2 phase.
     pub panel: usize,
+    /// Which of the noise, filter and phase panels show. Real opens the editor with none
+    /// (real/dte2) and each rock adds its own, the others staying (real/dte4: noise, then filter,
+    /// then phase, all three showing).
+    pub open: [bool; 3],
     /// Noise editor open on (component, phase=true / noise=false); direction or frequency page.
     pub nedit: Option<(usize, bool, bool)>,
     previews: Vec<Image>,
@@ -113,7 +117,7 @@ impl Dte {
             tex.comps.push(default_component());
             tex.ncomp = 1;
         }
-        let mut d = Dte { ui, background: bg, tex, perm, comp: 0, shape: 0, panel: 0, nedit: None, previews: Vec::new(), editing: None, colordlg: None, bryce: bryce.to_path_buf(), status: String::new() };
+        let mut d = Dte { ui, background: bg, tex, perm, comp: 0, shape: 0, panel: 0, open: [std::env::var_os("REBORN_DTE_OLD").is_some(), false, false], nedit: None, previews: Vec::new(), editing: None, colordlg: None, bryce: bryce.to_path_buf(), status: String::new() };
         d.update_previews();
         Some(d)
     }
@@ -145,6 +149,14 @@ impl Dte {
     }
 
     fn render(&self, t: &Texture, n: usize) -> Image {
+        // Flat previews sample as the Materials Lab tray thumbnails do (labthumbs: point
+        // (u * 0.2, v * 0.2, 0) with the slope globals from u and v). Fitted on real/dte3, where
+        // all four previews show that large-scale picture. REBORN_DTE_OLDPREVIEW: ours as before.
+        if self.shape == 0 && std::env::var_os("REBORN_DTE_OLDPREVIEW").is_none() {
+            let sc = std::env::var("REBORN_DTE_PSCALE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.2);
+            let [c, _, _] = reborn_core::labthumbs::thumbnails_scaled(t, &self.perm, n, sc);
+            return Image { w: n, h: n, px: c };
+        }
         let g = reborn_core::btexture::Globals { g358: 0.0, g500: 0.0, g388: 1.0 };
         let mut px = vec![[0u8, 0, 0, 255]; n * n];
         for y in 0..n {
@@ -206,8 +218,19 @@ impl Dte {
         }
     }
 
-    pub fn draw(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, text: &dyn Fn(&mut [[u8; 4]], i32, i32, &str, [u8; 4])) {
+    pub fn draw(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, text: &dyn Fn(&mut [[u8; 4]], i32, i32, &str, [u8; 4]), ftext: crate::attrs::FText) {
         blit(px, w, h, &self.background, ox, oy);
+        if std::env::var_os("REBORN_DTE_OLD").is_none() {
+            self.draw_parts(px, w, h, ox, oy, ftext);
+            self.draw_panels(px, w, h, ox, oy, text, ftext);
+            if let Some((k, phase, freq)) = self.nedit {
+                self.draw_nedit(px, w, h, ox, oy, k, phase, freq, text);
+            }
+            if let Some((_, _, d)) = &self.colordlg {
+                d.draw(px, w, h, ox + (W - d.w) / 2, oy + (H - d.h) / 2, text);
+            }
+            return;
+        }
         let fill = |px: &mut [[u8; 4]], r: (i32, i32, i32, i32), c: [u8; 4]| {
             for y in (oy + r.1).max(0)..(oy + r.3).min(h as i32) {
                 for x in (ox + r.0).max(0)..(ox + r.2).min(w as i32) {
@@ -307,6 +330,173 @@ impl Dte {
         }
         if let Some((_, _, d)) = &self.colordlg {
             d.draw(px, w, h, ox + (W - d.w) / 2, oy + (H - d.h) / 2, text);
+        }
+    }
+
+    /// The editor as real Bryce shows it (real/dte2: WAVE60 of the oldcanyon terrain, opened from
+    /// the Materials Lab tray's second button; everything that differs from "dte background"
+    /// there is one of these). REBORN_DTE_OLD: the earlier stand-in.
+    fn draw_parts(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, ftext: crate::attrs::FText) {
+        let img = |px: &mut [[u8; 4]], n: &str, at: &str| {
+            if let Some(i) = self.ui.images.get(n) {
+                let r = self.el(at);
+                reborn_core::ui::blit_k(px, w, h, i, ox + r.0, oy + r.1, 256, true);
+            }
+        };
+        // Previews: combined (c0) and each component.
+        for (k, n) in ["c0 preview", "c1 preview", "c2 preview", "c3 preview"].iter().enumerate() {
+            if let Some(p) = self.previews.get(k) {
+                let r = self.el(n);
+                blit(px, w, h, p, ox + r.0, oy + r.1);
+            }
+        }
+        // Colour swatches: the colour through "color tab", a 15 px disc (real: round).
+        let tab = self.ui.images.get("color tab");
+        for k in 0..4usize {
+            let map = if k == 0 { &self.tex.colour } else if k <= self.tex.ncomp { &self.tex.comps[k - 1].colour } else { continue };
+            for j in 0..3 {
+                let c = map.c[j];
+                let r = self.el(&format!("c{k} color{j}"));
+                let Some(t) = tab else { continue };
+                for ty in 0..t.h as i32 {
+                    for tx in 0..t.w as i32 {
+                        let (x, y) = (ox + r.0 + tx, oy + r.1 + ty);
+                        if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 {
+                            continue;
+                        }
+                        let a = t.px[ty as usize * t.w + tx as usize][3] as u32;
+                        let d = &mut px[y as usize * w + x as usize];
+                        for (ch, v) in [c[2], c[1], c[0]].into_iter().enumerate() {
+                            d[ch] = ((v as u32 * a + d[ch] as u32 * (255 - a)) / 255) as u8;
+                        }
+                    }
+                }
+            }
+        }
+        // Names.
+        for k in 0..=self.tex.ncomp.min(3) {
+            img(px, &format!("c{k} name"), &format!("c{k} name"));
+        }
+        // Component outputs: the C, A and B buttons show pressed art when on. Component flags
+        // 0x6 light C and B (real: all three WAVE60 components), so C = 2, A = 1, B = 4.
+        for k in 1..=self.tex.ncomp.min(3) {
+            let c = &self.tex.comps[k - 1];
+            for (bit, n) in [(2, "color"), (1, "alpha"), (4, "bump")] {
+                if c.flags & bit != 0 {
+                    img(px, &format!("c{k} {n}"), &format!("c{k} {n}"));
+                }
+            }
+        }
+        // Component tabs 2 and 3 light when the component is there.
+        for k in 2..=self.tex.ncomp.min(3) {
+            img(px, &format!("comp{k} hilite"), &format!("comp{k} hilite"));
+        }
+        // The component the panels act on shows its noise, filter and phase buttons (real:
+        // component 1's three corner buttons lit; the combination has its own).
+        let k = if self.comp >= 3 { 0 } else { self.comp + 1 };
+        for n in ["noise", "filter", "phase"] {
+            img(px, &format!("c{k} {n}"), &format!("c{k} {n}"));
+        }
+        // Preview shape: its button shows "selected".
+        let (sel, at) = [("flat selected", "flat preview"), ("cube selected", "cube preview"), ("sphere selected", "sphere preview")][self.shape.min(2)];
+        img(px, sel, at);
+        // Blend modes: the stored mode is 1-based into the file's menu (blend 1 "Combine",
+        // 10 "Blend Slope" on WAVE60, as real shows), style "blend mode", centred.
+        let names = ["Combine", "Average", "Multiply", "Maximum", "Minimum", "Add", "Sub", "Blend v1", "Blend v2", "Blend Slope", "Blend Altitude", "Blend Orientation", "Fast Slope", "Blend Random", "Blend Min", "Blend Max", "Proc Blend"];
+        let style = |n: &str| self.ui.styles.get(n).map(|st| (st.font.clone(), st.size, st.argb));
+        if let Some((font, size, argb)) = style("blend mode") {
+            for k in 0..2 {
+                if k + 1 < self.tex.ncomp {
+                    let r = self.el(&format!("blend mode {k}"));
+                    let b = self.tex.blend[k];
+                    if let Some(n) = names.get((b - 1).max(0) as usize) {
+                        ftext(px, [ox + r.0, oy + r.1, ox + r.2, oy + r.3], n, &font, size, argb, 0x80);
+                    }
+                }
+            }
+        }
+        if let Some((font, size, argb)) = style("status text") {
+            let r = self.el("status text");
+            // 1 px up and left of the rect's corner (best of 35 shifts against real/dte2).
+            let d = if std::env::var_os("REBORN_DTE_STATUS0").is_some() { 0 } else { 1 };
+            ftext(px, [ox + r.0 - d, oy + r.1 - d, ox + r.2, oy + r.3], "Deep Texture Editor", &font, size, argb, 0);
+        }
+    }
+
+    /// The showing panels, in the file's order (filter, noise, phase), as real draws them
+    /// (real/dte4): text in the file's styles, the selected component's bullet, the scrubbers.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_panels(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, text: &dyn Fn(&mut [[u8; 4]], i32, i32, &str, [u8; 4]), ftext: crate::attrs::FText) {
+        let img = |px: &mut [[u8; 4]], n: &str, r: (i32, i32, i32, i32)| {
+            if let Some(i) = self.ui.images.get(n) {
+                reborn_core::ui::blit_k(px, w, h, i, ox + r.0, oy + r.1, 256, true);
+            }
+        };
+        let style = |n: &str| self.ui.styles.get(n).map(|st| (st.font.clone(), st.size, st.argb));
+        let put = |px: &mut [[u8; 4]], st: &str, el: &str, s: &str| {
+            if let Some((font, size, argb)) = style(st) {
+                let r = self.el(el);
+                if !ftext(px, [ox + r.0, oy + r.1, ox + r.2, oy + r.3], s, &font, size, argb, 0x80) {
+                    text(px, ox + r.0 + 2, oy + r.1 + 4, s, [20, 20, 20, 255]);
+                }
+            }
+        };
+        let shown = |n: &str, v: f64| match &self.editing {
+            Some((e, t)) if e == n => format!("{t}_"),
+            _ => num4(v),
+        };
+        let bullet = if self.comp >= 3 { 4 } else { self.comp + 1 };
+        let c = &self.tex.comps[self.comp.min(self.tex.ncomp - 1)];
+        for (k, n) in [(1, "filter background"), (0, "noise background"), (2, "phase background")] {
+            if !self.open[k] {
+                continue;
+            }
+            img(px, n, self.el(n));
+            match k {
+                1 => {
+                    let f = self.filter_val();
+                    // The file's "filter function" menu, indexed by the kind (WAVE60's
+                    // component 1 has 9, "X(a*Slope+b)", as real shows).
+                    let names = ["None", "Quantize (Xa+b, c)", "SawWave(Xa+b)", "Sin(aX)+b", "Abs(aX+b)", "(X pwr a)+ b", "Gaussian(a(X+ b))", "Clip aX+b", "Xb+a(Altitude-Slope)", "X(a*Slope+b)", "X(a*Altitude+b)", "X(a*Orientation+b)", "Smooth Clip aX+b", "Snow Puddles"];
+                    put(px, "filter list", "filter list", names.get(f.kind.max(0) as usize).copied().unwrap_or(""));
+                    for (n, v) in [("filter A value", f.gain as f64), ("filter B value", f.bias as f64), ("filter C value", f.n as f64)] {
+                        put(px, "filter values", n, &shown(n, v));
+                    }
+                    // The curve: ours plots the filter at constant slope and altitude, one pixel
+                    // wide in real's green; real's own plot (an oscillating trace for WAVE60's
+                    // component 1) is not understood.
+                    let r = self.el("filter preview");
+                    let g = reborn_core::btexture::Globals { g358: 0.0, g500: 0.0, g388: 1.0 };
+                    let (cw, ch) = (r.2 - r.0, r.3 - r.1);
+                    for i in 0..cw {
+                        let v = reborn_core::btexture::filter(i as f64 / (cw - 1) as f64, &f, &g).clamp(0.0, 1.0);
+                        let y = oy + r.3 - 2 - (v * (ch - 4) as f64) as i32;
+                        let x = ox + r.0 + i;
+                        if x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h {
+                            px[y as usize * w + x as usize] = [0, 126, 97, 255];
+                        }
+                    }
+                    img(px, "filter bullet", self.el(&format!("filter comp{bullet}")));
+                }
+                2 => {
+                    put(px, "np values", "phase value", &shown("phase value", c.turb));
+                    img(px, "np select bullet", self.el(&format!("phase comp{bullet}")));
+                    // Pin from the left end of its track for 0 (real: WAVE60's 0 phase).
+                    let (t, s) = (self.el("phase scrubber pin"), self.el("phase scrubber"));
+                    let x = t.0 - (s.2 - s.0) / 2 + ((c.turb / 2.0).clamp(0.0, 1.0) * (t.2 - t.0) as f64) as i32;
+                    img(px, "phase scrubber", (x, s.1, x + s.2 - s.0, s.3));
+                }
+                _ => {
+                    // Real reads 0 with the pin at the middle of its track for WAVE60, whose
+                    // component 1 has a frequency of 41.9: taken to be a change from the
+                    // texture as opened, so 0 until it is dragged. REBORN_DTE_NOISEFREQ: the
+                    // frequency, as before.
+                    let f = if std::env::var_os("REBORN_DTE_NOISEFREQ").is_some() { (c.m[0] * c.m[0] + c.m[3] * c.m[3] + c.m[6] * c.m[6]).sqrt() } else { 0.0 };
+                    put(px, "np values", "noise value", &shown("noise value", f));
+                    img(px, "np select bullet", self.el(&format!("noise comp{bullet}")));
+                    img(px, "noise scrubber", self.el("noise scrubber"));
+                }
+            }
         }
     }
 
@@ -459,6 +649,8 @@ impl Dte {
         for (k, n) in ["noise rock", "filter rock", "phase rock"].iter().enumerate() {
             if inside(self.el(n)) {
                 self.panel = k;
+                // Taken to hide a showing panel again (not captured).
+                self.open[k] = !self.open[k] || std::env::var_os("REBORN_DTE_OLD").is_some();
                 return LabResult::Redraw;
             }
         }
@@ -568,6 +760,7 @@ impl Dte {
             for (p, n) in [(0, "noise"), (1, "filter"), (2, "phase")] {
                 if inside(self.el(&format!("c{k} {n}"))) {
                     self.panel = p;
+                    self.open[p] = true;
                     self.comp = if k == 0 { 3 } else { k - 1 };
                     if p == 0 && k == 0 {
                         self.comp = 0;
@@ -577,7 +770,14 @@ impl Dte {
                 }
             }
         }
-        // Panels.
+        // Panels: the showing one under the click, topmost first (phase, noise, filter: the
+        // file's priorities 64, 48, 32).
+        if std::env::var_os("REBORN_DTE_OLD").is_none() {
+            match [(2, "phase background"), (0, "noise background"), (1, "filter background")].iter().find(|(k, n)| self.open[*k] && inside(self.el(n))) {
+                Some((k, _)) => self.panel = *k,
+                None => return LabResult::None,
+            }
+        }
         match self.panel {
             1 => {
                 if inside(self.el("filter list")) {
@@ -760,4 +960,12 @@ mod tests {
         eprintln!("{vals:?} supported {}", t.supported());
         assert!(hi - lo > 0.05, "texture is flat: {vals:?}");
     }
+}
+
+/// A number as the editor's fields show it: up to four decimals, trailing zeros dropped
+/// (real/dte4: -4, 2.4747, 2).
+fn num4(v: f64) -> String {
+    let s = format!("{v:.4}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s == "-0" { "0".into() } else { s.to_string() }
 }

@@ -780,3 +780,53 @@ With the mouse held down on it an element shows its "selected" image whole, and 
 the YZ camera control, the sphere icon, Resize X+, Resize all and the Rotate X ring: ours has no
 pixel more than 4 levels off on any of the five (it kept the hover look before).
 `REBORN_NOPRESSLOOK`; script `press:x,y`.
+
+## Deep Texture Editor
+
+Compared with real Bryce 3D: oldcanyon, Ctrl+A, Ctrl+M, then the second button at the top left
+of texture tray A (812, 325), which opens the editor on WAVE60 (`real/dte2`, `real/dte3`; the
+first button opens the "Edit Texture" popup instead, `real/dte1/edittex.png`). The editor sits
+at (320, 272), centred. Everything real draws over "dte background" was located by differencing
+the two and matching the difference to dteditors.dat's elements. Mean difference over the
+editor 9.3 before, 3.5 after (outside the four previews 4.1 -> 1.1). `REBORN_DTE_OLD` draws the
+earlier stand-in.
+
+- **No panel at first.** Real opens with none of the noise, filter and phase panels showing;
+  a rock or a component's corner button opens one. Ours showed the noise panel.
+- **Swatches** are the colour through "color tab", a 15 px disc (ours were squares).
+- **Output buttons.** A component's C, A and B buttons show their pressed art ("c1 color" ..)
+  when on; component flags 0x6 light C and B, as on all three WAVE60 components, so C = 2,
+  A = 1, B = 4. The combination's own buttons are not drawn. Ours drew yellow bars.
+- **Tabs 2 and 3** light ("comp2 hilite", "comp3 hilite") when the component is there.
+- **Corner buttons.** The component the panels act on shows its noise, filter and phase
+  buttons ("c1 noise" ..): component 1's three are lit on opening.
+- **Preview shape.** The flat button shows "flat selected".
+- **Blend names** come from the file's menu, the stored mode 1-based: WAVE60's 1 and 10 read
+  "Combine" and "Blend Slope". Style "blend mode" (Helvetica 14, grey 0xa7), centred in the
+  element. Ours printed "Multiply" and "Max" in the bitmap font.
+- **Status line** reads "Deep Texture Editor" in style "status text" (Helvetica Bold 15, grey
+  0x8e), 1 px up and left of its rect (best of 35 shifts). Ours printed the component's noise
+  settings. `REBORN_DTE_STATUS0`: at the rect.
+- **Flat previews** sample as the tray thumbnails do (point (u * 0.2, v * 0.2, 0) with the
+  slope globals, `labthumbs`): real's previews are that large-scale picture, stable after 20 s
+  (`real/dte3`), and the editor difference falls 6.8 -> 3.5. Scales 0.3 to 0.8 all score worse
+  (`REBORN_DTE_PSCALE`). `REBORN_DTE_OLDPREVIEW`: ours as before. Real's previews show finer
+  detail than ours at the same layout; not explained.
+
+- **Panels** (`real/dte4`: the noise, filter and phase rocks clicked in turn). Each rock adds its
+  panel and the others stay, so all three can show; ours showed one at a time. They sit where
+  ours did (0 px). Text is in the file's styles: the filter's name from its "filter function"
+  menu indexed by the kind (WAVE60 component 1: 9, "X(a*Slope+b)") in "filter list", centred;
+  a, b and c in "filter values" with up to four decimals and no trailing zeros (-4, 2.4747,
+  2); the noise and phase values in "np values". The selected component's bullet ("filter
+  bullet", "np select bullet") marks its dot; the phase pin sits at the left end for 0, the
+  noise pin at the middle with the value 0 (WAVE60's frequency is 41.9, so the noise slider is
+  taken to be a change from the texture as opened; `REBORN_DTE_NOISEFREQ` shows the
+  frequency). A click goes to the showing panel under it, topmost first; a second click on a
+  rock is taken to hide its panel (not captured). Difference with all three open: filter panel
+  38.8 -> 3.8, noise 22.6 -> 2.1, phase 2.8 -> 1.9, editor 14.0 -> 4.0.
+
+Open: real's filter curve for WAVE60 component 1 is an oscillating trace (high, low, high,
+then 0 from 57 % of the width), not the plot of the filter at constant slope that ours draws;
+the noise and phase panels' green edit light; the noise editor, the cube and sphere previews,
+the blend menus and hover in the editor were not compared.
