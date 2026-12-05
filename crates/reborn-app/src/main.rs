@@ -3776,7 +3776,10 @@ impl App {
             q.draw(&mut px, ws_w(), ws_h(), (ws_w() as i32 - qtex::W) / 2, (ws_h() as i32 - qtex::H) / 2, &|p, x, y, s, c| text(p, x, y, s, c));
         }
         if let Some((_, lab)) = &self.lightlab {
-            lab.draw(&mut px, ws_w(), ws_h(), (ws_w() as i32 - lab.w) / 2, (ws_h() as i32 - lab.h) / 2, &|p, x, y, s, c| text(p, x, y, s, c));
+            // Centred, odd sizes rounding to the right and down (real 239 x 175 lab at (521, 425)).
+            let (lx, ly) = ((ws_w() as i32 - lab.w + 1) / 2, (ws_h() as i32 - lab.h + 1) / 2);
+            drop_shadow(&mut px, ws_w(), ws_h(), (lx, ly, lab.w, lab.h));
+            lab.draw(&mut px, ws_w(), ws_h(), lx, ly, &|p, x, y, s, c| text(p, x, y, s, c));
         }
         if let Some(tr) = &self.timeroom {
             let tracks = self.tr_tracks();
@@ -4074,7 +4077,7 @@ impl ApplicationHandler for App {
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } if self.lightlab.is_some() && self.browse.is_none() => {
                 let (cx, cy) = self.ws_cursor();
                 let lab = &mut self.lightlab.as_mut().unwrap().1;
-                let (x, y) = ((ws_w() as i32 - lab.w) / 2, (ws_h() as i32 - lab.h) / 2);
+                let (x, y) = ((ws_w() as i32 - lab.w + 1) / 2, (ws_h() as i32 - lab.h + 1) / 2);
                 let r = if state == ElementState::Pressed { lab.press(cx - x, cy - y) } else { lab.release() };
                 self.lightlab_result(r);
             }
@@ -4082,7 +4085,7 @@ impl ApplicationHandler for App {
                 self.cursor = (position.x, position.y);
                 let (cx, _) = self.ws_cursor();
                 let lab = &mut self.lightlab.as_mut().unwrap().1;
-                let r = lab.motion(cx - (ws_w() as i32 - lab.w) / 2);
+                let r = lab.motion(cx - (ws_w() as i32 - lab.w + 1) / 2);
                 self.lightlab_result(r);
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && self.lightlab.is_some() && self.browse.is_none() => {
@@ -5035,4 +5038,41 @@ fn popup_box(items: &[String], x: i32, y: i32) -> (i32, i32, i32) {
 fn load_image(p: &std::path::Path) -> Option<Image> {
     let b = std::fs::read(p).ok()?;
     reborn_core::import::decode_bmp(&b).or_else(|| decode_png(&b))
+}
+
+/// The soft shadow under a floating dialog: the dialog's rectangle moved 10 right and 10 down,
+/// Gaussian-blurred (sigma 6) and darkening what is under it by up to 0.635. Fitted on the real
+/// Light Lab over the duck wireframe (before / after opening, pixel ratios right of and below the
+/// dialog: 0.33 at its right edge, 0.43 under its bottom edge, gone 28 px out; mean squared error
+/// of the ratio 0.0019). REBORN_DLG_NOSHADOW: none.
+fn drop_shadow(px: &mut [[u8; 4]], w: usize, h: usize, (x0, y0, dw, dh): (i32, i32, i32, i32)) {
+    if std::env::var_os("REBORN_DLG_NOSHADOW").is_some() {
+        return;
+    }
+    let (off, sigma, strength) = (10.0f32, 6.0f32, 0.635f32);
+    // erf (Abramowitz and Stegun 7.1.26, error under 1.5e-7).
+    let erf = |x: f32| {
+        let t = 1.0 / (1.0 + 0.327_591_1 * x.abs());
+        let y = 1.0 - (((((1.061_405_4 * t - 1.453_152_1) * t) + 1.421_413_7) * t - 0.284_496_74) * t + 0.254_829_6) * t * (-x * x).exp();
+        if x < 0.0 { -y } else { y }
+    };
+    let k = 1.0 / (sigma * std::f32::consts::SQRT_2);
+    // Coverage of the blurred box along one axis at pixel centre p.
+    let cover = |p: f32, a: f32, b: f32| 0.5 * (erf((b - p) * k) - erf((a - p) * k));
+    let (sx0, sy0) = (x0 as f32 + off, y0 as f32 + off);
+    let (sx1, sy1) = (sx0 + dw as f32, sy0 + dh as f32);
+    let reach = (3.0 * sigma) as i32 + 1;
+    for y in (y0 + off as i32 - reach).max(0)..(y0 + dh + off as i32 + reach).min(h as i32) {
+        let fy = cover(y as f32 + 0.5, sy0, sy1);
+        for x in (x0 + off as i32 - reach).max(0)..(x0 + dw + off as i32 + reach).min(w as i32) {
+            if x >= x0 && x < x0 + dw && y >= y0 && y < y0 + dh {
+                continue;
+            }
+            let f = 1.0 - strength * fy * cover(x as f32 + 0.5, sx0, sx1);
+            let p = &mut px[y as usize * w + x as usize];
+            for c in 0..3 {
+                p[c] = (p[c] as f32 * f).round() as u8;
+            }
+        }
+    }
 }

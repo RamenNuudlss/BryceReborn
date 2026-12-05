@@ -182,6 +182,31 @@ outside the repo).
   * Real calypso's cone lights are much smaller than our white light cones.
   * Some of oldcanyon's mid-distance terrain rows are missing in real for no known reason.
 
+## Light Lab (editlight.dat)
+
+Matched against the real "Edit Lights" dialog. The capture opens duck, clicks the radial light in
+the Create palette (785, 295), then the light's E button (709, 575): `real/ll/s2.png`, outside the repo.
+
+* **Size and place.** The real dialog is 239 × 175, as large as its elements: title bar from
+  (521, 425), last column 759, last row 599. It is centred with odd sizes rounding right and
+  down. Ours was 240 × 176 at (520, 424), with a 1-pixel border of fill grey.
+  REBORN_LL_OLDSIZE gives the old size.
+* **Bottom strip.** This is a colour element (`coel`): ARGB at 0x18 of the record, ff 71 71 71 in
+  editlight.dat, which is the real bar's 113 grey. `UiFile::colors` reads these. The gel button
+  art blends over it (123 over our old 180 fill, 113 over the real strip).
+* **Status line.** Empty when the lab opens. It shows the knob value only while a knob is
+  dragged. REBORN_LL_STATUS shows the intensity all the time, as before.
+* **Preview.** A floor under a black sky, lit only by the light: rows 0–38 of the 102 × 77
+  preview are black, the floor is 50 grey at the horizon, and a saturated pool sits near the
+  bottom. There is no ball. Fitted with REBORN_LLP (camera 1 up looking level at 45°, light 1.15
+  up and 1.6 in front, ambient 0.79, floor 0.7): mean difference 5.2, against 29 for the old ball
+  view (REBORN_LL_BALL). The real pool is a softer ellipse than ours.
+* **Drop shadow.** Floating dialogs cast a shadow: the dialog rectangle moved (10, 10),
+  Gaussian-blurred with σ 6, darkening by up to 0.635 (fitted on before/after ratios; squared
+  error 0.0019). The bands right of and below the dialog go from 29 / 31 to 7.7 / 6.4 mean
+  difference. REBORN_DLG_NOSHADOW turns it off.
+* **Result.** Dialog area mean difference 23.4 → 2.3.
+
 ## Materials Lab (materialcomposer.dat, colorpicker.dat)
 
 * A modal 640×480 panel, centred on the workspace. Element rects are relative to their group:

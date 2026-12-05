@@ -51,11 +51,24 @@ pub fn texture_gel() -> Image {
 impl LightLab {
     pub fn open(bryce: &std::path::Path, light: &Light) -> Option<LightLab> {
         let ui = UiFile::load(&bryce.join("Data").join("editlight.dat")).ok()?;
-        let (w, h) = (240, 176);
+        // The dialog is as large as its elements: 239 x 175 (real Light Lab, duck scene: title
+        // bar from (521, 425), last column 759, last row 599). REBORN_LL_OLDSIZE: the old 240 x 176.
+        let (mut w, mut h) = ui.elements.iter().fold((0, 0), |(w, h), e| (w.max(e.rect.right), h.max(e.rect.bottom)));
+        if std::env::var_os("REBORN_LL_OLDSIZE").is_some() || w <= 0 || h <= 0 {
+            (w, h) = (240, 176);
+        }
         let mut bg = Image { w: w as usize, h: h as usize, px: vec![[180, 180, 180, 255]; (w * h) as usize] };
         for n in ["edit light title", "edit light background", "bottom color strip"] {
-            if let (Some(e), Some(i)) = (ui.elements.iter().find(|e| e.name == n), ui.images.get(n)) {
+            let Some(e) = ui.elements.iter().find(|e| e.name == n) else { continue };
+            if let Some(i) = ui.images.get(n) {
                 blit(&mut bg.px, bg.w, bg.h, &opaque(i), e.rect.left, e.rect.top);
+            } else if let Some(c) = ui.colors.get(n) {
+                // A colour element (the bottom strip, 113 grey in the real Light Lab).
+                for y in e.rect.top.max(0)..e.rect.bottom.min(h) {
+                    for x in e.rect.left.max(0)..e.rect.right.min(w) {
+                        bg.px[(y * w + x) as usize] = [c[0], c[1], c[2], 255];
+                    }
+                }
             }
         }
         for (b, face) in [("ok", "ok normal"), ("cancel", "cancel normal")] {
@@ -73,19 +86,32 @@ impl LightLab {
         self.ui.elements.iter().find(|e| e.name == name).map_or((0, 0, 0, 0), |e| (e.rect.left, e.rect.top, e.rect.right, e.rect.bottom))
     }
 
-    /// Preview: a grey ball on a floor lit only by this light, seen from the front.
+    /// Preview: a floor under a black sky lit only by this light, as the real lab shows it (radial
+    /// light, duck scene: rows 0-38 of the 102 x 77 preview black, the floor 50 grey at the horizon
+    /// and a saturated pool centred near the bottom). Camera 1 up looking level (45 degrees), the
+    /// light 1.15 up and 1.6 in front of it, ambient 0.79 on a 0.7 floor: fitted against that
+    /// capture, mean difference 5.2 (the old ball view 29). The real pool is a softer ellipse than
+    /// ours. REBORN_LL_BALL: the old ball-on-a-floor view.
     pub fn update_preview(&mut self) {
         use reborn_core::scene::{Camera, Object, Shape, Xform};
+        let ball = std::env::var_os("REBORN_LL_BALL").is_some();
+        // REBORN_LLP=<camera height>,<fov>,<light y>,<light z>,<ambient>,<albedo>,<intensity x>: fitting aid.
+        let p: Vec<f32> = std::env::var("REBORN_LLP").ok().map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_default();
+        let g = |k: usize, d: f32| p.get(k).copied().unwrap_or(d);
         let mut sc = reborn_core::presets::classic();
-        sc.objects = vec![
-            Object { csg: None, name: "floor".into(), shape: Shape::Plane { y: 0.0 }, material: reborn_core::material::Material::matte(Vec3::splat(0.7)), xform: None, wire: None },
-            Object { csg: None, name: "ball".into(), shape: Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, material: reborn_core::material::Material::matte(Vec3::splat(0.8)), xform: Xform::from_world(Mat3::from_diagonal(Vec3::splat(2.0)), Vec3::new(0.0, 1.0, 0.0)), wire: None },
-        ];
+        sc.objects = vec![Object { csg: None, name: "floor".into(), shape: Shape::Plane { y: 0.0 }, material: reborn_core::material::Material::matte(Vec3::splat(if ball { 0.7 } else { g(5, 0.7) })), xform: None, wire: None }];
+        if ball {
+            sc.objects.push(Object { csg: None, name: "ball".into(), shape: Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, material: reborn_core::material::Material::matte(Vec3::splat(0.8)), xform: Xform::from_world(Mat3::from_diagonal(Vec3::splat(2.0)), Vec3::new(0.0, 1.0, 0.0)), wire: None });
+        }
         let mut l = self.light.clone();
+        if !ball {
+            l.intensity *= g(6, 1.0);
+        }
         // The light above and in front of the ball; spots aim at it.
-        l.position = Vec3::new(0.0, 4.0, 2.0);
+        l.position = if ball { Vec3::new(0.0, 4.0, 2.0) } else { Vec3::new(0.0, g(2, 1.15), g(3, 5.4)) };
+        let aim = if ball { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(0.0, 0.0, l.position.z) };
         if l.cone.is_some() {
-            let d = (Vec3::new(0.0, 1.0, 0.0) - l.position).normalize();
+            let d = (aim - l.position).normalize();
             let right = d.cross(Vec3::Z).normalize_or_zero();
             let right = if right == Vec3::ZERO { Vec3::X } else { right };
             let fwd = right.cross(-d);
@@ -93,12 +119,23 @@ impl LightLab {
             l.cone = l.cone.map(|(_, sq)| (world.inverse(), sq));
         }
         if l.parallel.is_some() {
-            l.parallel = Some((Vec3::new(0.0, 1.0, 0.0) - l.position).normalize());
+            l.parallel = Some((aim - l.position).normalize());
         }
         sc.lights = vec![l];
         sc.sky.sun_color = Vec3::ZERO;
-        sc.sky.ambient = Vec3::splat(0.05);
-        sc.camera = Camera::look(Vec3::new(0.0, 2.5, 7.0), Vec3::new(0.0, 1.0, 0.0), 45.0);
+        if ball {
+            sc.sky.ambient = Vec3::splat(0.05);
+            sc.camera = Camera::look(Vec3::new(0.0, 2.5, 7.0), Vec3::new(0.0, 1.0, 0.0), 45.0);
+        } else {
+            sc.sky.ambient = Vec3::splat(g(4, 0.79));
+            sc.sky.zenith = Vec3::ZERO;
+            sc.sky.horizon = Vec3::ZERO;
+            sc.sky.cloud_cover = 0.0;
+            sc.sky.haze_density = 0.0;
+            sc.sky.fog_density = 0.0;
+            let h = g(0, 1.0);
+            sc.camera = Camera::look(Vec3::new(0.0, h, 7.0), Vec3::new(0.0, h, 0.0), g(1, 45.0));
+        }
         let r = self.rect("light preview");
         let (pw, ph) = ((r.2 - r.0).max(8) as usize, (r.3 - r.1).max(8) as usize);
         let rgb = sc.render(&reborn_core::render::RenderSettings { width: pw, height: ph, aa: 1, max_depth: 2 });
@@ -137,12 +174,17 @@ impl LightLab {
             let r = self.rect("light preview");
             blit(px, w, h, p, ox + r.0, oy + r.1);
         }
+        // The status line shows a knob's value while it is dragged; the real lab opens with it
+        // empty. REBORN_LL_STATUS: always show the intensity, as before.
         let r = self.rect("status text");
         let s = match self.drag {
-            Some((1, _, _)) => format!("Soft {:.0}", self.light.softness * 100.0),
-            _ => format!("Int {:.0}", self.light.intensity * 10.0),
+            Some((1, _, _)) => Some(format!("Soft {:.0}", self.light.softness * 100.0)),
+            Some(_) => Some(format!("Int {:.0}", self.light.intensity * 10.0)),
+            None => std::env::var_os("REBORN_LL_STATUS").map(|_| format!("Int {:.0}", self.light.intensity * 10.0)),
         };
-        text(px, ox + r.0, oy + r.1 + 2, &s, [30, 30, 30, 255]);
+        if let Some(s) = s {
+            text(px, ox + r.0, oy + r.1 + 2, &s, [30, 30, 30, 255]);
+        }
         for (k, (n, on, off)) in [("picttextures", "pict gels selected", "pict gels normal"), ("texture gels", "texture gels selected", "texture gels normal")].iter().enumerate() {
             let r = self.rect(n);
             if let Some(i) = self.ui.images.get(if self.gel_kind == k + 1 { *on } else { *off }) {

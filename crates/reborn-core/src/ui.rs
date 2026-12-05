@@ -91,6 +91,9 @@ pub struct UiFile {
     /// Children per parent element name, from the "eset" records (each eset is named after the
     /// element that owns it; entries name their children).
     pub esets: HashMap<String, Vec<Child>>,
+    /// Colour elements ("coel"): name -> RGBA. The record holds ARGB at 0x18 (editlight.dat's
+    /// "bottom color strip": ff 71 71 71, the 113 grey of the real Light Lab's bottom bar).
+    pub colors: HashMap<String, [u8; 4]>,
     /// Rectangles (palette coordinates) set by the application, as Bryce's own palette code
     /// moves elements at run time (the time guide's scrubber and recorded span). They replace
     /// the computed placement; children are placed inside them.
@@ -164,7 +167,7 @@ fn strings(d: &[u8]) -> Vec<String> {
 impl UiFile {
     /// A file with nothing in it (placeholder while swapping palettes).
     pub fn empty() -> UiFile {
-        UiFile { canvas: (0, 0), elements: Vec::new(), images: HashMap::new(), images_by_id: HashMap::new(), esets: HashMap::new(), overrides: HashMap::new(), texts: HashMap::new(), styles: HashMap::new(), help: HashMap::new() }
+        UiFile { canvas: (0, 0), elements: Vec::new(), images: HashMap::new(), images_by_id: HashMap::new(), esets: HashMap::new(), colors: HashMap::new(), overrides: HashMap::new(), texts: HashMap::new(), styles: HashMap::new(), help: HashMap::new() }
     }
 
     pub fn load(path: &std::path::Path) -> Result<UiFile, String> {
@@ -319,7 +322,12 @@ impl UiFile {
                 (name, FontStyle { font: cstr(&d[0x1c..0x3c]), size: f(0x3c), argb: be32(d, 0x4c), justify: [f(0x50), f(0x54)] })
             })
             .collect();
-        Ok(UiFile { canvas, elements, images, images_by_id, esets, overrides: HashMap::new(), texts, styles, help })
+        let colors = records(&c, "coel")
+            .into_iter()
+            .filter(|(_, _, _, d)| d.len() >= 0x1c)
+            .map(|(_, name, _, d)| (name, [d[0x19], d[0x1a], d[0x1b], d[0x18]]))
+            .collect();
+        Ok(UiFile { canvas, elements, images, images_by_id, esets, colors, overrides: HashMap::new(), texts, styles, help })
     }
 
     /// The image an element shows in state `state` (0 = normal): its ixim state image, else an
