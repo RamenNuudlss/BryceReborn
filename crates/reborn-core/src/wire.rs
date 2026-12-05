@@ -26,6 +26,11 @@ pub struct WireStyle {
     pub paper: bool,
     /// The selected light (drawn in the selection colour, with the box and handles).
     pub sel_light: Option<usize>,
+    /// Objects drawn at half the wire resolution, 16 steps: those made in this session. Real duck
+    /// scene, blurred difference at 32 / 16 steps: new cylinder 2.48 / 1.50, new cone 2.01 / 1.58,
+    /// new ellipsoid 4.42 / 2.28, while objects loaded from files keep 32 (calypso 1.459 / 1.642,
+    /// arrangingobjectscompleted 8.51 / 9.05, selected or not). REBORN_WIRE_NOHALF: 32 for all.
+    pub half_res: Vec<usize>,
     /// Ground shadow opacity (0: none) and the height they are dropped onto.
     pub shadow_alpha: f32,
     pub shadow_y: f32,
@@ -34,7 +39,7 @@ pub struct WireStyle {
 impl Default for WireStyle {
     fn default() -> Self {
         // Colours sampled from the original's wireframe view.
-        WireStyle { background: [222, 222, 222, 255], object: [90, 90, 90, 255], ground: [210, 120, 210, 255], selected: [220, 30, 30, 255], depth_cue: false, hidden: Vec::new(), origins: Vec::new(), near: 0.01, near_rel: 0.0, paper: false, sel_light: None, shadow_alpha: 0.0, shadow_y: 0.0 }
+        WireStyle { background: [222, 222, 222, 255], object: [90, 90, 90, 255], ground: [210, 120, 210, 255], selected: [220, 30, 30, 255], depth_cue: false, hidden: Vec::new(), origins: Vec::new(), near: 0.01, near_rel: 0.0, paper: false, sel_light: None, half_res: Vec::new(), shadow_alpha: 0.0, shadow_y: 0.0 }
     }
 }
 
@@ -460,8 +465,14 @@ impl Layer {
 
 /// Local-space outline segments of a shape (our local frames; see scene.rs).
 fn outline(shape: &Shape) -> Vec<(Vec3, Vec3)> {
+    outline_n(shape, 32)
+}
+
+/// `shape`'s wire outline with round primitives drawn in `N` steps: 32 for objects loaded from a
+/// file, 16 for objects made in this session (see WireStyle::half_res).
+#[allow(non_snake_case)]
+fn outline_n(shape: &Shape, N: usize) -> Vec<(Vec3, Vec3)> {
     use std::f32::consts::{FRAC_PI_2, PI, TAU};
-    const N: usize = 32;
     let coarse = std::env::var_os("REBORN_WIRE_COARSE").is_some();
     let mut s = Vec::new();
     let ring = |s: &mut Vec<(Vec3, Vec3)>, f: &dyn Fn(f32) -> Vec3, n: usize| {
@@ -506,11 +517,19 @@ fn outline(shape: &Shape) -> Vec<(Vec3, Vec3)> {
         }
         Shape::Torus { ring: rr, tube } if !coarse => {
             let (rr, tb) = (*rr, *tube);
-            for k in 0..N {
-                let a = k as f32 * TAU / N as f32;
+            // 16 circles round the tube (N for a new object) and 32 tube sections: blurred difference from the real new torus
+            // (duck scene) 2.79, against 3.57 for 32 x 32, 3.21 for 12 x 24, 3.36 for 24 x 48.
+            // REBORN_WIRE_TORUS=<circles round the tube>,<tube sections>,<segments>: other counts.
+            let v: Vec<usize> = std::env::var("REBORN_WIRE_TORUS").ok().map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_default();
+            let (nc, ns, seg) = (v.first().copied().unwrap_or(N), v.get(1).copied().unwrap_or(32), v.get(2).copied().unwrap_or(32));
+            for k in 0..nc {
+                let a = k as f32 * TAU / nc as f32;
                 let (y, r) = (a.sin() * tb, rr + a.cos() * tb);
-                ring(&mut s, &|t| Vec3::new(t.cos() * r, y, t.sin() * r), N);
-                ring(&mut s, &|t| Vec3::new(a.cos() * (rr + t.cos() * tb), t.sin() * tb, a.sin() * (rr + t.cos() * tb)), N);
+                ring(&mut s, &|t| Vec3::new(t.cos() * r, y, t.sin() * r), seg);
+            }
+            for k in 0..ns {
+                let a = k as f32 * TAU / ns as f32;
+                ring(&mut s, &|t| Vec3::new(a.cos() * (rr + t.cos() * tb), t.sin() * tb, a.sin() * (rr + t.cos() * tb)), seg);
             }
         }
         Shape::Sphere { center, radius } => {
@@ -578,7 +597,8 @@ fn outline(shape: &Shape) -> Vec<(Vec3, Vec3)> {
             // 32 grid lines a side: the real calypso terrain (256 samples) crosses rows 720-760 of the
             // screen 16, 14 and 13 times, as ours does with 32 (24 gave 13, 11, 10).
             // REBORN_WIRE_TLINES=<n> for another count (24 was the old one).
-            let lines = std::env::var("REBORN_WIRE_TLINES").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(32);
+            // A terrain made in this session gets 16, like the other new objects (N).
+            let lines = std::env::var("REBORN_WIRE_TLINES").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(N);
             let step = (n / lines).max(1);
             let at = |i: usize, j: usize| {
                 let hgt = t.field.h[j.min(n - 1) * n + i.min(n - 1)];
@@ -753,7 +773,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             let f = std::env::var("REBORN_WIRE_GROUPALPHA").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.5);
             col[3] = (255.0 * f.clamp(0.0, 1.0)) as u8;
         }
-        let edges = if as_box.contains(&i) { outline(&Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) }) } else { outline(&o.shape) };
+        let edges = if as_box.contains(&i) { outline(&Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) }) } else if style.half_res.contains(&i) && std::env::var_os("REBORN_WIRE_NOHALF").is_none() { outline_n(&o.shape, 16) } else { outline(&o.shape) };
         for (a, b) in edges {
             strokes.push((m * a + t, m * b + t, col, i));
         }

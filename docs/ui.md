@@ -583,3 +583,36 @@ every selected object the family's wire colour.
 
 Open: the names of families 1-24 are not captured (ours says "Family N"); the choice is not
 written back on save; the colour slot does not open the colour picker.
+
+## New objects from the Create palette
+
+Real Bryce 3D captures real/new_<class> (duck scene, one click on the palette icon, then a click
+on the A chiclet). "Handles" counts 3 x 3 cells of the selection handles and chiclet outlines that
+coincide with the real ones; the difference is the blurred mean over the document.
+
+| class | handles (real / ours / shared) | difference | change |
+|---|---|---|---|
+| sphere | 49 / 49 / 49 | 1.00 | wire steps |
+| ellipsoid | 49 / 49 / 49 | 1.05 | wire steps |
+| cylinder | 49 / 49 / 49 | 0.88 | wire steps |
+| cone | 49 / 49 / 49 | 0.90 | wire steps |
+| pyramid | 49 / 49 / 49 | 0.89 | none |
+| cube | 49 / 49 / 49 | 1.01 | was hanging one unit above the ground |
+| torus | 56 / 56 / 56 | 0.98 | was lying flat and floating; now upright, 2 x 2 x 0.5 |
+| terrain | 45 / 45 / 22 | 2.28 | box 8 x 2 x 8 (was 8 x 3 x 8), one massif on a flat base |
+| stone | 48 / 47 / 5 | 1.76 | rests on the ground; its shape is random in both |
+
+- **Wire resolution.** Objects made in the session are drawn in 16 steps, objects loaded from a
+  file in 32 (blurred difference at 32 / 16: new cylinder 2.48 / 1.50, new cone 2.01 / 1.58, new
+  ellipsoid 4.42 / 2.28; loaded calypso 1.459 / 1.642, arrangingobjectscompleted 8.51 / 9.05
+  whether its group is selected or not). A new terrain likewise gets 16 grid lines. This is
+  probably a stored per-object wire resolution, which would also explain the terrain density
+  puzzle above, but the record field is not found. `REBORN_WIRE_NOHALF`: 32 for all.
+- **Names.** "Sphere 2" (ellipsoid, one sphere already in the scene), "Pyramid 1", "Cone 1",
+  "Cylinder 1" in the real dialogs: the class name, capitalised, and a count. Cube and Torus
+  follow the pattern but their dialogs were not captured (the click missed the chiclet).
+- **Sizes** read in the real dialogs: pyramid, cone and cylinder Position 0 / 10.24 / 0, Size
+  20.48 cubed, as ours now show.
+
+Open: the real terrain's box reaches about two pixels lower than ours; the stone's size and its
+low-polygon look; real draws the ground shadow of a new terrain where ours has none.

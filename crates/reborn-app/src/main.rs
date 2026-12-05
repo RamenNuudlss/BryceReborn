@@ -1278,6 +1278,11 @@ impl App {
             "ellipsoid" => (Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, if std::env::var_os("REBORN_OLDELLIPSOID").is_some() { Vec3::new(4.0, 2.0, 2.0) } else { Vec3::new(2.0, 4.0, 2.0) }),
             "squashed sphere" => (Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, Vec3::new(2.0, 1.0, 2.0)),
             // Bryce's cube spans ±0.25 of its record rows (see br3.rs): same world size as before.
+            // A new cube is 2 x 2 x 2 resting on the ground like the other primitives (real duck scene:
+            // its box sits on the grid; ours, a half-size cube scaled 4, hung one unit above it and
+            // would have read Size 40.96). REBORN_OLDCUBE: as before.
+            "cube" if std::env::var_os("REBORN_OLDCUBE").is_none() => (Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) }, Vec3::splat(2.0)),
+            "brickoid" | "stretched cube" if std::env::var_os("REBORN_OLDCUBE").is_none() => (Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) }, Vec3::new(4.0, 2.0, 2.0)),
             "cube" => (Shape::Cube { min: Vec3::splat(-0.25), max: Vec3::splat(0.25) }, Vec3::splat(4.0)),
             "brickoid" | "stretched cube" => (Shape::Cube { min: Vec3::splat(-0.25), max: Vec3::splat(0.25) }, Vec3::new(8.0, 4.0, 4.0)),
             "cylinder" => (Shape::Cylinder, Vec3::splat(2.0)),
@@ -1286,13 +1291,41 @@ impl App {
             "cone" => (Shape::Cone, Vec3::splat(2.0)),
             "squashed cone" => (Shape::Cone, Vec3::new(2.0, 1.0, 2.0)),
             "stretched cone" => (Shape::Cone, Vec3::new(2.0, 4.0, 2.0)),
-            "torus" => (Shape::Torus { ring: 0.36, tube: 0.14 }, Vec3::splat(2.0)),
+            "torus" => {
+                let t: Vec<f32> = std::env::var("REBORN_TORUS").ok().map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_default();
+                // A new torus stands on the ground with its hole along z, 2 x 2 x 0.5: ring 0.375 and
+                // tube 0.125 of its unit box put all eight corner handles, the face handles and the
+                // chiclets on the real ones (duck scene; document difference 15.4 lying flat as before,
+                // 9.4 upright with the old 0.36 / 0.14, 6.7 now, the rest being wire density).
+                // REBORN_TORUS=<ring>,<tube> and REBORN_TORUS_ROT=none|z for other shapes.
+                (Shape::Torus { ring: t.first().copied().unwrap_or(0.375), tube: t.get(1).copied().unwrap_or(0.125) }, Vec3::splat(2.0))
+            }
             "tuboid" => (Shape::Torus { ring: 0.4, tube: 0.1 }, Vec3::splat(2.0)),
             "ground plane" | "water plane" | "cloud plane" => (Shape::Plane { y: 0.0 }, Vec3::ONE),
             "terrain" => {
                 let seed = self.scene_data.as_ref().map_or(1, |s| s.objects.len() as u64 + 1);
-                let field = reborn_core::terrain::HeightField::fractal(128, seed, 0.4, 3.0);
-                (Shape::Terrain(reborn_core::scene::TerrainShape::new(field, Vec3::splat(-0.5), Vec3::ONE)), Vec3::new(8.0, 3.0, 8.0))
+                let mut field = reborn_core::terrain::HeightField::fractal(128, seed, 0.4, 3.0);
+                // A new terrain in real Bryce is one massif rising from a flat base at the ground, in
+                // a box 8 x 2 x 8 (duck scene: box corners (910, 602) / (910, 704) where our 3-high
+                // box had (910, 554) / (910, 702)). The relief itself is random in both; ours is the
+                // fractal faded to nothing toward the edges. REBORN_OLDTERRAIN: the old 8 x 3 x 8 slab.
+                let old = std::env::var_os("REBORN_OLDTERRAIN").is_some();
+                if !old {
+                    let n = field.res;
+                    let mut top = 1e-6f32;
+                    for j in 0..n {
+                        for i in 0..n {
+                            let (u, v) = (i as f32 / (n - 1) as f32 * 2.0 - 1.0, j as f32 / (n - 1) as f32 * 2.0 - 1.0);
+                            let r = (u * u + v * v).sqrt().min(1.0);
+                            let fall = 1.0 - r * r * (3.0 - 2.0 * r);
+                            let h = &mut field.h[j * n + i];
+                            *h = (*h * fall * 1.5 - 0.2).max(0.0);
+                            top = top.max(*h);
+                        }
+                    }
+                    field.h.iter_mut().for_each(|h| *h /= top);
+                }
+                (Shape::Terrain(reborn_core::scene::TerrainShape::new(field, Vec3::splat(-0.5), Vec3::ONE)), Vec3::new(8.0, if old { 3.0 } else { 2.0 }, 8.0))
             }
             "2d Hdisk" => (Shape::Disk, Vec3::new(2.0, 1.0, 2.0)),
             "2d Hface" => (Shape::Square, Vec3::new(2.0, 1.0, 2.0)),
@@ -1341,12 +1374,31 @@ impl App {
             "water plane" => 0.2,
             "cloud plane" => 12.0,
             _ if matches!(shape, Shape::Plane { .. }) => 0.0,
+            // A stone rests on the ground on its own lowest point (real: no land chiclet).
+            "stone" => match reborn_core::wire::local_bounds(&shape) {
+                Some((lo, _)) => -lo.y * scale.y,
+                None => scale.y * 0.5,
+            },
             _ => scale.y * 0.5,
         };
         // Bryce names a new object after its class: a new ellipsoid in the duck scene, which has one
         // sphere, is "Sphere 2" (real Object Attributes capture). REBORN_OLDNAMES: the palette name.
-        let name = if matches!(name, "sphere" | "ellipsoid" | "squashed sphere") && std::env::var_os("REBORN_OLDNAMES").is_none() { "Sphere" } else { name };
-        let n = scene.objects.iter().filter(|o| o.name.starts_with(name)).count() + 1;
+        // Likewise "Pyramid 1", "Cone 1" and "Cylinder 1" (real captures real/new_*); the variants of
+        // each palette class and Cube and Torus follow the same pattern but are not captured.
+        let label = if std::env::var_os("REBORN_OLDNAMES").is_some() {
+            name
+        } else {
+            match name {
+                "sphere" | "ellipsoid" | "squashed sphere" => "Sphere",
+                "cylinder" | "squashed cylinder" | "stretched cylinder" => "Cylinder",
+                "cone" | "squashed cone" | "stretched cone" => "Cone",
+                "pyramid" | "squashed pyramid" | "stretched pyramid" => "Pyramid",
+                "cube" | "brickoid" | "stretched cube" => "Cube",
+                "torus" | "tuboid" => "Torus",
+                n => n,
+            }
+        };
+        let n = scene.objects.iter().filter(|o| o.name.starts_with(label)).count() + 1;
         // Preferences ▸ Create objects in view: centre new objects where the camera looks.
         let at = if self.prefs.create_in_view && !matches!(shape, Shape::Plane { .. }) {
             let c = &scene.camera;
@@ -1357,10 +1409,23 @@ impl App {
             Vec3::new(0.0, y, 0.0)
         };
         scene.objects.push(Object {
-            csg: None, name: format!("{name} {n}"),
+            csg: None, name: format!("{label} {n}"),
             shape,
             material: reborn_core::material::Material::matte(Vec3::splat(0.5)),
-            xform: Xform::from_world(if name.starts_with("2d V") || name == "2d pict" { Mat3::from_rotation_x(std::f32::consts::FRAC_PI_2) * Mat3::from_diagonal(scale) } else { Mat3::from_diagonal(scale) }, at),
+            xform: Xform::from_world(
+                if name.starts_with("2d V") || name == "2d pict" {
+                    Mat3::from_rotation_x(std::f32::consts::FRAC_PI_2) * Mat3::from_diagonal(scale)
+                } else if name == "torus" {
+                    match std::env::var("REBORN_TORUS_ROT").as_deref() {
+                        Ok("none") => Mat3::from_diagonal(scale),
+                        Ok("z") => Mat3::from_rotation_z(std::f32::consts::FRAC_PI_2) * Mat3::from_diagonal(scale),
+                        _ => Mat3::from_rotation_x(std::f32::consts::FRAC_PI_2) * Mat3::from_diagonal(scale),
+                    }
+                } else {
+                    Mat3::from_diagonal(scale)
+                },
+                at,
+            ),
             wire: None,
         });
         self.selected = Some(scene.objects.len() - 1);
@@ -3652,7 +3717,7 @@ impl App {
         // Bryce's wireframe look (anti-aliased half-opacity strokes over the workspace paper);
         // REBORN_WIRE_SOLID: the old solid lines on flat grey.
         let paper = std::env::var_os("REBORN_WIRE_SOLID").is_none();
-        let mut st = reborn_core::wire::WireStyle { depth_cue: self.depth_cue, hidden: flagged(0), origins: flagged(3), paper, sel_light: self.sel_light.filter(|_| self.selected.is_none()), ..Default::default() };
+        let mut st = reborn_core::wire::WireStyle { depth_cue: self.depth_cue, hidden: flagged(0), origins: flagged(3), paper, sel_light: self.sel_light.filter(|_| self.selected.is_none()), half_res: (0..self.scene_data.as_ref().map_or(0, |s| s.objects.len())).filter(|&i| !matches!(self.links.get(i), Some(Some(_)))).collect(), ..Default::default() };
         // Near clip at a quarter of the camera's distance from the world origin (fitted, likely): the real
         // oldcanyon wireframe (camera 167 units out) leaves out the two terrains around the camera and the
         // near rows of the others, keeping every real line up to about 44 units in front (knee of
@@ -5103,6 +5168,9 @@ fn main() {
                     // chiclet:<name>: click one of the selection's chiclets (attr, mat, edit, ...).
                     "chiclet" => {
                         app.ws.chiclets = app.chiclets();
+                        if std::env::var_os("REBORN_CHICLETDEBUG").is_some() {
+                            eprintln!("chiclets {:?} selected {:?}", app.ws.chiclets.iter().map(|c| (c.0, c.1, c.2)).collect::<Vec<_>>(), app.selected.and_then(|i| app.scene_data.as_ref()?.objects.get(i)).map(|o| o.name.clone()));
+                        }
                         app.chiclet_click(arg);
                     }
                     "attr" => {
