@@ -710,6 +710,10 @@ With Alt held the X+ handle resizes both ways about the centre (30 px: size X 26
 0; `ed9`), as ours does. A drag that starts on the tool but on none of its parts does nothing
 (`ed10`); ours resized there.
 
+The alpha part map is confirmed on the other two tools as well: Rotate on all 34 points of
+`real/grid_ro`, Reposition on all 80 points of `real/grid_rp` (a 7 px grid over the tool; 27 on
+an arrow, each lighting the arrow the map names, 53 on none and lighting nothing).
+
 ### Sky & Fog palette under the cursor
 
 Real, cursor on ten points along the palette (`real/hov8`): no picture changes at all, only the
@@ -728,8 +732,7 @@ for all (`REBORN_HELP_LONE`, `REBORN_HELP_OLDLONE`), summed mean error over the 
 13.3. 0x4066c6 gives the top text opts 0x500 and moves its rect by smpte.top - smpte.bottom - 4;
 if the rect starts at the foot of the multiplex container (not read) that is 787..812, and the
 fitted baseline is 3 px above its bottom, so 0x100 would be bottom alignment. Real's
-half-pixel spread between strings of one size is not explained. The Rotate tool agrees with the
-alpha part map on all 34 points of `real/grid_ro`.
+half-pixel spread between strings of one size is not explained.
 
 Off every element with help the lines keep one of two states (`real/hov11`, `real/hov12`: the
 cursor glided 5 px at a time, 31 stops). Leaving an element with help blanks both lines, and
