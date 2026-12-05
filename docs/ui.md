@@ -541,6 +541,16 @@ we draw no camera object.
 Compared with real Bryce 3D: duck scene, new ellipsoid, click on its A chiclet (capture
 real/attr). Mean difference over the dialog 36.2 before, 3.0 after.
 
+- **Under the cursor.** Real, cursor parked on eleven controls of the dialog (cancel, accept,
+  two tabs, two radios, the coordinates menu, the name, the lock, a field, the transfer box) and
+  the dialog grabbed 0.45 s and 1.2 s later (`real/dlg1`): nothing changes but the caret. Ours
+  has no hover look in the dialog either.
+- **Selected name.** The highlight is the text's own width, 9 rows from the field's top row, and
+  a one-pixel black caret blinks in the column after it (`real/dlg1`). Ours filled 5 px a letter
+  one row lower and drew no caret; now it follows (`REBORN_ATTR_OLDSEL`; blink taken as
+  Windows' default 530 ms, not measured). Name field difference 13.1 -> 5.2, dialog 3.3 -> 2.8.
+  What is left is the letters: real's are the system's edit-control font (under wine, 30 px for
+  "Sphere 2" against our 33) and its highlight colour (10, 36, 106) the system's.
 - **Place.** Opened from the A chiclet the dialog hangs off it: chiclet at (703, 504), dialog at
   (725, 516), so chiclet + (22, 12), kept on the screen. From the menu it stays centred (not yet
   captured). `REBORN_ATTR_CENTRE` centres it always. It casts the dialogs' drop shadow.
@@ -721,11 +731,13 @@ so on, 26 ticks a turn. Ours drew it whole and steady; with the first tick 896 m
 within 5 of 256 of real on all 70 frames (`REBORN_PART_STILL`: as before). The mouse held down
 on a part shows its "selected" state whole.
 
-With Alt held a handle shows the state of its axis both ways (`real/alt1`): "resize y normal" on
-Y- as Alt goes down, whole (ours now the same picture, 0 difference), "resize z normal" on Z+
-and Z-, and the cube still "resize all normal" (the last three caught mid-pulse at weight 0.14,
-residual 0.11-0.16). `REBORN_NOALTLOOK`. Open: the X handles and Y+ with Alt were caught at
-weight 0, and the pressed look with Alt was not captured.
+With Alt held a handle shows the state of its axis both ways. Real, each of Resize's seven
+parts grabbed 0.45 s after the cursor arrives and again with the mouse down on it
+(`real/alt2`; weight 1.00 and residual 0.10 on all 14, and the seven presses without Alt give
+the handles' own "selected" states): X+ and X- show "resize x normal" and pressed "resize x
+selected", Y and Z likewise, and the cube stays "all". Ours showed the handle's own state; now
+it follows (`REBORN_NOALTLOOK`), the same picture as real on Y- as Alt goes down (`real/alt1`
+s9, 0 difference).
 
 ### Sky & Fog palette under the cursor
 

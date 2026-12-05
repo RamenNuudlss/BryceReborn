@@ -30,6 +30,8 @@ pub struct Attrs {
     pub transfer: bool,
     /// The name is still selected, as the dialog opens (real: white on navy); typing replaces it.
     fresh: bool,
+    /// When the dialog opened (the caret blinks from then).
+    pub opened: std::time::Instant,
 }
 
 /// Bryce shows positions and sizes in its own units, 10.24 to one of ours: a new ellipsoid, 2 x 4
@@ -104,7 +106,7 @@ impl Attrs {
         vals[..9].copy_from_slice(&d);
         vals[9..].copy_from_slice(&d[..3]);
         let tabs = Tabs::new(&ui, la);
-        Some(Attrs { ui, background: bg, name: name.to_string(), vals, role, editing: None, flags, tabs, transfer: false, fresh: true })
+        Some(Attrs { ui, background: bg, name: name.to_string(), vals, role, editing: None, flags, tabs, transfer: false, fresh: true, opened: std::time::Instant::now() })
     }
 
     fn rect(&self, name: &str) -> Option<(i32, i32, i32, i32)> {
@@ -162,8 +164,30 @@ impl Attrs {
                 text(px, ox + r.0 + 2, oy + r.1 + 2, &s, [0, 0, 0, 255]);
             } else {
                 let sel = self.fresh && self.editing.is_none();
-                if sel {
+                if sel && std::env::var_os("REBORN_ATTR_OLDSEL").is_some() {
                     fill(px, (r.0 + 1, r.1 + 1, r.0 + 3 + 5 * s.len() as i32, r.3 - 1), [0, 0, 128, 255]);
+                } else if sel {
+                    // Real (real/dlg1, dialog at (725,516)): the highlight is the text's own
+                    // width, 9 rows from the field's top row (x 11..40, y 71..79 in the dialog
+                    // for "Sphere 2"), and a black caret one pixel wide blinks in the column
+                    // after it (x 41, the same rows; on in 12 of 22 frames). Its colour there
+                    // is the system's highlight colour; navy as on the Windows of the time.
+                    // The text's width is measured by drawing it: its last inked column.
+                    // The caret is taken to blink at Windows' default 530 ms (not measured).
+                    // REBORN_ATTR_OLDSEL: 5 px a letter and no caret, as before.
+                    ftext(px, [ox + r.0 + 2, oy + r.1 + 1, ox + r.2, oy + r.3], &s, "helvetica", 8.0, 0xff000000, 0);
+                    let mut right = r.0 + 2;
+                    for y in (oy + r.1).max(0)..(oy + r.3).min(h as i32) {
+                        for x in (ox + r.0 + 2).max(0)..(ox + r.2).min(w as i32) {
+                            if px[y as usize * w + x as usize][..3] != [255, 255, 255] {
+                                right = right.max(x - ox + 1);
+                            }
+                        }
+                    }
+                    fill(px, (r.0 + 2, r.1, right, r.1 + 9), [0, 0, 128, 255]);
+                    if (self.opened.elapsed().as_millis() / 530) % 2 == 0 {
+                        fill(px, (right, r.1, right + 1, r.1 + 9), [0, 0, 0, 255]);
+                    }
                 }
                 ftext(px, [ox + r.0 + 2, oy + r.1 + 1, ox + r.2, oy + r.3], &s, "helvetica", 8.0, if sel { 0xffffffff } else { 0xff000000 }, 0);
             }

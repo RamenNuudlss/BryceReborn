@@ -946,18 +946,20 @@ impl Workspace {
                     let part = match self.pressed_part {
                         Some((pp, pe, k)) if (pp, pe) == (pi, he) => Some(k + e.states.iter().position(|n| n.ends_with(" selected")).unwrap_or(0) - 1),
                         Some(_) => None,
-                        // With Alt held a handle shows the state of its axis both ways: real has
-                        // "resize y normal" on Y- the moment Alt goes down and "resize z normal"
-                        // on Z+ and Z- (real/alt1 s9, s13, s14); the cube stays "all" (s10).
-                        // REBORN_NOALTLOOK: the handle's own state, as before.
-                        None => self.pointer.and_then(|(x, y)| self.part_at(pi, he, x, y)).map(|k| {
-                            let both = e.states.get(k).map(|n| n.replace(['+', '-'], ""));
-                            match both.and_then(|b| e.states.iter().position(|n| *n == b)) {
-                                Some(i) if self.alt && std::env::var_os("REBORN_NOALTLOOK").is_none() => i,
-                                _ => k,
-                            }
-                        }),
+                        None => self.pointer.and_then(|(x, y)| self.part_at(pi, he, x, y)),
                     };
+                    // With Alt held a handle shows the state of its axis both ways. Real, each of
+                    // Resize's seven parts grabbed 0.45 s after the cursor arrives and again with
+                    // the mouse down (real/alt2, least-squares weight 1.00, residual 0.10 on all
+                    // 14): X+ and X- show "resize x normal" and pressed "resize x selected", so
+                    // Y and Z, and the cube stays "all". REBORN_NOALTLOOK: the handle's own state.
+                    let part = part.map(|k| {
+                        let both = e.states.get(k).map(|n| n.replace(['+', '-'], ""));
+                        match both.and_then(|b| e.states.iter().position(|n| *n == b)) {
+                            Some(i) if self.alt && std::env::var_os("REBORN_NOALTLOOK").is_none() => i,
+                            _ => k,
+                        }
+                    });
                     let whole = std::env::var_os("REBORN_EDIT_WHOLE").is_some();
                     let hil = if parts > 1 && !whole { None } else { hil };
                     if let (true, false, Some(img)) = (parts > 1, whole, part.and_then(|k| p.ui.images.get(e.states.get(k)?))) {
@@ -4916,6 +4918,12 @@ impl ApplicationHandler for App {
                 }
             }
             el.set_control_flow(ControlFlow::WaitUntil(std::time::Instant::now() + std::time::Duration::from_millis(51)));
+        } else if self.attrs.is_some() && std::env::var_os("REBORN_ATTR_OLDSEL").is_none() {
+            // The caret after the selected name blinks (attrs.rs).
+            if let Some(w) = &self.window {
+                w.request_redraw();
+            }
+            el.set_control_flow(ControlFlow::WaitUntil(std::time::Instant::now() + std::time::Duration::from_millis(265)));
         } else {
             el.set_control_flow(ControlFlow::Wait);
         }
