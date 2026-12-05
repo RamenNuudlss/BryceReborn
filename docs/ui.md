@@ -467,3 +467,42 @@ the Create palette (785, 295), then the light's E button (709, 575): `real/ll/s2
     `REBORN_NOINFO` hides the counts.
   * Not modelled: the "%s" / "%ld x %ld" variant (the document name and size) that
     st-rest.png shows.
+
+## Groups and lights in the wireframe view
+
+Measured against real Bryce 3D captures of the tutorial scenes and of new lights made in the duck
+scene (blurred mean difference over the document, `wfscore.py`).
+
+- **Group boxes.** Every group shows its bounding box in the group's family colour, selected or
+  not (the umbrella of arrangingobjectscompleted, lighttut's lighthouse). The box bounds the
+  members in the group's own orientation, each member counted as its unit cube (a cube or mesh as
+  its own extent): 0.918 of our box pixels in lighttut lie within a pixel of a real-only line,
+  0.694 with tight outline bounds (`REBORN_GROUPBOX_TIGHT`). The lines are half as strong as
+  object lines: on plain paper real arrangingobjectscompleted has (159, 182, 179) on 210 where
+  full strength gives (133, 172, 166); lighttut 195 on 222 against 168
+  (`REBORN_WIRE_GROUPALPHA=<factor>`). With boxes: lighttut 0.513 -> 0.511, arrangingobjects
+  1.157 -> 1.140, thelight 19.76 -> 19.71; at full strength all three get worse.
+  `REBORN_WIRE_NOGROUPBOX` hides them.
+- **Light shapes.** A spotlight is a four-sided pyramid from the apex at the top centre of its
+  box to a base two thirds of the way down, with its axis drawn on to the box's bottom; a radial
+  light is a coarse sphere (6 meridians, 6 bands) filling its 2 x 2 x 2 box. A new spotlight's
+  box is 2 x 3 x 2 (all eight selection handles land on the real ones; document difference 1.81,
+  radial 1.93). `REBORN_WIRE_LIGHTSTAR` keeps the old star; parallel lights still use it.
+- **Imported lights** are drawn in their record's family colour (word 0x1e0; a new light's is
+  (252, 239, 7)) from the record's matrix, doubled, with the same extra half height for a
+  spotlight: real calypso's Cone Light 6 is a white pyramid the height and width of the light's
+  2 x 2 x 2 cone with the axis running on below the base. `REBORN_WIRE_LIGHTREC` uses the
+  record's cube unscaled.
+- **Light bodies and lit volumes** (the second cone or sphere br3 builds for a light, flag 0x200,
+  and the scattering volumes) render but are not drawn: real calypso shows only the pyramids
+  where we drew six dense white cones. Calypso 1.678 -> 1.459. `REBORN_WIRE_LIGHTVOL` draws them.
+- **Lights that are not drawn.** Real statue shows neither of its two cone lights (words 0x10c
+  0x14000040 / 0x14000041, 0x110 0x1104) while calypso shows all six (0x08000040, 0x10000348).
+  Bit 4 of word 0x110 is taken as the deciding bit; that attribution rests on these two scenes
+  only. `REBORN_WIRE_LIGHTALL` draws every light.
+- **Light chiclets.** A selected light gets the same chiclet column as an object, with the E
+  (edit) chiclet opening the Light Lab (real duck scene, new radial light: E at (709, 575)).
+
+Open: real Bryce picks a group when a member is clicked (the umbrella at (760, 590)), ours picks
+the object under the ray; calypso's group boxes sit on real lines for only two thirds of their
+pixels.

@@ -1024,6 +1024,10 @@ pub struct Light {
     pub mat: Option<std::sync::Arc<Material>>,
     /// The light object's memory matrix and centre, for `mat_tint`.
     pub mat_frame: (Mat3, Vec3),
+    /// Wireframe colour: the light record's family colour. None: the default yellow of a new light.
+    pub wire: Option<[u8; 3]>,
+    /// Not drawn in the wireframe view (see br3's light import).
+    pub wire_hidden: bool,
 }
 
 impl Light {
@@ -1155,6 +1159,11 @@ pub struct Scene {
     /// Hidden objects (see br3's hidden rule): not rendered, but the wireframe view still draws them in
     /// their family colour (real calypso: Spheres 1, 5 and 7, family 0xfc078d, are the pink balls).
     pub wire_only: Vec<Object>,
+    /// How many of the last `wire_only` entries are group bounding boxes (drawn fainter, see wire).
+    pub group_boxes: usize,
+    /// Objects that are a light's lit volume (br3's beam objects): rendered, never drawn in the
+    /// wireframe view, which shows the light itself.
+    pub light_volumes: Vec<usize>,
 }
 
 thread_local! {

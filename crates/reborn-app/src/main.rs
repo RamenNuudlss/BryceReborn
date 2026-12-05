@@ -1054,10 +1054,21 @@ impl App {
         use reborn_core::scene::Shape;
         let Some(scene) = &self.scene_data else { return Vec::new() };
         let sel = self.sel_all();
-        if self.rendered || sel.is_empty() || std::env::var_os("REBORN_NOCHICLETS").is_some() {
+        if self.rendered || std::env::var_os("REBORN_NOCHICLETS").is_some() {
             return Vec::new();
         }
-        let Some(corners) = reborn_core::wire::selection_box(scene, &sel, &self.as_box) else { return Vec::new() };
+        // A selected light has the same column, with edit (its Light Lab) and the light family's yellow.
+        let light = if sel.is_empty() { self.sel_light.and_then(|k| scene.lights.get(k)).filter(|l| l.parallel.is_none()) } else { None };
+        let corners = match light {
+            Some(l) => reborn_core::wire::light_box(l),
+            None => {
+                if sel.is_empty() {
+                    return Vec::new();
+                }
+                let Some(c) = reborn_core::wire::selection_box(scene, &sel, &self.as_box) else { return Vec::new() };
+                c
+            }
+        };
         let (dx, dy, dw, dh) = doc_rect();
         let st = self.wire_style();
         let pr = reborn_core::wire::Projector::new(&scene.camera, dw as usize, dh as usize).with_near(st.near.max(st.near_rel * scene.camera.position.length()));
@@ -1065,11 +1076,11 @@ impl App {
         let Some(&(cx, cy)) = pts.iter().max_by_key(|p| (p.0, -p.1)) else { return Vec::new() };
         let (cx, cy) = (cx + dx, cy + dy);
         let mut names = vec!["attr", "family", "link", "target", "mat"];
-        let first = scene.objects.get(sel[0]);
-        if sel.len() == 1 && first.is_some_and(|o| matches!(o.shape, Shape::Terrain(_) | Shape::Torus { .. })) {
+        let first = sel.first().and_then(|&i| scene.objects.get(i));
+        if light.is_some() || (sel.len() == 1 && first.is_some_and(|o| matches!(o.shape, Shape::Terrain(_) | Shape::Torus { .. }))) {
             names.push("edit");
         }
-        let g = self.groups.get(sel[0]).copied().unwrap_or(0);
+        let g = sel.first().and_then(|&i| self.groups.get(i)).copied().unwrap_or(0);
         if sel.len() > 1 {
             names.push(if g != 0 && sel.iter().all(|i| self.groups.get(*i) == Some(&g)) { "ungroup" } else { "group" });
         }
@@ -1082,7 +1093,7 @@ impl App {
         let n = names.len() as i32;
         let x = (cx + 6).min(dx + dw - 20).max(dx + 3);
         let y = (cy + 1).min(dy + dh - 2 - 15 - (n - 1) * 13).max(dy + 2);
-        let fam = first.and_then(|o| o.wire).unwrap_or([85, 85, 85]);
+        let fam = if light.is_some() { [252, 239, 7] } else { first.and_then(|o| o.wire).unwrap_or([85, 85, 85]) };
         names.into_iter().enumerate().map(|(k, nm)| (nm, x, y + k as i32 * 13, fam)).collect()
     }
 
@@ -1159,7 +1170,7 @@ impl App {
             // Parallel lights shine straight down by default, like Bryce's.
             let parallel = (name == "parallel light").then_some(Vec3::NEG_Y);
             self.sel_light = Some(scene.lights.len());
-            scene.lights.push(reborn_core::scene::Light { no_shadow: false, position: Vec3::new(0.0, 3.0, 0.0), color: Vec3::ONE, intensity: if parallel.is_some() { 0.5 } else { 5.0 }, cone, parallel, softness: 0.0, falloff: 1, gel: None, visible: None, apex: None, mat: None, mat_frame: (reborn_core::glam::Mat3::IDENTITY, Vec3::ZERO) });
+            scene.lights.push(reborn_core::scene::Light { no_shadow: false, position: Vec3::new(0.0, 3.0, 0.0), color: Vec3::ONE, intensity: if parallel.is_some() { 0.5 } else { 5.0 }, cone, parallel, softness: 0.0, falloff: 1, gel: None, visible: None, apex: None, mat: None, mat_frame: (reborn_core::glam::Mat3::IDENTITY, Vec3::ZERO), wire: None, wire_hidden: false });
             self.rendered = false;
             self.refresh();
             return true;
@@ -3127,6 +3138,8 @@ impl App {
                 continue;
             }
             sc.objects.remove(i);
+            sc.light_volumes.retain(|&v| v != i);
+            sc.light_volumes.iter_mut().for_each(|v| if *v > i { *v -= 1 });
             self.groups.remove(i);
             if let Some(k) = self.links.remove(i) {
                 if let Some(Some(si)) = self.source.as_ref().and_then(|(_, s)| s.get(k)) {
@@ -3512,7 +3525,7 @@ impl App {
         // Bryce's wireframe look (anti-aliased half-opacity strokes over the workspace paper);
         // REBORN_WIRE_SOLID: the old solid lines on flat grey.
         let paper = std::env::var_os("REBORN_WIRE_SOLID").is_none();
-        let mut st = reborn_core::wire::WireStyle { depth_cue: self.depth_cue, hidden: flagged(0), origins: flagged(3), paper, ..Default::default() };
+        let mut st = reborn_core::wire::WireStyle { depth_cue: self.depth_cue, hidden: flagged(0), origins: flagged(3), paper, sel_light: self.sel_light.filter(|_| self.selected.is_none()), ..Default::default() };
         // Near clip at a quarter of the camera's distance from the world origin (fitted, likely): the real
         // oldcanyon wireframe (camera 167 units out) leaves out the two terrains around the camera and the
         // near rows of the others, keeping every real line up to about 44 units in front (knee of

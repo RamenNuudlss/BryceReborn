@@ -37,6 +37,8 @@ pub fn classic() -> Scene {
     ];
     Scene {
         wire_only: Vec::new(),
+        group_boxes: 0,
+        light_volumes: Vec::new(),
         screen_render: None,
         sample_corner: false,
         jitter_grid: false,
@@ -94,6 +96,8 @@ pub fn checker() -> Scene {
     ];
     Scene {
         wire_only: Vec::new(),
+        group_boxes: 0,
+        light_volumes: Vec::new(),
         screen_render: None,
         sample_corner: false,
         jitter_grid: false,

@@ -24,6 +24,8 @@ pub struct WireStyle {
     /// Bryce's look: a transparent buffer (the workspace paper shows through) and anti-aliased
     /// half-opacity strokes. False: solid lines on `background`.
     pub paper: bool,
+    /// The selected light (drawn in the selection colour, with the box and handles).
+    pub sel_light: Option<usize>,
     /// Ground shadow opacity (0: none) and the height they are dropped onto.
     pub shadow_alpha: f32,
     pub shadow_y: f32,
@@ -32,7 +34,7 @@ pub struct WireStyle {
 impl Default for WireStyle {
     fn default() -> Self {
         // Colours sampled from the original's wireframe view.
-        WireStyle { background: [222, 222, 222, 255], object: [90, 90, 90, 255], ground: [210, 120, 210, 255], selected: [220, 30, 30, 255], depth_cue: false, hidden: Vec::new(), origins: Vec::new(), near: 0.01, near_rel: 0.0, paper: false, shadow_alpha: 0.0, shadow_y: 0.0 }
+        WireStyle { background: [222, 222, 222, 255], object: [90, 90, 90, 255], ground: [210, 120, 210, 255], selected: [220, 30, 30, 255], depth_cue: false, hidden: Vec::new(), origins: Vec::new(), near: 0.01, near_rel: 0.0, paper: false, sel_light: None, shadow_alpha: 0.0, shadow_y: 0.0 }
     }
 }
 
@@ -234,6 +236,96 @@ fn line(px: &mut [[u8; 4]], w: usize, h: usize, pen: Pen, a: (f32, f32), b: (f32
             px[y as usize * w + x as usize] = c;
         }
     }
+}
+
+/// A shape's local bounding box, from its wireframe outline (None for infinite planes).
+pub fn local_bounds(shape: &Shape) -> Option<(Vec3, Vec3)> {
+    if matches!(shape, Shape::Plane { .. }) {
+        return None;
+    }
+    let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+    for (a, b) in outline(shape) {
+        lo = lo.min(a).min(b);
+        hi = hi.max(a).max(b);
+    }
+    (lo.x <= hi.x).then_some((lo, hi))
+}
+
+/// A light's box as the wireframe shows it: world = m * local + t over the unit cube (half-size 0.5).
+/// Real Bryce, new lights in the duck scene (created at (0, 3, 0)): a radial light's box is
+/// 2 x 2 x 2 around the light; a spotlight's is 2 x 3 x 2 from y 1 to 4
+/// with the light a third of the way down from the apex. Imported spotlights use their object
+/// matrix (Light::cone) about their centre.
+pub fn light_frame(l: &crate::scene::Light) -> (Mat3, Vec3) {
+    // An imported light carries its record's matrix and centre; a light made in the app has the
+    // identity there. The record's cube is half the light's size (br3 builds the lit volume from
+    // twice the matrix), and a spotlight's box is half as tall again below its cone, as a new one's
+    // is. Real calypso, Cone Light 6: a white pyramid from the apex down the height and width of
+    // our 2 x 2 x 2 volume cone, its axis drawn on below the base. REBORN_WIRE_LIGHTREC: the
+    // record's cube as it is.
+    let (mw, c) = l.mat_frame;
+    if (mw, c) != (Mat3::IDENTITY, Vec3::ZERO) && mw.is_finite() && mw.determinant().abs() > 1e-12 {
+        if std::env::var_os("REBORN_WIRE_LIGHTREC").is_some() {
+            return (mw, c);
+        }
+        if l.cone.is_some() {
+            return (mw * Mat3::from_diagonal(Vec3::new(2.0, 3.0, 2.0)), c - mw * Vec3::new(0.0, 0.5, 0.0));
+        }
+        return (mw * 2.0, c);
+    }
+    match (l.cone, l.apex) {
+        (Some((to_local, _)), _) if to_local.determinant().abs() > 1e-12 => {
+            let m = to_local.inverse() * Mat3::from_diagonal(Vec3::new(2.0, 3.0, 2.0));
+            (m, l.position - m * Vec3::new(0.0, 1.0 / 6.0, 0.0))
+        }
+        _ => (Mat3::from_diagonal(Vec3::splat(2.0)), l.position),
+    }
+}
+
+/// A light's wireframe in its box's local frame (see `light_frame`). Real captures, duck scene:
+/// a spotlight is a four-sided pyramid from the apex at the top centre to a base two thirds of the
+/// way down, corners toward the box's corners at a third of its width (yellow pixels: apex (624,
+/// 501), base row 603 spanning x 578..672 in a box whose diagonal spans 553..696), with its axis
+/// drawn on to the box's bottom (x 624 down to row 653); a radial light is a coarse sphere filling
+/// its box.
+fn light_outline(l: &crate::scene::Light) -> Vec<(Vec3, Vec3)> {
+    let mut s = Vec::new();
+    if l.cone.is_some() {
+        let apex = Vec3::new(0.0, 0.5, 0.0);
+        let (y, r) = (-1.0 / 6.0, 1.0 / 3.0);
+        let base = [Vec3::new(-r, y, -r), Vec3::new(r, y, -r), Vec3::new(r, y, r), Vec3::new(-r, y, r)];
+        for k in 0..4 {
+            s.push((apex, base[k]));
+            s.push((base[k], base[(k + 1) % 4]));
+        }
+        s.push((apex, Vec3::new(0.0, -0.5, 0.0)));
+    } else {
+        use std::f32::consts::{PI, TAU};
+        let p = |lat: f32, lon: f32| Vec3::new(lat.cos() * lon.cos(), lat.sin(), lat.cos() * lon.sin()) * 0.5;
+        // Six meridians half a step off the axes and parallels every 30 degrees, joined straight
+        // between meridians. Mean difference from the real new radial light over its box: 3.4 for 6
+        // meridians x 6 bands; 6.8 for 8 x 6, 6.3 for 4 x 6, 7.4 for 6 x 4, 8.3 for 12 x 6.
+        // REBORN_WIRE_LIGHTSPH=<meridians>,<bands> for other counts.
+        let n: Vec<usize> = std::env::var("REBORN_WIRE_LIGHTSPH").ok().map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_default();
+        let (nm, nb) = (n.first().copied().unwrap_or(6).max(3), n.get(1).copied().unwrap_or(6).max(2));
+        let lon = |k: usize| (k as f32 + 0.5) / nm as f32 * TAU;
+        let lat = |j: usize| -PI / 2.0 + j as f32 * PI / nb as f32;
+        for k in 0..nm {
+            for j in 0..nb {
+                s.push((p(lat(j), lon(k)), p(lat(j + 1), lon(k))));
+                if j > 0 {
+                    s.push((p(lat(j), lon(k)), p(lat(j), lon(k + 1))));
+                }
+            }
+        }
+    }
+    s
+}
+
+/// The eight world corners of a light's box (bit 0 = +x, bit 1 = +y, bit 2 = +z).
+pub fn light_box(l: &crate::scene::Light) -> [Vec3; 8] {
+    let (m, t) = light_frame(l);
+    std::array::from_fn(|c| m * Vec3::new(if c & 1 == 0 { -0.5 } else { 0.5 }, if c & 2 == 0 { -0.5 } else { 0.5 }, if c & 4 == 0 { -0.5 } else { 0.5 }) + t)
 }
 
 /// The eight world corners of the selection's bounding box (bit 0 = +x, bit 1 = +y, bit 2 = +z): the
@@ -537,7 +629,9 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             Some(x) => (x.to_local.inverse(), x.origin),
             None => (Mat3::IDENTITY, Vec3::ZERO),
         };
-        if style.hidden.contains(&i) {
+        // A light's lit volume is not an object of the view: real calypso shows each cone light as a
+        // pyramid in its family colour and nothing of the volume. REBORN_WIRE_LIGHTVOL draws them.
+        if style.hidden.contains(&i) || (scene.light_volumes.contains(&i) && std::env::var_os("REBORN_WIRE_LIGHTVOL").is_none()) {
             continue;
         }
         // REBORN_WIRE_ONLY=<i>: draw object i alone (measuring tool; -1 draws none).
@@ -579,6 +673,14 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             }
             continue;
         }
+        // Group bounding boxes are fainter than object lines: on plain paper real arrangingobjectscompleted
+        // has (159, 182, 179) on 210 where full strength gives (133, 172, 166), and real lighttut 195 on
+        // 222 against 168, about half the object opacity. The colour's alpha carries the factor.
+        // REBORN_WIRE_GROUPALPHA=<factor>.
+        if i >= scene.objects.len() + scene.wire_only.len().saturating_sub(scene.group_boxes) {
+            let f = std::env::var("REBORN_WIRE_GROUPALPHA").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.5);
+            col[3] = (255.0 * f.clamp(0.0, 1.0)) as u8;
+        }
         let edges = if as_box.contains(&i) { outline(&Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) }) } else { outline(&o.shape) };
         for (a, b) in edges {
             strokes.push((m * a + t, m * b + t, col, i));
@@ -608,7 +710,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                 continue;
             }
             if let Some((sa, sb)) = pr.segment(Vec3::new(a.x, g, a.z), Vec3::new(b.x, g, b.z)) {
-                layer.line(&mut px, sp, sa, sb, *c);
+                layer.line(&mut px, Pen { alpha: sp.alpha * c[3] as f32 / 255.0, ..sp }, sa, sb, [c[0], c[1], c[2], 255]);
             }
         }
         layer.next(usize::MAX, &mut px);
@@ -617,7 +719,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
     for (a, b, c, i) in strokes {
         layer.next(i, &mut px);
         if let Some((sa, sb)) = pr.segment_z(a, b) {
-            layer.line(&mut px, pen, sa, sb, c);
+            layer.line(&mut px, Pen { alpha: pen.alpha * c[3] as f32 / 255.0, ..pen }, sa, sb, [c[0], c[1], c[2], 255]);
         }
     }
     layer.next(usize::MAX, &mut px);
@@ -626,7 +728,8 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         // edges ((-12, -19, -19) on paper 222: (102, 32, 32) at opacity 0.1), a black 3 x 3 square
         // on each of the eight corners and a 77 grey one on each face centre. REBORN_WIRE_NOHANDLES:
         // none.
-        if let Some(c) = selection_box(scene, selected, as_box) {
+        let sel_box = selection_box(scene, selected, as_box).or_else(|| style.sel_light.and_then(|k| scene.lights.get(k)).map(light_box));
+        if let Some(c) = sel_box {
             let bp = Pen { aa: pen.aa, alpha: 0.1, max: false };
             for a in 0..8usize {
                 for bit in [1usize, 2, 4] {
@@ -684,13 +787,32 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             let _ = std::fs::write(&path, bytes);
         });
     }
-    // Lights: a small six-armed star, as Bryce marks them.
-    for l in &scene.lights {
-        for d in [Vec3::X, Vec3::Y, Vec3::Z] {
-            if let Some((a, b)) = pr.segment(l.position - d * 0.3, l.position + d * 0.3) {
-                line(&mut px, w, h, pen, a, b, [200, 160, 0, 255]);
+    // Lights: radial lights and spotlights as Bryce draws them (see `light_outline`), in the light
+    // family's yellow (252, 239, 7: the family chiclet of a new light); parallel lights keep our
+    // six-armed star. REBORN_WIRE_LIGHTSTAR: the star for every light, as before.
+    let star = !style.paper || std::env::var_os("REBORN_WIRE_LIGHTSTAR").is_some();
+    for (k, l) in scene.lights.iter().enumerate() {
+        if l.wire_hidden && style.paper && style.sel_light != Some(k) {
+            continue;
+        }
+        if star || l.parallel.is_some() {
+            for d in [Vec3::X, Vec3::Y, Vec3::Z] {
+                if let Some((a, b)) = pr.segment(l.position - d * 0.3, l.position + d * 0.3) {
+                    line(&mut px, w, h, pen, a, b, [200, 160, 0, 255]);
+                }
+            }
+            continue;
+        }
+        let (m, t) = light_frame(l);
+        let col = if style.sel_light == Some(k) { style.selected } else { l.wire.map(|c| [c[0], c[1], c[2], 255]).unwrap_or([252, 239, 7, 255]) };
+        let mut layer = Layer::new(w, h, layered);
+        layer.next(k, &mut px);
+        for (a, b) in light_outline(l) {
+            if let Some((sa, sb)) = pr.segment(m * a + t, m * b + t) {
+                layer.line(&mut px, pen, sa, sb, col);
             }
         }
+        layer.next(usize::MAX, &mut px);
     }
     px
 }

@@ -1856,6 +1856,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
     let mut notes = vec![format!("{applied} track values applied at time {now:.2}")];
     let mut objects = Vec::new();
     let mut wire_only: Vec<Object> = Vec::new();
+    let mut light_volumes: Vec<usize> = Vec::new();
     let mut csg_sub: Vec<(u32, u32, crate::scene::Role)> = Vec::new();
     let mut lights: Vec<crate::scene::Light> = Vec::new();
     let mut cams: Vec<BrCamera> = Vec::new();
@@ -2535,6 +2536,10 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                     wire_only.push(ob);
                     continue;
                 }
+                // A light's body (see the 0x200 rule above) renders, but the wireframe shows the light.
+                if body_ptrs.contains(&o.ptr) && (o.class == "C3dCone" || o.class == "C3dSphere") {
+                    light_volumes.push(objects.len());
+                }
                 object_ptrs.push(o.ptr);
                 objects.push(ob);
                 sources.push(save);
@@ -2583,7 +2588,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                         // Parallel lights shine down their local −Y axis everywhere, with no falloff.
                         let parallel = par.then(|| (mw * Vec3::NEG_Y).normalize_or_zero()).filter(|d| *d != Vec3::ZERO);
                         let flags = r.u32(0x110);
-                        if std::env::var_os("REBORN_LIGHTDEBUG").is_some() { eprintln!("light record flags {flags:#x} class {} len {} f64@656.. {:?}", o.class, o.data.len(), (0..8).filter(|k| 656 + 8 * k + 8 <= o.data.len()).map(|k| r.f64(656 + 8 * k)).collect::<Vec<_>>()); }
+                        if std::env::var_os("REBORN_LIGHTDEBUG").is_some() { eprintln!("light words 10c {:#x} 110 {:#x} family {:?}", r.u32(0x10c), r.u32(0x110), family_colour(&o.data, le)); eprintln!("light record flags {flags:#x} class {} len {} f64@656.. {:?}", o.class, o.data.len(), (0..8).filter(|k| 656 + 8 * k + 8 <= o.data.len()).map(|k| r.f64(656 + 8 * k)).collect::<Vec<_>>()); }
                         let vismask: u32 = std::env::var("REBORN_VISMASK").ok().and_then(|v| u32::from_str_radix(&v, 16).ok()).unwrap_or(0x8000_0000);
                         // Bit 0x80000000 is the squared-falloff flag (light loop 0x5e2680), not a visibility
                         // flag; the fitted glow keyed to it is now opt-in (REBORN_GLOW). Bryce draws light
@@ -2653,6 +2658,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                             });
                         let visible = if beam_obj.is_some() { None } else { visible };
                         if let Some(ob) = beam_obj {
+                            light_volumes.push(objects.len());
                             object_ptrs.push(o.ptr);
                             objects.push(ob);
                             sources.push(None);
@@ -2667,7 +2673,12 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                             continue;
                         }
                         let no_shadow = flags & 0x800 != 0 && std::env::var_os("REBORN_LIGHT800SHADOW").is_none();
-                        lights.push(crate::scene::Light { no_shadow, position, color, intensity, cone, parallel, softness, falloff, gel: None, visible, apex: apex_w, mat: light_mat, mat_frame: (mw, centre) });
+                        lights.push(crate::scene::Light { no_shadow, position, color, intensity, cone, parallel, softness, falloff, gel: None, visible, apex: apex_w, mat: light_mat, mat_frame: (mw, centre), wire: family_colour(&o.data, le),
+                            // Real statue shows neither of its two cone lights in the wireframe view (words
+                            // 0x10c 0x14000040 / 0x14000041, 0x110 0x1104), real calypso shows all six
+                            // (0x08000040, 0x10000348). Which differing bit decides is not known; bit 4 of
+                            // word 0x110 is taken. REBORN_WIRE_LIGHTALL draws every light.
+                            wire_hidden: r.u32(0x110) & 0x4 != 0 && std::env::var_os("REBORN_WIRE_LIGHTALL").is_none() });
                     }
                 }
             }
@@ -3187,7 +3198,60 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
             sun_color,
         }
     });
-    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub, wire_only }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, sky_chips, info, sky_widgets })
+    // Groups show their bounding box in the wireframe view, in the group's family colour, selected
+    // or not (real captures: the umbrella group of arrangingobjectscompleted, the box around
+    // lighttut's lighthouse, thelight's grey boxes). The box bounds the members in the group's own
+    // orientation; each member counts as its unit cube, a cube or mesh as its own extent (real
+    // lighttut: 0.918 of our box pixels lie within a pixel of a real-only line, 0.694 with every
+    // member's tight outline bounds, REBORN_GROUPBOX_TIGHT). REBORN_WIRE_NOGROUPBOX: none.
+    let mut group_boxes = 0;
+    if std::env::var_os("REBORN_WIRE_NOGROUPBOX").is_none() {
+        let mut boxes = Vec::new();
+        for o in raw.iter().filter(|o| o.class == "C3dGroupType" && o.data.len() >= 0x1e4 && !unlisted(o)) {
+            let le = record_le(&o.class, &o.data);
+            let (m, t) = Rec { d: &o.data, le }.placement();
+            let (gm, gt) = groups.to_world(o.ptr, m, t);
+            if !(gm.is_finite() && gt.is_finite()) || gm.determinant().abs() < 1e-12 {
+                continue;
+            }
+            let inv = gm.inverse();
+            let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+            for (ob, &ptr) in objects.iter().zip(object_ptrs.iter()) {
+                // Members: objects with this group among their ancestors.
+                let (mut p, mut member) = (ptr, false);
+                for _ in 0..64 {
+                    let Some(&g) = groups.parent.get(&p) else { break };
+                    if g == o.ptr {
+                        member = true;
+                        break;
+                    }
+                    p = g;
+                }
+                let (Some(x), true) = (&ob.xform, member) else { continue };
+                let Some((mut a, mut b)) = crate::wire::local_bounds(&ob.shape) else { continue };
+                if std::env::var_os("REBORN_GROUPBOX_TIGHT").is_none() && !matches!(ob.shape, Shape::Cube { .. } | Shape::Mesh(_)) {
+                    (a, b) = (Vec3::splat(-0.5), Vec3::splat(0.5));
+                }
+                let (om, ot) = (x.to_local.inverse(), x.origin);
+                for c in 0..8 {
+                    let l = Vec3::new(if c & 1 == 0 { a.x } else { b.x }, if c & 2 == 0 { a.y } else { b.y }, if c & 4 == 0 { a.z } else { b.z });
+                    let q = inv * (om * l + ot - gt);
+                    lo = lo.min(q);
+                    hi = hi.max(q);
+                }
+            }
+            if lo.x > hi.x {
+                continue;
+            }
+            let size = (hi - lo).max(Vec3::splat(1e-6));
+            if let Some(x) = Xform::from_world(gm * Mat3::from_diagonal(size), gt + gm * ((lo + hi) * 0.5)) {
+                boxes.push(Object { csg: None, name: o.name.clone(), shape: Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) }, material: crate::material::Material::matte(Vec3::splat(0.5)), xform: Some(x), wire: family_colour(&o.data, le) });
+            }
+        }
+        group_boxes = boxes.len();
+        wire_only.extend(boxes);
+    }
+    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub, wire_only, group_boxes, light_volumes }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, sky_chips, info, sky_widgets })
 }
 
 /// Terrain record: 900-byte header then an N×N grid of 16-bit heights.
