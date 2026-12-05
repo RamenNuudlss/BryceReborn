@@ -1803,9 +1803,12 @@ impl App {
     /// - Resize, X+ handle 30 px right: size X 26.62, origin X 3.07, so 1 % of the size a pixel
     ///   and the far side stays; 30 px up changes nothing; the X- handle 30 px right grows the
     ///   other side. The cube 20 px right: size 24.58 on all three, origin unmoved.
-    /// - Rotate, Y ring 30 px right: rotate Y 15.00, half a degree a pixel.
-    /// - Reposition, X+, Y+ and Z+ arrows 30 px right: the wireframe lands where ours does at one
-    ///   Bryce unit a pixel along +X, +Y and +Z (bounding boxes within 11 px on a 130 px move).
+    /// - Rotate, Y ring 30 px right: rotate Y 15.00, half a degree a pixel; the X and Z rings
+    ///   read -15.00 (real/ed5, ed6).
+    /// - Reposition, X+, Y+ and Z+ arrows 30 px right: the wireframe moves along +X, +Y and +Z
+    ///   (bounding boxes within 11 px of ours on a 130 px move); the X- arrow 30 px right reads
+    ///   origin X 30.72 (real/ed7).
+    /// - A drag up or down does nothing on a Y arrow or the Y ring (real/ed7), as on a handle.
     fn drag_edit(&mut self, el: &str, dx: i32, dy: i32, part: usize, both: bool) -> bool {
         use reborn_core::glam::{Mat3, Vec3};
         use reborn_core::scene::Xform;
@@ -1853,9 +1856,10 @@ impl App {
                     (m * Mat3::from_diagonal(Vec3::splat(k)), c + (t - c) * k)
                 }
                 "rotate" if part >= 1 => {
-                    // States 1..3: the rings about y, x and z; half a degree a pixel.
+                    // States 1..3: the rings about y, x and z; half a degree a pixel, and a drag
+                    // to the right reads +Y, -X, -Z in Object Attributes (real/ed4, ed5, ed6).
                     let a = (dx as f32 * 0.5).to_radians();
-                    let r = [Mat3::from_rotation_y(a), Mat3::from_rotation_x(a), Mat3::from_rotation_z(a)][(part - 1).min(2)];
+                    let r = [Mat3::from_rotation_y(a), Mat3::from_rotation_x(-a), Mat3::from_rotation_z(-a)][(part - 1).min(2)];
                     (r * m, c + r * (t - c))
                 }
                 "rotate" => {
@@ -1863,10 +1867,12 @@ impl App {
                     (r * m, c + r * (t - c))
                 }
                 "reposition" if part >= 1 => {
-                    // States 1..6: the arrows x+, x-, y+, y-, z+, z-.
+                    // States 1..6: the arrows x+, x-, y+, y-, z+, z-. A drag to the right moves
+                    // along + whichever end is taken: the X- arrow 30 px right reads origin X
+                    // 30.72, so 1.024 Bryce units (a tenth of ours) a pixel (real/ed7).
                     let axis = [Vec3::X, Vec3::X, Vec3::Y, Vec3::Y, Vec3::Z, Vec3::Z][(part - 1).min(5)];
                     // REBORN_MOVE_RATE: Bryce units a pixel.
-                    let k = std::env::var("REBORN_MOVE_RATE").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0) / 10.24;
+                    let k = std::env::var("REBORN_MOVE_RATE").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.024) / 10.24;
                     (m, t + axis * (dx as f32 * k))
                 }
                 _ => {

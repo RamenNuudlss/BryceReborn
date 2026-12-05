@@ -695,12 +695,17 @@ arrows. Ours took each tool as one piece (one highlight, one kind of drag).
   - Resize X+ handle, 30 px right: size X 26.62, origin X 3.07. One hundredth of the size at
     mouse down a pixel, the far side stays put. 30 px up changes nothing. The X- handle grows
     the other side. The cube, 20 px right: 24.58 on all three axes about the centre.
-  - Rotate Y ring, 30 px right: Rotate Y 15, half a degree a pixel (ours was 1.15).
-  - Reposition X+, Y+, Z+ arrows, 30 px right: one Bryce unit a pixel along that axis; the
-    wireframe's bounding box lands within 11 px of real's after three moves of up to 130 px
-    (ours moved a fifth of that, in the view plane).
+  - Rotate Y ring, 30 px right: Rotate Y 15, half a degree a pixel (ours was 1.15); the X and
+    Z rings read -15 (`ed5`, `ed6`).
+  - Reposition: a drag to the right moves along + of the arrow's axis whichever end is taken,
+    1.024 Bryce units a pixel: the X- arrow 30 px right reads origin X 30.72 (`ed7`), and after
+    the X+, Y+ and Z+ arrows the wireframe's bounding box is within 11 px of ours on moves of up
+    to 130 px (ours moved a fifth of that, in the view plane).
+  - A drag up or down does nothing on a handle, a Y arrow or the Y ring (`ed1`, `ed7`).
   `REBORN_EDIT_RATE`, `REBORN_MOVE_RATE`; script `resize:dx,dy,part[,1]`.
 
-Not captured: the X and Z rings' sense, the "-" arrows' sense, vertical drags on Rotate and
-Reposition, the modifier that resizes both ways (states "resize x normal", ...; ours: Alt), a
-drag off any part, and real shows "15.00" where ours shows "15".
+Object Attributes shows two decimals and a bare 0 (real: 25.60, 15.00, -15.00, 0; `ed4`-`ed8`),
+where ours dropped trailing zeros. `REBORN_ATTR_TRIM`.
+
+Not captured: the modifier that resizes both ways (states "resize x normal", ...; ours: Alt) and
+a drag off any part.

@@ -39,9 +39,17 @@ pub fn unit(k: usize) -> f32 {
     if (3..6).contains(&k) || std::env::var_os("REBORN_ATTR_RAWUNITS").is_some() { 1.0 } else { 10.24 }
 }
 
-/// A value as the fields show it: two decimals at most, trailing zeros dropped ("0", "20.48").
+/// A value as the fields show it: two decimals, and a bare "0" for nothing. Real after drags on
+/// the Edit tools reads 25.60, 15.00, -15.00, 30.72 and 0 (real/ed4-ed8).
+/// REBORN_ATTR_TRIM: trailing zeros dropped ("15", "25.6"), as before.
 fn shown(v: f32) -> String {
     let t = format!("{:.2}", v);
+    if t == "0.00" || t == "-0.00" {
+        return "0".into();
+    }
+    if std::env::var_os("REBORN_ATTR_TRIM").is_none() {
+        return t;
+    }
     let t = t.trim_end_matches('0').trim_end_matches('.');
     if t == "-0" || t.is_empty() { "0".into() } else { t.to_string() }
 }
