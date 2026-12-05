@@ -769,6 +769,9 @@ struct App {
     /// A drag from the link (false) or target (true) chiclet: the object under the cursor and
     /// whether the cursor has moved since the press.
     link_drag: Option<(bool, Option<usize>, bool, (i32, i32))>,
+    /// The selection being dragged in the document: the last cursor position and whether it has
+    /// moved since the press (real/drag1). REBORN_NOOBJDRAG: clicks only select.
+    obj_drag: Option<((i32, i32), bool)>,
     /// World matrix each tracking object had before it was turned to its track object: its
     /// selection box stays on that (real/targ1). REBORN_TRACKBOX: the box turns with the object.
     track_rest: std::collections::HashMap<usize, Mat3>,
@@ -1094,7 +1097,7 @@ impl App {
         use reborn_core::scene::Shape;
         let Some(scene) = &self.scene_data else { return Vec::new() };
         let sel = self.sel_all();
-        if self.rendered || std::env::var_os("REBORN_NOCHICLETS").is_some() || matches!(self.link_drag, Some((_, _, true, _))) {
+        if self.rendered || std::env::var_os("REBORN_NOCHICLETS").is_some() || matches!(self.link_drag, Some((_, _, true, _))) || matches!(self.obj_drag, Some((_, true))) {
             return Vec::new();
         }
         // A selected light has the same column, with edit (its Light Lab) and the light family's yellow.
@@ -3758,6 +3761,7 @@ impl App {
         let paper = std::env::var_os("REBORN_WIRE_SOLID").is_none();
         let mut st = reborn_core::wire::WireStyle { depth_cue: self.depth_cue, hidden: flagged(0), origins: flagged(3), paper, sel_light: self.sel_light.filter(|_| self.selected.is_none()), half_res: (0..self.scene_data.as_ref().map_or(0, |s| s.objects.len())).filter(|&i| !matches!(self.links.get(i), Some(Some(_)))).collect(), ..Default::default() };
         st.rest = self.rest_boxes();
+        st.dragging = matches!(self.obj_drag, Some((_, true)));
         if let Some((_, hover, true, (cx, cy))) = self.link_drag {
             let (dx, dy, _, _) = doc_rect();
             st.link = Some((hover, ((cx - dx) as f32, (cy - dy) as f32)));
@@ -3902,6 +3906,74 @@ impl App {
         self.scene_data.as_ref()?.objects.iter().position(|o| o.name.eq_ignore_ascii_case(n))
     }
 
+    /// Whether the ray through workspace point (x, y) meets a selected object, whatever is in front.
+    fn on_selection(&self, x: i32, y: i32) -> bool {
+        let Some(scene) = &self.scene_data else { return false };
+        let sel = self.sel_all();
+        if sel.is_empty() {
+            return false;
+        }
+        let (dx, dy, dw, dh) = doc_rect();
+        let (u, v) = ((x - dx) as f32 / dw as f32 * 2.0 - 1.0, 1.0 - (y - dy) as f32 / dh as f32 * 2.0);
+        let ray = scene.camera.ray(u, v, dw as f32 / dh as f32);
+        let mut only = scene.clone();
+        for (i, o) in only.objects.iter_mut().enumerate() {
+            if !sel.contains(&i) {
+                o.xform = Xform::from_world(Mat3::from_diagonal(Vec3::splat(1e-6)), Vec3::splat(1e9));
+            }
+        }
+        only.intersect(&ray).is_some_and(|h| sel.contains(&h.obj))
+    }
+
+    /// A press in the document on an object: it can now be dragged.
+    fn obj_press(&mut self, x: i32, y: i32) {
+        if !self.rendered && !self.sel_all().is_empty() && !self.modifiers.shift_key() && std::env::var_os("REBORN_NOOBJDRAG").is_none() {
+            self.obj_drag = Some(((x, y), false));
+        }
+    }
+
+    /// The cursor moved with the selection held: it follows the cursor in the plane facing the
+    /// camera (real/drag1: the new sphere stays under the cursor, 75 px right and 15 up, and
+    /// gets a land chiclet, so it left the ground), drawn coarse and without handles meanwhile.
+    fn obj_move(&mut self, x: i32, y: i32) {
+        let Some(((lx, ly), moved)) = self.obj_drag else { return };
+        let sel = self.sel_all();
+        let Some(scene) = &self.scene_data else { return };
+        let (dx, dy, dw, dh) = doc_rect();
+        let cam = &scene.camera;
+        let fwd = (cam.target - cam.position).normalize_or_zero();
+        let centre = sel.iter().filter_map(|&i| scene.objects.get(i)?.xform.map(|x| x.origin)).fold((Vec3::ZERO, 0.0f32), |(a, n), p| (a + p, n + 1.0));
+        if centre.1 == 0.0 || fwd == Vec3::ZERO {
+            return;
+        }
+        let depth = (centre.0 / centre.1 - cam.position).dot(fwd);
+        let at = |px: i32, py: i32| {
+            let (u, v) = ((px - dx) as f32 / dw as f32 * 2.0 - 1.0, 1.0 - (py - dy) as f32 / dh as f32 * 2.0);
+            let r = cam.ray(u, v, dw as f32 / dh as f32);
+            r.o + r.d * (depth / r.d.dot(fwd).max(1e-6))
+        };
+        let d = at(x, y) - at(lx, ly);
+        if !moved {
+            self.checkpoint();
+        }
+        for i in sel {
+            self.move_by(i, d);
+        }
+        self.obj_drag = Some(((x, y), true));
+        self.rendered = false;
+        self.refresh();
+    }
+
+    fn obj_drop(&mut self) {
+        if let Some((_, true)) = self.obj_drag.take() {
+            if self.auto_key {
+                self.key_selected(true);
+            }
+            self.apply_links();
+            self.refresh();
+        }
+    }
+
     fn rest_boxes(&self) -> Vec<(usize, Mat3)> {
         if std::env::var_os("REBORN_TRACKBOX").is_some() {
             return Vec::new();
@@ -3923,31 +3995,9 @@ impl App {
                 o.xform = Xform::from_world(Mat3::from_diagonal(Vec3::splat(1e-6)), Vec3::splat(1e9));
             }
         }
-        // A mesh is caught by its bounding box where the ray misses its surface (real/link1: the
-        // duck turns blue with the cursor between its triangles).
-        let surf = others.intersect(&ray).map(|h| (h.t, h.obj));
-        let mut best = surf.filter(|(_, o)| !sel.contains(o));
-        for (i, o) in scene.objects.iter().enumerate() {
-            if sel.contains(&i) || !matches!(o.shape, reborn_core::scene::Shape::Mesh(_)) {
-                continue;
-            }
-            let (a, b) = Self::world_box(o);
-            let (mut t0, mut t1) = (0.0f32, f32::MAX);
-            for k in 0..3 {
-                if ray.d[k].abs() < 1e-9 {
-                    if ray.o[k] < a[k] || ray.o[k] > b[k] {
-                        t0 = f32::MAX;
-                    }
-                    continue;
-                }
-                let (p, q) = ((a[k] - ray.o[k]) / ray.d[k], (b[k] - ray.o[k]) / ray.d[k]);
-                t0 = t0.max(p.min(q));
-                t1 = t1.min(p.max(q));
-            }
-            if t0 <= t1 && best.map_or(true, |(t, _)| t0 < t) {
-                best = Some((t0, i));
-            }
-        }
+        // By its surface: at (900, 330), beside the duck but inside its box on screen, real says
+        // "** None **" (real/link3).
+        let best = others.intersect(&ray).map(|h| (h.t, h.obj)).filter(|(_, o)| !sel.contains(o));
         best.map(|(_, o)| o)
     }
 
@@ -4826,6 +4876,14 @@ impl ApplicationHandler for App {
             WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } if self.link_drag.is_some() => {
                 self.link_drop();
             }
+            WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } if self.obj_drag.is_some() => {
+                self.obj_drop();
+            }
+            WindowEvent::CursorMoved { position, .. } if self.obj_drag.is_some() => {
+                self.cursor = (position.x, position.y);
+                let (cx, cy) = self.ws_cursor();
+                self.obj_move(cx, cy);
+            }
             WindowEvent::CursorMoved { position, .. } if self.link_drag.is_some() => {
                 self.cursor = (position.x, position.y);
                 let (cx, cy) = self.ws_cursor();
@@ -4884,7 +4942,14 @@ impl ApplicationHandler for App {
                     let chic = self.ws.chiclets.iter().find(|c| (c.1..c.1 + 17).contains(&cx) && (c.2..c.2 + 13).contains(&cy)).map(|c| c.0);
                     match chic {
                         Some(name) => self.chiclet_click(name),
-                        None => self.pick_add(cx, cy, self.modifiers.shift_key()),
+                        None => {
+                            // A press on the selection keeps it, whatever is in front (real/drag1:
+                            // the new sphere inside the duck's head stays selected and moves).
+                            if self.modifiers.shift_key() || !self.on_selection(cx, cy) {
+                                self.pick_add(cx, cy, self.modifiers.shift_key());
+                            }
+                            self.obj_press(cx, cy);
+                        }
                     }
                 }
                 if let Some(h) = self.ws.hover {
@@ -4993,7 +5058,7 @@ fn main() {
     }
     // Headless check: REBORN_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("REBORN_SNAPSHOT") {
-        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_tracks: false, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: 0, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, track_rest: Default::default(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_tracks: false, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: 0, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, track_rest: Default::default(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
         app.render_doc();
         // REBORN_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
         if let Ok(script) = std::env::var("REBORN_SCRIPT") {
@@ -5320,6 +5385,18 @@ fn main() {
                         }
                     }
                     "linkdrop" => app.link_drop(),
+                    // objdrag:<x0>,<y0>,<x1>,<y1>: press on the object at (x0, y0) and drag it to
+                    // (x1, y1), still held; objdrop: let go.
+                    "objdrag" => {
+                        if let [x0, y0, x1, y1, ..] = nums[..] {
+                            if !app.on_selection(x0, y0) {
+                                app.pick_add(x0, y0, false);
+                            }
+                            app.obj_press(x0, y0);
+                            app.obj_move(x1, y1);
+                        }
+                    }
+                    "objdrop" => app.obj_drop(),
                     // chiclet:<name>: click one of the selection's chiclets (attr, mat, edit, ...).
                     "chiclet" => {
                         app.ws.chiclets = app.chiclets();
@@ -5400,7 +5477,7 @@ fn main() {
     }
     let el = EventLoop::new().expect("event loop");
     PROXY.set(std::sync::Mutex::new(el.create_proxy())).ok();
-    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_tracks: false, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: 0, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, track_rest: Default::default(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_tracks: false, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: 0, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, track_rest: Default::default(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
     el.run_app(&mut app).expect("run");
 }
 

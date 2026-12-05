@@ -35,6 +35,9 @@ pub struct WireStyle {
     /// in document pixels. Real Bryce (real/link1, targ1): that object is drawn blue, a blue line
     /// runs from the selection to the cursor, and the selection loses its box and handles.
     pub link: Option<(Option<usize>, (f32, f32))>,
+    /// A drag is on (an object moved in the view, or a link / target drag): everything is drawn
+    /// coarser and the selection has no box or handles (real/drag1, link1).
+    pub dragging: bool,
     /// Box matrices of objects turned by tracking (see `selection_box_with`).
     pub rest: Vec<(usize, Mat3)>,
     /// Ground shadow opacity (0: none) and the height they are dropped onto.
@@ -45,7 +48,7 @@ pub struct WireStyle {
 impl Default for WireStyle {
     fn default() -> Self {
         // Colours sampled from the original's wireframe view.
-        WireStyle { background: [222, 222, 222, 255], object: [90, 90, 90, 255], ground: [210, 120, 210, 255], selected: [220, 30, 30, 255], depth_cue: false, hidden: Vec::new(), origins: Vec::new(), near: 0.01, near_rel: 0.0, paper: false, sel_light: None, half_res: Vec::new(), link: None, rest: Vec::new(), shadow_alpha: 0.0, shadow_y: 0.0 }
+        WireStyle { background: [222, 222, 222, 255], object: [90, 90, 90, 255], ground: [210, 120, 210, 255], selected: [220, 30, 30, 255], depth_cue: false, hidden: Vec::new(), origins: Vec::new(), near: 0.01, near_rel: 0.0, paper: false, sel_light: None, half_res: Vec::new(), link: None, dragging: false, rest: Vec::new(), shadow_alpha: 0.0, shadow_y: 0.0 }
     }
 }
 
@@ -802,7 +805,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         }
         // While a link or target drag is on, everything is drawn coarser. REBORN_WIRE_DRAGN=<steps>
         // (32: full detail).
-        let dragn = style.link.map(|_| std::env::var("REBORN_WIRE_DRAGN").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(8));
+        let dragn = (style.dragging || style.link.is_some()).then(|| std::env::var("REBORN_WIRE_DRAGN").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(8));
         let edges = if as_box.contains(&i) { outline(&Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) }) } else if let Some(n) = dragn.filter(|n| *n < 32) { outline_n(&o.shape, n) } else if style.half_res.contains(&i) && std::env::var_os("REBORN_WIRE_NOHALF").is_none() { outline_n(&o.shape, 16) } else { outline(&o.shape) };
         // The selection is drawn as two layers, the side facing away and the side facing the
         // camera, each keeping its strongest coverage and the near one blended over the far one, so
@@ -937,11 +940,16 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         // From the middle of the selection to the cursor.
         if let Some(c) = selection_box_with(scene, selected, as_box, &style.rest) {
             if let Some(a) = pr.point(c.iter().copied().sum::<Vec3>() / 8.0) {
-                line(&mut px, w, h, pen, a, cur, LINK_BLUE);
+                // Blue over an object; over nothing the faint dark red of the box edges
+                // ((194, 179, 179) on paper 210: (102, 32, 32) at about 0.16; real/link3).
+                match style.link {
+                    Some((Some(_), _)) => line(&mut px, w, h, pen, a, cur, LINK_BLUE),
+                    _ => line(&mut px, w, h, Pen { alpha: 0.32, ..pen }, a, cur, [102, 32, 32, 255]),
+                }
             }
         }
     }
-    if style.paper && style.link.is_none() && std::env::var_os("REBORN_WIRE_NOHANDLES").is_none() {
+    if style.paper && style.link.is_none() && !style.dragging && std::env::var_os("REBORN_WIRE_NOHANDLES").is_none() {
         // The selection's bounding box and handles (real duck scene, new sphere selected): faint box
         // edges ((-12, -19, -19) on paper 222: (102, 32, 32) at opacity 0.1), a black 3 x 3 square
         // on each of the eight corners and a 77 grey one on each face centre. REBORN_WIRE_NOHANDLES:
