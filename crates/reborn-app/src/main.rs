@@ -227,6 +227,9 @@ struct Workspace {
     /// Create / Edit / Sky&Fog palettes share the top slot (palette index 1).
     tabs: Vec<UiFile>,
     doc: Option<Image>,
+    /// The selection's chiclets (docwindow.dat "<name> chiclet") at screen positions, with the
+    /// family colour for the family one.
+    chiclets: Vec<(&'static str, i32, i32, [u8; 3])>,
     /// Nano preview: a small render shown in the control palette's preview box.
     nano: Option<Image>,
     /// Status lines under the control palette ("5 objects", "2324 polygons", time).
@@ -266,7 +269,7 @@ impl Workspace {
         let tabs = ["editpalette.dat", "skyfogpalette.dat"].iter().filter_map(|f| UiFile::load(&data.join(f)).ok()).collect();
         let menus = reborn_core::ui::load_menus(&data.join("menus.dat")).unwrap_or_default();
         let docwin = UiFile::load(&data.join("docwindow.dat")).ok();
-        let mut ws = Workspace { palettes, menus, menubar: false, open_menu: None, menu_hover: None, tabs, doc: None, nano: None, status: Vec::new(), info: Vec::new(), hover: None, states: Default::default(), chips: Vec::new(), widgets: Vec::new(), docwin, guide_time: (0.0, 0.0), guide_scale: 100.0, fonts: Default::default() };
+        let mut ws = Workspace { palettes, menus, menubar: false, open_menu: None, menu_hover: None, tabs, doc: None, chiclets: Vec::new(), nano: None, status: Vec::new(), info: Vec::new(), hover: None, states: Default::default(), chips: Vec::new(), widgets: Vec::new(), docwin, guide_time: (0.0, 0.0), guide_scale: 100.0, fonts: Default::default() };
         for n in ["helvetica", "helvetica bold"] {
             if let Some(f) = reborn_core::font::OutlineFont::load(&data.join("system.dat"), n) {
                 ws.fonts.insert(n.to_string(), f);
@@ -514,6 +517,16 @@ impl Workspace {
                 }
             }
             blit(&mut px, sw, sh, doc, x, y);
+            for (name, cx, cy, fam) in &self.chiclets {
+                if let Some(i) = self.docwin.as_ref().and_then(|d| d.images.get(&format!("{name} chiclet"))) {
+                    blit(&mut px, sw, sh, i, *cx, *cy);
+                }
+                if *name == "family" {
+                    // The family colour fills the 8 x 8 swatch at (3, 3) (85 grey for the default
+                    // family, (252, 239, 7) on a new radial light).
+                    fill(&mut px, cx + 3, cy + 3, cx + 11, cy + 11, [fam[0], fam[1], fam[2], 255]);
+                }
+            }
         }
         // The status (time readout) is drawn below with the palettes, in Bryce's font.
         for (pi, p) in self.palettes.iter().enumerate() {
@@ -1026,6 +1039,69 @@ impl App {
             }
         };
         self.ws.doc = Some(Image { w, h, px });
+        self.ws.chiclets = self.chiclets();
+    }
+
+    /// The column of small buttons Bryce puts beside the selection in the wireframe view.
+    /// Real captures (duck with a new ellipsoid; arrangingobjectscompleted with the umbrella group):
+    /// 17 x 15 images 13 apart, in the order attributes, family, link, target, material, then edit
+    /// (seen on a light), ungroup (on the group) and land (objects off the ground). The column
+    /// starts 6 right and 1 below the box's rightmost corner handle ((702, 503) for the handle at
+    /// (696, 502); one capture, so the anchor corner is an assumption) and is kept inside the
+    /// document: 3 px from its right edge and 2 from its bottom (umbrella group: column at 920 in a
+    /// document ending at 940, last chiclet ending at 730 of 732). REBORN_NOCHICLETS: none.
+    fn chiclets(&self) -> Vec<(&'static str, i32, i32, [u8; 3])> {
+        use reborn_core::scene::Shape;
+        let Some(scene) = &self.scene_data else { return Vec::new() };
+        let sel = self.sel_all();
+        if self.rendered || sel.is_empty() || std::env::var_os("REBORN_NOCHICLETS").is_some() {
+            return Vec::new();
+        }
+        let Some(corners) = reborn_core::wire::selection_box(scene, &sel, &self.as_box) else { return Vec::new() };
+        let (dx, dy, dw, dh) = doc_rect();
+        let st = self.wire_style();
+        let pr = reborn_core::wire::Projector::new(&scene.camera, dw as usize, dh as usize).with_near(st.near.max(st.near_rel * scene.camera.position.length()));
+        let pts: Vec<(i32, i32)> = corners.iter().filter_map(|c| pr.point(*c)).map(|(x, y)| (x.floor() as i32 + 1, y.floor() as i32 + 1)).collect();
+        let Some(&(cx, cy)) = pts.iter().max_by_key(|p| (p.0, -p.1)) else { return Vec::new() };
+        let (cx, cy) = (cx + dx, cy + dy);
+        let mut names = vec!["attr", "family", "link", "target", "mat"];
+        let first = scene.objects.get(sel[0]);
+        if sel.len() == 1 && first.is_some_and(|o| matches!(o.shape, Shape::Terrain(_) | Shape::Torus { .. })) {
+            names.push("edit");
+        }
+        let g = self.groups.get(sel[0]).copied().unwrap_or(0);
+        if sel.len() > 1 {
+            names.push(if g != 0 && sel.iter().all(|i| self.groups.get(*i) == Some(&g)) { "ungroup" } else { "group" });
+        }
+        let low = corners.iter().map(|c| c.y).fold(f32::MAX, f32::min);
+        if low > 1e-3 {
+            names.push("land down");
+        } else if low < -1e-3 {
+            names.push("land up");
+        }
+        let n = names.len() as i32;
+        let x = (cx + 6).min(dx + dw - 20).max(dx + 3);
+        let y = (cy + 1).min(dy + dh - 2 - 15 - (n - 1) * 13).max(dy + 2);
+        let fam = first.and_then(|o| o.wire).unwrap_or([85, 85, 85]);
+        names.into_iter().enumerate().map(|(k, nm)| (nm, x, y + k as i32 * 13, fam)).collect()
+    }
+
+    /// A click on a chiclet: what Bryce opens or does for it.
+    fn chiclet_click(&mut self, name: &str) {
+        match name {
+            "attr" => self.open_attrs(),
+            "mat" => {
+                self.command_core("emat");
+            }
+            "edit" => {
+                self.palette_action("edit object", 400, 300, false);
+            }
+            "group" => self.group_selected(true),
+            "ungroup" => self.group_selected(false),
+            "land down" | "land up" => self.land(),
+            _ => {}
+        }
+        self.refresh();
     }
 
     fn ws_cursor(&self) -> (i32, i32) {
@@ -1090,7 +1166,10 @@ impl App {
         }
         let (shape, scale) = match name {
             "sphere" => (Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, Vec3::splat(2.0)),
-            "ellipsoid" => (Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, Vec3::new(4.0, 2.0, 2.0)),
+            // Upright, 1 x 2 x 1: real duck scene, the Create palette's ellipsoid selected right after the
+            // click has a box 143 px across its diagonal (side 101) and 203 px tall, base on the ground.
+            // REBORN_OLDELLIPSOID: lying along x, as before.
+            "ellipsoid" => (Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, if std::env::var_os("REBORN_OLDELLIPSOID").is_some() { Vec3::new(4.0, 2.0, 2.0) } else { Vec3::new(2.0, 4.0, 2.0) }),
             "squashed sphere" => (Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, Vec3::new(2.0, 1.0, 2.0)),
             // Bryce's cube spans ±0.25 of its record rows (see br3.rs): same world size as before.
             "cube" => (Shape::Cube { min: Vec3::splat(-0.25), max: Vec3::splat(0.25) }, Vec3::splat(4.0)),
@@ -4436,7 +4515,11 @@ impl ApplicationHandler for App {
                 }
                 let (dx, dy, dw, dh) = doc_rect();
                 if self.ws.hover.is_none() && (dx..dx + dw).contains(&cx) && (dy..dy + dh).contains(&cy) {
-                    self.pick_add(cx, cy, self.modifiers.shift_key());
+                    let chic = self.ws.chiclets.iter().find(|c| (c.1..c.1 + 17).contains(&cx) && (c.2..c.2 + 13).contains(&cy)).map(|c| c.0);
+                    match chic {
+                        Some(name) => self.chiclet_click(name),
+                        None => self.pick_add(cx, cy, self.modifiers.shift_key()),
+                    }
                 }
                 if let Some(h) = self.ws.hover {
                     self.drag = Some((h, (cx, cy)));

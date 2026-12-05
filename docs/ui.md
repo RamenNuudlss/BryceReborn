@@ -182,6 +182,36 @@ outside the repo).
   * Real calypso's cone lights are much smaller than our white light cones.
   * Some of oldcanyon's mid-distance terrain rows are missing in real for no known reason.
 
+## Selection in the wireframe view (docwindow.dat chiclets)
+
+Matched against real captures of duck with the Create palette's ellipsoid just clicked
+(`real/sel/s1.png`) and arrangingobjectscompleted with the umbrella group picked
+(`real/sel2/s1.png`), outside the repo.
+
+* **Box and handles.** The selection's bounding box is drawn in faint lines ((102, 32, 32) at
+  opacity 0.1: −12, −19, −19 on paper 222), with a black 3 × 3 square on each of its eight corners
+  and a 77 grey one on each of the six face centres. A handle sits at floor + 1 of its projected
+  point. All 14 handles of the new ellipsoid land on the real pixels. One object uses its own box;
+  several use the world-aligned box around them (not checked against real).
+  REBORN_WIRE_NOHANDLES hides them.
+* **Chiclets.** The 17 × 15 "<name> chiclet" images of docwindow.dat, 13 apart, in the order
+  attributes, family, link, target, material, then edit (seen on a light), ungroup (seen on the
+  group) and land down / up (objects off the ground). The family one carries an 8 × 8 swatch of
+  the family colour at (3, 3). The column starts 6 right and 1 below the box's rightmost corner
+  handle and stays inside the document, 3 px from its right edge and 2 from its bottom. Column
+  mean difference from real 1.8. The anchor corner rests on one capture. REBORN_NOCHICLETS hides
+  them.
+* **Clicks.** Attributes, material, edit, group / ungroup and land act; family, link and target do
+  nothing yet.
+* **New ellipsoid.** Upright 1 × 2 × 1 with its base on the ground (box 143 px across its
+  diagonal, 203 tall), not lying along x. REBORN_OLDELLIPSOID.
+* **Open.**
+  * Real Bryce picks the umbrella group at a click where our ray pick takes the terrain behind it.
+  * Real draws every group's bounding box in its family colour, selected or not (umbrella,
+    lighttut's lighthouse, thelight).
+  * A selected light is drawn as a red wire sphere with the same box and chiclets; ours shows a
+    star and none of them.
+
 ## Light Lab (editlight.dat)
 
 Matched against the real "Edit Lights" dialog. The capture opens duck, clicks the radial light in

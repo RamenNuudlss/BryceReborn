@@ -110,6 +110,18 @@ impl Projector {
         Some(r)
     }
 
+    /// The same projection with another near clipping distance.
+    pub fn with_near(mut self, near: f32) -> Projector {
+        self.near = near;
+        self
+    }
+
+    /// Project a world point; None behind the near plane.
+    pub fn point(&self, p: Vec3) -> Option<(f32, f32)> {
+        let c = self.cam(p);
+        (self.ortho.is_some() || c.z >= self.near).then(|| self.screen(c))
+    }
+
     /// Project a world segment, clipped against the near plane.
     pub fn segment(&self, a: Vec3, b: Vec3) -> Option<((f32, f32), (f32, f32))> {
         let (mut ca, mut cb) = (self.cam(a), self.cam(b));
@@ -220,6 +232,48 @@ fn line(px: &mut [[u8; 4]], w: usize, h: usize, pen: Pen, a: (f32, f32), b: (f32
         let (x, y) = ((a.0 + dx * t) as i32, (a.1 + dy * t) as i32);
         if x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h {
             px[y as usize * w + x as usize] = c;
+        }
+    }
+}
+
+/// The eight world corners of the selection's bounding box (bit 0 = +x, bit 1 = +y, bit 2 = +z): the
+/// object's own box for one object, the world-aligned box around several. None with nothing
+/// selected or only infinite planes.
+pub fn selection_box(scene: &Scene, selected: &[usize], as_box: &[usize]) -> Option<[Vec3; 8]> {
+    let mut boxes: Vec<[Vec3; 8]> = Vec::new();
+    for &i in selected {
+        let Some(o) = scene.objects.get(i) else { continue };
+        if matches!(o.shape, Shape::Plane { .. }) {
+            continue;
+        }
+        let (m, t): (Mat3, Vec3) = match &o.xform {
+            Some(x) => (x.to_local.inverse(), x.origin),
+            None => (Mat3::IDENTITY, Vec3::ZERO),
+        };
+        let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+        if as_box.contains(&i) {
+            (lo, hi) = (Vec3::splat(-0.5), Vec3::splat(0.5));
+        } else {
+            for (a, b) in outline(&o.shape) {
+                lo = lo.min(a).min(b);
+                hi = hi.max(a).max(b);
+            }
+        }
+        if lo.x > hi.x {
+            continue;
+        }
+        boxes.push(std::array::from_fn(|c| m * Vec3::new(if c & 1 == 0 { lo.x } else { hi.x }, if c & 2 == 0 { lo.y } else { hi.y }, if c & 4 == 0 { lo.z } else { hi.z }) + t));
+    }
+    match boxes.len() {
+        0 => None,
+        1 => Some(boxes[0]),
+        _ => {
+            let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+            for p in boxes.iter().flatten() {
+                lo = lo.min(*p);
+                hi = hi.max(*p);
+            }
+            Some(std::array::from_fn(|c| Vec3::new(if c & 1 == 0 { lo.x } else { hi.x }, if c & 2 == 0 { lo.y } else { hi.y }, if c & 4 == 0 { lo.z } else { hi.z })))
         }
     }
 }
@@ -567,6 +621,47 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         }
     }
     layer.next(usize::MAX, &mut px);
+    if style.paper && std::env::var_os("REBORN_WIRE_NOHANDLES").is_none() {
+        // The selection's bounding box and handles (real duck scene, new sphere selected): faint box
+        // edges ((-12, -19, -19) on paper 222: (102, 32, 32) at opacity 0.1), a black 3 x 3 square
+        // on each of the eight corners and a 77 grey one on each face centre. REBORN_WIRE_NOHANDLES:
+        // none.
+        if let Some(c) = selection_box(scene, selected, as_box) {
+            let bp = Pen { aa: pen.aa, alpha: 0.1, max: false };
+            for a in 0..8usize {
+                for bit in [1usize, 2, 4] {
+                    if a & bit == 0 {
+                        if let Some((sa, sb)) = pr.segment(c[a], c[a | bit]) {
+                            line(&mut px, w, h, bp, sa, sb, [102, 32, 32, 255]);
+                        }
+                    }
+                }
+            }
+            let mut dot = |p: Vec3, col: [u8; 4]| {
+                if let Some((x, y)) = pr.point(p) {
+                    // Real handles sit at floor + 1 of the projected point (all eight corners of the
+                    // duck scene's new ellipsoid; rounding to nearest misses four of them by one).
+                    let (x, y) = (x.floor() as i32 + 1, y.floor() as i32 + 1);
+                    for yy in y - 1..=y + 1 {
+                        for xx in x - 1..=x + 1 {
+                            if xx >= 0 && yy >= 0 && (xx as usize) < w && (yy as usize) < h {
+                                px[yy as usize * w + xx as usize] = col;
+                            }
+                        }
+                    }
+                }
+            };
+            for (bit, rest) in [(1usize, [0usize, 2, 4, 6]), (2, [0, 1, 4, 5]), (4, [0, 1, 2, 3])] {
+                for side in [0, bit] {
+                    let centre = rest.iter().map(|&r| c[r | side]).sum::<Vec3>() / 4.0;
+                    dot(centre, [77, 77, 77, 255]);
+                }
+            }
+            for p in c {
+                dot(p, [0, 0, 0, 255]);
+            }
+        }
+    }
     for path in paths {
         for seg in path.windows(2) {
             if let Some((a, b)) = pr.segment(seg[0], seg[1]) {
