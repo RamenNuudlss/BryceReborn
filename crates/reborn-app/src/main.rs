@@ -402,7 +402,8 @@ impl Workspace {
             _ => half.round(),
         };
         let x = if flags & 0x80 != 0 { (p.x + r.left) as f32 + half } else { (p.x + r.left) as f32 };
-        let base = (p.y + r.top) as f32 + (0.75 * size).ceil();
+        // REBORN_TEXT_DY=<px>: measuring offset on the baseline.
+        let base = (p.y + r.top) as f32 + (0.75 * size).ceil() + std::env::var("REBORN_TEXT_DY").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
         font.draw(px, ws_w(), ws_h(), x, base, s, size, st.argb);
     }
 
@@ -441,9 +442,27 @@ impl Workspace {
             let n: i32 = l.get(..2).and_then(|d| d.parse().ok()).unwrap_or(0);
             (if n > 23 { 22 } else { n }, l.get(2..).unwrap_or("").to_string())
         };
-        let (t, b) = (lines.first().map(parse), lines.get(1).map(parse));
+        let (t, mut b) = (lines.first().map(parse), lines.get(1).map(parse));
+        // 0x4063c4 / 0x40646d: a line of two characters or fewer (just the size, "00") is
+        // emptied, and an emptied bottom line (ebx = 0 at 0x4065a5) takes the lone-line path
+        // at 0x4066c6. REBORN_HELP_OLDLONE: only a missing second line does, as before.
+        let old = std::env::var_os("REBORN_HELP_OLDLONE").is_some();
+        if !old && lines.get(1).is_some_and(|l| l.len() <= 2) {
+            b = None;
+        }
         let mut out = Vec::new();
         match (t, b) {
+            // The lone line's baseline does not move with its size: real has "Zoom Out" and
+            // "Pan Tool" (12), "Sun Control" (21) and "Render" (22) on 808.3 to 809.1
+            // (real/hov9 s2 s6 s11, real/hov8 s9, fitted in quarter pixels). The rect that
+            // 0x4066c6 builds for it is not understood, so the baseline is fitted:
+            // REBORN_HELP_LONE=<y above smpte.top>, default 7: summed mean error over
+            // the four 36.3 -> 13.3 (8: 17.0; 8 less half a pixel: 13.0, no better for the blur).
+            (Some((ts, tt)), None) if !old => {
+                let up = std::env::var("REBORN_HELP_LONE").ok().and_then(|v| v.parse::<i32>().ok()).unwrap_or(7);
+                let t0 = sm.top - up - (0.75 * ts as f32).ceil() as i32;
+                out.push(("top multiplex text", tt, ts as f32, reborn_core::ui::Rect { top: t0, bottom: t0 + ts + 1, ..top }));
+            }
             (Some((ts, tt)), Some((bs, bt))) => {
                 let br = reborn_core::ui::Rect { top: sm.top - bs - 6, bottom: sm.top - 4, ..bot };
                 let tr = reborn_core::ui::Rect { bottom: br.top + 2, top: br.top + 2 - ts - 1, ..top };
@@ -5743,6 +5762,11 @@ fn main() {
                                 let r = p.rect(ei);
                                 if nums.first() == Some(&1) || app.ws.element_at(p.x + (r.left + r.right) / 2, p.y + (r.top + r.bottom) / 2) == Some((pi, ei)) {
                                     eprintln!("elem {pi} {:4} {:4} {:4} {:4} {:?} states {} help {}", p.x + r.left, p.y + r.top, r.width(), r.height(), e.name, e.states.len(), p.ui.help.contains_key(&e.name));
+                                    if nums.get(1) == Some(&1) {
+                                        if let Some(h) = p.ui.help.get(&e.name) {
+                                            eprintln!("help {:?} {h:?}", e.name);
+                                        }
+                                    }
                                 }
                             }
                         }

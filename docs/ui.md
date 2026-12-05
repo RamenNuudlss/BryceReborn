@@ -718,10 +718,23 @@ frequency graph, the sun control) were not found under the cursor, so their help
 now every element with help is (`REBORN_HOVER_STATESONLY`: as before). "Clouds /
 Frequency/Amplitude" then matches real.
 
-Open: "Sun Control" is a single 21 px line and real draws it 6 px lower than ours (12 px single
-lines such as "Zoom Out" sit right); real keeps "Sun Control" showing with the cursor past the
-palette's right end, and blanks both lines over the palette's empty stretch (540, 290), where
-ours shows the object counts.
+A help line of two characters or fewer (only the size, "00") is emptied by Bryce 3D.exe
+0x4063c4 / 0x40646d, and with the bottom line emptied the top one takes the lone-line path at
+0x4066c6, as a help with no second line does. Real puts every lone line on one baseline whatever
+its size: "Zoom Out" and "Pan Tool" (12 px) at 808.4 and 809.1, "Render" (22 px) at 808.3, "Sun
+Control" (21 px) at 809.0 (`real/hov9`, `real/hov8`; fitted in quarter pixels, and the same
+frame comes back on each of three visits to "Render"). Ours had 808, 808, 806 and 803; now 809
+for all (`REBORN_HELP_LONE`, `REBORN_HELP_OLDLONE`), summed mean error over the four 36.3 ->
+13.3. 0x4066c6 gives the top text opts 0x500 and moves its rect by smpte.top - smpte.bottom - 4;
+if the rect starts at the foot of the multiplex container (not read) that is 787..812, and the
+fitted baseline is 3 px above its bottom, so 0x100 would be bottom alignment. Real's
+half-pixel spread between strings of one size is not explained. The Rotate tool agrees with the
+alpha part map on all 34 points of `real/grid_ro`.
+
+Open: real keeps "Sun Control" showing with the cursor past the palette's right end, and blanks
+both lines over the palette's empty stretch (540, 290), where ours shows the object counts; real
+also shows no help on the first visit to some elements after a jump of the cursor (`real/hov9`
+s1, s3-s5).
 
 ### Pressed look
 
