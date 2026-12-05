@@ -128,6 +128,18 @@ outside the repo).
     (REBORN_WIRE_MSTRIDE). Duck: 1.88 → 0.34.
   * Planes: 8 cells a side over local −5..5. Against the real duck's grid that scores F1 0.988;
     the old 10 cells over ±20 scored 0.19 (REBORN_WIRE_PLANE=cells/2,extent).
+* **Ground shadows.** Every stroke is also dropped straight down onto y 0 and drawn under
+  everything at opacity 0.1 in its own colour. Real duck shows a grey copy of the duck and a pale
+  pink copy of the raised water-plane grid under them; real calypso shows blue bands under the
+  floating terrain and filled ellipses under the dishes. Fit on duck / calypso (blurred diff):
+  ground y 0 gives 0.24 / 1.68, y −0.5 0.40 / 1.81, y 0.5 0.40 / 1.85; opacity 0.15 gives
+  0.27 / 1.72, none 0.34 / 1.99. Strokes lying on the ground are their own shadow and are
+  skipped (a ground plane would otherwise darken itself). Strokes reaching below the ground
+  are skipped too: oldcanyon's terrains reach under y 0 (14.88 with them, 14.20 without).
+  REBORN_WIRE_SHADOW=<alpha>[,<ground y>] (0 hides them), REBORN_WIRE_SHBELOW keeps the
+  below-ground strokes. Cost: oldcanyon 13.75 → 14.20, where the shadow adds to a terrain band
+  that is already too dark (see the opacity item below); arrangingobjectscompleted 1.22 → 1.25,
+  statue 0.207 → 0.221.
 * **Near clip.** Lines are clipped at a quarter of the camera's distance from the world origin.
   This is fitted to oldcanyon, where real Bryce leaves out the two terrains around the camera and
   the near rows of the others. Line recall stays flat up to 44 units, and the camera is 167
@@ -140,17 +152,19 @@ outside the repo).
   * Examples: `wireobjs` (per-object line precision against a capture), `wirecam`, `families`,
     `camposes`.
 * **Result.** Blurred mean difference inside the document, old → new:
-  * oldcanyon 20.2 → 13.8
-  * arrangingobjectscompleted 2.00 → 1.23
-  * duck 2.86 → 1.88
-  * calypso 4.90 → 1.93
-  * lighttut 1.62 → 0.77
+  * oldcanyon 20.2 → 14.2
+  * arrangingobjectscompleted 2.00 → 1.25
+  * duck 2.86 → 0.24
+  * calypso 4.90 → 1.67
+  * lighttut 1.62 → 0.78
 * **Open.**
   * Real line opacity differs by scene in a way neither depth nor colour explains. Against ours
     (0.5) it is about 0.85× in calypso, 0.65× in oldcanyon, 0.52× in duck and 0.37× in lighttut,
     with no trend with depth inside a scene. This is why the oldcanyon terrain band is darker
     than real.
-  * Real draws grey wireframe shadows on the ground.
+  * Real arrangingobjectscompleted shows no terrain shadows where calypso does; nothing in the
+    file explains the difference yet.
+  * Real calypso's cone lights are much smaller than our white light cones.
   * Some of oldcanyon's mid-distance terrain rows are missing in real for no known reason.
 
 ## Materials Lab (materialcomposer.dat, colorpicker.dat)

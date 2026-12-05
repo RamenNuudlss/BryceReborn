@@ -3445,6 +3445,10 @@ impl App {
         if let Some(n) = std::env::var("REBORN_WIRE_NEAR").ok().and_then(|v| v.parse().ok()) {
             st.near = n;
         }
+        // Ground shadows (see reborn-core::wire). REBORN_WIRE_SHADOW=<alpha>[,<ground y>]; alpha 0 hides them.
+        let sh: Vec<f32> = std::env::var("REBORN_WIRE_SHADOW").ok().map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_default();
+        st.shadow_alpha = sh.first().copied().unwrap_or(0.1);
+        st.shadow_y = sh.get(1).copied().unwrap_or(0.0);
         st
     }
 

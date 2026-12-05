@@ -24,12 +24,15 @@ pub struct WireStyle {
     /// Bryce's look: a transparent buffer (the workspace paper shows through) and anti-aliased
     /// half-opacity strokes. False: solid lines on `background`.
     pub paper: bool,
+    /// Ground shadow opacity (0: none) and the height they are dropped onto.
+    pub shadow_alpha: f32,
+    pub shadow_y: f32,
 }
 
 impl Default for WireStyle {
     fn default() -> Self {
         // Colours sampled from the original's wireframe view.
-        WireStyle { background: [222, 222, 222, 255], object: [90, 90, 90, 255], ground: [210, 120, 210, 255], selected: [220, 30, 30, 255], depth_cue: false, hidden: Vec::new(), origins: Vec::new(), near: 0.01, near_rel: 0.0, paper: false }
+        WireStyle { background: [222, 222, 222, 255], object: [90, 90, 90, 255], ground: [210, 120, 210, 255], selected: [220, 30, 30, 255], depth_cue: false, hidden: Vec::new(), origins: Vec::new(), near: 0.01, near_rel: 0.0, paper: false, shadow_alpha: 0.0, shadow_y: 0.0 }
     }
 }
 
@@ -396,6 +399,8 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             }
         }
     }
+    // Every object stroke in world space, so the ground shadows can go down first.
+    let mut strokes: Vec<(Vec3, Vec3, [u8; 4])> = Vec::new();
     // Hidden objects (Scene::wire_only) after the others, never selected or flagged.
     for (i, o) in scene.objects.iter().chain(scene.wire_only.iter()).enumerate() {
         let (m, t): (Mat3, Vec3) = match &o.xform {
@@ -439,18 +444,45 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             for k in -n..=n {
                 let f = k as f32 * ext / n as f32;
                 for (a, b) in [(Vec3::new(f, y, -ext), Vec3::new(f, y, ext)), (Vec3::new(-ext, y, f), Vec3::new(ext, y, f))] {
-                    if let Some((sa, sb)) = pr.segment_z(m * a + t, m * b + t) {
-                        line(&mut px, w, h, pen, sa, sb, if selected.contains(&i) { style.selected } else { fam.unwrap_or(style.ground) });
-                    }
+                    strokes.push((m * a + t, m * b + t, if selected.contains(&i) { style.selected } else { fam.unwrap_or(style.ground) }));
                 }
             }
             continue;
         }
         let edges = if as_box.contains(&i) { outline(&Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) }) } else { outline(&o.shape) };
         for (a, b) in edges {
-            if let Some((sa, sb)) = pr.segment_z(m * a + t, m * b + t) {
-                line(&mut px, w, h, pen, sa, sb, col);
+            strokes.push((m * a + t, m * b + t, col));
+        }
+    }
+    if style.paper && style.shadow_alpha > 0.0 {
+        // Ground shadows: each stroke dropped straight down onto y 0, drawn faintly in its own colour
+        // under everything. Real duck wireframe: a grey copy of the duck and a pale pink copy of the
+        // raised water-plane grid below them; real calypso: blue bands under the floating terrain and
+        // filled ellipses under the dishes. Fitted on duck and calypso: ground y 0 (blurred diff
+        // 0.24 / 1.68 against 0.40 / 1.81 at -0.5 and 0.40 / 1.85 at 0.5), opacity 0.1 (0.15: 0.27 /
+        // 1.72; none: 0.34 / 1.99). REBORN_WIRE_SHADOW=<alpha>[,<ground y>] in the app; 0 hides them.
+        let sp = Pen { aa: pen.aa, alpha: style.shadow_alpha };
+        let g = style.shadow_y;
+        let below = std::env::var_os("REBORN_WIRE_SHBELOW").is_none();
+        for (a, b, c) in &strokes {
+            // A stroke already lying on the ground is its own shadow (a ground plane at y 0 would
+            // otherwise draw over itself twice).
+            if (a.y - g).abs() < 1e-3 && (b.y - g).abs() < 1e-3 {
+                continue;
             }
+            // Nothing below the ground drops onto it (oldcanyon, whose terrains reach under y 0: blurred
+            // diff 14.88 with them, 14.20 without). REBORN_WIRE_SHBELOW: drop those too.
+            if below && (a.y < g - 1e-3 || b.y < g - 1e-3) {
+                continue;
+            }
+            if let Some((sa, sb)) = pr.segment(Vec3::new(a.x, g, a.z), Vec3::new(b.x, g, b.z)) {
+                line(&mut px, w, h, sp, sa, sb, *c);
+            }
+        }
+    }
+    for (a, b, c) in strokes {
+        if let Some((sa, sb)) = pr.segment_z(a, b) {
+            line(&mut px, w, h, pen, sa, sb, c);
         }
     }
     for path in paths {
