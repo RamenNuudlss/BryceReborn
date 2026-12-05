@@ -519,3 +519,19 @@ Open: the real group selection box is a few pixels larger than ours; ungrouping 
 not written back on save; calypso's group boxes sit on real lines for only two thirds of their
 pixels; in arrangingobjectscompleted real draws the water plane's grid grey and sparse where ours
 is blue and dense, and a blue square with a cross at the top left that we do not draw.
+
+### Terrain wire density (open)
+
+Real scenes disagree about how many grid lines a terrain gets. Blurred difference with 16 / 32
+lines a side (`REBORN_WIRE_TLINES`): arrangingobjectscompleted 0.946 / 1.140, oldcanyon 6.633 /
+7.811, lighttut 0.389 / 0.511, but calypso 2.425 / 1.459 (and calypso's row-crossing counts match
+32). The dense blue grid we draw in arrangingobjectscompleted is the flat "Blanket" terrain at 32
+lines; real shows it sparse. Ruled out as the deciding quantity: the height field's resolution
+(256 in both calypso and arrangingobjectscompleted), the terrain's world size (oldcanyon's 144-unit
+terrains prefer 16), the top byte of flag word 0x10c (0x08 in both calypso and oldcanyon), and an
+adaptive right-triangle mesh (`REBORN_WIRE_TADAPT=<error>,<depth>`: 0.02,10 gives arranging 0.868
+but oldcanyon 9.349 and calypso 2.163). The default stays 32 until the rule is found.
+
+Also open in arrangingobjectscompleted: real draws a blue square with a cross and dotted lines at
+the top left of the document, which looks like the scene's camera seen from the director's view;
+we draw no camera object.

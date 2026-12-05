@@ -584,6 +584,47 @@ fn outline(shape: &Shape) -> Vec<(Vec3, Vec3)> {
                 let hgt = t.field.h[j.min(n - 1) * n + i.min(n - 1)];
                 t.min + Vec3::new(i as f32 / (n - 1) as f32 * t.size.x, hgt * t.size.y, j as f32 / (n - 1) as f32 * t.size.z)
             };
+            // REBORN_WIRE_TADAPT=<height error>,<max depth>: an adaptive mesh instead of the grid, right
+            // triangles split at the middle of their long side while the surface strays from them
+            // by more than the error (in units of the terrain's height).
+            let adapt: Option<(f32, u32)> = std::env::var("REBORN_WIRE_TADAPT").ok().and_then(|v| { let mut i = v.split(','); Some((i.next()?.parse().ok()?, i.next()?.parse().ok()?)) });
+            if let (Some((tol, maxd)), true) = (adapt, n >= 3) {
+                type P = (i32, i32);
+                let hh = |p: P| t.field.h[(p.1 as usize).min(n - 1) * n + (p.0 as usize).min(n - 1)];
+                fn err(hh: &dyn Fn(P) -> f32, a: P, b: P, c: P, d: u32) -> f32 {
+                    let m = ((a.0 + b.0) / 2, (a.1 + b.1) / 2);
+                    if d == 0 || m == a || m == b {
+                        return 0.0;
+                    }
+                    let e = (hh(m) - 0.5 * (hh(a) + hh(b))).abs();
+                    e.max(err(hh, c, a, m, d - 1)).max(err(hh, b, c, m, d - 1))
+                }
+                fn emit(hh: &dyn Fn(P) -> f32, a: P, b: P, c: P, d: u32, look: u32, tol: f32, out: &mut Vec<(P, P)>) {
+                    let m = ((a.0 + b.0) / 2, (a.1 + b.1) / 2);
+                    if d > 0 && m != a && m != b && err(hh, a, b, c, look.min(d)) > tol {
+                        emit(hh, c, a, m, d - 1, look, tol, out);
+                        emit(hh, b, c, m, d - 1, look, tol, out);
+                    } else {
+                        out.extend([(a, b), (b, c), (c, a)]);
+                    }
+                }
+                let e = n as i32 - 1;
+                let mut out = Vec::new();
+                let look = std::env::var("REBORN_WIRE_TLOOK").ok().and_then(|v| v.parse().ok()).unwrap_or(6);
+                emit(&hh, (0, 0), (e, e), (e, 0), maxd, look, tol, &mut out);
+                emit(&hh, (e, e), (0, 0), (0, e), maxd, look, tol, &mut out);
+                for (p, q) in &mut out {
+                    if p > q {
+                        std::mem::swap(p, q);
+                    }
+                }
+                out.sort();
+                out.dedup();
+                for (p, q) in out {
+                    s.push((at(p.0 as usize, p.1 as usize), at(q.0 as usize, q.1 as usize)));
+                }
+                return s;
+            }
             for j in (0..n).step_by(step) {
                 for i in (0..n.saturating_sub(step)).step_by(step) {
                     s.push((at(i, j), at(i + step, j)));
