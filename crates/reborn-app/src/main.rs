@@ -712,6 +712,12 @@ struct App {
     also: Vec<usize>,
     /// Group id per scene object (0 = not grouped); members select and move together.
     groups: Vec<u32>,
+    /// Outermost file group per scene object (0 = none): a click on a member selects them all, as
+    /// real Bryce does (arrangingobjectscompleted: a click on the umbrella selects its group).
+    /// REBORN_NOFILEGROUPS: members pick on their own.
+    file_groups: Vec<u32>,
+    /// Group number of each group bounding box (Scene::wire_only's last group_boxes entries).
+    box_groups: Vec<u32>,
     /// Animation: current time (s), duration, frames per second, and playback start (wall clock, time).
     time: f64,
     anim: [f32; 2],
@@ -844,6 +850,7 @@ struct Snapshot {
     terrain_edited: std::collections::HashSet<usize>,
     also: Vec<usize>,
     groups: Vec<u32>,
+    file_groups: Vec<u32>,
 }
 
 fn attr_x() -> i32 {
@@ -904,6 +911,8 @@ impl App {
                 self.mat_edited.clear();
                 self.links = (0..imp.scene.objects.len()).map(Some).collect();
                 self.groups = vec![0; imp.scene.objects.len()];
+                self.file_groups = if std::env::var_os("REBORN_NOFILEGROUPS").is_some() { Vec::new() } else { imp.object_groups.clone() };
+                self.box_groups = imp.box_groups.clone();
                 self.camera_tracks = imp.camera_tracks;
                 self.info_base = imp.info.map(|(n, p)| (n as i64 - imp.scene.objects.len() as i64, p as i64 - imp.scene.objects.iter().map(|o| shape_polys(&o.shape)).sum::<i64>()));
                 // Chip bytes as Bryce 3D.exe 0x449916.. makes them: _ftol(value * 255.0).
@@ -1033,9 +1042,9 @@ impl App {
                     let r = Mat3::from_rotation_y(a);
                     c.position = centre + r * (c.position - centre);
                     c.up = c.up.map(|u| r * u);
-                    reborn_core::wire::draw_with(&sc, w, h, &self.wire_style(), &self.sel_all(), &self.as_box, &paths)
+                    reborn_core::wire::draw_with(&sc, w, h, &self.wire_style(), &self.wire_sel(), &self.as_box, &paths)
                 }
-                None => reborn_core::wire::draw_with(scene, w, h, &self.wire_style(), &self.sel_all(), &self.as_box, &paths),
+                None => reborn_core::wire::draw_with(scene, w, h, &self.wire_style(), &self.wire_sel(), &self.as_box, &paths),
             }
         };
         self.ws.doc = Some(Image { w, h, px });
@@ -1065,7 +1074,7 @@ impl App {
                 if sel.is_empty() {
                     return Vec::new();
                 }
-                let Some(c) = reborn_core::wire::selection_box(scene, &sel, &self.as_box) else { return Vec::new() };
+                let Some(c) = reborn_core::wire::selection_box(scene, &self.wire_sel(), &self.as_box) else { return Vec::new() };
                 c
             }
         };
@@ -1082,7 +1091,9 @@ impl App {
         }
         let g = sel.first().and_then(|&i| self.groups.get(i)).copied().unwrap_or(0);
         if sel.len() > 1 {
-            names.push(if g != 0 && sel.iter().all(|i| self.groups.get(*i) == Some(&g)) { "ungroup" } else { "group" });
+            let fg = sel.first().and_then(|&i| self.file_groups.get(i)).copied().unwrap_or(0);
+            let whole = (g != 0 && sel.iter().all(|i| self.groups.get(*i) == Some(&g))) || (fg != 0 && sel.iter().all(|i| self.file_groups.get(*i) == Some(&fg)));
+            names.push(if whole { "ungroup" } else { "group" });
         }
         let low = corners.iter().map(|c| c.y).fold(f32::MAX, f32::min);
         if low > 1e-3 {
@@ -1140,7 +1151,37 @@ impl App {
         let (dx, dy, dw, dh) = doc_rect();
         let (u, v) = ((x - dx) as f32 / dw as f32 * 2.0 - 1.0, 1.0 - (y - dy) as f32 / dh as f32 * 2.0);
         let ray = scene.camera.ray(u, v, dw as f32 / dh as f32);
-        let hit = scene.intersect(&ray).map(|h| h.obj);
+        let surf = scene.intersect(&ray);
+        let mut hit = surf.map(|h| h.obj);
+        // A group is picked by its bounding box: real arrangingobjectscompleted, a click at screen
+        // (760, 590), inside the umbrella group's box but 6 pixels off the pole and over the
+        // terrain, selects the umbrella group. The nearest of the box and the surface under the
+        // cursor wins. REBORN_NOBOXPICK: surfaces only.
+        if std::env::var_os("REBORN_NOBOXPICK").is_none() {
+            let mut best = surf.map_or(f32::MAX, |h| h.t);
+            let first = scene.wire_only.len().saturating_sub(scene.group_boxes);
+            for (b, &g) in scene.wire_only[first..].iter().zip(self.box_groups.iter()) {
+                let (Some(x), true) = (&b.xform, g != 0) else { continue };
+                let Some(member) = self.file_groups.iter().position(|&f| f == g) else { continue };
+                let (o, d) = (x.to_local * (ray.o - x.origin), x.to_local * ray.d);
+                let (mut t0, mut t1) = (0.0f32, f32::MAX);
+                for k in 0..3 {
+                    if d[k].abs() < 1e-9 {
+                        if o[k].abs() > 0.5 {
+                            t0 = f32::MAX;
+                        }
+                        continue;
+                    }
+                    let (a, c) = ((-0.5 - o[k]) / d[k], (0.5 - o[k]) / d[k]);
+                    t0 = t0.max(a.min(c));
+                    t1 = t1.min(a.max(c));
+                }
+                if t0 <= t1 && t0 < best {
+                    best = t0;
+                    hit = Some(member);
+                }
+            }
+        }
         if let Some(i) = hit {
             eprintln!("bryce-reborn: selected {}", scene.objects[i].name);
         }
@@ -3090,6 +3131,7 @@ impl App {
             terrain_edited: self.terrain_edited.clone(),
             also: self.also.clone(),
             groups: self.groups.clone(),
+            file_groups: self.file_groups.clone(),
         }
     }
 
@@ -3109,6 +3151,21 @@ impl App {
         let n = self.scene_data.as_ref().map_or(0, |s| s.objects.len());
         self.links.resize(n, None);
         self.groups.resize(n, 0);
+        self.file_groups.resize(n, 0);
+    }
+
+    /// The selection as the wireframe view takes it: with a whole file group selected, its
+    /// bounding boxes too (numbered after the scene's objects), so they draw selected and carry
+    /// the handles.
+    fn wire_sel(&self) -> Vec<usize> {
+        let mut sel = self.sel_all();
+        let Some(scene) = &self.scene_data else { return sel };
+        let g = sel.first().and_then(|&i| self.file_groups.get(i)).copied().unwrap_or(0);
+        if g != 0 && sel.iter().all(|i| self.file_groups.get(*i) == Some(&g)) {
+            let first = scene.objects.len() + scene.wire_only.len().saturating_sub(scene.group_boxes);
+            sel.extend(self.box_groups.iter().enumerate().filter(|(_, b)| **b == g).map(|(k, _)| first + k));
+        }
+        sel
     }
 
     fn set_selection(&mut self, mut v: Vec<usize>) {
@@ -3117,6 +3174,12 @@ impl App {
         let gs: Vec<u32> = v.iter().filter_map(|&i| self.groups.get(i).copied()).filter(|&g| g != 0).collect();
         for (i, g) in self.groups.iter().enumerate() {
             if gs.contains(g) && !v.contains(&i) {
+                v.push(i);
+            }
+        }
+        let fs: Vec<u32> = v.iter().filter_map(|&i| self.file_groups.get(i).copied()).filter(|&g| g != 0).collect();
+        for (i, g) in self.file_groups.iter().enumerate() {
+            if fs.contains(g) && !v.contains(&i) {
                 v.push(i);
             }
         }
@@ -3141,6 +3204,9 @@ impl App {
             sc.light_volumes.retain(|&v| v != i);
             sc.light_volumes.iter_mut().for_each(|v| if *v > i { *v -= 1 });
             self.groups.remove(i);
+            if i < self.file_groups.len() {
+                self.file_groups.remove(i);
+            }
             if let Some(k) = self.links.remove(i) {
                 if let Some(Some(si)) = self.source.as_ref().and_then(|(_, s)| s.get(k)) {
                     self.deleted.push(si.block);
@@ -3197,6 +3263,9 @@ impl App {
             if let Some(g) = self.groups.get_mut(i) {
                 *g = id;
             }
+            if let (false, Some(g)) = (on, self.file_groups.get_mut(i)) {
+                *g = 0;
+            }
             if let Some(o) = self.scene_data.as_mut().and_then(|s| s.objects.get_mut(i)) {
                 if let Some((_, r)) = o.csg {
                     o.csg = Some((if id == 0 { 0 } else { base + id }, r));
@@ -3225,6 +3294,7 @@ impl App {
         self.terrain_edited = s.terrain_edited;
         self.also = s.also;
         self.groups = s.groups;
+        self.file_groups = s.file_groups;
         self.rendered = false;
         self.refresh();
     }
@@ -4640,7 +4710,7 @@ fn main() {
     }
     // Headless check: REBORN_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("REBORN_SNAPSHOT") {
-        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_tracks: false, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: 0, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_tracks: false, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: 0, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
         app.render_doc();
         // REBORN_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
         if let Ok(script) = std::env::var("REBORN_SCRIPT") {
@@ -5018,7 +5088,7 @@ fn main() {
     }
     let el = EventLoop::new().expect("event loop");
     PROXY.set(std::sync::Mutex::new(el.create_proxy())).ok();
-    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_tracks: false, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: 0, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_tracks: false, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: 0, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
     el.run_app(&mut app).expect("run");
 }
 

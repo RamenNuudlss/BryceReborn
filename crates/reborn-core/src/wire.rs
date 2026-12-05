@@ -332,6 +332,37 @@ pub fn light_box(l: &crate::scene::Light) -> [Vec3; 8] {
 /// object's own box for one object, the world-aligned box around several. None with nothing
 /// selected or only infinite planes.
 pub fn selection_box(scene: &Scene, selected: &[usize], as_box: &[usize]) -> Option<[Vec3; 8]> {
+    // A selected group (its bounding boxes are in the selection, numbered after the objects):
+    // the handles sit on the outermost group's own box (real arrangingobjectscompleted, umbrella
+    // group selected: the largest red box carries them).
+    let first = scene.objects.len() + scene.wire_only.len().saturating_sub(scene.group_boxes);
+    let group = selected
+        .iter()
+        .filter(|&&i| i >= first)
+        .filter_map(|&i| scene.wire_only.get(i - scene.objects.len())?.xform.as_ref())
+        .map(|x| (x.to_local.inverse(), x.origin))
+        .max_by(|a, b| a.0.determinant().abs().total_cmp(&b.0.determinant().abs()));
+    if let Some((m, t)) = group {
+        let own: [Vec3; 8] = std::array::from_fn(|c| m * Vec3::new(if c & 1 == 0 { -0.5 } else { 0.5 }, if c & 2 == 0 { -0.5 } else { 0.5 }, if c & 4 == 0 { -0.5 } else { 0.5 }) + t);
+        // REBORN_GROUPSEL_OWN: the group's own (tilted) box; default the world-aligned box around it.
+        if std::env::var_os("REBORN_GROUPSEL_OWN").is_some() {
+            return Some(own);
+        }
+        let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+        let top_only = std::env::var_os("REBORN_GROUPSEL_TOP").is_some();
+        for x in selected.iter().filter(|&&i| i >= first).filter_map(|&i| scene.wire_only.get(i - scene.objects.len())?.xform.as_ref()) {
+            let (bm, bt) = (x.to_local.inverse(), x.origin);
+            if top_only && (bm, bt) != (m, t) {
+                continue;
+            }
+            for c in 0..8 {
+                let p = bm * Vec3::new(if c & 1 == 0 { -0.5 } else { 0.5 }, if c & 2 == 0 { -0.5 } else { 0.5 }, if c & 4 == 0 { -0.5 } else { 0.5 }) + bt;
+                lo = lo.min(p);
+                hi = hi.max(p);
+            }
+        }
+        return Some(std::array::from_fn(|c| Vec3::new(if c & 1 == 0 { lo.x } else { hi.x }, if c & 2 == 0 { lo.y } else { hi.y }, if c & 4 == 0 { lo.z } else { hi.z })));
+    }
     let mut boxes: Vec<[Vec3; 8]> = Vec::new();
     for &i in selected {
         let Some(o) = scene.objects.get(i) else { continue };

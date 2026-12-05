@@ -503,6 +503,19 @@ scene (blurred mean difference over the document, `wfscore.py`).
 - **Light chiclets.** A selected light gets the same chiclet column as an object, with the E
   (edit) chiclet opening the Light Lab (real duck scene, new radial light: E at (709, 575)).
 
-Open: real Bryce picks a group when a member is clicked (the umbrella at (760, 590)), ours picks
-the object under the ray; calypso's group boxes sit on real lines for only two thirds of their
-pixels.
+- **Picking groups.** A click selects a file group by its bounding box: real
+  arrangingobjectscompleted, a click at screen (760, 590), inside the umbrella group's box but 6
+  pixels off the pole and over the terrain, selects the umbrella group. The nearer of the box and
+  the surface under the cursor wins (`REBORN_NOBOXPICK`: surfaces only; `REBORN_NOFILEGROUPS`:
+  members pick on their own). A selected group draws its members and all its boxes in the
+  selection colour, shows the chiclets A, family, link, target, M, U, land (the same seven as
+  real), and carries the handles on the world-aligned box around its boxes: real corner handles
+  at document (270, 18) and (270, 270), ours (273, 24) and (276, 264); face handles (189, 144),
+  (219, 156), (333, 342), (393, 144) against (198, 144), (228, 153), (336, 324), (390, 141). The
+  group's own tilted box (`REBORN_GROUPSEL_OWN`) puts them up to 180 pixels away. Document
+  difference after the click 15.81 -> 13.02.
+
+Open: the real group selection box is a few pixels larger than ours; ungrouping a file group is
+not written back on save; calypso's group boxes sit on real lines for only two thirds of their
+pixels; in arrangingobjectscompleted real draws the water plane's grid grey and sparse where ours
+is blue and dense, and a blue square with a cross at the top left that we do not draw.

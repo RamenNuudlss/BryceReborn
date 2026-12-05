@@ -320,6 +320,11 @@ pub struct Import {
     /// Inputs of the Sky & Fog palette's cloud graph and sun ball (crate::skywidgets); None
     /// without a sky record or with REBORN_NOSKYWIDGETS.
     pub sky_widgets: Option<crate::skywidgets::SkyWidgetInputs>,
+    /// Each scene object's outermost group in the file (same order as scene.objects; 0 = none):
+    /// clicking a member selects the whole group in Bryce.
+    pub object_groups: Vec<u32>,
+    /// The same group number for each group bounding box (the last `group_boxes` of wire_only).
+    pub box_groups: Vec<u32>,
 }
 
 /// File locations of one object's placement: record M1/t1 (kept), M2 at 0x17c and t2 at 0x1c4,
@@ -3205,6 +3210,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
     // lighttut: 0.918 of our box pixels lie within a pixel of a real-only line, 0.694 with every
     // member's tight outline bounds, REBORN_GROUPBOX_TIGHT). REBORN_WIRE_NOGROUPBOX: none.
     let mut group_boxes = 0;
+    let mut box_tops: Vec<u32> = Vec::new();
     if std::env::var_os("REBORN_WIRE_NOGROUPBOX").is_none() {
         let mut boxes = Vec::new();
         for o in raw.iter().filter(|o| o.class == "C3dGroupType" && o.data.len() >= 0x1e4 && !unlisted(o)) {
@@ -3245,13 +3251,38 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
             }
             let size = (hi - lo).max(Vec3::splat(1e-6));
             if let Some(x) = Xform::from_world(gm * Mat3::from_diagonal(size), gt + gm * ((lo + hi) * 0.5)) {
+                let mut top = o.ptr;
+                for _ in 0..64 {
+                    let Some(&g) = groups.parent.get(&top) else { break };
+                    top = g;
+                }
+                box_tops.push(top);
                 boxes.push(Object { csg: None, name: o.name.clone(), shape: Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) }, material: crate::material::Material::matte(Vec3::splat(0.5)), xform: Some(x), wire: family_colour(&o.data, le) });
             }
         }
         group_boxes = boxes.len();
         wire_only.extend(boxes);
     }
-    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub, wire_only, group_boxes, light_volumes }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, sky_chips, info, sky_widgets })
+    let mut tops: Vec<u32> = Vec::new();
+    let object_groups: Vec<u32> = {
+        object_ptrs
+            .iter()
+            .map(|&ptr| {
+                let (mut p, mut top) = (ptr, None);
+                for _ in 0..64 {
+                    let Some(&g) = groups.parent.get(&p) else { break };
+                    top = Some(g);
+                    p = g;
+                }
+                match top {
+                    Some(g) => (tops.iter().position(|&t| t == g).unwrap_or_else(|| { tops.push(g); tops.len() - 1 }) + 1) as u32,
+                    None => 0,
+                }
+            })
+            .collect()
+    };
+    let box_groups: Vec<u32> = box_tops.iter().map(|t| tops.iter().position(|x| x == t).map_or(0, |k| k as u32 + 1)).collect();
+    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub, wire_only, group_boxes, light_volumes }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, sky_chips, info, sky_widgets, object_groups, box_groups })
 }
 
 /// Terrain record: 900-byte header then an N×N grid of 16-bit heights.
