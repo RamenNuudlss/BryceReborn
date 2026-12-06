@@ -54,8 +54,18 @@ impl Form {
         // Size: the union of every element's rectangle.
         let (mut w, mut h) = (40, 40);
         for e in ui.elements.iter().skip(1).filter(|e| !skip.iter().any(|p| e.name.starts_with(p))) {
-            w = w.max(e.rect.right);
-            h = h.max(e.rect.bottom);
+            // An element with art reaches as far as its art: edit3dtrans.dat's background claims
+            // 20..1108 for a 116 px picture (REBORN_FORM_OLD: the rectangle).
+            match ui.images.get(&e.name).filter(|_| std::env::var_os("REBORN_FORM_OLD").is_none()) {
+                Some(i) => {
+                    w = w.max(e.rect.left + (i.w as i32).min(e.rect.width()));
+                    h = h.max(e.rect.top + (i.h as i32).min(e.rect.height()));
+                }
+                None => {
+                    w = w.max(e.rect.right);
+                    h = h.max(e.rect.bottom);
+                }
+            }
         }
         let mut bg = Image { w: w as usize, h: h as usize, px: vec![[200, 200, 200, 255]; (w * h) as usize] };
         // Panels first (backgrounds, titles, strips), then button faces on top.
@@ -251,7 +261,7 @@ impl Form {
         }
         // Field text sits 1 px lower than ftext's baseline rule (real capture: dialog diff 2.2 -> 2.0).
         let dy: i32 = std::env::var("REBORN_FORM_DY").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
-        let mut field = |px: &mut [[u8; 4]], r: (i32, i32, i32, i32), s: &str| {
+        let field = |px: &mut [[u8; 4]], r: (i32, i32, i32, i32), s: &str| {
             let rr = [ox + r.0, oy + r.1 + dy, ox + r.2, oy + r.3 + dy];
             if !ft(px, rr, s, "helvetica", 8.0, 0xff00_0000, 0x80) {
                 text(px, rr[0] + 2, rr[1] + 2, s, [0, 0, 0, 255]);

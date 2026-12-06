@@ -981,6 +981,67 @@ Option popups are drawn in the native menu look measured on the real "Current" m
 - the box 42 px wider than its longest item.
 
 The box lands within a pixel of real. The glyphs differ, because the real font is a crisp
-bitmap (menu 20.8). REBORN_POPUP_OLD keeps the earlier boxed list. The palette option menus' items
-have not been checked against real. Script: `cursor:x,y` sets the pointer for snapshots.
+bitmap (render menu 13.9 overall). REBORN_POPUP_OLD keeps the earlier boxed list and items.
+
+Further rules, measured on the real menus:
+- **Separators** are 19 px rows: a 128 grey line at +8 and a white one at +9, full width.
+- **Disabled items** are 128 grey over a white copy 1 px right and down. They take no
+  highlight, and a click on one or on a separator leaves the menu open.
+- **"&"** marks an access key: it is not drawn and the next letter is underlined.
+- **Placement:** a menu too tall for the space below moves up to end 3 px above the screen's
+  bottom (the render menu, clicked at y 638, sits at 603..1020).
+
+### Palette option menus
+
+Each one's items and ticks are the real program's on duck (captures opts, opt_view, opt_cam,
+opt_edit with everything selected, opt_sky). All eleven land on real's rows, separators and
+ticks, with widths within 2 px:
+- **Nano preview:** Sky Only, Full Scene ✓, Wireframe | Auto-Update ✓ | Current View ✓,
+  Director's View, Camera View, From Top, Right, Front, Left, Back, Bottom.
+- **View options:** Director's View, Camera View ✓, From Top, Right, Front, Left, Back,
+  Bottom | Reset Views.
+- **Camera options:** Center Scene, Center Selection, Eye-Level Camera | Camera >> Director,
+  Director >> Camera | Edit Current Camera....
+- **Trackball options:** Trackball, Center to Selection, Tripod (all three greyed with
+  nothing selected), Free Camera ✓. The default camera mode is now Free, as real duck shows.
+- **Render options:**
+  - AntiAliasing Off ✓ / [Normal Quality] / Fine Art [Slow];
+  - Spatial Optimization Off ✓ / Low / High;
+  - Report Render Time;
+  - Perspective ✓ / 360 Panorama / Mask / Distance / Altitude Render;
+  - Default 480:360, Small 320:240, Standard 640:480, Super 16mm 640:384, Cinemascope
+    640:240, Photo 768:512.
+- **Materials options:** Edit 2D Pict Textures..., Edit 3D Solid Textures....
+- **Resize / Rotate / Reposition:** Object, World ✓ or Camera Space | Unscale, Unrotate or
+  Unreposition | (Resize: Flip X, Y, Z |) 3D Transformations....
+- **Randomize:** 2D Disperse ✓, Rotate, Size, Size/Rotate, then the same four for 3D.
+- **Sky&Fog:** Auto Update, Link Sun to View ✓ | Stratus Clouds, Cumulus Clouds | Reset
+  Sky | Edit Sky&Fog....
+- **Sky mode:** Soft ✓, Darker, Custom Sky, Atmosphere Off.
+- **Convert object** opens no menu in real.
+
+What the items do here:
+- **Views:** the From views and Camera View switch the view; Reset Views returns to the
+  camera.
+- **AntiAliasing:** sets the render's supersampling (1, 2, 3). Document Setup's AntiAliasing
+  check is on for Normal and Fine.
+- **Render presets** set the document size. Report Render Time toggles.
+- **Camera and editor items:** Center Scene aims at the objects' mean, and Center Selection,
+  Eye-Level, Edit Current Camera and the two editors open as before.
+- **Edit items:** Unscale, Unrotate and Unreposition reset size, rotation and position, and
+  Flip mirrors along the object's own axis.
+- **3D Transformations...** opens edit3dtrans.dat. Its offset, rotate (degrees) and scale (%)
+  apply to the selection on OK. The form sizes itself from the art, because the background
+  element claims 1088 px.
+- **Ticked but inactive:** the space choice, the disperse mode, Spatial Optimization, the
+  render kind, the nano view, wireframe and Auto-Update, and the Sky&Fog toggles are ticked
+  and kept, but nothing uses them yet.
+- **Not built yet:** Director's View and the Camera/Director swaps (there is no Director
+  camera), and the Edit Sky&Fog dialog (editskyfog.dat).
+
+The palette titles' triangles open the preset libraries (Objects, Materials, Sky&Fog). Those
+are not built.
+
+Script: `cursor:x,y` sets the pointer for snapshots, `click:<element>` opens at it, and
+`where:<element>` prints an element's screen rectangle.
 

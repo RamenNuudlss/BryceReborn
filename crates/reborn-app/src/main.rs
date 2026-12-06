@@ -1086,8 +1086,10 @@ struct App {
     /// Animation: current time (s), duration, frames per second, and playback start (wall clock, time).
     time: f64,
     anim: [f32; 2],
-    /// The open popup's ticked item (Animation Setup's "Current" menu).
-    popup_check: Option<usize>,
+    /// The open popup's ticked items.
+    popup_ticks: Vec<usize>,
+    /// States the palette option menus tick (real captures, docs/ui.md "Popup menus").
+    opts: Opts,
     /// Animation Setup while open: current time, working range low and high, and which of them
     /// the "Current" menu shows in the fields.
     aset_vals: [f64; 3],
@@ -2479,6 +2481,12 @@ impl App {
                 });
             }
             "crep" => self.create_path(),
+            "e3tr" => {
+                // 3D Transformations (edit3dtrans.dat): offset, rotate (degrees) and scale (%)
+                // applied to the selection on OK.
+                let f = [("offset x", 0.0), ("offset y", 0.0), ("offset z", 0.0), ("rotate x", 0.0), ("rotate y", 0.0), ("rotate z", 0.0), ("scale x", 100.0), ("scale y", 100.0), ("scale z", 100.0)];
+                self.form = form::Form::open(&self.bryce, "edit3dtrans.dat", &f, &[], &[]).map(|f| (cmd.to_string(), f));
+            }
             "e3dT" => self.open_dte(),
             "e2dP" => {
                 // The selection's picture texture, if it has one, starts in the editor.
@@ -2655,6 +2663,13 @@ impl App {
     /// Clicks on palette elements that aren't drags, creates or the time/align buttons.
     /// Returns true when handled. `alt` is the option key (store instead of recall on memory dots).
     fn palette_action(&mut self, name: &str, x: i32, y: i32, alt: bool) -> bool {
+        if std::env::var_os("REBORN_POPUP_OLD").is_none() {
+            if let Some((items, ticks)) = self.option_menu(name) {
+                self.popup = Some((name.to_string(), items, x, y));
+                self.popup_ticks = ticks;
+                return true;
+            }
+        }
         let items: &[&str] = match name {
             "render options menu" => &["Fast Preview", "Normal Render", "Antialiased Render", "Render All"],
             "trackball options menu" => &["Free Rotation", "Center Selection", "Reset Camera"],
@@ -2673,7 +2688,7 @@ impl App {
         };
         if !items.is_empty() {
             self.popup = Some((name.to_string(), items.iter().map(|s| s.to_string()).collect(), x, y));
-            self.popup_check = None;
+            self.popup_ticks = Vec::new();
             return true;
         }
         match name {
@@ -2820,9 +2835,11 @@ impl App {
     /// and below the click (real "Current" menu: click 520,456, menu 523,459), 42 px wider than
     /// its longest item (138 for "Working Range High"), 19 px a row, kept on the screen.
     fn popup_rect(&self, items: &[String], x: i32, y: i32) -> (i32, i32, i32, i32) {
-        let tw = items.iter().map(|s| self.ws.fonts.get("helvetica").map_or(s.len() as f32 * 6.0, |f| f.width(s, POPUP_SIZE))).fold(0.0f32, f32::max);
+        let tw = items.iter().map(|s| s.trim_start_matches('!').replace('&', "")).map(|s| self.ws.fonts.get("helvetica").map_or(s.len() as f32 * 6.0, |f| f.width(&s, POPUP_SIZE))).fold(0.0f32, f32::max);
         let (w, h) = (tw.round() as i32 + 42, items.len() as i32 * 19);
-        ((x + 3).min(ws_w() as i32 - w).max(0), (y + 3).min(ws_h() as i32 - h).max(0), w, h)
+        // Too tall for the space below: moved up to end 3 px above the screen's bottom (real
+        // render options menu, 418 px, clicked at y 638, at 603..1020 on a 1024 screen).
+        ((x + 3).min(ws_w() as i32 - w).max(0), (y + 3).min(ws_h() as i32 - h - 3).max(0), w, h)
     }
 
     /// Animation Setup's "Current" menu: keep the shown time from the fields, then show the
@@ -2845,12 +2862,187 @@ impl App {
         self.aset_mode = k;
     }
 
+    /// A palette option menu as the real program shows it (captures opts, opt_view, opt_cam,
+    /// opt_edit, opt_sky on duck): items ("-" separator, "!" disabled) and the ticked rows.
+    /// "convert object" opens no menu in real.
+    fn option_menu(&self, name: &str) -> Option<(Vec<String>, Vec<usize>)> {
+        let o = &self.opts;
+        let space = |k: usize, undo: &str, extra: &[&str]| {
+            let mut v: Vec<&str> = vec!["Object Space", "World Space", "Camera Space", "-", undo, "-"];
+            v.extend_from_slice(extra);
+            v.push("3D Transformations...");
+            (v.into_iter().map(String::from).collect::<Vec<_>>(), vec![o.space[k]])
+        };
+        Some(match name {
+            "nano preview options menu" => (
+                NANO_MENU.iter().map(|s| s.to_string()).collect(),
+                [Some(o.nano_mode), o.nano_auto.then_some(4), Some(6 + o.nano_view)].into_iter().flatten().collect(),
+            ),
+            "view options menu" => {
+                // self.view: 0 camera, 1 top, 2 bottom, 3 front, 4 back, 5 left, 6 right.
+                let row = [1, 2, 7, 4, 6, 5, 3][self.view.min(6)];
+                (VIEW_MENU.iter().map(|s| s.to_string()).collect(), vec![row])
+            }
+            "camera options menu" => (CAMERA_MENU.iter().map(|s| s.to_string()).collect(), Vec::new()),
+            "trackball options menu" => {
+                // Real duck with nothing selected greys the three selection-based modes.
+                let grey = if self.selected.is_none() { "!" } else { "" };
+                (TRACKBALL_MENU.iter().enumerate().map(|(k, s)| if k < 3 { format!("{grey}{s}") } else { s.to_string() }).collect(), vec![self.cam_mode.min(3)])
+            }
+            "render options menu" => {
+                let aa = match self.doc_aa {
+                    3 => 2,
+                    2 => 1,
+                    _ => 0,
+                };
+                let mut t = vec![aa, 4 + o.spatial, 10 + o.render_kind];
+                if self.report_time {
+                    t.push(8);
+                }
+                (RENDER_MENU.iter().map(|s| s.to_string()).collect(), t)
+            }
+            "materials options" => (vec!["Edit 2D Pict Textures...".into(), "Edit 3D Solid Textures...".into()], Vec::new()),
+            "resize options" => space(0, "Unscale", &["Flip X", "Flip Y", "Flip Z", "-"]),
+            "rotate options" => space(1, "Unrotate", &[]),
+            "reposition options" => space(2, "Unreposition", &[]),
+            "randomize options" => (DISPERSE_MENU.iter().map(|s| s.to_string()).collect(), vec![o.disperse]),
+            "sky&fog menu" => (
+                SKY_MENU.iter().map(|s| s.to_string()).collect(),
+                [o.sky_auto.then_some(0), o.link_sun.then_some(1), o.stratus.then_some(3), o.cumulus.then_some(4)].into_iter().flatten().collect(),
+            ),
+            "sky mode menu" => {
+                use reborn_core::sky::SkyMode;
+                let m = self.scene_data.as_ref().and_then(|s| s.sky.bryce.as_ref()).map(|b| b.mode);
+                let k = match m {
+                    Some(SkyMode::Darker) => 1,
+                    Some(SkyMode::Custom) => 2,
+                    Some(SkyMode::AtmosphereOff) => 3,
+                    _ => 0,
+                };
+                (vec!["Soft Sky".into(), "Darker Sky".into(), "Custom Sky".into(), "Atmosphere Off".into()], vec![k])
+            }
+            _ => return None,
+        })
+    }
+
+    /// An item chosen from a real palette option menu; false when it is not one of theirs.
+    fn option_choose(&mut self, owner: &str, item: &str) -> bool {
+        let rows = |m: &[&str]| m.iter().position(|s| *s == item);
+        match owner {
+            "nano preview options menu" => match rows(&NANO_MENU) {
+                Some(k @ 0..=2) => {
+                    self.opts.nano_mode = k;
+                    self.nano_sky_only = k == 0;
+                }
+                Some(4) => self.opts.nano_auto = !self.opts.nano_auto,
+                Some(k) if k >= 6 => self.opts.nano_view = k - 6,
+                _ => return false,
+            },
+            "view options menu" => {
+                let target = match item {
+                    "Camera View" | "Reset Views" => 0,
+                    "From Top" => 1,
+                    "From Bottom" => 2,
+                    "From Front" => 3,
+                    "From Back" => 4,
+                    "From Left" => 5,
+                    "From Right" => 6,
+                    _ => {
+                        eprintln!("bryce-reborn: {owner}: {item} (no Director's view yet)");
+                        return true;
+                    }
+                };
+                for _ in 0..7 {
+                    if self.view == target {
+                        break;
+                    }
+                    self.next_view();
+                }
+            }
+            "camera options menu" => match item {
+                "Center Scene" => {
+                    if let Some(sc) = &mut self.scene_data {
+                        let pts: Vec<Vec3> = sc.objects.iter().filter_map(|o| o.xform.map(|x| x.origin)).collect();
+                        if !pts.is_empty() {
+                            sc.camera.target = pts.iter().copied().sum::<Vec3>() / pts.len() as f32;
+                        }
+                    }
+                }
+                "Center Selection" => self.popup_choose("", "Center Selection"),
+                "Eye-Level Camera" => self.popup_choose("", "Eye Level Camera"),
+                "Edit Current Camera..." => self.open_camera(),
+                _ => eprintln!("bryce-reborn: {owner}: {item} (no Director's view yet)"),
+            },
+            "trackball options menu" => match rows(&TRACKBALL_MENU) {
+                Some(k) => self.cam_mode = k,
+                None => return false,
+            },
+            "render options menu" => match rows(&RENDER_MENU) {
+                Some(k @ 0..=2) => self.doc_aa = k as u32 + 1,
+                Some(k @ 4..=6) => self.opts.spatial = k - 4,
+                Some(8) => self.report_time = !self.report_time,
+                Some(k @ 10..=14) => self.opts.render_kind = k - 10,
+                Some(k @ 16..=21) => {
+                    let (w, h) = RENDER_SIZES[k - 16];
+                    self.doc_res = (w, h);
+                    set_layout(None, Some(self.doc_res));
+                    self.ws.relayout();
+                }
+                _ => return false,
+            },
+            "materials options" => match item {
+                "Edit 2D Pict Textures..." => {
+                    self.command_core("e2dP");
+                }
+                _ => {
+                    self.command_core("e3dT");
+                }
+            },
+            "resize options" | "rotate options" | "reposition options" => {
+                let k = ["resize options", "rotate options", "reposition options"].iter().position(|n| *n == owner).unwrap_or(0);
+                match item {
+                    "Object Space" => self.opts.space[k] = 0,
+                    "World Space" => self.opts.space[k] = 1,
+                    "Camera Space" => self.opts.space[k] = 2,
+                    "Unscale" => self.transform_selected("Reset Size"),
+                    "Unrotate" => self.transform_selected("Reset Rotation"),
+                    "Unreposition" => self.transform_selected("Center at Origin"),
+                    "Flip X" | "Flip Y" | "Flip Z" => self.transform_selected(item),
+                    "3D Transformations..." => {
+                        self.command_core("e3tr");
+                    }
+                    _ => return false,
+                }
+            }
+            "randomize options" => match rows(&DISPERSE_MENU) {
+                Some(k) => self.opts.disperse = k,
+                None => return false,
+            },
+            "sky&fog menu" => match item {
+                "Auto Update" => self.opts.sky_auto = !self.opts.sky_auto,
+                "Link Sun to View" => self.opts.link_sun = !self.opts.link_sun,
+                "Stratus Clouds" => self.opts.stratus = !self.opts.stratus,
+                "Cumulus Clouds" => self.opts.cumulus = !self.opts.cumulus,
+                "Reset Sky" => return false,
+                _ => eprintln!("bryce-reborn: {owner}: {item} (Edit Sky&Fog dialog not built yet)"),
+            },
+            _ => return false,
+        }
+        true
+    }
+
     /// An item chosen from a palette options popup.
     fn popup_choose(&mut self, owner: &str, item: &str) {
         self.popup = None;
-        self.popup_check = None;
+        self.popup_ticks.clear();
         if owner == "aset mode" {
             self.aset_switch(item);
+            return;
+        }
+        if !owner.is_empty() && std::env::var_os("REBORN_POPUP_OLD").is_none() && self.option_choose(owner, item) {
+            self.sync_sky_states();
+            self.rendered = false;
+            self.refresh();
             return;
         }
         match item {
@@ -2995,6 +3187,16 @@ impl App {
             };
             if let Some(r) = turn {
                 m = r * m;
+            }
+            // Resize options' Flip X / Y / Z mirror the object along its own axis.
+            let flip = match item {
+                "Flip X" => Some(Vec3::new(-1.0, 1.0, 1.0)),
+                "Flip Y" => Some(Vec3::new(1.0, -1.0, 1.0)),
+                "Flip Z" => Some(Vec3::new(1.0, 1.0, -1.0)),
+                _ => None,
+            };
+            if let Some(f) = flip {
+                m *= Mat3::from_diagonal(f);
             }
             o.xform = Xform::from_world(m, t);
         }
@@ -3547,7 +3749,7 @@ impl App {
             // one ticked (aset_cur, aset_low captures).
             let (cx, cy) = self.ws_cursor();
             self.popup = Some(("aset mode".into(), ASET_MODES.iter().map(|s| s.to_string()).collect(), cx, cy));
-            self.popup_check = Some(self.aset_mode);
+            self.popup_ticks = vec![self.aset_mode];
             return;
         }
         if cmd == "aset" && a == "text mode" {
@@ -3610,6 +3812,24 @@ impl App {
                 self.render_res = (0..RENDER_RES.len()).position(|k| f.check(&format!("render res {k}"))).unwrap_or(RES_1X);
                 self.report_time = f.check("check report");
                 eprintln!("bryce-reborn: document {}x{} aa {}", w, h, self.doc_aa);
+            }
+            "e3tr" => {
+                let off = Vec3::new(f.get("offset x"), f.get("offset y"), f.get("offset z"));
+                let r = Vec3::new(f.get("rotate x"), f.get("rotate y"), f.get("rotate z")).map(f32::to_radians);
+                let s = Vec3::new(f.get("scale x"), f.get("scale y"), f.get("scale z")) / 100.0;
+                let rot = Mat3::from_euler(reborn_core::glam::EulerRot::XYZ, r.x, r.y, r.z);
+                let sel = self.sel_all();
+                if !sel.is_empty() {
+                    self.checkpoint();
+                }
+                for i in sel {
+                    let Some(o) = self.scene_data.as_mut().and_then(|sc| sc.objects.get_mut(i)) else { continue };
+                    let Some(x) = o.xform else { continue };
+                    let m = rot * Mat3::from_diagonal(s) * x.to_local.inverse();
+                    o.xform = Xform::from_world(m, x.origin + off);
+                }
+                self.rendered = false;
+                self.refresh();
             }
             "aset" => {
                 let fps = f.get("text fps").clamp(1.0, 120.0);
@@ -4903,12 +5123,13 @@ impl App {
         }
         if let Some((_, items, x, y)) = &self.popup.as_ref().filter(|_| native_popup()) {
             // Native menu look (real Animation Setup "Current" menu, wine): flat 212,208,200,
-            // 19 px rows, black unsmoothed text 19 px in with caps from row + 5, a tick at
+            // 19 px rows, black unsmoothed text 19 px in with caps row + 5 .. + 12, a tick at
             // (6..12, 5..11) on the current item; the hovered row in the selection navy.
             let (x0, y0, w, h) = self.popup_rect(items, *x, *y);
+            // Separators ("-") and disabled items ("!") take no highlight.
             let hover = {
                 let (cx, cy) = self.ws_cursor();
-                (cx >= x0 && cx < x0 + w && cy >= y0 && cy < y0 + h).then(|| ((cy - y0) / 19) as usize)
+                (cx >= x0 && cx < x0 + w && cy >= y0 && cy < y0 + h).then(|| ((cy - y0) / 19) as usize).filter(|&k| items.get(k).is_some_and(|s| s != "-" && !s.starts_with('!')))
             };
             for yy in y0.max(0)..(y0 + h).min(ws_h() as i32) {
                 for xx in x0.max(0)..(x0 + w).min(ws_w() as i32) {
@@ -4919,8 +5140,22 @@ impl App {
             const TICK: [&[i32]; 7] = [&[6], &[5, 6], &[0, 4, 5, 6], &[0, 1, 3, 4, 5], &[0, 1, 2, 3, 4], &[1, 2, 3], &[2]];
             for (k, it) in items.iter().enumerate() {
                 let ry = y0 + 19 * k as i32;
-                let c: u32 = if hover == Some(k) { 0xffff_ffff } else { 0xff00_0000 };
-                if self.popup_check == Some(k) {
+                if it == "-" {
+                    // A separator row: a 128 grey line at +8 and a white one at +9, full width.
+                    for (dy, c) in [(8, [128u8, 128, 128, 255]), (9, [255, 255, 255, 255])] {
+                        let yy = ry + dy;
+                        if yy >= 0 && (yy as usize) < ws_h() {
+                            for xx in x0.max(0)..(x0 + w).min(ws_w() as i32) {
+                                px[yy as usize * ws_w() + xx as usize] = c;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                let disabled = it.starts_with('!');
+                let it = it.trim_start_matches('!');
+                let c: u32 = if hover == Some(k) { 0xffff_ffff } else if disabled { 0xff80_8080 } else { 0xff00_0000 };
+                if self.popup_ticks.contains(&k) {
                     for (dy, xs) in TICK.iter().enumerate() {
                         for dx in xs.iter() {
                             let (xx, yy) = (x0 + 6 + dx, ry + 5 + dy as i32);
@@ -4930,8 +5165,28 @@ impl App {
                         }
                     }
                 }
-                if !self.ws.ftext(&mut px, [x0 + 19, ry + 3, x0 + w, ry + 19], it, "helvetica", POPUP_SIZE, c, 0) {
-                    text(&mut px, x0 + 19, ry + 5, it, [0, 0, 0, 255]);
+                // "&" marks the access key: dropped from the text, the next letter underlined
+                // (real "Edit Sky&Fog..." reads "Edit SkyFog..." with the F underlined).
+                let (shown, ul) = match it.find('&') {
+                    Some(i) => (format!("{}{}", &it[..i], &it[i + 1..]), Some(i)),
+                    None => (it.to_string(), None),
+                };
+                if disabled {
+                    // Embossed: a white copy 1 px right and down under the grey text.
+                    self.ws.ftext(&mut px, [x0 + 20, ry + 6, x0 + w + 1, ry + 22], &shown, "helvetica", POPUP_SIZE, 0xffff_ffff, 0);
+                }
+                if !self.ws.ftext(&mut px, [x0 + 19, ry + 5, x0 + w, ry + 21], &shown, "helvetica", POPUP_SIZE, c, 0) {
+                    text(&mut px, x0 + 19, ry + 5, &shown, [0, 0, 0, 255]);
+                }
+                if let (Some(i), Some(f)) = (ul, self.ws.fonts.get("helvetica")) {
+                    let a = x0 + 19 + f.width(&shown[..i], POPUP_SIZE).round() as i32;
+                    let b = a + f.width(&shown[i..i + 1], POPUP_SIZE).round() as i32;
+                    let yy = ry + 15;
+                    if yy >= 0 && (yy as usize) < ws_h() {
+                        for xx in a.max(0)..b.min(ws_w() as i32) {
+                            px[yy as usize * ws_w() + xx as usize] = [(c >> 16) as u8, (c >> 8) as u8, c as u8, 255];
+                        }
+                    }
                 }
             }
         } else if let Some((_, items, x, y)) = &self.popup {
@@ -5634,15 +5889,19 @@ impl ApplicationHandler for App {
                 let (cx, cy) = self.ws_cursor();
                 // An open options popup takes the click: an item, or anywhere else to close it.
                 if let Some((owner, items, px, py)) = self.popup.clone() {
-                    let (x0, y0, w, k, top) = if native_popup() {
+                    let (x0, _y0, w, k, top) = if native_popup() {
                         let (x0, y0, w, _) = self.popup_rect(&items, px, py);
                         (x0, y0, w, (cy - y0).div_euclid(19), y0)
                     } else {
                         let (x0, y0, w) = popup_box(&items, px, py);
                         (x0, y0, w, (cy - y0 - 3) / 12, y0 + 3)
                     };
-                    self.popup = None;
-                    if cx >= x0 && cx < x0 + w && k >= 0 && (k as usize) < items.len() && cy >= top {
+                    let inside = cx >= x0 && cx < x0 + w && k >= 0 && (k as usize) < items.len() && cy >= top;
+                    let dead = inside && (items[k as usize] == "-" || items[k as usize].starts_with('!'));
+                    if !dead {
+                        self.popup = None;
+                    }
+                    if inside && !dead {
                         self.popup_choose(&owner, &items[k as usize]);
                     }
                     if let Some(w) = &self.window {
@@ -5798,7 +6057,7 @@ fn main() {
     }
     // Headless check: REBORN_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("REBORN_SNAPSHOT") {
-        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_tracks: false, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_check: None, aset_vals: [0.0; 3], aset_mode: 0, work_range: None, playing: None, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, playing: None, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
         app.render_doc();
         // REBORN_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
         if let Ok(script) = std::env::var("REBORN_SCRIPT") {
@@ -5851,6 +6110,15 @@ fn main() {
                             f.set_check(arg, on);
                         }
                     }
+                    "where" => {
+                        // where:<element name> — print its screen rectangle (for real captures).
+                        for p in &app.ws.palettes {
+                            for (ei, e) in p.ui.elements.iter().enumerate().skip(1).filter(|(_, e)| e.name == arg) {
+                                let r = if p.placed.get(ei).copied().flatten().is_some() { p.rect(ei) } else { e.rect };
+                                eprintln!("bryce-reborn: where {arg}: {} {} {} {}", r.left + p.x, r.top + p.y, r.right + p.x, r.bottom + p.y);
+                            }
+                        }
+                    }
                     "cursor" if nums.len() == 2 => {
                         // cursor:x,y — the pointer in workspace pixels (hover looks, popup placement).
                         SCRIPT_CURSOR.with(|c| c.set(Some((nums[0], nums[1]))));
@@ -5881,7 +6149,9 @@ fn main() {
                     }
                     "click" => {
                         // click:<palette element name> — as a mouse click on that element.
-                        app.palette_action(arg, 400, 300, false);
+                        // At the cursor set by cursor:x,y, else at (400, 300).
+                        let (x, y) = SCRIPT_CURSOR.with(|c| c.get()).unwrap_or((400, 300));
+                        app.palette_action(arg, x, y, false);
                     }
                     "popup" => {
                         // popup:<item> — choose from the open options popup.
@@ -6281,7 +6551,7 @@ fn main() {
     }
     let el = EventLoop::new().expect("event loop");
     PROXY.set(std::sync::Mutex::new(el.create_proxy())).ok();
-    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_tracks: false, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_check: None, aset_vals: [0.0; 3], aset_mode: 0, work_range: None, playing: None, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, playing: None, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
     el.run_app(&mut app).expect("run");
 }
 
@@ -6398,10 +6668,49 @@ fn decode_png(b: &[u8]) -> Option<Image> {
     Some(Image { w, h, px })
 }
 
-/// Where an options popup sits: (left, top, width), kept on screen.
 thread_local! {
     /// A pointer position set by the script command cursor:x,y (snapshots have no window).
     static SCRIPT_CURSOR: std::cell::Cell<Option<(i32, i32)>> = const { std::cell::Cell::new(None) };
+}
+
+/// The palette option menus' fixed items, as the real program lists them.
+const NANO_MENU: [&str; 15] = ["Sky Only", "Full Scene", "Wireframe", "-", "Auto-Update", "-", "Current View", "Director's View", "Camera View", "From Top", "From Right", "From Front", "From Left", "From Back", "From Bottom"];
+const VIEW_MENU: [&str; 10] = ["Director's View", "Camera View", "From Top", "From Right", "From Front", "From Left", "From Back", "From Bottom", "-", "Reset Views"];
+const CAMERA_MENU: [&str; 8] = ["Center Scene", "Center Selection", "Eye-Level Camera", "-", "Camera >> Director", "Director >> Camera", "-", "Edit Current Camera..."];
+const TRACKBALL_MENU: [&str; 4] = ["Trackball", "Center to Selection", "Tripod", "Free Camera"];
+const RENDER_MENU: [&str; 22] = [
+    "AntiAliasing Off", "AntiAliasing [Normal Quality]", "AntiAliasing Fine Art [Slow]", "-",
+    "Spatial Optimization Off", "Spatial Optimization Low", "Spatial Optimization High", "-",
+    "Report Render Time", "-",
+    "Perspective Render", "360 Panorama Render", "Mask Render", "Distance Render", "Altitude Render", "-",
+    "Default 480:360", "Small 320:240", "Standard 640:480", "Super 16mm 640:384", "Cinemascope 640:240", "Photo 768:512",
+];
+const RENDER_SIZES: [(usize, usize); 6] = [(480, 360), (320, 240), (640, 480), (640, 384), (640, 240), (768, 512)];
+const DISPERSE_MENU: [&str; 8] = ["2D Disperse", "2D Disperse Rotate", "2D Disperse Size", "2D Disperse Size/Rotate", "3D Disperse", "3D Disperse Rotate", "3D Disperse Size", "3D Disperse Size/Rotate"];
+const SKY_MENU: [&str; 9] = ["Auto Update", "Link Sun to View", "-", "Stratus Clouds", "Cumulus Clouds", "-", "Reset Sky", "-", "Edit Sky&Fog..."];
+
+/// Settings the option menus tick, at the states real duck opens with.
+struct Opts {
+    /// Nano preview: 0 Sky Only, 1 Full Scene, 2 Wireframe; Auto-Update; the view row.
+    nano_mode: usize,
+    nano_auto: bool,
+    nano_view: usize,
+    /// Spatial Optimization Off / Low / High; Perspective / 360 / Mask / Distance / Altitude.
+    spatial: usize,
+    render_kind: usize,
+    /// Resize, rotate, reposition: 0 object, 1 world, 2 camera space.
+    space: [usize; 3],
+    disperse: usize,
+    sky_auto: bool,
+    link_sun: bool,
+    stratus: bool,
+    cumulus: bool,
+}
+
+impl Default for Opts {
+    fn default() -> Self {
+        Opts { nano_mode: 1, nano_auto: true, nano_view: 0, spatial: 0, render_kind: 0, space: [1; 3], disperse: 0, sky_auto: false, link_sun: true, stratus: false, cumulus: false }
+    }
 }
 
 /// Native popup text size: helvetica 10.5 sets "Working Range High" 96 px wide as the real
@@ -6425,6 +6734,7 @@ fn native_popup() -> bool {
     std::env::var_os("REBORN_POPUP_OLD").is_none()
 }
 
+/// Where an old-style options popup sits: (left, top, width), kept on screen.
 fn popup_box(items: &[String], x: i32, y: i32) -> (i32, i32, i32) {
     let w = items.iter().map(|s| s.len()).max().unwrap_or(4) as i32 * 8 + 14;
     let h = items.len() as i32 * 12 + 6;
