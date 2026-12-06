@@ -5942,6 +5942,31 @@ impl App {
 static PROXY: std::sync::OnceLock<std::sync::Mutex<winit::event_loop::EventLoopProxy<()>>> = std::sync::OnceLock::new();
 
 impl App {
+    /// An option popup just opened: in an interactive run on Windows it is the system's own
+    /// menu, as in real Bryce, 3 px right of and below the click (real/opt_view etc.). Scripted
+    /// runs and REBORN_DRAWNPOPUP keep the drawn look (docs/ui.md, Popup menus).
+    fn native_popup(&mut self) {
+        let drawn = std::env::var_os("REBORN_DRAWNPOPUP").is_some() || std::env::var_os("REBORN_SCRIPT").is_some() || std::env::var_os("REBORN_SNAPSHOT").is_some();
+        if drawn || !native_menu::active() {
+            return;
+        }
+        let Some((owner, items, _, _)) = self.popup.clone() else { return };
+        let ticks = self.popup_ticks.clone();
+        let k = self.window.as_ref().map_or(1.0, |w| w.scale_factor()).max(1.0) * 3.0;
+        let (x, y) = (self.cursor.0 + k, self.cursor.1 + k);
+        self.popup = None;
+        if let Some(w) = &self.window {
+            w.request_redraw();
+        }
+        match native_menu::popup(&items, &ticks, x, y).and_then(|i| items.get(i).cloned()) {
+            Some(item) => self.popup_choose(&owner, item.trim_start_matches('!')),
+            None => self.popup_ticks.clear(),
+        }
+        if let Some(w) = &self.window {
+            w.request_redraw();
+        }
+    }
+
     /// Run commands chosen in the native menu bar.
     fn native_commands(&mut self, el: &ActiveEventLoop) {
         let cmds = native_menu::take_pending();
@@ -5965,6 +5990,7 @@ impl ApplicationHandler for App {
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         use winit::event_loop::ControlFlow;
         self.native_commands(el);
+        self.native_popup();
         if let Some((start, _)) = self.flyaround {
             // One turn every 12 seconds.
             let a = start.elapsed().as_secs_f32() * std::f32::consts::TAU / 12.0;

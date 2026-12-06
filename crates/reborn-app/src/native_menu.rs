@@ -142,6 +142,44 @@ mod imp {
 
     pub static PENDING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
+    /// An option popup as the system's own menu, as real Bryce shows it (its popups are native
+    /// Win32 menus: real/opt_view etc. under wine show the system menu look). `items`: "-" a
+    /// separator, a leading "!" greyed; `ticks`: the checked rows; at (x, y) in the window's
+    /// client pixels. Blocks until the menu closes; the chosen row, if any.
+    pub fn popup(items: &[String], ticks: &[usize], x: f64, y: f64) -> Option<usize> {
+        use muda::{CheckMenuItem, ContextMenu};
+        let hwnd = NATIVE.with(|n| n.borrow().as_ref().map(|n| n.hwnd))?;
+        let menu = muda::Menu::new();
+        for (k, it) in items.iter().enumerate() {
+            if it == "-" {
+                menu.append(&PredefinedMenuItem::separator()).ok();
+                continue;
+            }
+            let (name, enabled) = match it.strip_prefix('!') {
+                Some(n) => (n, false),
+                None => (it.as_str(), true),
+            };
+            // Ampersands would be taken as mnemonics.
+            let name = name.replace('&', "&&");
+            if ticks.contains(&k) {
+                menu.append(&CheckMenuItem::with_id(format!("pop:{k}"), name, enabled, true, None)).ok();
+            } else {
+                menu.append(&MenuItem::with_id(format!("pop:{k}"), name, enabled, None)).ok();
+            }
+        }
+        // SAFETY: hwnd is the app's own top-level window, alive for the whole run.
+        let chosen = unsafe { menu.show_context_menu_for_hwnd(hwnd, Some(muda::dpi::PhysicalPosition::new(x, y).into())) };
+        if !chosen {
+            return None;
+        }
+        let mut pending = PENDING.lock().unwrap();
+        let pick = pending.iter().position(|id| id.starts_with("pop:"));
+        let id = pick.map(|k| pending.remove(k));
+        drop(pending);
+        let id = id.or_else(|| std::iter::from_fn(|| muda::MenuEvent::receiver().try_recv().ok()).map(|e| e.id().0.clone()).find(|i| i.starts_with("pop:")))?;
+        id.strip_prefix("pop:")?.parse().ok()
+    }
+
     pub fn take_pending() -> Vec<String> {
         let mut v: Vec<String> = PENDING.lock().unwrap().drain(..).filter_map(|id| id.strip_prefix("cmd:").map(str::to_string)).collect();
         v.extend(take_commands());
@@ -164,6 +202,9 @@ mod imp {
     pub fn take_pending() -> Vec<String> {
         Vec::new()
     }
+    pub fn popup(_: &[String], _: &[usize], _: f64, _: f64) -> Option<usize> {
+        None
+    }
 }
 
-pub use imp::{active, install, set_shown, set_waker, shown, take_pending, track_client};
+pub use imp::{active, install, popup, set_shown, set_waker, shown, take_pending, track_client};

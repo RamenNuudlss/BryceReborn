@@ -989,6 +989,13 @@ still cover the whole animation).
 
 ## Popup menus
 
+Real Bryce's option popups are the system's own menus (under wine they show wine's menu look and
+font). In an interactive run on Windows ours are too: the same items, separators, greyed rows
+and ticks as a Win32 popup menu 3 px right of and below the click, so their font, highlight,
+keyboard use and look are the system's, as Bryce's are on that machine (native_menu::popup).
+Scripted runs (REBORN_SCRIPT / REBORN_SNAPSHOT) and REBORN_DRAWNPOPUP keep the drawn copy below,
+which is what the captures are compared with.
+
 Option popups are drawn in the native menu look measured on the real "Current" menu under wine:
 - a flat 212,208,200 box placed 3 px right of and below the click, with 19 px rows;
 - black text 19 px in (Helvetica 10.5, set as wide as the real font) and a 7 x 7 tick at
