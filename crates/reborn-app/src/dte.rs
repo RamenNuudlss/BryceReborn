@@ -54,6 +54,9 @@ pub struct Dte {
     pub colordlg: Option<(usize, usize, crate::colordlg::ColorDialog)>,
     bryce: std::path::PathBuf,
     status: String,
+    /// Under the cursor: the element's help line (shown in the status line) and its prelite
+    /// image with its place.
+    hover: Option<(String, Option<(String, i32, i32)>)>,
 }
 
 fn opaque(i: &Image) -> Image {
@@ -117,9 +120,56 @@ impl Dte {
             tex.comps.push(default_component());
             tex.ncomp = 1;
         }
-        let mut d = Dte { ui, background: bg, tex, perm, comp: 0, shape: 0, panel: 0, open: [std::env::var_os("REBORN_DTE_OLD").is_some(), false, false], nedit: None, previews: Vec::new(), editing: None, colordlg: None, bryce: bryce.to_path_buf(), status: String::new() };
+        let mut d = Dte { ui, background: bg, tex, perm, comp: 0, shape: 0, panel: 0, open: [std::env::var_os("REBORN_DTE_OLD").is_some(), false, false], nedit: None, previews: Vec::new(), editing: None, colordlg: None, bryce: bryce.to_path_buf(), status: String::new(), hover: None };
         d.update_previews();
         Some(d)
+    }
+
+    /// The cursor moved to (x, y) in the editor. Real (real/dteh, oldcanyon): the status line
+    /// shows the element's help line from dteditors.dat ("ok", "Render Preview:  cube", "Noise
+    /// Dialog", "Color Mode", "Texture Library...") and buttons with a prelite state show it.
+    /// The smallest element under the cursor that has help or a prelite wins; panel elements
+    /// count only while their panel shows. Returns whether the look changed. REBORN_DTE_NOHOVER:
+    /// none.
+    pub fn hover(&mut self, x: i32, y: i32) -> bool {
+        if std::env::var_os("REBORN_DTE_NOHOVER").is_some() || std::env::var_os("REBORN_DTE_OLD").is_some() {
+            return false;
+        }
+        let shown = |n: &str| {
+            let panel = |p: &str| n.starts_with(p) && !n.ends_with(" rock") && !n.ends_with(" background");
+            !(panel("filter ") && !self.open[1] || panel("noise ") && !self.open[0] || panel("phase ") && !self.open[2] || n.starts_with("nedit") && self.nedit.is_none())
+        };
+        let mut best: Option<(i32, String, Option<(String, i32, i32)>)> = None;
+        for e in &self.ui.elements {
+            let help = self.ui.help.get(&e.name).and_then(|h| h.first()).cloned();
+            // Only buttons with flag 0x800 light (imel flags; as the lab's zoom buttons and memory dots;
+            // "add texture", 0x33, has a prelite image but real does not show it).
+            let pre = e.states.first().filter(|s| s.ends_with("prelite") && e.imel.is_some_and(|(_, f)| f & 0x800 != 0)).and_then(|s| {
+                // Some state names carry a stray leading byte ("Fcube prelite"), and the shape
+                // buttons' lit art is filed as "<shape> hilite" (there is no "cube prelite").
+                let t = s.get(1..).unwrap_or("");
+                let alt = t.replace("prelite", "hilite");
+                [s.as_str(), t, alt.as_str()].into_iter().find(|n| self.ui.images.contains_key(*n)).map(|n| n.to_string())
+            });
+            if help.is_none() && pre.is_none() || !shown(&e.name) {
+                continue;
+            }
+            let r = self.el(&e.name);
+            if r.2 <= r.0 || r.3 <= r.1 || x < r.0 || x >= r.2 || y < r.1 || y >= r.3 {
+                continue;
+            }
+            let area = (r.2 - r.0) * (r.3 - r.1);
+            if best.as_ref().map_or(true, |b| area < b.0) {
+                best = Some((area, help.unwrap_or_default(), pre.map(|p| (p, r.0, r.1))));
+            }
+        }
+        if std::env::var_os("REBORN_DTE_DEBUG").is_some() {
+            eprintln!("dte hover {x},{y}: {best:?}");
+        }
+        let h = best.map(|(_, t, p)| (t, p));
+        let changed = h != self.hover;
+        self.hover = h;
+        changed
     }
 
     fn el(&self, name: &str) -> (i32, i32, i32, i32) {
@@ -419,7 +469,22 @@ impl Dte {
             let r = self.el("status text");
             // 1 px up and left of the rect's corner (best of 35 shifts against real/dte2).
             let d = if std::env::var_os("REBORN_DTE_STATUS0").is_some() { 0 } else { 1 };
-            ftext(px, [ox + r.0 - d, oy + r.1 - d, ox + r.2, oy + r.3], "Deep Texture Editor", &font, size, argb, 0);
+            // A help line sits 1 px up from the rect's corner, not also 1 px left as the title
+            // does: best whole-pixel shift over five help lines of real/dteh (status mean error
+            // 0.3 .. 7.9; no single shift fits all, the rest is sub-pixel glyph placement).
+            // REBORN_DTE_HELPSHIFT=dx,dy overrides.
+            match self.hover.as_ref().map(|h| h.0.as_str()).filter(|t| !t.is_empty()) {
+                Some(line) => {
+                    let (sx, sy) = std::env::var("REBORN_DTE_HELPSHIFT").ok().and_then(|v| v.split_once(',').map(|(a, b)| (a.parse().unwrap_or(0), b.parse().unwrap_or(0)))).unwrap_or((0, -1));
+                    ftext(px, [ox + r.0 + sx, oy + r.1 + sy, ox + r.2, oy + r.3], line, &font, size, argb, 0)
+                }
+                None => ftext(px, [ox + r.0 - d, oy + r.1 - d, ox + r.2, oy + r.3], "Deep Texture Editor", &font, size, argb, 0),
+            };
+        }
+        if let Some((_, Some((n, x, y)))) = &self.hover {
+            if let Some(i) = self.ui.images.get(n) {
+                blit(px, w, h, i, ox + x, oy + y);
+            }
         }
     }
 

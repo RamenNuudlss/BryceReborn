@@ -831,6 +831,23 @@ then 0 from 57 % of the width), not the plot of the filter at constant slope tha
 the noise and phase panels' green edit light; the noise editor, the cube and sphere previews,
 the blend menus and hover in the editor were not compared.
 
+### Hover
+
+Real (real/dteh, oldcanyon's WAVE60, cursor glided onto ok, the cube preview, the Noise rock,
+c0's colour mode and add texture):
+
+- The status line shows the element's help line from dteditors.dat (ixtx records, no size prefix
+  here: "ok", "Render Preview:  cube", "Noise Dialog", "Color Mode", "Texture Library..."), in
+  "status text", 1 px up from the rect's corner (the title "Deep Texture Editor" is also 1 px
+  left). The smallest element under the cursor with help or a prelite wins; panel elements count
+  only while their panel shows.
+- Buttons light with their prelite state when their imel flags have 0x800 (ok, cancel, rocks,
+  shapes, colour modes); "add texture" (0x33) has a prelite image but stays unlit, as real.
+  State names can carry a stray leading byte ("Fcube prelite") and the shape buttons' lit art is
+  filed as "cube hilite" / "sphere hilite"; both are looked up. Lit regions match real within
+  0.4 - 1.1 levels (the cube was 22.3).
+- REBORN_DTE_NOHOVER turns this off; REBORN_DTE_HELPSHIFT=dx,dy moves the help line.
+
 ## Advanced Motion Lab
 
 Compared with real Bryce on duck (real/amb1 s4: timepalette ▸ time room button, nothing

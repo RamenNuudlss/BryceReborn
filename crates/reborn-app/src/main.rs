@@ -5282,6 +5282,15 @@ impl ApplicationHandler for App {
                 }
                 self.lab_result(r);
             }
+            WindowEvent::CursorMoved { position, .. } if self.dte.is_some() => {
+                self.cursor = (position.x, position.y);
+                let (cx, cy) = self.ws_cursor();
+                if self.dte.as_mut().unwrap().hover(cx - (ws_w() as i32 - dte::W) / 2, cy - (ws_h() as i32 - dte::H) / 2) {
+                    if let Some(w) = &self.window {
+                        w.request_redraw();
+                    }
+                }
+            }
             WindowEvent::CursorMoved { position, .. } if self.matlab.is_some() => {
                 self.cursor = (position.x, position.y);
                 let (cx, cy) = self.ws_cursor();
@@ -5926,6 +5935,12 @@ fn main() {
                     "tcrop" if nums.len() == 4 => {
                         if let Some(ed) = app.tedit.as_mut() {
                             ed.crop_to(nums[0] as f32 / 100.0, nums[1] as f32 / 100.0, nums[2] as f32 / 100.0, nums[3] as f32 / 100.0);
+                        }
+                    }
+                    // dtemove:x,y: the cursor in the Deep Texture Editor (editor coordinates).
+                    "dtemove" if nums.len() == 2 => {
+                        if let Some(d) = app.dte.as_mut() {
+                            d.hover(nums[0], nums[1]);
                         }
                     }
                     "dteclick" => {
