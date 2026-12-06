@@ -4008,6 +4008,22 @@ fn f64_at(b: &[u8], o: usize, le: bool) -> f64 {
     if le { f64::from_le_bytes(a) } else { f64::from_be_bytes(a) }
 }
 
+/// Write family choices back: per object index, the family number (record word 0x1dc, 0-based:
+/// "Family 13" is 12) and its colour (0x1e0, 0x00RRGGBB), in the record's byte order. Real
+/// Bryce 3D, duck, new ellipsoid given Family 13 and saved: 0c 00 00 00 95 a7 3e 00 (LE record).
+pub fn save_families(out: &mut [u8], sources: &[Option<SaveInfo>], fams: &[(usize, u32, [u8; 3])]) {
+    for &(i, num, c) in fams {
+        let Some(Some(s)) = sources.get(i) else { continue };
+        let (r, le) = (s.record, s.le);
+        if r + 0x1e4 > out.len() {
+            continue;
+        }
+        let v = (c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32;
+        out[r + 0x1dc..r + 0x1e0].copy_from_slice(&if le { num.to_le_bytes() } else { num.to_be_bytes() });
+        out[r + 0x1e0..r + 0x1e4].copy_from_slice(&if le { v.to_le_bytes() } else { v.to_be_bytes() });
+    }
+}
+
 /// Write Materials Lab edits back into a saved file. `edits` holds, per edited object index, the
 /// material as imported and as edited; only channels that differ are written, so values the
 /// importer clamps or approximates stay untouched in the file.

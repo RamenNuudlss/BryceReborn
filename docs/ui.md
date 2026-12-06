@@ -515,8 +515,16 @@ scene (blurred mean difference over the document, `wfscore.py`).
   group's own tilted box (`REBORN_GROUPSEL_OWN`) puts them up to 180 pixels away. Document
   difference after the click 15.81 -> 13.02.
 
-Open: the real group selection box is a few pixels larger than ours; ungrouping a file group is
-not written back on save; calypso's group boxes sit on real lines for only two thirds of their
+Ungrouping a file group, as real does it (real/ugrp2: arrangingobjectscompleted, click (760,
+590) selects Group 4, the U chiclet at (927, 708), Ctrl+S): only the outer group goes. The
+status line reads "2 objects" (inner Group 3 and Cone 3 stay selected, Group 3 still a group) and
+the U chiclet becomes G. The saved file loses Group 4's record, its C3dObjList and its
+Obj_eScale / Obj_eShear tracks; Cone 3's placement (0x17c, 0x1c4) becomes absolute ((0, 0.25, 0)
+-> (1.21, 1.80, 1.82)) and Group 3's record is rewritten at 0x17c..0x1db. Ours clears the file
+group for every member instead (flattening nested groups) and does not write it back.
+
+Open: the real group selection box is a few pixels larger than ours; ungrouping a file group
+peels every level and is not written back on save (see above); calypso's group boxes sit on real lines for only two thirds of their
 pixels; in arrangingobjectscompleted real draws the water plane's grid grey and sparse where ours
 is blue and dense. (Its blue square with a cross at the top left is the camera's body, the
 document being saved in Director's View; ours now draws it within 3 px, see Director's View.)
@@ -591,8 +599,26 @@ element's rectangle with a one-pixel outline, red on the chosen family; the bar'
 chosen colour and the status line "Default Family". Difference over the dialog 1.5. OK gives
 every selected object the family's wire colour.
 
-Open: the names of families 1-24 are not captured (ours says "Family N"); the choice is not
-written back on save; the colour slot does not open the colour picker.
+Names: real/fama and real/famb click every swatch in turn; the status line reads "Default
+Family" for the first and "Family 2" to "Family 25" for the rest, as ours does.
+
+Colour slot (real/famc, famd): a plain click shows nothing; pressing it drops Data/colorpicker.dat's
+strip with its left edge on the slot's and its top 2 px below it (739, 693 on duck). While held,
+the slot's right half shows the colour under the cursor, from the strip or from anywhere on the
+screen (over family 13's swatch it shows that blue); letting go recolours the chosen family's
+swatch and slot, and OK gives the selection that colour. Ours over real: slot exact, strip 0.33
+mean, dialog 1.59. REBORN_FAMILY_NOPICKER: the slot does nothing. Script step
+`familyslot:x,y,x2,y2[,1]` holds the slot, moves, and optionally lets go.
+
+Save (real/famsave: duck, new ellipsoid given Family 13, Ctrl+S): each object record holds its
+family number at 0x1dc (0-based: 12) and colour at 0x1e0, in the record's byte order. Ours writes
+both for objects whose colour no longer matches their record (`br3::save_families`); duck's
+ground given Family 13 saves with exactly those 8 bytes changed. The number is the one chosen in
+the dialog, else the palette's, else the record's. REBORN_NOFAMILYSAVE: not written;
+REBORN_FAMDEBUG prints what is written.
+
+Open: a new object of a kind the file has no record of is still not saved at all (general save
+limit), and with it its family.
 
 ## New objects from the Create palette
 
@@ -1180,8 +1206,9 @@ Diffs against the real window (mean per pixel): duck 1.14, oldcanyon 1.67; outsi
 preview 0.98 on both; duck with grid5 picked 1.09 (the name in "preset name"'s own helvetica
 20, 1 px left of the element).
 
-Open: Add / Delete / Import / Export, the scroll arrow's paging, and the Objects and Materials
-libraries (objmatpresets.dat).
+Add / Delete / Import / Export and the scroll arrow's paging are shared with the Objects and
+Materials libraries; see the Add / Delete / Import / Scrolling / Export notes under the
+Objects preset library below (main.rs `lib_button`, `skylib::scroll`).
 
 REBORN_SKYLIB_OFF: the triangle does nothing. REBORN_SKYLIB_CENTRE: the window is centred.
 
