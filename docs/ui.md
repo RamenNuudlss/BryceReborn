@@ -926,13 +926,16 @@ text, keyed-here objects only, rendered preview, invented easing).
   moves so the line ends at the scrubber, starting on a tenth of a second, and its labels count
   from its first tick (duck played to 20.0 s reads 15.4 ... 19.8). At the end the lab matches
   real within 1.4 levels.
-- **Preview content.** Real's preview is not the workspace view: it shows a blue box with an X
-  at its centre and dotted lines running out to its corners at both the start and the end of the
-  animation, which reads as the camera object seen from just behind (its view's edges running
-  away), i.e. a Director's-style view kept behind the camera. Ours draws the camera's own view
-  (13.3 at the start, 4.2 at the end); our "director" record does not give real's view.
+- **Preview content.** Real's preview is not the camera's view (real/amb1 s4, duck): it looks
+  back at the camera from beyond the scene, the camera drawn as in Director's View (a blue box
+  with an X on its lens face, dotted lines opening toward the viewer). Ours places the eye 30
+  units from the camera at 187 degrees round from straight behind it, level, aimed at the
+  camera, at 0.906 of its zoom (fitted on that capture: dark-line F 0.89, against 0.68 for the
+  camera's own view). Real's camera body sits 14 px left of ours; aiming elsewhere does not
+  improve the fit, so that is open. REBORN_TR_VIEW overrides the eye; REBORN_TR_CAMVIEW shows
+  the camera's own view as before.
 
-Open: the preview's viewpoint and the camera object in it, pan, the end dots, dragging keys of file tracks, what the arrow
+Open: where real's eye comes from on other scenes, pan, the end dots, dragging keys of file tracks, what the arrow
 marks (only Mesh 1 shows one on duck: the object with a linked child, or perhaps the current
 object).
 

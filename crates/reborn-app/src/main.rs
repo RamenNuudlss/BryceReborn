@@ -3530,7 +3530,37 @@ impl App {
             h.zoom = (h.zoom.0 / z as f64, h.zoom.1 / z as f64);
             h
         });
-        let wire = reborn_core::wire::draw_with(&sc, 232, 176, &self.wire_style(), &self.wire_sel(), &self.as_box, &paths);
+        let mut style = self.wire_style();
+        // Real's preview is not the camera's view (real/amb1 s4, duck): it looks back at the
+        // camera from beyond the scene, the camera drawn as in Director's View (its body, an X
+        // on the lens face, and dotted lines opening toward the viewer). Fitted on that capture
+        // (dark-line F 0.68 for the camera's own view, 0.89 for this): the eye 30 units from the
+        // camera at 187 degrees round from straight behind it, level, aimed at the camera, at
+        // 0.906 of its zoom. The body sits 14 px left of ours in real (open).
+        // REBORN_TR_VIEW=distance,azimuth,elevation,zoom[,aim right,aim up] overrides;
+        // REBORN_TR_CAMVIEW: the camera's own view, as before.
+        let view = std::env::var("REBORN_TR_VIEW").ok().map(|v| v.split(',').filter_map(|x| x.parse::<f32>().ok()).collect::<Vec<_>>()).filter(|v| v.len() >= 4).unwrap_or_else(|| vec![30.0, 187.0, 0.0, 0.906]);
+        if let Some(v) = Some(view).filter(|_| std::env::var_os("REBORN_TR_CAMVIEW").is_none()) {
+            let cam = sc.camera.clone();
+            let fwd = (cam.target - cam.position).normalize();
+            let up0 = cam.up.unwrap_or(Vec3::Y);
+            let right = up0.cross(fwd).normalize();
+            let up = fwd.cross(right);
+            // v: distance, azimuth and elevation (degrees) of the eye about the camera, from
+            // straight behind it; it looks at the camera.
+            let back = -Vec3::new(fwd.x, 0.0, fwd.z).normalize_or_zero();
+            let (az, el) = (v[1].to_radians(), v[2].to_radians());
+            let dir = Vec3::new(back.x * az.cos() - back.z * az.sin(), 0.0, back.x * az.sin() + back.z * az.cos()) * el.cos() + Vec3::Y * el.sin();
+            let eye = cam.position + dir * v[0];
+            sc.camera.position = eye;
+            // v[4], v[5]: where it aims, beside and above the camera (in its right / up axes).
+            sc.camera.target = cam.position + right * v.get(4).copied().unwrap_or(0.0) + up * v.get(5).copied().unwrap_or(0.0);
+            sc.camera.up = Some(Vec3::Y);
+            sc.camera.zoom = (cam.zoom.0 * v[3], cam.zoom.1 * v[3]);
+            sc.camera.hi = None;
+            style.camera_obj = Some(cam);
+        }
+        let wire = reborn_core::wire::draw_with(&sc, 232, 176, &style, &self.wire_sel(), &self.as_box, &paths);
         // Over docwindow.dat's "paper", tiled from the screen's corner.
         let mut px = vec![[216u8, 216, 216, 255]; 232 * 176];
         if let Some(t) = self.ws.docwin.as_ref().and_then(|d| d.images.get("paper")).filter(|t| t.w > 0 && t.h > 0) {

@@ -705,8 +705,33 @@ fn outline_n(shape: &Shape, N: usize) -> Vec<(Vec3, Vec3)> {
     s
 }
 
-/// Stroke index of the camera drawn in Director's View.
+/// Stroke index of the camera drawn in Director's View, and of its body.
 const CAMERA_STROKE: usize = usize::MAX - 16;
+const CAMERA_BODY: usize = usize::MAX - 15;
+
+/// The camera's body: a box about the camera's position with an X across its lens face, in
+/// blue (real/amb1, the Motion Lab preview of duck: a 20 px square with its diagonals (1.8
+/// units across from the fitted preview eye), lines of
+/// (155, 158, 222) on paper 222, i.e. (90, 96, 222) at the usual half opacity).
+/// REBORN_WIRE_CAMBODY=<edge length>.
+fn camera_body(cam: &Camera, w: usize, h: usize) -> Vec<(Vec3, Vec3)> {
+    let s = std::env::var("REBORN_WIRE_CAMBODY").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.8) * 0.5;
+    let p = Projector::new(cam, w, h);
+    let at = |x: f32, y: f32, z: f32| p.pos + (p.right * x + p.up * y + p.fwd * z) * s;
+    let mut out = Vec::new();
+    for z in [-1.0, 1.0] {
+        let q = [at(-1.0, -1.0, z), at(1.0, -1.0, z), at(1.0, 1.0, z), at(-1.0, 1.0, z)];
+        for k in 0..4 {
+            out.push((q[k], q[(k + 1) % 4]));
+        }
+    }
+    for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+        out.push((at(x, y, -1.0), at(x, y, 1.0)));
+    }
+    out.push((at(-1.0, -1.0, 1.0), at(1.0, 1.0, 1.0)));
+    out.push((at(1.0, -1.0, 1.0), at(-1.0, 1.0, 1.0)));
+    out
+}
 
 /// The camera as Director's View shows it (real/dir1, duck): dotted lines from the camera through
 /// the corners of its view to a frame 21.8 units ahead, the frame itself, and nothing below the
@@ -887,6 +912,9 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
     if let Some(cam) = style.camera_obj.as_ref().filter(|_| std::env::var_os("REBORN_WIRE_NOCAMOBJ").is_none()) {
         for (a, b) in camera_strokes(cam, w, h, style.shadow_y) {
             strokes.push((a, b, style.object, CAMERA_STROKE));
+        }
+        for (a, b) in camera_body(cam, w, h) {
+            strokes.push((a, b, [90, 96, 222, 255], CAMERA_BODY));
         }
     }
     front.resize(strokes.len(), false);
