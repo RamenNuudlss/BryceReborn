@@ -1071,7 +1071,8 @@ Cloud Cover and Atmosphere. Each tab's picture is the file's "tab N back" (370 x
 which already shows its own tab raised. The header art holds the title. Clicking another tab
 keeps the values typed so far. Code: crates/reborn-app/src/skyedit.rs.
 
-Matched against real captures of duck and oldcanyon (each tab):
+Matched against real captures of duck and oldcanyon (each tab), and the Sun & Moon tab of
+watertest, thelight, torusballet and asteroidcloud:
 - **Sun X / Y / Z:** the sun record's direction (860) ×100, truncated. Duck's 0.743, 0.557,
   -0.371 reads 74, 55, -37.
 - **Shadow, cloud Density / Height, Fog / Height / Haze:** the palette's integers, by the
@@ -1079,12 +1080,24 @@ Matched against real captures of duck and oldcanyon (each tab):
   not explained yet.
 - **Amp., Scale, Speed, Turbulence:** sky record 328, 336, 848, 856 ×100, truncated in x87
   precision. Oldcanyon's -1.97 reads -196, not the double product's -197.
-- **Checks:** Link Sun to View is flag 0x200, and the cloud Activate checks are flags 0x10 and
-  0x40. A lone check's red tick is Document Setup's "check selected", the same picture.
+- **Checks** are sky flags (268), decoded by comparing which checks each scene shows:
+  - Link Sun to View 0x200, Stratus 0x20, Cumulus 0x40.
+  - Rings 0x10000, Use Moon Image 0x20000, Moon Phase 0x40000, Horizon Illusion 0x100000.
+  - Secondary Ring 0x2000000, shown only with Rings on (duck has the bit with Rings off and
+    shows it off).
+  - 0x10 is not Stratus: watertest has it with only Cumulus on, and its Sky&Fog menu ticks
+    only Cumulus. The Sky&Fog menu's Stratus tick now follows 0x20.
+  - A lone check's red tick is Document Setup's "check selected", the same picture.
+- **Sun & Moon values:** sky record 688 earthshine, 704 softness, 720 illusion, 744 ring
+  intensity and 752 ring width, shown ×100, ×100, ×10, ×100, ×10 and rounded (thelight's 0.99
+  reads 99). The record's 588..676 holds the matching animation tracks' pointers in the same
+  order (Sky_eMoonPhES, Sky_eMoonPhHard, Sky_eMaxIllScl, Sky_eRingInt, Sky_eRingPriWid, and on
+  to the wind's 840..856).
+- **Moon disc:** the file's "moon image" picture with Use Moon Image on, its "moon" picture
+  otherwise, cut to the inscribed circle. With Moon Phase on it is darkened by the earthshine.
 - **Disabled fields:** a feature's fields are window grey (212, 208, 200) with no text while
   its check is off.
 - **Focus:** the dialog opens on the first field that takes input, with its text selected.
-- **Moon disc:** the file's "moon" picture.
 - **Cloud Cover tab:**
   - The wind knob ("cloud dir active" ball and "cloud dir scrubber") is drawn with its alpha.
   - The Speed and Turbulence bars are coloured to their value.
@@ -1097,14 +1110,17 @@ Matched against real captures of duck and oldcanyon (each tab):
 
 Diffs against the real dialog (mean per pixel over the dialog):
 - **Duck:** 0.23, 0.33 and 0.07.
-- **Oldcanyon:** 5.21, 0.29 and 0.08.
+- **Oldcanyon:** 0.69 (5.21 before the Sun & Moon values), 0.29 and 0.08.
+- **Sun & Moon elsewhere:** watertest 0.35, thelight 0.46, torusballet 0.38, asteroidcloud
+  0.23.
 
 Open:
-- **Undecoded storage:** Horizon Illusion, Rings, Moon Phase (and its shaded disc), Starfield,
-  Comets, Disable Sunlight and the rainbow / volumetric / blend values. Oldcanyon shows
-  Illusion 40, Rings 100 / 50 and Moon Phase on, but no f64, f32 or u32 of those values sits
-  in its sky or sun record. Its flags have 0x20 and 0x170000 beyond duck's. These start off
-  and are kept for the session only.
+- **Undecoded storage:** Starfield, Comets and Disable Sunlight, and the rainbow, volumetric
+  and blend values. Thelight shows Starfield and Comets on, but its only flag bit the others
+  lack (0x8000) is also set on asteroidcloud, which shows both off. These start off and are
+  kept for the session only.
+- **Moon phase:** the real phase-shaded moon is a dark disc with a lit crescent on
+  oldcanyon. Ours is the darkened picture, without the crescent.
 - **On OK:** the cloud motion values are stored but do not change the render. A new sun
   position moves the sun when it is not linked to the view.
 

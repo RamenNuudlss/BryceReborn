@@ -65,6 +65,13 @@ pub struct Sky {
     /// [amplitude 328, frequency ("Scale") 336, speed 848, turbulence 856] (real duck 100, 25,
     /// 50, 20 from 1.0, 0.25, 0.5, 0.2; oldcanyon -196, 10, 0, 0 from -1.97, 0.1, 0, 0).
     pub cloud_motion: Option<[f64; 4]>,
+    /// Sky record values behind the Sun & Moon tab: [earthshine 688, softness 704, illusion
+    /// scale 720, ring intensity 744, ring width 752]. The record's 588..676 holds the matching
+    /// animation tracks' pointers in the same order (Sky_eMoonPhES, Sky_eMoonPhHard,
+    /// Sky_eMaxIllScl, Sky_eRingInt, Sky_eRingPriWid ...). The dialog shows ×100, ×100, ×10,
+    /// ×100, ×10 (real oldcanyon 0, 100, 40, 100, 50; watertest Rings 70 / 5 from 0.7 / 0.5;
+    /// thelight 99, 100, 100 from 0.99, 1, 10).
+    pub sun_moon: Option<[f64; 5]>,
 }
 
 /// Sky record values behind the Sky & Fog palette (file units) and the scene scale the importer
@@ -983,6 +990,7 @@ impl Default for Sky {
             flags: 0x80,
             sun_record: None,
             cloud_motion: None,
+            sun_moon: None,
             diffuse_floor: 0.0,
             exact_fill: false,
             fill_c392: Vec3::ZERO,

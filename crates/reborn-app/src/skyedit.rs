@@ -3,20 +3,26 @@
 //! pictures ("tab N back", 370 x 315 at 0,20, each with its own tab raised) come from the user's
 //! install; this file knows which elements are fields and checks and where their values live.
 //!
-//! Real captures (duck, oldcanyon; workdata-only) settle:
+//! Real captures (duck, oldcanyon, watertest, thelight, torusballet, asteroidcloud;
+//! workdata-only) settle:
 //! - Sun X / Y / Z: the sun record's direction (860) ×100, truncated; Shadow and the Atmosphere
 //!   values: the palette's integers (Sky::env_values).
 //! - Cloud density / height: the palette's cloud cover / height; amplitude, scale, speed and
 //!   turbulence: sky record 328, 336, 848, 856 ×100, truncated (Sky::cloud_motion).
-//! - "Link Sun to View": sky flag 0x200 (duck on, oldcanyon off).
+//! - The checks are sky flags (268): see SKY_FLAGS in reborn-core's br3.rs. Secondary Ring
+//!   shows only with Rings on (duck has its bit with Rings off and shows it off).
+//! - Earthshine, Softness, Illusion and Ring values: Sky::sun_moon.
+//! - The moon disc is the file's "moon image" picture with Use Moon Image on (thelight,
+//!   torusballet), its "moon" picture otherwise.
 //! - A feature's fields are window grey with no text while its check is off.
 //! - The dialog opens on the first field that takes input, its text selected.
 //! - The cloud swatches are (0, 36, 255), (125, 255, 255) and white on both scenes.
 //!
-//! Not decoded: where the Horizon Illusion, Rings, Moon Phase, Starfield / Comets, the cloud
-//! Activate checks and the rainbow / volumetric / blend values are stored (oldcanyon shows
-//! Illusion 40, Rings 100 / 50, Moon Phase on; no f64, f32 or u32 of those values is in its sky
-//! or sun record). They start off, and Bryce Reborn keeps them for the session only.
+//! Not decoded: Starfield and Comets (thelight shows both on; its only flag bit the others lack,
+//! 0x8000, is also on asteroidcloud, which shows both off), Disable Sunlight, and the rainbow,
+//! volumetric and blend values (off on every captured scene). They start off and are kept for
+//! the session only. The phase-shaded moon (oldcanyon: a dark disc with a thin crescent) is
+//! drawn as the picture darkened by the earthshine.
 //! REBORN_SKYEDIT_OLD: the menu item only logs, as before.
 
 use crate::form::Form;
@@ -47,14 +53,33 @@ const ENABLES: [(&str, &str); 10] = [
     ("atmos text color", "atmos check blend"),
     ("atmos text luminance", "atmos check blend"),
 ];
+/// Sky flag bits behind the checks (real captures of five scenes, see SKY_FLAGS in br3.rs).
+const FLAG_CHECKS: [(u32, &str); 8] = [
+    (0x200, "link to view check"),
+    (0x20, "cloud check stratus"),
+    (0x40, "cloud check cumulus"),
+    (0x10000, "rings check"),
+    (0x20000, "moon image check"),
+    (0x40000, "phase check"),
+    (0x100000, "illusion check"),
+    (0x2000000, "secondary rings check"),
+];
+/// The Sun & Moon fields of Sky::sun_moon and their scale; rounded (real thelight earthshine
+/// 0.99 reads 99, where the cloud values truncate).
+const SUN_MOON: [(&str, f64); 5] = [("phase e text", 100.0), ("phase s text", 100.0), ("illusion a text", 10.0), ("ring a text", 100.0), ("ring r text", 10.0)];
 const SWATCHES: [[u8; 4]; 3] = [[0, 36, 255, 255], [125, 255, 255, 255], [255, 255, 255, 255]];
 
 /// trunc(100·x) as the original's x87 code gets it: the product is not rounded to a double first
 /// (real oldcanyon amplitude -1.97 reads -196, where the double product is exactly -197).
 fn trunc100(x: f64) -> i64 {
-    let t = (x * 100.0).trunc();
-    // The exact remainder of 100·x − t (fused, so not rounded away).
-    let e = x.mul_add(100.0, -t);
+    trunc_k(x, 100.0)
+}
+
+/// trunc(k·x) in the same extended precision.
+fn trunc_k(x: f64, k: f64) -> i64 {
+    let t = (x * k).trunc();
+    // The exact remainder of k·x − t (fused, so not rounded away).
+    let e = x.mul_add(k, -t);
     (if x > 0.0 && e < 0.0 {
         t - 1.0
     } else if x < 0.0 && e > 0.0 {
@@ -123,13 +148,14 @@ impl SkyEdit {
         set("atmos text fog", e[3] as f32);
         set("atmos text height", e[4] as f32);
         set("atmos text haze", e[5] as f32);
-        // Sky flags (268): 0x200 Link Sun to View, 0x10 Stratus, 0x40 Cumulus (real oldcanyon:
-        // both Activate checks on, as its Sky & Fog menu ticks both layers; duck neither).
-        let flag = |n: &str| match n {
-            "link to view check" => sky.flags & 0x200 != 0,
-            "cloud check stratus" => sky.flags & 0x10 != 0,
-            "cloud check cumulus" => sky.flags & 0x40 != 0,
-            _ => false,
+        if let Some(s) = sky.sun_moon {
+            for (k, (n, mul)) in SUN_MOON.iter().enumerate() {
+                set(n, (s[k] * mul).round() as f32);
+            }
+        }
+        let flag = |n: &str| match FLAG_CHECKS.iter().find(|(_, c)| *c == n) {
+            Some((bit, _)) => sky.flags & bit != 0 && (n != "secondary rings check" || sky.flags & 0x10000 != 0),
+            None => false,
         };
         let checks = TAB_CHECKS.iter().flat_map(|t| t.iter()).map(|n| (n.to_string(), flag(n))).collect();
         SkyEdit { tab: 0, fields, checks, previews: cloud_previews(scene) }
@@ -162,8 +188,16 @@ impl SkyEdit {
         // picture pixel for pixel (real Link Sun to View on duck).
         form.tick = reborn_core::ui::UiFile::load(&bryce.join("Data").join("docsetup.dat")).ok().and_then(|u| u.images.get("check selected").map(|i| (**i).clone()));
         if tab == 0 {
-            // The moon disc: the file's "moon" picture over the art's dark disc (real duck).
-            form.overlay_own("moon phase control", "moon");
+            // The moon disc over the art's dark disc: "moon image" with Use Moon Image on, else
+            // "moon" (real duck, watertest; thelight, torusballet). With Moon Phase on the
+            // picture is darkened by the earthshine (oldcanyon's 0: a dark disc).
+            let pic = if on("moon image check") { "moon image" } else { "moon" };
+            let k = if on("phase check") { get("phase e text").clamp(0.0, 100.0) / 100.0 } else { 1.0 };
+            // Both pictures are opaque squares; the real disc shows the art's rim and corners
+            // around a round face: the inscribed circle (radius 30 of 24..30 best on thelight, duck,
+            // torusballet and oldcanyon; REBORN_SKYEDIT_MOONR).
+            let r = std::env::var("REBORN_SKYEDIT_MOONR").ok().and_then(|v| v.parse().ok()).unwrap_or(30.0);
+            form.overlay_shaded("moon phase control", pic, k, Some(r));
         }
         if tab == 1 {
             // Real duck: the wind knob over the dial (its own alpha), the Speed and Turbulence
@@ -218,9 +252,16 @@ impl SkyEdit {
         sky.cloud_motion = Some(m);
         let on = |n: &str| self.checks.iter().any(|c| c.0 == n && c.1);
         let link = on("link to view check");
-        for (bit, n) in [(0x200, "link to view check"), (0x10, "cloud check stratus"), (0x40, "cloud check cumulus")] {
+        for (bit, n) in FLAG_CHECKS {
             sky.flags = (sky.flags & !bit) | if on(n) { bit } else { 0 };
         }
+        let mut s = sky.sun_moon.unwrap_or([0.0, 1.0, 4.0, 1.0, 5.0]);
+        for (k, (n, mul)) in SUN_MOON.iter().enumerate() {
+            if (s[k] * mul).round() as i64 != i(n) {
+                s[k] = get(n) / mul;
+            }
+        }
+        sky.sun_moon = Some(s);
         let old = sky.sun_record.unwrap_or(sky.sun_dir) * 100.0;
         let v = reborn_core::glam::Vec3::new(get("position x text") as f32, get("position y text") as f32, get("position z text") as f32);
         if v != old.map(f32::trunc) && v.length() > 0.5 {

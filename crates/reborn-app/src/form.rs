@@ -178,6 +178,21 @@ impl Form {
         self.overlay_part(elem, image, 1.0);
     }
 
+    /// As `overlay_own`, the colour scaled by `k` (0 black, 1 as is), the alpha kept.
+    /// With `disc`, only the pixels within that radius of the picture's centre are drawn.
+    pub fn overlay_shaded(&mut self, elem: &str, image: &str, k: f32, disc: Option<f32>) {
+        if let Some(i) = self.ui.images.get(image) {
+            let k = k.clamp(0.0, 1.0);
+            let (cx, cy) = (i.w as f32 / 2.0, i.h as f32 / 2.0);
+            let inside = |j: usize| disc.is_none_or(|r| {
+                let (x, y) = ((j % i.w) as f32 + 0.5 - cx, (j / i.w) as f32 + 0.5 - cy);
+                x * x + y * y <= r * r
+            });
+            let px = i.px.iter().enumerate().map(|(j, p)| [(p[0] as f32 * k) as u8, (p[1] as f32 * k) as u8, (p[2] as f32 * k) as u8, if inside(j) { p[3] } else { 0 }]).collect();
+            self.overlays.push((elem.to_string(), Image { w: i.w, h: i.h, px }));
+        }
+    }
+
     /// As `overlay_own`, only the left `frac` of the picture (a slider's filled part).
     pub fn overlay_part(&mut self, elem: &str, image: &str, frac: f32) {
         if let Some(i) = self.ui.images.get(image) {

@@ -2917,7 +2917,7 @@ impl App {
             "randomize options" => (DISPERSE_MENU.iter().map(|s| s.to_string()).collect(), vec![o.disperse]),
             "sky&fog menu" => (
                 SKY_MENU.iter().map(|s| s.to_string()).collect(),
-                [o.sky_auto.then_some(0), self.sky_flag(0x200, o.link_sun).then_some(1), self.sky_flag(0x10, o.stratus).then_some(3), self.sky_flag(0x40, o.cumulus).then_some(4)].into_iter().flatten().collect(),
+                [o.sky_auto.then_some(0), self.sky_flag(0x200, o.link_sun).then_some(1), self.sky_flag(0x20, o.stratus).then_some(3), self.sky_flag(0x40, o.cumulus).then_some(4)].into_iter().flatten().collect(),
             ),
             "sky mode menu" => {
                 use reborn_core::sky::SkyMode;
@@ -3030,7 +3030,7 @@ impl App {
             "sky&fog menu" => match item {
                 "Auto Update" => self.opts.sky_auto = !self.opts.sky_auto,
                 "Link Sun to View" => self.opts.link_sun = self.toggle_sky_flag(0x200, self.opts.link_sun),
-                "Stratus Clouds" => self.opts.stratus = self.toggle_sky_flag(0x10, self.opts.stratus),
+                "Stratus Clouds" => self.opts.stratus = self.toggle_sky_flag(0x20, self.opts.stratus),
                 "Cumulus Clouds" => self.opts.cumulus = self.toggle_sky_flag(0x40, self.opts.cumulus),
                 "Reset Sky" => return false,
                 _ if skyedit::enabled() => {
@@ -3758,9 +3758,9 @@ impl App {
         }
     }
 
-    /// A Sky & Fog menu toggle as the scene's sky record holds it (flags 268: 0x10 Stratus,
+    /// A Sky & Fog menu toggle as the scene's sky record holds it (flags 268: 0x20 Stratus,
     /// 0x40 Cumulus, 0x200 Link Sun to View; real menus: duck ticks only Link Sun, oldcanyon
-    /// only the two cloud layers). Without a scene, or with REBORN_SKYMENU_OPTS, the session's
+    /// only the two cloud layers, watertest Link Sun and Cumulus though it has 0x10 too). Without a scene, or with REBORN_SKYMENU_OPTS, the session's
     /// own setting `own`.
     fn sky_flag(&self, bit: u32, own: bool) -> bool {
         match self.scene_data.as_ref().filter(|_| std::env::var_os("REBORN_SKYMENU_OPTS").is_none()) {

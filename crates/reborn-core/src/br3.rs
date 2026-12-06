@@ -395,7 +395,11 @@ fn within(v: f64, lo: f64, hi: f64) -> bool {
 }
 
 // --- C3dBaseSky field offsets (see docs/br3-format.md) ---
-const SKY_FLAGS: usize = 268; // u32: low nibble = mode (3 soft, 5 darker, 9 custom, 0 off); 0x10 stratus; 0x40 cumulus; 0x200 link sun to view
+// u32: low nibble = mode (3 soft, 5 darker, 9 custom, 0 off); 0x10 clouds (the renderer's switch);
+// Environmental Attributes checks (real oldcanyon, watertest, thelight, torusballet, duck):
+// 0x20 Stratus, 0x40 Cumulus, 0x200 Link Sun to View, 0x10000 Rings, 0x20000 Use Moon Image,
+// 0x40000 Moon Phase, 0x100000 Horizon Illusion, 0x2000000 Secondary Ring (shown with Rings on).
+const SKY_FLAGS: usize = 268;
 const SKY_DEFAULT_COLOR: usize = 404;
 const SKY_LEVEL: usize = 272;
 const SKY_COLOR: usize = 280;
@@ -2123,6 +2127,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                     sky.flags = r.u32(SKY_FLAGS);
                     if o.data.len() >= 864 {
                         sky.cloud_motion = Some([r.f64(SKY_AMPLITUDE), r.f64(SKY_FREQUENCY), r.f64(848), r.f64(856)]);
+                        sky.sun_moon = Some([r.f64(688), r.f64(704), r.f64(720), r.f64(744), r.f64(752)]);
                     }
                     sky.haze_color = r.col(SKY_HAZE_COLOR);
                     sky.fog_color = r.col(SKY_FOG_COLOR);
