@@ -164,6 +164,8 @@ struct Pen {
     alpha: f32,
     /// Keep each pixel's strongest coverage instead of blending over it (strokes of one object).
     max: bool,
+    /// Dashed: two pixels on, two off along the major axis, counted from the line's start.
+    dash: bool,
 }
 
 thread_local! {
@@ -225,6 +227,9 @@ fn line(px: &mut [[u8; 4]], w: usize, h: usize, pen: Pen, a: (f32, f32), b: (f32
         let x0 = (a.0 - o).round() as i32;
         let x1 = (b.0 - o).round() as i32;
         for x in x0..=x1 {
+            if pen.dash && (x - x0).rem_euclid(4) >= 2 {
+                continue;
+            }
             let yf = a.1 + grad * (x as f32 + o - a.0) - o;
             let yi = yf.floor();
             let f = yf - yi;
@@ -244,6 +249,9 @@ fn line(px: &mut [[u8; 4]], w: usize, h: usize, pen: Pen, a: (f32, f32), b: (f32
         return;
     }
     for i in 0..=n {
+        if pen.dash && i % 4 >= 2 {
+            continue;
+        }
         let t = i as f32 / n as f32;
         let (x, y) = ((a.0 + dx * t) as i32, (a.1 + dy * t) as i32);
         if x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h {
@@ -703,7 +711,7 @@ pub fn draw(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected: &[us
 /// `paths` are motion paths (Objects ▸ Create Path), drawn as polylines with a dot at each key.
 pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected: &[usize], as_box: &[usize], paths: &[Vec<Vec3>]) -> Vec<[u8; 4]> {
     let mut px = vec![if style.paper { [0, 0, 0, 0] } else { style.background }; w * h];
-    let pen = Pen { aa: style.paper, alpha: 0.5, max: false };
+    let pen = Pen { aa: style.paper, alpha: 0.5, max: false, dash: false };
     let dump = std::env::var("REBORN_WIRE_DEPTHDUMP").ok();
     DEPTH.with(|d| d.borrow_mut().0 = if dump.is_some() { vec![0.0; w * h] } else { Vec::new() });
     let mut pr = Projector::new(&scene.camera, w, h);
@@ -799,7 +807,11 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         // has (159, 182, 179) on 210 where full strength gives (133, 172, 166), and real lighttut 195 on
         // 222 against 168, about half the object opacity. The colour's alpha carries the factor.
         // REBORN_WIRE_GROUPALPHA=<factor>.
-        if i >= scene.objects.len() + scene.wire_only.len().saturating_sub(scene.group_boxes) {
+        // A selected group's box is as strong as object lines (real/olib2: the Boolean Lesson #3
+        // box's top edge at green 131 over paper 222, a sphere line's strength).
+        // REBORN_WIRE_SELGROUPHALF: half like the rest.
+        let sel_full = selected.contains(&i) && std::env::var_os("REBORN_WIRE_SELGROUPHALF").is_none();
+        if i >= scene.objects.len() + scene.wire_only.len().saturating_sub(scene.group_boxes) && !sel_full {
             let f = std::env::var("REBORN_WIRE_GROUPALPHA").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.5);
             col[3] = (255.0 * f.clamp(0.0, 1.0)) as u8;
         }
@@ -850,7 +862,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         // filled ellipses under the dishes. Fitted on duck and calypso: ground y 0 (blurred diff
         // 0.24 / 1.68 against 0.40 / 1.81 at -0.5 and 0.40 / 1.85 at 0.5), opacity 0.1 (0.15: 0.27 /
         // 1.72; none: 0.34 / 1.99). REBORN_WIRE_SHADOW=<alpha>[,<ground y>] in the app; 0 hides them.
-        let sp = Pen { aa: pen.aa, alpha: style.shadow_alpha, max: false };
+        let sp = Pen { aa: pen.aa, alpha: style.shadow_alpha, max: false, dash: false };
         let g = style.shadow_y;
         let below = std::env::var_os("REBORN_WIRE_SHBELOW").is_none();
         // The selection's shadow is darker and builds up to a flat tone: the box-edge colour
@@ -906,6 +918,11 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             }
         }
     }
+    // Negative boolean members are drawn dashed, two pixels on and two off along each line from its
+    // start (real/olib: Boolean Lesson #3's negative cube, on both its horizontal and vertical
+    // edges; its positive sphere stays solid). REBORN_WIRE_NEGSOLID: solid like the rest.
+    let neg_dash = std::env::var_os("REBORN_WIRE_NEGSOLID").is_none();
+    let negative = |i: usize| neg_dash && i < nobj && scene.objects[i].csg.is_some_and(|(g, r)| g != 0 && r == crate::scene::Role::Negative);
     let mut layer = Layer::new(w, h, layered);
     let mut at = 0usize;
     while at < strokes.len() {
@@ -930,7 +947,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                 }
                 layer.next(i, &mut px);
                 if let Some((sa, sb)) = pr.segment_z(*a, *b) {
-                    layer.line(&mut px, Pen { alpha: pen.alpha * c[3] as f32 / 255.0, ..pen }, sa, sb, [c[0], c[1], c[2], 255]);
+                    layer.line(&mut px, Pen { alpha: pen.alpha * c[3] as f32 / 255.0, dash: negative(i), ..pen }, sa, sb, [c[0], c[1], c[2], 255]);
                 }
             }
         }
@@ -956,7 +973,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         // none.
         let sel_box = selection_box_with(scene, selected, as_box, &style.rest).or_else(|| style.sel_light.and_then(|k| scene.lights.get(k)).map(light_box));
         if let Some(c) = sel_box {
-            let bp = Pen { aa: pen.aa, alpha: 0.1, max: false };
+            let bp = Pen { aa: pen.aa, alpha: 0.1, max: false, dash: false };
             for a in 0..8usize {
                 for bit in [1usize, 2, 4] {
                     if a & bit == 0 {

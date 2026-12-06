@@ -1206,8 +1206,17 @@ strip 0.28.
   on every selected object, as one undo step (br3::preset_material). Real/mlib2: "Shiny Red
   Plastic" on duck's Mesh 2 gives a nano preview 0.00 and a screen 1.18 mean per pixel from
   the real one. Picture (2D) textures inside presets are not read.
-- **Negative booleans:** real Bryce draws the added preset's negative cube dotted and boxes
-  it; our wireframe leaves it out, so our box is smaller around the same ball.
+- **Negative booleans** are drawn dashed, two pixels on and two off along each line from its
+  start (real/olib2: Boolean Lesson #3's cube; on arrangingobjectscompleted the umbrella canopy
+  region moves 25.95 -> 24.95 mean from the real wireframe). REBORN_WIRE_NEGSOLID: solid.
+- **The preset's group** comes in as a file group with its own bounding box, drawn at full
+  strength while selected (real: green 131 on paper 222, as object lines; unselected boxes stay
+  at half). REBORN_OBJLIB_NOBOX: an in-app group without a box; REBORN_WIRE_SELGROUPHALF.
+- **Merged objects** keep the file wire resolution, 32 steps, not the 16 of objects made in the
+  session (REBORN_WIRE_MERGEHALF). With the box and dashes, the screen after OK is 0.645 mean
+  per pixel from the real one (0.761 before).
+- **Land chiclet:** none for the preset's box standing 0.26 Bryce units up; the 1.5 unit
+  tolerance below the ground is assumed above it too (REBORN_LAND_EXACT).
 
 Open: Add / Delete / Import / Export, and picture textures in material presets.
 
