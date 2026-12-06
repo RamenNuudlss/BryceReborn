@@ -878,6 +878,12 @@ text, keyed-here objects only, rendered preview, invented easing).
   this (real/amb2 s2). Camera tracks are named by their class (Cam_eFOV → "FOV"); real's
   names for them are not seen.
 
-Open: the preview's view, hover looks, the drawers, dragging keys of file tracks, what the arrow
+- **Unanimated tracks.** A property row whose track has a single key is named in dark grey (72):
+  all five of Water Plane 1's (real/amb3).
+- **Hover.** The button under the cursor shows its "prelite" state (zoom in / out, memory dots,
+  which share "memory dot prelite"); the lab shows no help text (real/amb4). Lit regions match
+  real within 0.3 levels. Selecting a row does not redraw the preview (real/amb2, amb3).
+
+Open: the preview's view, pressed looks, the drawers, dragging keys of file tracks, what the arrow
 marks (only Mesh 1 shows one on duck: the object with a linked child, or perhaps the current
 object).

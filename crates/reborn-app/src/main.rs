@@ -3183,10 +3183,14 @@ impl App {
                 if i != usize::MAX {
                     self.set_selection(vec![i]);
                 }
+                // Selecting a row leaves the preview as it was (real/amb2, amb3: no highlight);
+                // moving the time redraws it. REBORN_TR_OLD redraws on every selection.
                 if t.is_finite() {
                     self.set_time(t);
+                    self.tr_wire();
+                } else if std::env::var_os("REBORN_TR_OLD").is_some() {
+                    self.tr_wire();
                 }
-                self.tr_wire();
             }
             TrAction::MoveKey(i, k, t) => {
                 if let Some(ks) = self.keys.get_mut(&i) {
@@ -5124,8 +5128,16 @@ impl ApplicationHandler for App {
             }
             WindowEvent::CursorMoved { position, .. } if self.timeroom.is_some() => {
                 self.cursor = (position.x, position.y);
-                let (cx, _) = self.ws_cursor();
-                let a = self.timeroom.as_mut().unwrap().motion(cx - (ws_w() as i32 - timeroom::W) / 2);
+                let (cx, cy) = self.ws_cursor();
+                let (lx, ly) = (cx - (ws_w() as i32 - timeroom::W) / 2, cy - (ws_h() as i32 - timeroom::H) / 2);
+                let tr = self.timeroom.as_mut().unwrap();
+                let lit = tr.hover(lx, ly);
+                let a = tr.motion(lx);
+                if lit {
+                    if let Some(w) = &self.window {
+                        w.request_redraw();
+                    }
+                }
                 self.tr_action(a);
             }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if self.browse.is_some() => {
@@ -5632,6 +5644,10 @@ fn main() {
                         let a = app.timeroom.as_mut().unwrap().press(nums[0], nums[1], &tracks, sel, dur, false);
                         app.timeroom.as_mut().unwrap().release();
                         app.tr_action(a);
+                    }
+                    // trmove:x,y: the cursor at lab coordinates (hover highlights).
+                    "trmove" if nums.len() == 2 && app.timeroom.is_some() => {
+                        app.timeroom.as_mut().unwrap().hover(nums[0], nums[1]);
                     }
                     "undo" => app.undo(),
                     "redo" => app.redo(),

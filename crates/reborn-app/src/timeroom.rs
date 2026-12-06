@@ -69,6 +69,8 @@ pub struct TimeRoom {
     /// Objects whose property rows are open, and the selected property row (object, index).
     open: Vec<usize>,
     pub prop_sel: Option<(usize, usize)>,
+    /// The element lit by the cursor: its prelite image and where it goes.
+    lit: Option<(String, i32, i32)>,
 }
 
 fn opaque(i: &Image) -> Image {
@@ -148,7 +150,7 @@ impl TimeRoom {
         // Real opens at 100 px a second whatever the animation's length: the duck (20 s) shows
         // 0.0 to 4.4 labelled every 40 px over the 463 px marker container (real/amb1 s4).
         let t1 = if old { dur.max(1.0) } else { 4.63 };
-        Some(TimeRoom { background: bg, ui, t0: 0.0, t1, top: 0, drawer: 0, mem: [None; 8], drag: None, pan: None, preview: None, old, dur: dur.max(1e-3), open: Vec::new(), prop_sel: None })
+        Some(TimeRoom { background: bg, ui, t0: 0.0, t1, top: 0, drawer: 0, mem: [None; 8], drag: None, pan: None, preview: None, old, dur: dur.max(1e-3), open: Vec::new(), prop_sel: None, lit: None })
     }
 
     fn rect(&self, name: &str) -> (i32, i32, i32, i32) {
@@ -382,7 +384,9 @@ impl TimeRoom {
                     // Property rows (real/amb2 s2, s3): no eye, "small bar font" from x 42 with
                     // caps on row + 4; the selected one yellow.
                     if let Some((font, size, argb)) = &small_font {
-                        let c = if self.prop_sel == Some((tr.obj, p)) { 0xffff_ff00 } else { *argb };
+                        // Tracks with a single key (no animation) are dark grey (72): real/amb3,
+                        // Water Plane 1's rows.
+                        let c = if self.prop_sel == Some((tr.obj, p)) { 0xffff_ff00 } else if tr.props[p].1.len() < 2 { 0xff48_4848 } else { *argb };
                         ftext(px, [ox + a.0 + txt.0 + 5, oy + y + 3, ox + a.0 + txt.2, oy + y + txt.3], &tr.props[p].0, font, *size, c, 0);
                     }
                 }
@@ -565,6 +569,9 @@ impl TimeRoom {
                 let r = self.rect("curobjecttext");
                 ftext(px, [ox + r.0 + 1, oy + r.1, ox + r.2, oy + r.3], &tr.name, font, *size, *argb, 0);
             }
+        }
+        if let Some((n, x, y)) = &self.lit {
+            img(px, n, *x, *y);
         }
         for k in 0..8 {
             if self.mem[k].is_some() {
@@ -759,6 +766,32 @@ impl TimeRoom {
             return TrAction::MoveKey(obj, k, self.t_of(x).max(0.0));
         }
         TrAction::None
+    }
+
+    /// The cursor moved to (x, y): light the button under it with its "prelite" state, as real
+    /// does for the zoom buttons and memory dots (real/amb4: no help text in the lab). Memory
+    /// dots 1-7 list no states of their own and share "memory dot prelite". Returns whether the
+    /// look changed. REBORN_TR_OLD: no hover.
+    pub fn hover(&mut self, x: i32, y: i32) -> bool {
+        if self.old {
+            return false;
+        }
+        let placed = self.ui.tree(W, H);
+        let lit = placed.iter().rev().find_map(|p| {
+            let e = &self.ui.elements[p.elem];
+            if !p.rect.contains(x, y) {
+                return None;
+            }
+            let img = match e.states.first() {
+                Some(n) if n.ends_with("prelite") => n.clone(),
+                _ if e.name.starts_with("memory dot ") => "memory dot prelite".to_string(),
+                _ => return None,
+            };
+            self.ui.images.contains_key(&img).then(|| (img, p.rect.left, p.rect.top))
+        });
+        let changed = lit != self.lit;
+        self.lit = lit;
+        changed
     }
 
     pub fn release(&mut self) {
