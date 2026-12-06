@@ -3127,7 +3127,16 @@ impl App {
         }
         let Some(scene) = &self.scene_data else { return };
         let paths = self.path_lines();
-        let wire = reborn_core::wire::draw_with(scene, 232, 176, &self.wire_style(), &self.wire_sel(), &self.as_box, &paths);
+        // The preview's own zoom (its buttons), about the centre.
+        let z = self.timeroom.as_ref().map_or(1.0, |t| t.pzoom);
+        let mut sc = scene.clone();
+        sc.camera.zoom = (sc.camera.zoom.0 / z, sc.camera.zoom.1 / z);
+        sc.camera.ortho = sc.camera.ortho.map(|o| o / z);
+        sc.camera.hi = sc.camera.hi.map(|mut h| {
+            h.zoom = (h.zoom.0 / z as f64, h.zoom.1 / z as f64);
+            h
+        });
+        let wire = reborn_core::wire::draw_with(&sc, 232, 176, &self.wire_style(), &self.wire_sel(), &self.as_box, &paths);
         // Over docwindow.dat's "paper", tiled from the screen's corner.
         let mut px = vec![[216u8, 216, 216, 255]; 232 * 176];
         if let Some(t) = self.ws.docwin.as_ref().and_then(|d| d.images.get("paper")).filter(|t| t.w > 0 && t.h > 0) {
@@ -3211,6 +3220,21 @@ impl App {
                 self.set_time(t);
                 self.tr_wire();
             }
+            TrAction::Transport(b) => {
+                match b {
+                    "stop" => self.playing = None,
+                    "play" if self.playing.is_some() => self.playing = None,
+                    b => {
+                        self.time_button(b);
+                    }
+                }
+                let now = self.time;
+                if let Some(tr) = &mut self.timeroom {
+                    tr.follow(now);
+                }
+                self.tr_wire();
+            }
+            TrAction::PreviewView => self.tr_wire(),
             TrAction::SetupTime => {
                 self.command_core("aset");
             }
@@ -4997,10 +5021,23 @@ impl ApplicationHandler for App {
             if t >= self.anim[0] as f64 {
                 self.playing = None;
                 self.set_time(self.anim[0] as f64);
+                let end = self.time;
+                if let Some(tr) = &mut self.timeroom {
+                    tr.follow(end);
+                }
+                if self.timeroom.is_some() {
+                    self.tr_wire();
+                }
                 el.set_control_flow(ControlFlow::Wait);
                 return;
             }
             self.set_time(t);
+            if let Some(tr) = &mut self.timeroom {
+                tr.follow(t);
+            }
+            if self.timeroom.is_some() {
+                self.tr_wire();
+            }
             let frame = std::time::Duration::from_secs_f64(1.0 / self.anim[1].max(1.0) as f64);
             el.set_control_flow(ControlFlow::WaitUntil(std::time::Instant::now() + frame));
         } else if self.ws.hover_pulses() && self.ws.hover_since.is_some() && std::env::var_os("REBORN_HOVER_STILL").is_none() {
@@ -5644,6 +5681,15 @@ fn main() {
                         let a = app.timeroom.as_mut().unwrap().press(nums[0], nums[1], &tracks, sel, dur, false);
                         app.timeroom.as_mut().unwrap().release();
                         app.tr_action(a);
+                    }
+                    // trdown:x,y: a press held down in the lab (pressed looks).
+                    "trdown" if nums.len() == 2 && app.timeroom.is_some() => {
+                        let tracks = app.tr_tracks();
+                        let (sel, dur) = (app.selected, app.anim[0] as f64);
+                        let a = app.timeroom.as_mut().unwrap().press(nums[0], nums[1], &tracks, sel, dur, false);
+                        if matches!(a, timeroom::TrAction::Redraw | timeroom::TrAction::None) {
+                            app.tr_action(a);
+                        }
                     }
                     // trmove:x,y: the cursor at lab coordinates (hover highlights).
                     "trmove" if nums.len() == 2 && app.timeroom.is_some() => {

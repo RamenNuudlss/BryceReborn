@@ -860,8 +860,7 @@ text, keyed-here objects only, rendered preview, invented easing).
 - **Read-outs.** Time code in white "timescale font"; the object read-out shows the selected
   object; the time-range read-out is empty, as real's.
 - **Preview.** The workspace wireframe drawn at 232 x 176 over docwindow.dat's paper; rendering
-  waits for the render buttons. Real shows the skull from another angle with the linked sphere as
-  a blue box and dotted lines, which view that is is not known (none of our view presets matches).
+  waits for the render buttons.
 
 - **Property rows** (real/amb2: Mesh 1's name clicked, then Rotation). Clicking an object's
   name opens rows for its tracks, in file order, named Position, Rotation, Scale, Shear, Origin
@@ -884,6 +883,22 @@ text, keyed-here objects only, rendered preview, invented easing).
   which share "memory dot prelite"); the lab shows no help text (real/amb4). Lit regions match
   real within 0.3 levels. Selecting a row does not redraw the preview (real/amb2, amb3).
 
-Open: the preview's view, pressed looks, the drawers, dragging keys of file tracks, what the arrow
+- **Buttons** (real/amb6). Presses go to the smallest element under the cursor ("top controls"
+  covers the transport row and is drawn after it), by placed (nested) rectangles. The four
+  beside the preview zoom it in / out by 1.5 about its centre and fit it (the blue box 19 → 29 px
+  wide); they no longer change the time line. "drawer 2" .. "drawer 7" under the preview are the
+  transport: to start, frame back, stop, play / pause, frame on, to end ("drawer 1" and "drawer 8"
+  are not identified). A held button shows its "hilite" state ("memory dot hilite" for the dots).
+  While playing, and after a jump, the time line keeps the scrubber in view: past the end it
+  moves so the line ends at the scrubber, starting on a tenth of a second, and its labels count
+  from its first tick (duck played to 20.0 s reads 15.4 ... 19.8). At the end the lab matches
+  real within 1.4 levels.
+- **Preview content.** Real's preview is not the workspace view: it shows a blue box with an X
+  at its centre and dotted lines running out to its corners at both the start and the end of the
+  animation, which reads as the camera object seen from just behind (its view's edges running
+  away), i.e. a Director's-style view kept behind the camera. Ours draws the camera's own view
+  (13.3 at the start, 4.2 at the end); our "director" record does not give real's view.
+
+Open: the preview's viewpoint and the camera object in it, pan, the end dots, the drawers, dragging keys of file tracks, what the arrow
 marks (only Mesh 1 shows one on duck: the object with a linked child, or perhaps the current
 object).

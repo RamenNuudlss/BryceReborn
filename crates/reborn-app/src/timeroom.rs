@@ -28,6 +28,10 @@ pub enum TrAction {
     Preview(bool),
     /// Move the scrubber by whole frames.
     Step(i32),
+    /// A transport button: "start", "prev", "stop", "play", "next", "end".
+    Transport(&'static str),
+    /// The preview's zoom changed: redraw it.
+    PreviewView,
     /// Open Animation Setup (current time and duration).
     SetupTime,
 }
@@ -71,6 +75,11 @@ pub struct TimeRoom {
     pub prop_sel: Option<(usize, usize)>,
     /// The element lit by the cursor: its prelite image and where it goes.
     lit: Option<(String, i32, i32)>,
+    /// The button held down: its "hilite" image and where it goes.
+    held: Option<(String, i32, i32)>,
+    /// The preview's zoom (the buttons beside it zoom the preview 1.5x about its centre:
+    /// real/amb6, the blue box 19 -> 29 px and the grid's top 31 -> 47 px from the horizon).
+    pub pzoom: f32,
 }
 
 fn opaque(i: &Image) -> Image {
@@ -150,7 +159,7 @@ impl TimeRoom {
         // Real opens at 100 px a second whatever the animation's length: the duck (20 s) shows
         // 0.0 to 4.4 labelled every 40 px over the 463 px marker container (real/amb1 s4).
         let t1 = if old { dur.max(1.0) } else { 4.63 };
-        Some(TimeRoom { background: bg, ui, t0: 0.0, t1, top: 0, drawer: 0, mem: [None; 8], drag: None, pan: None, preview: None, old, dur: dur.max(1e-3), open: Vec::new(), prop_sel: None, lit: None })
+        Some(TimeRoom { background: bg, ui, t0: 0.0, t1, top: 0, drawer: 0, mem: [None; 8], drag: None, pan: None, preview: None, old, dur: dur.max(1e-3), open: Vec::new(), prop_sel: None, lit: None, held: None, pzoom: 1.0 })
     }
 
     fn rect(&self, name: &str) -> (i32, i32, i32, i32) {
@@ -338,16 +347,19 @@ impl TimeRoom {
         let ts = self.rect("timescale bar");
         let step = 10.0 / pps;
         let ts_font = style("timescale font");
-        let mut k = (self.t0 / step).ceil() as i64;
+        let mut k = (self.t0 / step - 1e-6).ceil() as i64;
+        let k0 = k;
         loop {
             let t = k as f64 * step;
             let x = sx0 + ((t - self.t0) * pps).round() as i32 + 1;
             if x > ts.0 + 478 || k > 100_000 {
                 break;
             }
-            let tall = if k % 4 == 0 { 6 } else if k % 2 == 0 { 4 } else { 2 };
+            // Counted from the line's first tick (15.4, 15.8, ... after playing to the end).
+            let j = k - k0;
+            let tall = if j % 4 == 0 { 6 } else if j % 2 == 0 { 4 } else { 2 };
             fill(px, (x, ts.3 - tall, x + 1, ts.3), WHITE);
-            if k % 4 == 0 {
+            if j % 4 == 0 {
                 if let Some((font, size, argb)) = &ts_font {
                     ftext(px, [ox + x - 20, oy + ts.1, ox + x + 21, oy + ts.3], &format!("{:.1}", t), font, *size, *argb, 0x80);
                 }
@@ -570,7 +582,7 @@ impl TimeRoom {
                 ftext(px, [ox + r.0 + 1, oy + r.1, ox + r.2, oy + r.3], &tr.name, font, *size, *argb, 0);
             }
         }
-        if let Some((n, x, y)) = &self.lit {
+        if let Some((n, x, y)) = self.held.as_ref().or(self.lit.as_ref()) {
             img(px, n, *x, *y);
         }
         for k in 0..8 {
@@ -582,21 +594,68 @@ impl TimeRoom {
 
     pub fn press(&mut self, x: i32, y: i32, tracks: &[Track], selected: Option<usize>, dur: f64, alt: bool) -> TrAction {
         let inside = |r: (i32, i32, i32, i32)| x >= r.0 && x < r.2 && y >= r.1 && y < r.3;
-        if inside(self.rect("ok")) {
+        if !self.old {
+            // Buttons by their placed (nested) rectangles: real/amb6. The four beside the preview
+            // act on the preview; "drawer 1".."drawer 8" under it are the transport.
+            let placed = self.ui.tree(W, H);
+            // The smallest element under the press: "top controls" spans the transport row and is
+            // drawn after it.
+            let hit = placed.iter().filter(|p| p.rect.contains(x, y) && self.ui.elements[p.elem].kind & 1 != 0).min_by_key(|p| p.rect.width() * p.rect.height()).map(|p| (self.ui.elements[p.elem].name.clone(), p.rect.left, p.rect.top));
+            if let Some((name, ex, ey)) = hit {
+                let e = self.ui.elements.iter().find(|e| e.name == name);
+                let hl = match e.and_then(|e| e.states.get(1)) {
+                    Some(n) if n.ends_with("hilite") => Some(n.clone()),
+                    _ if name.starts_with("memory dot ") => Some("memory dot hilite".to_string()),
+                    _ => None,
+                };
+                let act = match name.as_str() {
+                    "ok" => Some(TrAction::Close),
+                    "zoom in" => {
+                        self.pzoom *= 1.5;
+                        Some(TrAction::PreviewView)
+                    }
+                    "zoom out" => {
+                        self.pzoom /= 1.5;
+                        Some(TrAction::PreviewView)
+                    }
+                    "fit in view" => {
+                        self.pzoom = 1.0;
+                        Some(TrAction::PreviewView)
+                    }
+                    // Transport, left to right under the preview: the end dots (1, 8) are not
+                    // identified; then to start, frame back, stop, play, frame on, to end.
+                    "drawer 2" => Some(TrAction::Transport("start")),
+                    "drawer 3" => Some(TrAction::Transport("prev")),
+                    "drawer 4" => Some(TrAction::Transport("stop")),
+                    "drawer 5" => Some(TrAction::Transport("play")),
+                    "drawer 6" => Some(TrAction::Transport("next")),
+                    "drawer 7" => Some(TrAction::Transport("end")),
+                    "drawer 1" | "drawer 8" => Some(TrAction::Redraw),
+                    _ => None,
+                };
+                if let Some(h) = hl.filter(|h| self.ui.images.contains_key(h)) {
+                    self.held = Some((h, ex, ey));
+                }
+                if let Some(a) = act {
+                    return a;
+                }
+            }
+        }
+        if self.old && inside(self.rect("ok")) {
             return TrAction::Close;
         }
         let span = self.t1 - self.t0;
-        if inside(self.rect("zoom in")) {
+        if self.old && inside(self.rect("zoom in")) {
             let c = (self.t0 + self.t1) * 0.5;
             (self.t0, self.t1) = ((c - span * 0.25).max(0.0), c + span * 0.25);
             return TrAction::Redraw;
         }
-        if inside(self.rect("zoom out")) {
+        if self.old && inside(self.rect("zoom out")) {
             let c = (self.t0 + self.t1) * 0.5;
             (self.t0, self.t1) = ((c - span).max(0.0), c + span);
             return TrAction::Redraw;
         }
-        if inside(self.rect("fit in view")) {
+        if self.old && inside(self.rect("fit in view")) {
             let end = tracks.iter().flat_map(|t| t.keys.iter().copied()).fold(dur, f64::max);
             (self.t0, self.t1) = (0.0, end.max(1.0));
             return TrAction::Redraw;
@@ -652,7 +711,7 @@ impl TimeRoom {
             }
         }
         for k in 1..=8 {
-            if inside(self.rect(&format!("drawer {k}"))) {
+            if self.old && inside(self.rect(&format!("drawer {k}"))) {
                 self.drawer = if self.drawer == k { 0 } else { k };
                 return TrAction::Redraw;
             }
@@ -794,7 +853,22 @@ impl TimeRoom {
         changed
     }
 
+    /// Keep the scrubber on the time line while playing: past the right end, the line moves so
+    /// it ends at the scrubber, its start on a tenth of a second (real/amb6: after playing duck
+    /// to 20.0 s the line reads 15.4 ... 19.8).
+    pub fn follow(&mut self, now: f64) {
+        if self.old {
+            return;
+        }
+        let span = self.t1 - self.t0;
+        if now > self.t1 || now < self.t0 {
+            self.t0 = (((now - span) * 10.0).floor() / 10.0).max(0.0);
+            self.t1 = self.t0 + span;
+        }
+    }
+
     pub fn release(&mut self) {
+        self.held = None;
         self.drag = None;
         self.pan = None;
     }
