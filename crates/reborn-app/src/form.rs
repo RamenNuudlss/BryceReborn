@@ -30,6 +30,18 @@ pub struct Form {
     pub rows: Vec<String>,
     /// Linking / Animation tabs (Camera dialog).
     pub tabs: Option<crate::tabs::Tabs>,
+    /// Number fields shown disabled: the window grey (212, 208, 200) over the field's rect, no
+    /// text, clicks ignored (real Environmental Attributes: a feature's fields while its check
+    /// is off).
+    pub disabled: Vec<String>,
+    /// (field, check): the field is disabled while the check is off.
+    pub enables: Vec<(String, String)>,
+    /// Pictures drawn at an element's corner over the art (the moon at "moon phase control").
+    pub overlays: Vec<(String, Image)>,
+    /// Solid colours over an element's rect (the cloud colour swatches).
+    pub fills: Vec<(String, [u8; 4])>,
+    /// The red tick for lone checks when the file has none (borrowed from docsetup.dat).
+    pub tick: Option<Image>,
     ok: String,
     cancel: String,
     editing: Option<(usize, String)>,
@@ -142,11 +154,39 @@ impl Form {
             fired: None,
             rows: Vec::new(),
             tabs: None,
+            disabled: Vec::new(),
+            enables: Vec::new(),
+            overlays: Vec::new(),
+            fills: Vec::new(),
+            tick: None,
             ok,
             cancel,
             editing: None,
             sel_all: false,
         })
+    }
+
+    fn is_disabled(&self, n: &str) -> bool {
+        self.disabled.iter().any(|d| d == n) || self.enables.iter().any(|(f, c)| f == n && !self.check(c))
+    }
+
+    /// Draw the file's picture `image` at element `elem`'s corner.
+    pub fn overlay_own(&mut self, elem: &str, image: &str) {
+        self.overlay_part(elem, image, 1.0);
+    }
+
+    /// As `overlay_own`, only the left `frac` of the picture (a slider's filled part).
+    pub fn overlay_part(&mut self, elem: &str, image: &str, frac: f32) {
+        if let Some(i) = self.ui.images.get(image) {
+            let cw = ((i.w as f32 * frac.clamp(0.0, 1.0)).round() as usize).min(i.w);
+            let px = (0..i.h).flat_map(|y| i.px[y * i.w..y * i.w + cw].iter().copied()).collect();
+            self.overlays.push((elem.to_string(), Image { w: cw, h: i.h, px }));
+        }
+    }
+
+    /// The first number field that takes input (the one the dialog opens focused on).
+    pub fn first_enabled(&self) -> Option<usize> {
+        self.fields.iter().position(|(n, _)| !self.is_disabled(n))
     }
 
     fn rect(&self, name: &str) -> Option<(i32, i32, i32, i32)> {
@@ -259,6 +299,19 @@ impl Form {
                 return;
             }
         }
+        for (n, c) in &self.fills {
+            let Some(r) = self.rect(n) else { continue };
+            for y in (oy + r.1).max(0)..(oy + r.3).min(h as i32) {
+                for x in (ox + r.0).max(0)..(ox + r.2).min(w as i32) {
+                    px[y as usize * w + x as usize] = *c;
+                }
+            }
+        }
+        for (n, i) in &self.overlays {
+            if let Some(r) = self.rect(n) {
+                reborn_core::ui::blit_alpha(px, w, h, i, ox + r.0, oy + r.1, 256);
+            }
+        }
         // Field text sits 1 px lower than ftext's baseline rule (real capture: dialog diff 2.2 -> 2.0).
         let dy: i32 = std::env::var("REBORN_FORM_DY").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
         let field = |px: &mut [[u8; 4]], r: (i32, i32, i32, i32), s: &str| {
@@ -269,6 +322,14 @@ impl Form {
         };
         for (i, (n, v)) in self.fields.iter().enumerate() {
             let Some(r) = self.rect(n) else { continue };
+            if self.is_disabled(n) {
+                for y in (oy + r.1).max(0)..(oy + r.3).min(h as i32) {
+                    for x in (ox + r.0).max(0)..(ox + r.2).min(w as i32) {
+                        px[y as usize * w + x as usize] = [212, 208, 200, 255];
+                    }
+                }
+                continue;
+            }
             if let (true, Some((k, t))) = (self.sel_all, &self.editing) {
                 if *k == i {
                     // Selected text: the Windows highlight (10, 36, 106) one pixel round the
@@ -353,10 +414,10 @@ impl Form {
                 _ => text(px, rr[0] + 16, rr[1] + (r.3 - r.1 - 8) / 2, l, [40, 40, 40, 255]),
             }
         }
-        let bead = self.ui.images.get("microbead").or_else(|| self.ui.images.get("button on"));
+        let bead = self.ui.images.get("microbead").or_else(|| self.ui.images.get("button on")).map(|i| &**i);
         // A lone check (not in a radio group) shows the red tick "check selected" where the file
         // has one (real Document Setup: Constrain Proportions).
-        let tick = self.ui.images.get("check selected").or_else(|| self.ui.images.get("check on"));
+        let tick = self.ui.images.get("check selected").or_else(|| self.ui.images.get("check on")).map(|i| &**i).or(self.tick.as_ref());
         let (bx, by): (i32, i32) = std::env::var("REBORN_FORM_BEAD").ok().and_then(|v| v.split_once(',').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))).unwrap_or((0, 0));
         for (n, on) in &self.checks {
             let Some(r) = self.rect(n) else { continue };
@@ -417,7 +478,7 @@ impl Form {
         }
         self.sel_all = false;
         for i in 0..self.fields.len() {
-            if inside(self.rect(&self.fields[i].0)) {
+            if inside(self.rect(&self.fields[i].0)) && !self.is_disabled(&self.fields[i].0) {
                 self.editing = Some((i, String::new()));
                 return LabResult::Redraw;
             }

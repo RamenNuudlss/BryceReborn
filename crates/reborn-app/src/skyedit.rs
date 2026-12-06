@@ -1,0 +1,225 @@
+//! Environmental Attributes (Sky & Fog palette menu > "Edit Sky&Fog..."): editskyfog.dat's three
+//! tabs (Sun & Moon, Cloud Cover, Atmosphere). The art, every element's rectangle and the tab
+//! pictures ("tab N back", 370 x 315 at 0,20, each with its own tab raised) come from the user's
+//! install; this file knows which elements are fields and checks and where their values live.
+//!
+//! Real captures (duck, oldcanyon; workdata-only) settle:
+//! - Sun X / Y / Z: the sun record's direction (860) ×100, truncated; Shadow and the Atmosphere
+//!   values: the palette's integers (Sky::env_values).
+//! - Cloud density / height: the palette's cloud cover / height; amplitude, scale, speed and
+//!   turbulence: sky record 328, 336, 848, 856 ×100, truncated (Sky::cloud_motion).
+//! - "Link Sun to View": sky flag 0x200 (duck on, oldcanyon off).
+//! - A feature's fields are window grey with no text while its check is off.
+//! - The dialog opens on the first field that takes input, its text selected.
+//! - The cloud swatches are (0, 36, 255), (125, 255, 255) and white on both scenes.
+//!
+//! Not decoded: where the Horizon Illusion, Rings, Moon Phase, Starfield / Comets, the cloud
+//! Activate checks and the rainbow / volumetric / blend values are stored (oldcanyon shows
+//! Illusion 40, Rings 100 / 50, Moon Phase on; no f64, f32 or u32 of those values is in its sky
+//! or sun record). They start off, and Bryce Reborn keeps them for the session only.
+//! REBORN_SKYEDIT_OLD: the menu item only logs, as before.
+
+use crate::form::Form;
+use reborn_core::sky::Sky;
+
+/// Element-name prefixes of each tab's own parts; a tab skips the others' art.
+const TAB1_PARTS: [&str; 15] = ["illusion", "ring", "moon", "disable", "link to view", "stars", "comets", "phase", "position", "shadow", "rings", "secondary rings", "softness", "earthshine", "tab 1 back"];
+const TAB_FIELDS: [&[&str]; 3] = [
+    &["illusion a text", "ring a text", "ring r text", "phase e text", "phase s text", "position x text", "position y text", "position z text", "shadow text"],
+    &["cloud text speed", "cloud text turbulence", "cloud text density", "cloud text height", "cloud text scale", "cloud text amp"],
+    &["atmos text radius", "atmos text opacity", "atmos text density", "atmos text color", "atmos text luminance", "atmos text fog", "atmos text height", "atmos text haze"],
+];
+const TAB_CHECKS: [&[&str]; 3] = [
+    &["illusion check", "rings check", "secondary rings check", "phase check", "moon image check", "disable check", "link to view check", "stars check", "comets check"],
+    &["cloud check stratus", "cloud check cumulus", "cloud check shadows", "cloud check link", "cloud check fixed"],
+    &["atmos check rainbows", "atmos check secondary", "atmos check vol", "atmos check vol fine", "atmos check vol rough", "atmos check blend", "atmos check haze", "atmos check fog"],
+];
+/// (field, check): the field takes input only with the check on.
+const ENABLES: [(&str, &str); 10] = [
+    ("illusion a text", "illusion check"),
+    ("ring a text", "rings check"),
+    ("ring r text", "rings check"),
+    ("phase e text", "phase check"),
+    ("phase s text", "phase check"),
+    ("atmos text radius", "atmos check rainbows"),
+    ("atmos text opacity", "atmos check rainbows"),
+    ("atmos text density", "atmos check vol"),
+    ("atmos text color", "atmos check blend"),
+    ("atmos text luminance", "atmos check blend"),
+];
+const SWATCHES: [[u8; 4]; 3] = [[0, 36, 255, 255], [125, 255, 255, 255], [255, 255, 255, 255]];
+
+/// trunc(100·x) as the original's x87 code gets it: the product is not rounded to a double first
+/// (real oldcanyon amplitude -1.97 reads -196, where the double product is exactly -197).
+fn trunc100(x: f64) -> i64 {
+    let t = (x * 100.0).trunc();
+    // The exact remainder of 100·x − t (fused, so not rounded away).
+    let e = x.mul_add(100.0, -t);
+    (if x > 0.0 && e < 0.0 {
+        t - 1.0
+    } else if x < 0.0 && e > 0.0 {
+        t + 1.0
+    } else {
+        t
+    }) as i64
+}
+
+pub struct SkyEdit {
+    /// 0..=2.
+    pub tab: usize,
+    pub fields: Vec<(String, f32)>,
+    pub checks: Vec<(String, bool)>,
+}
+
+pub fn enabled() -> bool {
+    std::env::var_os("REBORN_SKYEDIT_OLD").is_none()
+}
+
+impl SkyEdit {
+    pub fn from_sky(sky: &Sky) -> SkyEdit {
+        let e = sky.env_values();
+        let sun = sky.sun_record.unwrap_or(sky.sun_dir) * 100.0;
+        let m = sky.cloud_motion.unwrap_or([1.0, 0.25, 0.0, 0.0]);
+        let t = |x: f64| trunc100(x) as f32;
+        let mut fields: Vec<(String, f32)> = TAB_FIELDS.iter().flat_map(|t| t.iter()).map(|n| (n.to_string(), 0.0)).collect();
+        let mut set = |n: &str, v: f32| {
+            if let Some(f) = fields.iter_mut().find(|f| f.0 == n) {
+                f.1 = v;
+            }
+        };
+        set("position x text", sun.x.trunc());
+        set("position y text", sun.y.trunc());
+        set("position z text", sun.z.trunc());
+        set("shadow text", e[0] as f32);
+        set("cloud text density", e[1] as f32);
+        set("cloud text height", e[2] as f32);
+        set("cloud text amp", t(m[0]));
+        set("cloud text scale", t(m[1]));
+        set("cloud text speed", t(m[2]));
+        set("cloud text turbulence", t(m[3]));
+        set("atmos text fog", e[3] as f32);
+        set("atmos text height", e[4] as f32);
+        set("atmos text haze", e[5] as f32);
+        // Sky flags (268): 0x200 Link Sun to View, 0x10 Stratus, 0x40 Cumulus (real oldcanyon:
+        // both Activate checks on, as its Sky & Fog menu ticks both layers; duck neither).
+        let flag = |n: &str| match n {
+            "link to view check" => sky.flags & 0x200 != 0,
+            "cloud check stratus" => sky.flags & 0x10 != 0,
+            "cloud check cumulus" => sky.flags & 0x40 != 0,
+            _ => false,
+        };
+        let checks = TAB_CHECKS.iter().flat_map(|t| t.iter()).map(|n| (n.to_string(), flag(n))).collect();
+        SkyEdit { tab: 0, fields, checks }
+    }
+
+    /// The form for the current tab.
+    pub fn open(&self, bryce: &std::path::Path) -> Option<Form> {
+        let tab = self.tab.min(2);
+        let mut skip: Vec<&str> = Vec::new();
+        if tab != 0 {
+            skip.extend(TAB1_PARTS);
+        }
+        if tab != 1 {
+            skip.extend(["cloud", "tab 2 back"]);
+        } else {
+            // Drawn below with their alpha and state instead of as solid panels.
+            skip.extend(["cloud dir", "cloud arrow"]);
+        }
+        if tab != 2 {
+            skip.extend(["atmos", "tab 3 back"]);
+        }
+        let get = |n: &str| self.fields.iter().find(|f| f.0 == n).map_or(0.0, |f| f.1);
+        let on = |n: &str| self.checks.iter().any(|c| c.0 == n && c.1);
+        let f: Vec<(&str, f32)> = TAB_FIELDS[tab].iter().map(|n| (*n, get(n))).collect();
+        let c: Vec<(&str, bool)> = TAB_CHECKS[tab].iter().map(|n| (*n, on(n))).collect();
+        let mut form = Form::open_skipping(bryce, "editskyfog.dat", &f, &c, &[], &skip)?;
+        form.actions.extend(["tab 1", "tab 2", "tab 3"].iter().filter(|t| **t != ["tab 1", "tab 2", "tab 3"][tab]).map(|s| s.to_string()));
+        form.enables = ENABLES.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+        // The file has no red tick of its own: Document Setup's "check selected" is the same
+        // picture pixel for pixel (real Link Sun to View on duck).
+        form.tick = reborn_core::ui::UiFile::load(&bryce.join("Data").join("docsetup.dat")).ok().and_then(|u| u.images.get("check selected").map(|i| (**i).clone()));
+        if tab == 0 {
+            // The moon disc: the file's "moon" picture over the art's dark disc (real duck).
+            form.overlay_own("moon phase control", "moon");
+        }
+        if tab == 1 {
+            // Real duck: the wind knob over the dial (its own alpha), the Speed and Turbulence
+            // bars coloured to their value (50 and 20 of 100), and the arrow of the layer being
+            // edited (Stratus) dark, the other left as the art's light one.
+            if std::env::var_os("REBORN_SKYEDIT_NOACTIVE").is_none() {
+                form.overlay_own("cloud dir active", "cloud dir active");
+            }
+            form.overlay_own("cloud dir scrubber", "cloud dir scrubber");
+            form.overlay_part("cloud dir speed", "cloud dir speed", get("cloud text speed") / 100.0);
+            form.overlay_part("cloud dir turbulence", "cloud dir turbulence", get("cloud text turbulence") / 100.0);
+            form.overlay_own("cloud arrow stratus", "cloud arrow stratus");
+            for (k, c) in SWATCHES.iter().enumerate() {
+                for layer in ["stratus", "cumulus"] {
+                    form.fills.push((format!("cloud color {k} {layer}"), *c));
+                }
+            }
+        }
+        if let Some(i) = form.first_enabled() {
+            form.focus(i);
+        }
+        Some(form)
+    }
+
+    /// Keep the shown tab's values (before switching tabs or applying).
+    pub fn take(&mut self, f: &Form) {
+        for (n, v) in &f.fields {
+            if let Some(x) = self.fields.iter_mut().find(|x| &x.0 == n) {
+                x.1 = *v;
+            }
+        }
+        for (n, v) in &f.checks {
+            if let Some(x) = self.checks.iter_mut().find(|x| &x.0 == n) {
+                x.1 = *v;
+            }
+        }
+    }
+
+    /// OK: the values with a known home go back into the sky.
+    pub fn apply(&self, sky: &mut Sky) {
+        let get = |n: &str| self.fields.iter().find(|f| f.0 == n).map_or(0.0, |f| f.1) as f64;
+        let i = |n: &str| get(n).round() as i64;
+        sky.set_env([i("shadow text"), i("cloud text density"), i("cloud text height"), i("atmos text fog"), i("atmos text height"), i("atmos text haze")]);
+        // Cloud motion: only a changed value replaces the record's own number.
+        let mut m = sky.cloud_motion.unwrap_or([1.0, 0.25, 0.0, 0.0]);
+        for (k, n) in ["cloud text amp", "cloud text scale", "cloud text speed", "cloud text turbulence"].iter().enumerate() {
+            if trunc100(m[k]) != i(n) {
+                m[k] = get(n) / 100.0;
+            }
+        }
+        sky.cloud_motion = Some(m);
+        let on = |n: &str| self.checks.iter().any(|c| c.0 == n && c.1);
+        let link = on("link to view check");
+        for (bit, n) in [(0x200, "link to view check"), (0x10, "cloud check stratus"), (0x40, "cloud check cumulus")] {
+            sky.flags = (sky.flags & !bit) | if on(n) { bit } else { 0 };
+        }
+        let old = sky.sun_record.unwrap_or(sky.sun_dir) * 100.0;
+        let v = reborn_core::glam::Vec3::new(get("position x text") as f32, get("position y text") as f32, get("position z text") as f32);
+        if v != old.map(f32::trunc) && v.length() > 0.5 {
+            sky.sun_record = Some(v.normalize());
+            // Unlinked, the record is the world direction; linked, it turns with the camera
+            // (the scene importer's rule) and takes effect on the next load.
+            if !link {
+                sky.sun_dir = v.normalize();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn trunc100_extended() {
+        // Real dialog readings: oldcanyon -196, 10, duck 100, 25, 50, 20.
+        assert_eq!(super::trunc100(-1.97), -196);
+        assert_eq!(super::trunc100(0.1), 10);
+        assert_eq!(super::trunc100(1.0), 100);
+        assert_eq!(super::trunc100(0.25), 25);
+        assert_eq!(super::trunc100(0.5), 50);
+        assert_eq!(super::trunc100(0.2), 20);
+    }
+}

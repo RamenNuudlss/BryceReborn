@@ -1033,11 +1033,16 @@ What the items do here:
 - **3D Transformations...** opens edit3dtrans.dat. Its offset, rotate (degrees) and scale (%)
   apply to the selection on OK. The form sizes itself from the art, because the background
   element claims 1088 px.
+- **Sky&Fog toggles:** Link Sun to View, Stratus Clouds and Cumulus Clouds are the scene's sky
+  flags (268: 0x200, 0x10, 0x40). The real menus tick only Link Sun on duck and only the two
+  cloud layers on oldcanyon. Toggling them changes the flags, but the render keeps the layers
+  it was loaded with. REBORN_SKYMENU_OPTS keeps the old session-only ticks.
+- **Edit Sky&Fog...** opens Environmental Attributes (see below).
 - **Ticked but inactive:** the space choice, the disperse mode, Spatial Optimization, the
-  render kind, the nano view, wireframe and Auto-Update, and the Sky&Fog toggles are ticked
-  and kept, but nothing uses them yet.
+  render kind, the nano view, wireframe and Auto-Update are ticked and kept, but nothing uses
+  them yet.
 - **Not built yet:** Director's View and the Camera/Director swaps (there is no Director
-  camera), and the Edit Sky&Fog dialog (editskyfog.dat).
+  camera).
 
 The palette titles' triangles open the preset libraries (Objects, Materials, Sky&Fog). Those
 are not built.
@@ -1045,3 +1050,46 @@ are not built.
 Script: `cursor:x,y` sets the pointer for snapshots, `click:<element>` opens at it, and
 `where:<element>` prints an element's screen rectangle.
 
+## Environmental Attributes (editskyfog.dat)
+
+The Sky&Fog menu's "Edit Sky&Fog..." opens a 370 x 353 dialog with three tabs: Sun & Moon,
+Cloud Cover and Atmosphere. Each tab's picture is the file's "tab N back" (370 x 315 at 0,20),
+which already shows its own tab raised. The header art holds the title. Clicking another tab
+keeps the values typed so far. Code: crates/reborn-app/src/skyedit.rs.
+
+Matched against real captures of duck and oldcanyon (each tab):
+- **Sun X / Y / Z:** the sun record's direction (860) ×100, truncated. Duck's 0.743, 0.557,
+  -0.371 reads 74, 55, -37.
+- **Shadow, cloud Density / Height, Fog / Height / Haze:** the palette's integers, by the
+  scene-load rules (Sky::env_values). Duck shows Fog 4 where the record's fog is 0, which is
+  not explained yet.
+- **Amp., Scale, Speed, Turbulence:** sky record 328, 336, 848, 856 ×100, truncated in x87
+  precision. Oldcanyon's -1.97 reads -196, not the double product's -197.
+- **Checks:** Link Sun to View is flag 0x200, and the cloud Activate checks are flags 0x10 and
+  0x40. A lone check's red tick is Document Setup's "check selected", the same picture.
+- **Disabled fields:** a feature's fields are window grey (212, 208, 200) with no text while
+  its check is off.
+- **Focus:** the dialog opens on the first field that takes input, with its text selected.
+- **Moon disc:** the file's "moon" picture.
+- **Cloud Cover tab:**
+  - The wind knob ("cloud dir active" ball and "cloud dir scrubber") is drawn with its alpha.
+  - The Speed and Turbulence bars are coloured to their value.
+  - Only the Stratus Edit arrow is dark.
+  - The swatches are (0, 36, 255), (125, 255, 255) and white.
+
+Diffs against the real dialog (mean per pixel over the dialog):
+- **Duck:** 0.23, 8.19 and 0.07. Without the two cloud previews, Cloud Cover is 0.33.
+- **Oldcanyon:** 5.21, 8.18 and 0.08.
+
+Open:
+- **Cloud previews:** the real dialog renders the two cloud textures in the swatch colours.
+  Here they stay as the art's grey boxes.
+- **Undecoded storage:** Horizon Illusion, Rings, Moon Phase (and its shaded disc), Starfield,
+  Comets, Disable Sunlight and the rainbow / volumetric / blend values. Oldcanyon shows
+  Illusion 40, Rings 100 / 50 and Moon Phase on, but no f64, f32 or u32 of those values sits
+  in its sky or sun record. Its flags have 0x20 and 0x170000 beyond duck's. These start off
+  and are kept for the session only.
+- **On OK:** the cloud motion values are stored but do not change the render. A new sun
+  position moves the sun when it is not linked to the view.
+
+REBORN_SKYEDIT_OLD: the menu item only logs. REBORN_SKYEDIT_NOACTIVE: no "cloud dir active" ball.

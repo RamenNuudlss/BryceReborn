@@ -18,6 +18,7 @@ mod qtex;
 mod pictedit;
 mod texio;
 mod native_menu;
+mod skyedit;
 
 use reborn_core::picture::Image;
 use reborn_core::glam::{Mat3, Vec3};
@@ -1096,6 +1097,8 @@ struct App {
     aset_mode: usize,
     /// The working range (low, high) set in Animation Setup; None = the whole animation.
     work_range: Option<(f64, f64)>,
+    /// Environmental Attributes values while the dialog is open (kept across its tabs).
+    skyedit: Option<skyedit::SkyEdit>,
     playing: Option<(std::time::Instant, f64)>,
     /// Edit menu clipboards: objects, a material, a placement.
     clip: Vec<reborn_core::scene::Object>,
@@ -2481,6 +2484,12 @@ impl App {
                 });
             }
             "crep" => self.create_path(),
+            "esky" => {
+                let Some(sc) = &self.scene_data else { return true };
+                let s = skyedit::SkyEdit::from_sky(&sc.sky);
+                self.form = s.open(&self.bryce).map(|f| (cmd.to_string(), f));
+                self.skyedit = Some(s);
+            }
             "e3tr" => {
                 // 3D Transformations (edit3dtrans.dat): offset, rotate (degrees) and scale (%)
                 // applied to the selection on OK.
@@ -2908,7 +2917,7 @@ impl App {
             "randomize options" => (DISPERSE_MENU.iter().map(|s| s.to_string()).collect(), vec![o.disperse]),
             "sky&fog menu" => (
                 SKY_MENU.iter().map(|s| s.to_string()).collect(),
-                [o.sky_auto.then_some(0), o.link_sun.then_some(1), o.stratus.then_some(3), o.cumulus.then_some(4)].into_iter().flatten().collect(),
+                [o.sky_auto.then_some(0), self.sky_flag(0x200, o.link_sun).then_some(1), self.sky_flag(0x10, o.stratus).then_some(3), self.sky_flag(0x40, o.cumulus).then_some(4)].into_iter().flatten().collect(),
             ),
             "sky mode menu" => {
                 use reborn_core::sky::SkyMode;
@@ -3020,11 +3029,14 @@ impl App {
             },
             "sky&fog menu" => match item {
                 "Auto Update" => self.opts.sky_auto = !self.opts.sky_auto,
-                "Link Sun to View" => self.opts.link_sun = !self.opts.link_sun,
-                "Stratus Clouds" => self.opts.stratus = !self.opts.stratus,
-                "Cumulus Clouds" => self.opts.cumulus = !self.opts.cumulus,
+                "Link Sun to View" => self.opts.link_sun = self.toggle_sky_flag(0x200, self.opts.link_sun),
+                "Stratus Clouds" => self.opts.stratus = self.toggle_sky_flag(0x10, self.opts.stratus),
+                "Cumulus Clouds" => self.opts.cumulus = self.toggle_sky_flag(0x40, self.opts.cumulus),
                 "Reset Sky" => return false,
-                _ => eprintln!("bryce-reborn: {owner}: {item} (Edit Sky&Fog dialog not built yet)"),
+                _ if skyedit::enabled() => {
+                    self.command_core("esky");
+                }
+                _ => eprintln!("bryce-reborn: {owner}: {item} (REBORN_SKYEDIT_OLD: dialog off)"),
             },
             _ => return false,
         }
@@ -3740,6 +3752,26 @@ impl App {
         }
     }
 
+    /// A Sky & Fog menu toggle as the scene's sky record holds it (flags 268: 0x10 Stratus,
+    /// 0x40 Cumulus, 0x200 Link Sun to View; real menus: duck ticks only Link Sun, oldcanyon
+    /// only the two cloud layers). Without a scene, or with REBORN_SKYMENU_OPTS, the session's
+    /// own setting `own`.
+    fn sky_flag(&self, bit: u32, own: bool) -> bool {
+        match self.scene_data.as_ref().filter(|_| std::env::var_os("REBORN_SKYMENU_OPTS").is_none()) {
+            Some(s) => s.sky.flags & bit != 0,
+            None => own,
+        }
+    }
+
+    /// Flip a Sky & Fog menu toggle (see `sky_flag`); returns the new state.
+    fn toggle_sky_flag(&mut self, bit: u32, own: bool) -> bool {
+        let on = !self.sky_flag(bit, own);
+        if let Some(s) = self.scene_data.as_mut().filter(|_| std::env::var_os("REBORN_SKYMENU_OPTS").is_none()) {
+            s.sky.flags = (s.sky.flags & !bit) | if on { bit } else { 0 };
+        }
+        on
+    }
+
     /// A preset in a setup dialog was clicked (Document Setup's size list).
     fn form_fired(&mut self) {
         let Some((cmd, f)) = self.form.as_mut() else { return };
@@ -3757,6 +3789,16 @@ impl App {
             f.set_check(if frames { "check frames" } else { "check time" }, true);
             if let Some(l) = f.labels.iter_mut().find(|l| l.0 == "text mode") {
                 l.1 = if frames { "Frames".into() } else { "SMPTE".into() };
+            }
+            return;
+        }
+        if cmd == "esky" {
+            if let (Some(k), Some(s)) = (a.strip_prefix("tab ").and_then(|k| k.parse::<usize>().ok()), self.skyedit.as_mut()) {
+                s.take(f);
+                s.tab = k.saturating_sub(1).min(2);
+                if let Some(nf) = s.open(&self.bryce) {
+                    *f = nf;
+                }
             }
             return;
         }
@@ -3783,6 +3825,7 @@ impl App {
     /// OK / Cancel on a setup dialog.
     fn close_form(&mut self, ok: bool) {
         let Some((cmd, f)) = self.form.take() else { return };
+        let sky_edit = self.skyedit.take();
         if !ok {
             self.refresh();
             return;
@@ -3812,6 +3855,16 @@ impl App {
                 self.render_res = (0..RENDER_RES.len()).position(|k| f.check(&format!("render res {k}"))).unwrap_or(RES_1X);
                 self.report_time = f.check("check report");
                 eprintln!("bryce-reborn: document {}x{} aa {}", w, h, self.doc_aa);
+            }
+            "esky" => {
+                if let (Some(mut s), Some(sc)) = (sky_edit, self.scene_data.as_mut()) {
+                    s.take(&f);
+                    s.apply(&mut sc.sky);
+                    eprintln!("bryce-reborn: environmental attributes set: {:?}", sc.sky.env_values());
+                }
+                self.sync_sky_states();
+                self.rendered = false;
+                self.refresh();
             }
             "e3tr" => {
                 let off = Vec3::new(f.get("offset x"), f.get("offset y"), f.get("offset z"));
@@ -6057,7 +6110,7 @@ fn main() {
     }
     // Headless check: REBORN_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("REBORN_SNAPSHOT") {
-        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, playing: None, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, skyedit: None, playing: None, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
         app.render_doc();
         // REBORN_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
         if let Ok(script) = std::env::var("REBORN_SCRIPT") {
@@ -6551,7 +6604,7 @@ fn main() {
     }
     let el = EventLoop::new().expect("event loop");
     PROXY.set(std::sync::Mutex::new(el.create_proxy())).ok();
-    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, playing: None, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, skyedit: None, playing: None, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
     el.run_app(&mut app).expect("run");
 }
 

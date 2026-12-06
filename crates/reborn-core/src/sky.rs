@@ -57,6 +57,14 @@ pub struct Sky {
     /// Sky record flags (268). Bit 0x80 turns haze and fog on: Bryce zeroes their palette values
     /// without it (0x44971f).
     pub flags: u32,
+    /// The sun record's direction (860) as stored, before Link Sun to View turns it: the
+    /// Environmental Attributes dialog shows it ×100, truncated (duck 0.743, 0.557, -0.371 reads
+    /// 74, 55, -37; oldcanyon -0.068, 0.191, -0.979 reads -6, 19, -97).
+    pub sun_record: Option<Vec3>,
+    /// Sky record cloud values the Environmental Attributes dialog shows ×100, truncated:
+    /// [amplitude 328, frequency ("Scale") 336, speed 848, turbulence 856] (real duck 100, 25,
+    /// 50, 20 from 1.0, 0.25, 0.5, 0.2; oldcanyon -196, 10, 0, 0 from -1.97, 0.1, 0, 0).
+    pub cloud_motion: Option<[f64; 4]>,
 }
 
 /// Sky record values behind the Sky & Fog palette (file units) and the scene scale the importer
@@ -158,6 +166,56 @@ impl Sky {
         ]
     }
 
+    /// The Environmental Attributes dialog's integers, by the scene-load rules `thumb_states`
+    /// cites: [shadow, cloud density, cloud height, fog, fog height, haze] (real duck: 90, 20, 3,
+    /// 4, 0, 8; oldcanyon: 69, 28, 44, 1, 42, 18).
+    pub fn env_values(&self) -> [i64; 6] {
+        let Some(r) = self.raw else { return [(self.ui("shadow intensity") + 0.5) as i64, 0, 0, 0, 0, 0] };
+        let on = self.flags & 0x80 != 0;
+        // Rounding half up (the same as thumb_states' rule for the non-negative values it sees;
+        // a cloud layer below 5000 gives a negative height).
+        let round = |x: f64| (x + 0.5).floor() as i64;
+        let haze = if on {
+            let h = (r.haze * 0.2 * 100.0) as i64;
+            if h == 0 && r.haze > 0.0 { 1 } else { h }
+        } else {
+            0
+        };
+        let (fog, fog_h) = if on { (round(r.fog * 100.0), ((0.2 * r.fog_height).max(0.0).sqrt() * 100.0) as i64) } else { (0, 0) };
+        [round(100.0 * (1.0 - self.diffuse_floor as f64)), round(100.0 * (0.4 * r.cover)), round(100.0 * ((r.level * 1024.0 - 5000.0) * 6.25e-6)), fog, fog_h, haze]
+    }
+
+    /// Store values edited in the Environmental Attributes dialog (the inverse of `env_values`);
+    /// an unchanged value keeps the record's own number.
+    pub fn set_env(&mut self, v: [i64; 6]) {
+        let old = self.env_values();
+        if v[0] != old[0] {
+            self.diffuse_floor = 1.0 - v[0].clamp(0, 100) as f32 / 100.0;
+        }
+        let Some(mut r) = self.raw else { return };
+        if v[1] != old[1] {
+            r.cover = v[1].max(0) as f64 / 40.0;
+        }
+        if v[2] != old[2] {
+            r.level = (v[2] as f64 / 100.0 / 6.25e-6 + 5000.0) / 1024.0;
+        }
+        if v[3] != old[3] {
+            r.fog = v[3].max(0) as f64 / 100.0;
+        }
+        if v[4] != old[4] {
+            // Truncated on the way back: aim a hair above the integer.
+            r.fog_height = if v[4] > 0 { ((v[4] as f64 + 1e-6) / 100.0).powi(2) / 0.2 } else { 0.0 };
+        }
+        if v[5] != old[5] {
+            r.haze = if v[5] > 0 { (v[5] as f64 + 1e-6) / 20.0 } else { 0.0 };
+        }
+        if v[3..] != old[3..] && v[3..].iter().any(|&x| x > 0) {
+            self.flags |= 0x80;
+        }
+        self.raw = Some(r);
+        self.apply_raw();
+    }
+
     /// Set a palette control (0..100) and re-derive the render values the way the importer does.
     pub fn set_ui(&mut self, name: &str, v: f32) {
         let v = v.clamp(0.0, 100.0);
@@ -197,6 +255,19 @@ impl Sky {
 
 #[cfg(test)]
 mod raw_tests {
+    #[test]
+    fn env_round_trip() {
+        let mut s = super::Sky::default();
+        s.raw = Some(super::SkyRaw { haze: 0.4, fog: 0.0, fog_height: 0.0, cover: 0.5, level: 9.765625, extent: 50.0 });
+        // Real duck: shadow 90, density 20, height 3, fog 0 (the dialog shows 4), height 0, haze 8.
+        s.diffuse_floor = 0.1;
+        assert_eq!(s.env_values()[..3], [90, 20, 3]);
+        for v in [[70, 33, 44, 12, 42, 18], [0, 0, -20, 0, 0, 0], [100, 40, 90, 100, 100, 20]] {
+            s.set_env(v);
+            assert_eq!(s.env_values(), v);
+        }
+    }
+
     #[test]
     fn ui_round_trip() {
         let mut s = super::Sky::default();
@@ -910,6 +981,8 @@ impl Default for Sky {
             shadow_intensity: 0.85,
             raw: None,
             flags: 0x80,
+            sun_record: None,
+            cloud_motion: None,
             diffuse_floor: 0.0,
             exact_fill: false,
             fill_c392: Vec3::ZERO,

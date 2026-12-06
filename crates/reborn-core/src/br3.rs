@@ -2090,6 +2090,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                 if v.is_finite() && v.length() > 0.1 {
                     sky.sun_dir = v.normalize();
                     sun_vec = Some(v.normalize());
+                    sky.sun_record = Some(v);
                     if std::env::var_os("REBORN_CAMDEBUG").is_some() { eprintln!("sun record vector {:.3?} colour {:.3?}", v, r.col(SUN_COLOR)); }
                 }
                 sun_on = Some(r.u32(0x110) & 0x100 != 0);
@@ -2120,6 +2121,9 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                         chip_custom = Some((c(368), c(SKY_HORIZON)));
                     }
                     sky.flags = r.u32(SKY_FLAGS);
+                    if o.data.len() >= 864 {
+                        sky.cloud_motion = Some([r.f64(SKY_AMPLITUDE), r.f64(SKY_FREQUENCY), r.f64(848), r.f64(856)]);
+                    }
                     sky.haze_color = r.col(SKY_HAZE_COLOR);
                     sky.fog_color = r.col(SKY_FOG_COLOR);
                     sky.fog_height = r.f64(SKY_FOG_HEIGHT) as f32;
