@@ -72,6 +72,12 @@ pub struct Sky {
     /// ×100, ×10 (real oldcanyon 0, 100, 40, 100, 50; watertest Rings 70 / 5 from 0.7 / 0.5;
     /// thelight 99, 100, 100 from 0.99, 1, 10).
     pub sun_moon: Option<[f64; 5]>,
+    /// The sun record's word at 268. Real thelight shows Starfield and Comets on with 0x08000040.
+    /// Seven scenes carry that value (thelight, storm, statue, spacestation, skeletondream,
+    /// pendulum, wetdune2); the rest have 4 or 0, and duck, oldcanyon, watertest, torusballet
+    /// and asteroidcloud show both off. The two bits are never seen apart, so which is which
+    /// is not known.
+    pub sun_word: Option<u32>,
 }
 
 /// Sky record values behind the Sky & Fog palette (file units) and the scene scale the importer
@@ -991,6 +997,7 @@ impl Default for Sky {
             sun_record: None,
             cloud_motion: None,
             sun_moon: None,
+            sun_word: None,
             diffuse_floor: 0.0,
             exact_fill: false,
             fill_c392: Vec3::ZERO,

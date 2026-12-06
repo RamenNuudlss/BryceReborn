@@ -1111,14 +1111,15 @@ watertest, thelight, torusballet and asteroidcloud:
 Diffs against the real dialog (mean per pixel over the dialog):
 - **Duck:** 0.23, 0.33 and 0.07.
 - **Oldcanyon:** 0.69 (5.21 before the Sun & Moon values), 0.29 and 0.08.
-- **Sun & Moon elsewhere:** watertest 0.35, thelight 0.46, torusballet 0.38, asteroidcloud
+- **Sun & Moon elsewhere:** watertest 0.35, thelight 0.42, torusballet 0.38, asteroidcloud
   0.23.
 
 Open:
-- **Undecoded storage:** Starfield, Comets and Disable Sunlight, and the rainbow, volumetric
-  and blend values. Thelight shows Starfield and Comets on, but its only flag bit the others
-  lack (0x8000) is also set on asteroidcloud, which shows both off. These start off and are
-  kept for the session only.
+- **Starfield and Comets** are the sun record's word at 268. Real thelight shows both on with
+  0x08000040; the scenes that show both off have 4 or 0 there. Seven scenes carry exactly
+  0x08000040, so the two bits are never seen apart, and which one is Starfield is a guess.
+- **Undecoded storage:** Disable Sunlight, and the rainbow, volumetric and blend values (off on
+  every captured scene). These start off and are kept for the session only.
 - **Moon phase:** the real phase-shaded moon is a dark disc with a lit crescent on
   oldcanyon. Ours is the darkened picture, without the crescent.
 - **On OK:** the cloud motion values are stored but do not change the render. A new sun

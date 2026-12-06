@@ -2098,6 +2098,8 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                     if std::env::var_os("REBORN_CAMDEBUG").is_some() { eprintln!("sun record vector {:.3?} colour {:.3?}", v, r.col(SUN_COLOR)); }
                 }
                 sun_on = Some(r.u32(0x110) & 0x100 != 0);
+                // Environmental Attributes' Starfield and Comets (see Sky::sun_word).
+                sky.sun_word = Some(r.u32(0x10c));
                 chip_sun = Some((r.col(SUN_COLOR).to_array(), r.col(SUN_HALO).to_array()));
                 widget_sun = Some((r.dvec3(SUN_VECTOR).to_array(), r.col(836).to_array()));
                 let c = r.col(SUN_COLOR);

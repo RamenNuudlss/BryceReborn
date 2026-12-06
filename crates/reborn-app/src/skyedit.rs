@@ -18,8 +18,9 @@
 //! - The dialog opens on the first field that takes input, its text selected.
 //! - The cloud swatches are (0, 36, 255), (125, 255, 255) and white on both scenes.
 //!
-//! Not decoded: Starfield and Comets (thelight shows both on; its only flag bit the others lack,
-//! 0x8000, is also on asteroidcloud, which shows both off), Disable Sunlight, and the rainbow,
+//! - Starfield and Comets: the sun record's word 268 (Sky::sun_word).
+//!
+//! Not decoded: Disable Sunlight (off on every captured scene), and the rainbow,
 //! volumetric and blend values (off on every captured scene). They start off and are kept for
 //! the session only. The phase-shaded moon (oldcanyon: a dark disc with a thin crescent) is
 //! drawn as the picture darkened by the earthshine.
@@ -64,6 +65,9 @@ const FLAG_CHECKS: [(u32, &str); 8] = [
     (0x100000, "illusion check"),
     (0x2000000, "secondary rings check"),
 ];
+/// Sun record word 268 behind Starfield and Comets (Sky::sun_word; the pairing of bit and
+/// check is a guess, as the two are only seen together).
+const SUN_CHECKS: [(u32, &str); 2] = [(0x40, "stars check"), (0x0800_0000, "comets check")];
 /// The Sun & Moon fields of Sky::sun_moon and their scale; rounded (real thelight earthshine
 /// 0.99 reads 99, where the cloud values truncate).
 const SUN_MOON: [(&str, f64); 5] = [("phase e text", 100.0), ("phase s text", 100.0), ("illusion a text", 10.0), ("ring a text", 100.0), ("ring r text", 10.0)];
@@ -155,7 +159,7 @@ impl SkyEdit {
         }
         let flag = |n: &str| match FLAG_CHECKS.iter().find(|(_, c)| *c == n) {
             Some((bit, _)) => sky.flags & bit != 0 && (n != "secondary rings check" || sky.flags & 0x10000 != 0),
-            None => false,
+            None => SUN_CHECKS.iter().any(|(bit, c)| *c == n && sky.sun_word.is_some_and(|w| w & bit != 0)),
         };
         let checks = TAB_CHECKS.iter().flat_map(|t| t.iter()).map(|n| (n.to_string(), flag(n))).collect();
         SkyEdit { tab: 0, fields, checks, previews: cloud_previews(scene) }
@@ -262,6 +266,11 @@ impl SkyEdit {
             }
         }
         sky.sun_moon = Some(s);
+        let mut w = sky.sun_word.unwrap_or(4);
+        for (bit, n) in SUN_CHECKS {
+            w = (w & !bit) | if on(n) { bit } else { 0 };
+        }
+        sky.sun_word = Some(w);
         let old = sky.sun_record.unwrap_or(sky.sun_dir) * 100.0;
         let v = reborn_core::glam::Vec3::new(get("position x text") as f32, get("position y text") as f32, get("position z text") as f32);
         if v != old.map(f32::trunc) && v.length() > 0.5 {
