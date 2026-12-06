@@ -1,0 +1,211 @@
+//! Sky & Fog preset library (the triangle beside the Sky&Fog palette title): skyfogpresets.dat
+//! over the presets in the user's own Presets/Sky Presets.bsk, read at runtime.
+//!
+//! Real capture (duck, workdata-only: real/lib/s1.png) settles:
+//! - The window is 458 x 407 on white, the "skyfog title" picture at "preset title", the
+//!   "preview background" and "preset grid" art, the 113 grey strip with Add / Delete / Import /
+//!   Export and the cross / tick.
+//! - grid0..28 hold the presets' "skyprevcimage" pictures (130 x 86) in the file's record order,
+//!   shrunk to 63 x 42 (a triangle filter fits best: 2.0..2.9 mean error per cell against 3+
+//!   for point sampling); grid29 lies under the scroll arrow ("scroll down", "scroll item").
+//! - The cells sit at "preset grid" + gridN (the first at 25, 142).
+//! - The window's corner is the top palette's + (15, 5) (duck 395, 237; oldcanyon 475, 297).
+//! - A click on a cell (real/lib3, duck grid5) frames it in 1 px pure red just outside its
+//!   63 x 42, shows its preview at "preview image" and its CPresetDescr name ("Psychedelic
+//!   Sunset") at "preset name"; OK then gives the nano preview the preset's sky.
+//! Each preset is the group of records sharing the preview's slot pointer: its C3dBaseSky,
+//! C3dSunLight and the CPresetDescr naming it.
+//! REBORN_SKYLIB_OFF: the triangle does nothing, as before.
+
+use crate::form::Form;
+use reborn_core::picture::Image;
+
+pub struct Preset {
+    pub name: String,
+    pub preview: Image,
+    pub thumb: Image,
+    pub sky: Option<Vec<u8>>,
+    pub sun: Option<Vec<u8>>,
+}
+
+pub struct SkyLib {
+    pub presets: Vec<Preset>,
+    /// First preset shown (the scroll arrow pages by rows).
+    pub top: usize,
+    pub sel: Option<usize>,
+    /// The current sky's preview (shown until a preset is picked).
+    pub current: Option<Image>,
+}
+
+pub const CELLS: usize = 29;
+
+pub fn enabled() -> bool {
+    std::env::var_os("REBORN_SKYLIB_OFF").is_none()
+}
+
+/// Shrink with a triangle filter whose support is the scale factor (separable).
+pub fn shrink(src: &Image, w: usize, h: usize) -> Image {
+    let pass = |n_in: usize, n_out: usize| -> Vec<Vec<(usize, f32)>> {
+        let s = n_in as f32 / n_out as f32;
+        let sup = s.max(1.0);
+        (0..n_out)
+            .map(|o| {
+                let c = (o as f32 + 0.5) * s;
+                let (lo, hi) = (((c - sup).floor().max(0.0)) as usize, ((c + sup).ceil() as usize).min(n_in));
+                let mut ws: Vec<(usize, f32)> = (lo..hi).map(|i| (i, (1.0 - ((i as f32 + 0.5 - c) / sup).abs()).max(0.0))).filter(|p| p.1 > 0.0).collect();
+                let t: f32 = ws.iter().map(|p| p.1).sum();
+                ws.iter_mut().for_each(|p| p.1 /= t.max(1e-6));
+                ws
+            })
+            .collect()
+    };
+    let (wx, wy) = (pass(src.w, w), pass(src.h, h));
+    let mut mid = vec![[0f32; 3]; w * src.h];
+    for y in 0..src.h {
+        for (x, ws) in wx.iter().enumerate() {
+            let mut a = [0f32; 3];
+            for &(i, k) in ws {
+                let p = src.px[y * src.w + i];
+                for c in 0..3 {
+                    a[c] += p[c] as f32 * k;
+                }
+            }
+            mid[y * w + x] = a;
+        }
+    }
+    let mut px = vec![[0u8; 4]; w * h];
+    for (y, ws) in wy.iter().enumerate() {
+        for x in 0..w {
+            let mut a = [0f32; 3];
+            for &(i, k) in ws {
+                let p = mid[i * w + x];
+                for c in 0..3 {
+                    a[c] += p[c] * k;
+                }
+            }
+            px[y * w + x] = [a[0].round().clamp(0.0, 255.0) as u8, a[1].round().clamp(0.0, 255.0) as u8, a[2].round().clamp(0.0, 255.0) as u8, 255];
+        }
+    }
+    Image { w, h, px }
+}
+
+/// The current sky as the library's big preview shows it: 130 x 86, a level view of the
+/// horizon with a grey ball below it (the presets' own previews: horizon at mid height, the
+/// ball's centre 14 px under it, about 13 px across). The view faces 315 degrees round from
+/// -z (fitted: duck's preview 41 -> 3.7 mean error over 0..345, oldcanyon 16.5 -> 12.4).
+/// REBORN_SKYLIB_PREV=fov,dist,below,radius,height,grey,yaw overrides the fit.
+pub fn sky_preview(scene: &reborn_core::scene::Scene) -> Image {
+    use reborn_core::glam::{Mat3, Vec3};
+    use reborn_core::scene::{Camera, Object, Shape, Xform};
+    let k: Vec<f32> = std::env::var("REBORN_SKYLIB_PREV").ok().map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_default();
+    let g = |i: usize, d: f32| k.get(i).copied().unwrap_or(d);
+    let (fov, dist, below, radius, camh, grey) = (g(0, 40.0), g(1, 10.0), g(2, 1.25), g(3, 0.55), g(4, 0.0), g(5, 0.7));
+    let mut sc = scene.clone();
+    sc.objects.clear();
+    sc.lights.clear();
+    let eye = Vec3::new(0.0, camh, 0.0);
+    let yaw = g(6, 315.0).to_radians();
+    let fwd = Vec3::new(-yaw.sin(), 0.0, -yaw.cos());
+    sc.objects.push(Object { csg: None, name: "ball".into(), shape: Shape::Sphere { center: Vec3::ZERO, radius: 1.0 }, material: reborn_core::material::Material::matte(Vec3::splat(grey)), xform: Xform::from_world(Mat3::from_diagonal(Vec3::splat(radius)), eye + fwd * dist + Vec3::new(0.0, -below, 0.0)), wire: None });
+    sc.camera = Camera::look(eye, eye + fwd, fov);
+    let rgb = sc.render(&reborn_core::render::RenderSettings { width: 130, height: 86, aa: 1, max_depth: 2 });
+    Image { w: 130, h: 86, px: rgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect() }
+}
+
+/// The scene's sky with a preset's sky and sun records in place of its own: the scene file
+/// re-read with the two records swapped (same sizes only) and imported. The preset's cloud
+/// textures are not carried over; the scene's own stay.
+pub fn apply(scene: &std::path::Path, p: &Preset) -> Option<reborn_core::sky::Sky> {
+    let mut bytes = std::fs::read(scene).ok()?;
+    let c = reborn_core::br3::Composite::parse(bytes.clone()).ok()?;
+    let mut done = false;
+    for o in c.objects() {
+        let new = match o.class.as_str() {
+            "C3dBaseSky" => p.sky.as_ref(),
+            "C3dSunLight" => p.sun.as_ref(),
+            _ => None,
+        };
+        if let (Some(new), Some((off, len))) = (new, c.block_range(o.id)) {
+            if new.len() == len && !c.is_chained(o.id) {
+                bytes[off..off + len].copy_from_slice(new);
+                done = true;
+            }
+        }
+    }
+    done.then_some(())?;
+    reborn_core::br3::import(bytes).ok().map(|i| i.scene.sky)
+}
+
+impl SkyLib {
+    pub fn load(bryce: &std::path::Path) -> Option<SkyLib> {
+        let bytes = std::fs::read(bryce.join("Presets").join("Sky Presets.bsk")).ok()?;
+        let c = reborn_core::br3::Composite::parse(bytes).ok()?;
+        let objs = c.objects();
+        let mut presets = Vec::new();
+        for o in objs.iter().filter(|o| o.class == "skyprevcimage") {
+            let Some(preview) = reborn_core::picture::decode_rle2(&o.data, 130, 86) else { continue };
+            let same = |class: &str| objs.iter().find(|r| r.class == class && r.ptr == o.ptr);
+            let name = same("CPresetDescr").map(|d| {
+                let end = d.data.iter().position(|&b| b == 0).unwrap_or(0);
+                String::from_utf8_lossy(&d.data[..end]).into_owned()
+            });
+            let preview = Image { w: preview.w, h: preview.h, px: preview.px.iter().map(|p| [p[0], p[1], p[2], 255]).collect() };
+            presets.push(Preset {
+                name: name.unwrap_or_default(),
+                thumb: shrink(&preview, 63, 42),
+                preview,
+                sky: same("C3dBaseSky").map(|r| r.data.clone()),
+                sun: same("C3dSunLight").map(|r| r.data.clone()),
+            });
+        }
+        Some(SkyLib { presets, top: 0, sel: None, current: None })
+    }
+
+    pub fn open(&self, bryce: &std::path::Path) -> Option<Form> {
+        let mut f = Form::open_on(bryce, "skyfogpresets.dat", &[], &[], &[], &[], [255, 255, 255, 255])?;
+        f.nest("grid", "preset grid");
+        f.overlay_own("preset title", "skyfog title");
+        for k in 0..CELLS {
+            if let Some(p) = self.presets.get(self.top + k) {
+                f.pictures.push((format!("grid{k}"), p.thumb.clone()));
+                f.actions.push(format!("grid{k}"));
+            }
+        }
+        // The picked cell: a 1 px pure red frame just outside it (real/lib3: duck, grid5).
+        if let Some(k) = self.sel.filter(|&s| s >= self.top && s < self.top + CELLS).map(|s| s - self.top) {
+            if let Some((l, t, r, b)) = f.elem_rect(&format!("grid{k}")) {
+                f.boxes.push(((l - 1, t - 1, r, b), [255, 0, 0, 255]));
+            }
+        }
+        if let Some(p) = self.sel.and_then(|s| self.presets.get(s)) {
+            f.pictures.push(("preview image".into(), p.preview.clone()));
+            f.labels.push(("preset name".into(), p.name.clone()));
+        } else if let Some(i) = &self.current {
+            f.pictures.push(("preview image".into(), i.clone()));
+        }
+        // The strip's buttons: their "normal" faces (Add, Delete, Import, Export).
+        for b in ["add", "delete", "import", "export"] {
+            f.overlay_own(b, &format!("{b} normal"));
+        }
+        if self.presets.len() > self.top + CELLS || self.top > 0 {
+            let face = if self.top == 0 { "scroll down" } else if self.top + CELLS >= self.presets.len() { "scroll up" } else { "scroll up down" };
+            f.overlay_own("scroll item", face);
+            f.actions.push("scroll item".into());
+        }
+        Some(f)
+    }
+
+    /// A click on a cell or the scroll arrow; true when the window needs rebuilding.
+    pub fn fired(&mut self, a: &str) -> bool {
+        if let Some(k) = a.strip_prefix("grid").and_then(|k| k.parse::<usize>().ok()) {
+            self.sel = Some(self.top + k);
+            return true;
+        }
+        if a == "scroll item" {
+            // One row of six per click; the last page ends at the last preset.
+            self.top = if self.top + CELLS < self.presets.len() { self.top + 6 } else { 0 };
+            return true;
+        }
+        false
+    }
+}

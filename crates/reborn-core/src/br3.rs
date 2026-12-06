@@ -33,6 +33,8 @@ pub struct RawObject {
 pub struct Composite {
     data: Vec<u8>,
     blocks: HashMap<u32, (usize, usize)>,
+    /// Blocks stored in pieces, joined (see parse).
+    chained: HashMap<u32, Vec<u8>>,
     table_len: u32,
 }
 
@@ -48,7 +50,7 @@ impl Composite {
         if data.len() < 0x1000 || &data[..4] != b"CCmF" {
             return Err("not a MetaTools composite file (missing CCmF header)".into());
         }
-        let mut c = Composite { data, blocks: HashMap::new(), table_len: 0 };
+        let mut c = Composite { data, blocks: HashMap::new(), chained: HashMap::new(), table_len: 0 };
         // Block tables form a linked list starting at 0x290. Each table is a block whose header is
         // (alloc, size, next-table offset) followed by size/12 entries of (flag, size, offset).
         // Table n, entry j describes block id 128*n + j + 1.
@@ -72,6 +74,36 @@ impl Composite {
             guard += 1;
         }
         c.table_len = next;
+        // A block can be stored in pieces: its header (alloc, size, next) gives the size of the
+        // piece that follows and the file offset of the next piece's header, while the table
+        // entry gives the whole size. Sky Presets.bsk stores the previews of "The Big Sky" and
+        // "A Midsummer Afternoon" so (headers at 64029: size 0x184a, next 0x113ec of 17620; 113017:
+        // 0x38b0, next 0x20981 of 24546); read flat, a preset record sits in the middle of the
+        // picture. REBORN_BLOCKCHAIN=0 reads every block flat.
+        if std::env::var("REBORN_BLOCKCHAIN").as_deref() != Ok("0") {
+            let ids: Vec<u32> = c.blocks.keys().copied().collect();
+            for id in ids {
+                let (off, size) = c.blocks[&id];
+                let (piece, mut link) = (be32(&c.data, off + 4) as usize, be32(&c.data, off + 8) as usize);
+                if piece >= size || link == 0 {
+                    continue;
+                }
+                let mut out = c.data[off + 12..off + 12 + piece].to_vec();
+                let mut guard = 0;
+                while out.len() < size && link != 0 && link + 12 <= c.data.len() && guard < 64 {
+                    let n = (be32(&c.data, link + 4) as usize).min(size - out.len());
+                    if link + 12 + n > c.data.len() {
+                        break;
+                    }
+                    out.extend_from_slice(&c.data[link + 12..link + 12 + n]);
+                    link = be32(&c.data, link + 8) as usize;
+                    guard += 1;
+                }
+                if out.len() == size {
+                    c.chained.insert(id, out);
+                }
+            }
+        }
         Ok(c)
     }
 
@@ -86,7 +118,15 @@ impl Composite {
         self.blocks.get(&id).map(|&(off, size)| (off + 12, size))
     }
 
+    /// Whether the block is stored in pieces (its block_range is only the first piece).
+    pub fn is_chained(&self, id: u32) -> bool {
+        self.chained.contains_key(&id)
+    }
+
     pub fn block(&self, id: u32) -> &[u8] {
+        if let Some(v) = self.chained.get(&id) {
+            return v;
+        }
         match self.blocks.get(&id) {
             Some(&(off, size)) => &self.data[off + 12..off + 12 + size],
             None => &[],

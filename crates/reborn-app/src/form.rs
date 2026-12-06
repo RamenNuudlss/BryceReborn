@@ -42,6 +42,9 @@ pub struct Form {
     pub pictures: Vec<(String, Image)>,
     /// Solid colours over an element's rect (the cloud colour swatches).
     pub fills: Vec<(String, [u8; 4])>,
+    /// 1 px outlines (left, top, right, bottom inclusive, colour) over everything else (the
+    /// preset library's red frame round the picked cell).
+    pub boxes: Vec<((i32, i32, i32, i32), [u8; 4])>,
     /// The red tick for lone checks when the file has none (borrowed from docsetup.dat).
     pub tick: Option<Image>,
     ok: String,
@@ -64,6 +67,11 @@ impl Form {
     /// As `open`, leaving out the art of elements whose names start with any of `skip` (the other
     /// tabs of a tabbed dialog).
     pub fn open_skipping(bryce: &std::path::Path, file: &str, fields: &[(&str, f32)], checks: &[(&str, bool)], radios: &[&[&str]], skip: &[&str]) -> Option<Form> {
+        Self::open_on(bryce, file, fields, checks, radios, skip, [200, 200, 200, 255])
+    }
+
+    /// As `open_skipping`, the area no art covers painted `paper` (the preset libraries' white).
+    pub fn open_on(bryce: &std::path::Path, file: &str, fields: &[(&str, f32)], checks: &[(&str, bool)], radios: &[&[&str]], skip: &[&str], paper: [u8; 4]) -> Option<Form> {
         let ui = UiFile::load(&bryce.join("Data").join(file)).map_err(|e| eprintln!("bryce-reborn: {e}")).ok()?;
         // Size: the union of every element's rectangle.
         let (mut w, mut h) = (40, 40);
@@ -81,7 +89,7 @@ impl Form {
                 }
             }
         }
-        let mut bg = Image { w: w as usize, h: h as usize, px: vec![[200, 200, 200, 255]; (w * h) as usize] };
+        let mut bg = Image { w: w as usize, h: h as usize, px: vec![paper; (w * h) as usize] };
         // Panels first (backgrounds, titles, strips), then button faces on top.
         let mut panels: Vec<_> = ui.elements.iter().skip(1).filter(|e| !skip.iter().any(|p| e.name.starts_with(p))).filter_map(|e| ui.images.get(&e.name).map(|i| (e, i))).collect();
         panels.sort_by_key(|(e, _)| -(e.rect.width() * e.rect.height()));
@@ -161,12 +169,36 @@ impl Form {
             overlays: Vec::new(),
             pictures: Vec::new(),
             fills: Vec::new(),
+            boxes: Vec::new(),
             tick: None,
             ok,
             cancel,
             editing: None,
             sel_all: false,
         })
+    }
+
+    /// Move the elements whose names start with `prefix` by `parent`'s corner: their rects are
+    /// stored relative to it (skyfogpresets.dat's grid0..29 inside "preset grid"; the real
+    /// library's first thumbnail sits at the grid's 20,136 plus grid0's 5,6).
+    pub fn nest(&mut self, prefix: &str, parent: &str) {
+        let Some((dx, dy)) = self.rect(parent).map(|r| (r.0, r.1)) else { return };
+        for e in self.ui.elements.iter_mut().filter(|e| e.name.starts_with(prefix) && e.name != parent) {
+            e.rect.left += dx;
+            e.rect.right += dx;
+            e.rect.top += dy;
+            e.rect.bottom += dy;
+        }
+    }
+
+    /// The file's picture `name`, if it has one.
+    pub fn image(&self, name: &str) -> Option<&Image> {
+        self.ui.images.get(name).map(|i| &**i)
+    }
+
+    /// An element's rect (left, top, right, bottom).
+    pub fn elem_rect(&self, name: &str) -> Option<(i32, i32, i32, i32)> {
+        self.rect(name)
     }
 
     fn is_disabled(&self, n: &str) -> bool {
@@ -333,6 +365,22 @@ impl Form {
         for (n, i) in &self.overlays {
             if let Some(r) = self.rect(n) {
                 reborn_core::ui::blit_alpha(px, w, h, i, ox + r.0, oy + r.1, 256);
+            }
+        }
+        for &((l, t, r, b), c) in &self.boxes {
+            let mut put = |x: i32, y: i32| {
+                let (x, y) = (ox + x, oy + y);
+                if x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h {
+                    px[y as usize * w + x as usize] = c;
+                }
+            };
+            for x in l..=r {
+                put(x, t);
+                put(x, b);
+            }
+            for y in t..=b {
+                put(l, y);
+                put(r, y);
             }
         }
         // Field text sits 1 px lower than ftext's baseline rule (real capture: dialog diff 2.2 -> 2.0).

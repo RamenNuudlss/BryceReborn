@@ -1126,3 +1126,38 @@ Open:
   position moves the sun when it is not linked to the view.
 
 REBORN_SKYEDIT_OLD: the menu item only logs. REBORN_SKYEDIT_NOACTIVE: no "cloud dir active" ball.
+
+## Sky & Fog preset library (skyfogpresets.dat)
+
+The triangle right of the Sky&Fog title ("sky&fog plopup", 14 x 11, no states) opens the
+preset library, from any tab. Code: crates/reborn-app/src/skylib.rs. Matched against real
+captures of duck (large layout) and oldcanyon (small layout):
+- **Window:** 458 x 407 on white, at the top palette's corner + (15, 5): duck 395, 237;
+  oldcanyon 475, 297. The "skyfog title" picture sits at "preset title"; the strip's Add,
+  Delete, Import and Export are their "normal" faces.
+- **Presets:** Presets/Sky Presets.bsk, read at runtime. Each "skyprevcimage" record (rle2,
+  130 x 86) is one preset, in record order. Its C3dBaseSky, C3dSunLight and CPresetDescr share
+  the preview's slot pointer.
+- **Chained blocks:** the previews of the first two presets are stored in pieces. A block's
+  header (alloc, size, next) gives the piece's size and the next piece's offset; the table
+  gives the whole size. Read flat, a preset record lands inside the picture. The composite
+  reader now joins the pieces (REBORN_BLOCKCHAIN=0 reads flat).
+- **Grid:** grid0..28 are relative to "preset grid" (first cell at 25, 142). Each holds a
+  preview shrunk to 63 x 42 with a triangle filter (2.0..2.9 mean error per cell). The scroll
+  arrow ("scroll down" at "scroll item") covers grid29; 29 presets show per page.
+- **Big preview:** the current sky, rendered live: a level view of the horizon with a grey
+  ball 14 px below it. The view faces 315 degrees round from -z, fitted on duck (preview error
+  41 at 0 degrees, 3.7 at 315; oldcanyon 12.4).
+- **Picking and OK:** clicking a cell frames it in 1 px pure red just outside its 63 x 42 and
+  shows its preview and CPresetDescr name (real duck, grid5: "Psychedelic Sunset"). OK swaps
+  the preset's sky and sun records into the scene file's records (same sizes only) and
+  re-imports the sky. The preset's cloud textures are not carried over. After OK on duck the
+  nano preview matches the real one to 0.01 mean per pixel.
+
+Diffs against the real window (mean per pixel): duck 1.14, oldcanyon 1.67; outside the
+preview 0.98 on both; duck with grid5 picked 1.53 (the name sits 1 px right of the real one).
+
+Open: Add / Delete / Import / Export, the scroll arrow's paging, and the Objects and Materials
+libraries (objmatpresets.dat).
+
+REBORN_SKYLIB_OFF: the triangle does nothing. REBORN_SKYLIB_CENTRE: the window is centred.
