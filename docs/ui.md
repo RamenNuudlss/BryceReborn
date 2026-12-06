@@ -958,7 +958,29 @@ REBORN_FORM_OLD restores the earlier flat look.
   digit anti-aliasing. Document Setup is within 2.1: the title reads "shot" in the capture
   because the scene was copied under that name, and the row fonts differ slightly.
 
+- **"Current" menu.** Clicking "Current ▾" opens a native menu 3 px right of and below the click:
+  Current Time, Working Range Low, Working Range High, with a tick on the one shown. Choosing one
+  keeps the edited time, shows the chosen one in the Current fields and relabels them "Low" or
+  "High" (real aset_cur and aset_low captures; the Low state is within 0.40 of real). The
+  working range defaults to the whole animation, and OK keeps it (`work_range`).
+- **Hover.** None: real shows no change with the pointer over OK, Cancel, a radio, a field or
+  "Current".
+
 Open: Preferences' memory rows (Bryce Reborn's render-thread share) sit below the original
-art; real has not been captured. The "Current" arrow's menu and the hover looks of these
-dialogs are not done.
+art; real has not been captured. Nothing uses the working range yet (playback and rendering
+still cover the whole animation).
+
+## Popup menus
+
+Option popups are drawn in the native menu look measured on the real "Current" menu under wine:
+- a flat 212,208,200 box placed 3 px right of and below the click, with 19 px rows;
+- black text 19 px in (Helvetica 10.5, set as wide as the real font) and a 7 x 7 tick at
+  (6, 5) on the ticked row;
+- the row under the pointer in the selection navy with white text (confirmed by the real
+  aset_mh capture: 10,36,106 over the full width and exactly the row's 19 px);
+- the box 42 px wider than its longest item.
+
+The box lands within a pixel of real. The glyphs differ, because the real font is a crisp
+bitmap (menu 20.8). REBORN_POPUP_OLD keeps the earlier boxed list. The palette option menus' items
+have not been checked against real. Script: `cursor:x,y` sets the pointer for snapshots.
 

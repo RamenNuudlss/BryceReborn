@@ -1086,6 +1086,14 @@ struct App {
     /// Animation: current time (s), duration, frames per second, and playback start (wall clock, time).
     time: f64,
     anim: [f32; 2],
+    /// The open popup's ticked item (Animation Setup's "Current" menu).
+    popup_check: Option<usize>,
+    /// Animation Setup while open: current time, working range low and high, and which of them
+    /// the "Current" menu shows in the fields.
+    aset_vals: [f64; 3],
+    aset_mode: usize,
+    /// The working range (low, high) set in Animation Setup; None = the whole animation.
+    work_range: Option<(f64, f64)>,
     playing: Option<(std::time::Instant, f64)>,
     /// Edit menu clipboards: objects, a material, a placement.
     clip: Vec<reborn_core::scene::Object>,
@@ -1583,6 +1591,9 @@ impl App {
     }
 
     fn ws_cursor(&self) -> (i32, i32) {
+        if let Some(p) = SCRIPT_CURSOR.with(|c| c.get()) {
+            return p;
+        }
         let Some(win) = &self.window else { return (0, 0) };
         let _ = win;
         to_ws(self.cursor.0, self.cursor.1)
@@ -2423,21 +2434,16 @@ impl App {
             }
             "aset" => {
                 let (d, fps) = (self.anim[0].max(0.0), self.anim[1].max(1.0));
-                // Whole frames are truncated: real Animation Setup shows duck's 20.05 s at 15 fps as
-                // 20:00 / 300 and oldcanyon's 10.03 s at 24 fps as 10:00 / 240. REBORN_ASET_ROUND
-                // keeps rounding.
-                let round = std::env::var_os("REBORN_ASET_ROUND").is_some();
-                let frames = |t: f32| if round { (t * fps).round() } else { (t * fps + 1e-3).floor() };
-                let split = |t: f32| {
-                    let n = frames(t);
-                    let s = (n / fps).floor();
-                    [(s / 3600.0).floor(), ((s / 60.0) % 60.0).floor(), s % 60.0, n - s * fps]
-                };
-                let (c, dd) = (split(self.time as f32), split(d));
+                let ((c, cn), (dd, dn)) = (aset_split(self.time as f32, fps), aset_split(d, fps));
+                // The "Current" menu's three times; the working range defaults to the whole
+                // animation (real duck: Working Range Low reads 0).
+                let (lo, hi) = self.work_range.unwrap_or((0.0, d as f64));
+                self.aset_vals = [self.time, lo, hi];
+                self.aset_mode = 0;
                 let f: Vec<(&str, f32)> = vec![
                     ("text cur hour", c[0]), ("text cur minute", c[1]), ("text cur second", c[2]), ("text cur frame", c[3]),
                     ("text dur hour", dd[0]), ("text dur minute", dd[1]), ("text dur second", dd[2]), ("text dur frame", dd[3]),
-                    ("text fps", fps), ("text cur number", frames(self.time as f32)), ("text dur number", frames(d)),
+                    ("text fps", fps), ("text cur number", cn), ("text dur number", dn),
                 ];
                 let modes = ["check once", "check repeat", "check pendulum"];
                 let tf = self.time_frames;
@@ -2667,6 +2673,7 @@ impl App {
         };
         if !items.is_empty() {
             self.popup = Some((name.to_string(), items.iter().map(|s| s.to_string()).collect(), x, y));
+            self.popup_check = None;
             return true;
         }
         match name {
@@ -2809,9 +2816,43 @@ impl App {
         });
     }
 
+    /// The native popup's box (x, y, width, height) opened by a click at (x, y): 3 px right of
+    /// and below the click (real "Current" menu: click 520,456, menu 523,459), 42 px wider than
+    /// its longest item (138 for "Working Range High"), 19 px a row, kept on the screen.
+    fn popup_rect(&self, items: &[String], x: i32, y: i32) -> (i32, i32, i32, i32) {
+        let tw = items.iter().map(|s| self.ws.fonts.get("helvetica").map_or(s.len() as f32 * 6.0, |f| f.width(s, POPUP_SIZE))).fold(0.0f32, f32::max);
+        let (w, h) = (tw.round() as i32 + 42, items.len() as i32 * 19);
+        ((x + 3).min(ws_w() as i32 - w).max(0), (y + 3).min(ws_h() as i32 - h).max(0), w, h)
+    }
+
+    /// Animation Setup's "Current" menu: keep the shown time from the fields, then show the
+    /// chosen one; the label reads Current / Low / High (real capture: "Low" after Working
+    /// Range Low).
+    fn aset_switch(&mut self, item: &str) {
+        let Some(k) = ASET_MODES.iter().position(|m| *m == item) else { return };
+        let Some((_, f)) = self.form.as_mut() else { return };
+        let fps = f.get("text fps").clamp(1.0, 120.0);
+        let cur = f.get("text cur hour") * 3600.0 + f.get("text cur minute") * 60.0 + f.get("text cur second") + f.get("text cur frame") / fps;
+        self.aset_vals[self.aset_mode.min(2)] = cur as f64;
+        let (c, n) = aset_split(self.aset_vals[k] as f32, fps);
+        for (name, v) in ["hour", "minute", "second", "frame"].iter().zip(c) {
+            f.set(&format!("text cur {name}"), v);
+        }
+        f.set("text cur number", n);
+        if let Some(l) = f.labels.iter_mut().find(|l| l.0 == "text mode") {
+            l.1 = ["Current", "Low", "High"][k].into();
+        }
+        self.aset_mode = k;
+    }
+
     /// An item chosen from a palette options popup.
     fn popup_choose(&mut self, owner: &str, item: &str) {
         self.popup = None;
+        self.popup_check = None;
+        if owner == "aset mode" {
+            self.aset_switch(item);
+            return;
+        }
         match item {
             "Fast Preview" => self.doc_aa = 0,
             "Normal Render" => self.doc_aa = 1,
@@ -3501,6 +3542,14 @@ impl App {
     fn form_fired(&mut self) {
         let Some((cmd, f)) = self.form.as_mut() else { return };
         let Some(a) = f.fired.take() else { return };
+        if cmd == "aset" && a == "text mode" && std::env::var_os("REBORN_FORM_OLD").is_none() {
+            // Real: a menu of Current Time / Working Range Low / High at the click, the shown
+            // one ticked (aset_cur, aset_low captures).
+            let (cx, cy) = self.ws_cursor();
+            self.popup = Some(("aset mode".into(), ASET_MODES.iter().map(|s| s.to_string()).collect(), cx, cy));
+            self.popup_check = Some(self.aset_mode);
+            return;
+        }
         if cmd == "aset" && a == "text mode" {
             let frames = !f.check("check frames");
             f.set_check(if frames { "check frames" } else { "check time" }, true);
@@ -3568,7 +3617,12 @@ impl App {
                 self.anim = [t("dur").max(0.0), fps];
                 self.time_frames = f.check("check frames");
                 eprintln!("bryce-reborn: animation {}s at {} fps", self.anim[0], fps);
-                self.set_time(t("cur") as f64);
+                // The fields hold whichever time the "Current" menu shows.
+                let mut v = self.aset_vals;
+                v[self.aset_mode.min(2)] = t("cur") as f64;
+                let d = self.anim[0] as f64;
+                self.work_range = (v[1] > 1e-6 || (v[2] - d).abs() > 1e-6).then_some((v[1].max(0.0), v[2].max(v[1])));
+                self.set_time(v[0]);
             }
             "mrep" => {
                 let n = f.get("quanity").round().clamp(1.0, 500.0) as usize;
@@ -4847,7 +4901,40 @@ impl App {
             }
             f.draw_with(&mut px, ws_w(), ws_h(), x, y, &|p, x, y, s, c| text(p, x, y, s, c), Some(&|p, r, s, f, size, argb, flags| self.ws.ftext(p, r, s, f, size, argb, flags)));
         }
-        if let Some((_, items, x, y)) = &self.popup {
+        if let Some((_, items, x, y)) = &self.popup.as_ref().filter(|_| native_popup()) {
+            // Native menu look (real Animation Setup "Current" menu, wine): flat 212,208,200,
+            // 19 px rows, black unsmoothed text 19 px in with caps from row + 5, a tick at
+            // (6..12, 5..11) on the current item; the hovered row in the selection navy.
+            let (x0, y0, w, h) = self.popup_rect(items, *x, *y);
+            let hover = {
+                let (cx, cy) = self.ws_cursor();
+                (cx >= x0 && cx < x0 + w && cy >= y0 && cy < y0 + h).then(|| ((cy - y0) / 19) as usize)
+            };
+            for yy in y0.max(0)..(y0 + h).min(ws_h() as i32) {
+                for xx in x0.max(0)..(x0 + w).min(ws_w() as i32) {
+                    let on = hover == Some(((yy - y0) / 19) as usize);
+                    px[yy as usize * ws_w() + xx as usize] = if on { [10, 36, 106, 255] } else { [212, 208, 200, 255] };
+                }
+            }
+            const TICK: [&[i32]; 7] = [&[6], &[5, 6], &[0, 4, 5, 6], &[0, 1, 3, 4, 5], &[0, 1, 2, 3, 4], &[1, 2, 3], &[2]];
+            for (k, it) in items.iter().enumerate() {
+                let ry = y0 + 19 * k as i32;
+                let c: u32 = if hover == Some(k) { 0xffff_ffff } else { 0xff00_0000 };
+                if self.popup_check == Some(k) {
+                    for (dy, xs) in TICK.iter().enumerate() {
+                        for dx in xs.iter() {
+                            let (xx, yy) = (x0 + 6 + dx, ry + 5 + dy as i32);
+                            if xx >= 0 && yy >= 0 && (xx as usize) < ws_w() && (yy as usize) < ws_h() {
+                                px[yy as usize * ws_w() + xx as usize] = [(c >> 16) as u8, (c >> 8) as u8, c as u8, 255];
+                            }
+                        }
+                    }
+                }
+                if !self.ws.ftext(&mut px, [x0 + 19, ry + 3, x0 + w, ry + 19], it, "helvetica", POPUP_SIZE, c, 0) {
+                    text(&mut px, x0 + 19, ry + 5, it, [0, 0, 0, 255]);
+                }
+            }
+        } else if let Some((_, items, x, y)) = &self.popup {
             let (x0, y0, w) = popup_box(items, *x, *y);
             let h = items.len() as i32 * 12 + 6;
             for yy in y0.max(0)..(y0 + h).min(ws_h() as i32) {
@@ -5249,7 +5336,7 @@ impl ApplicationHandler for App {
                     w.request_redraw();
                 }
             }
-            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if self.form.is_some() => {
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if self.form.is_some() && self.popup.is_none() => {
                 let (cx, cy) = self.ws_cursor();
                 let f = &mut self.form.as_mut().unwrap().1;
                 let (x, y) = form_origin(f.w, f.h);
@@ -5547,10 +5634,15 @@ impl ApplicationHandler for App {
                 let (cx, cy) = self.ws_cursor();
                 // An open options popup takes the click: an item, or anywhere else to close it.
                 if let Some((owner, items, px, py)) = self.popup.clone() {
-                    let (x0, y0, w) = popup_box(&items, px, py);
-                    let k = (cy - y0 - 3) / 12;
+                    let (x0, y0, w, k, top) = if native_popup() {
+                        let (x0, y0, w, _) = self.popup_rect(&items, px, py);
+                        (x0, y0, w, (cy - y0).div_euclid(19), y0)
+                    } else {
+                        let (x0, y0, w) = popup_box(&items, px, py);
+                        (x0, y0, w, (cy - y0 - 3) / 12, y0 + 3)
+                    };
                     self.popup = None;
-                    if cx >= x0 && cx < x0 + w && k >= 0 && (k as usize) < items.len() && cy >= y0 + 3 {
+                    if cx >= x0 && cx < x0 + w && k >= 0 && (k as usize) < items.len() && cy >= top {
                         self.popup_choose(&owner, &items[k as usize]);
                     }
                     if let Some(w) = &self.window {
@@ -5706,7 +5798,7 @@ fn main() {
     }
     // Headless check: REBORN_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("REBORN_SNAPSHOT") {
-        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_tracks: false, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_tracks: false, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_check: None, aset_vals: [0.0; 3], aset_mode: 0, work_range: None, playing: None, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
         app.render_doc();
         // REBORN_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
         if let Ok(script) = std::env::var("REBORN_SCRIPT") {
@@ -5758,6 +5850,10 @@ fn main() {
                             let on = !f.check(arg);
                             f.set_check(arg, on);
                         }
+                    }
+                    "cursor" if nums.len() == 2 => {
+                        // cursor:x,y — the pointer in workspace pixels (hover looks, popup placement).
+                        SCRIPT_CURSOR.with(|c| c.set(Some((nums[0], nums[1]))));
                     }
                     "formclick" => {
                         // formclick:<element name> — a preset button.
@@ -6185,7 +6281,7 @@ fn main() {
     }
     let el = EventLoop::new().expect("event loop");
     PROXY.set(std::sync::Mutex::new(el.create_proxy())).ok();
-    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_tracks: false, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_tracks: false, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_check: None, aset_vals: [0.0; 3], aset_mode: 0, work_range: None, playing: None, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
     el.run_app(&mut app).expect("run");
 }
 
@@ -6303,6 +6399,32 @@ fn decode_png(b: &[u8]) -> Option<Image> {
 }
 
 /// Where an options popup sits: (left, top, width), kept on screen.
+thread_local! {
+    /// A pointer position set by the script command cursor:x,y (snapshots have no window).
+    static SCRIPT_CURSOR: std::cell::Cell<Option<(i32, i32)>> = const { std::cell::Cell::new(None) };
+}
+
+/// Native popup text size: helvetica 10.5 sets "Working Range High" 96 px wide as the real
+/// menu's font does (its caps are 8 px tall).
+const POPUP_SIZE: f32 = 10.5;
+
+/// Animation Setup's "Current" menu, top to bottom (real capture).
+const ASET_MODES: [&str; 3] = ["Current Time", "Working Range Low", "Working Range High"];
+
+/// A time as Animation Setup's hour / minute / second / frame fields and its frame number.
+/// Whole frames are truncated: real shows duck's 20.05 s at 15 fps as 20:00 / 300 and
+/// oldcanyon's 10.03 s at 24 fps as 10:00 / 240 (REBORN_ASET_ROUND rounds).
+fn aset_split(t: f32, fps: f32) -> ([f32; 4], f32) {
+    let n = if std::env::var_os("REBORN_ASET_ROUND").is_some() { (t * fps).round() } else { (t * fps + 1e-3).floor() };
+    let s = (n / fps).floor();
+    ([(s / 3600.0).floor(), ((s / 60.0) % 60.0).floor(), s % 60.0, n - s * fps], n)
+}
+
+/// Popups in the native menu look (REBORN_POPUP_OLD: the earlier boxed list).
+fn native_popup() -> bool {
+    std::env::var_os("REBORN_POPUP_OLD").is_none()
+}
+
 fn popup_box(items: &[String], x: i32, y: i32) -> (i32, i32, i32) {
     let w = items.iter().map(|s| s.len()).max().unwrap_or(4) as i32 * 8 + 14;
     let h = items.len() as i32 * 12 + 6;
