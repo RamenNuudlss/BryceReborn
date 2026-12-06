@@ -38,6 +38,8 @@ pub struct Form {
     pub enables: Vec<(String, String)>,
     /// Pictures drawn at an element's corner over the art (the moon at "moon phase control").
     pub overlays: Vec<(String, Image)>,
+    /// Pictures copied exactly at an element's corner (the cloud previews).
+    pub pictures: Vec<(String, Image)>,
     /// Solid colours over an element's rect (the cloud colour swatches).
     pub fills: Vec<(String, [u8; 4])>,
     /// The red tick for lone checks when the file has none (borrowed from docsetup.dat).
@@ -157,6 +159,7 @@ impl Form {
             disabled: Vec::new(),
             enables: Vec::new(),
             overlays: Vec::new(),
+            pictures: Vec::new(),
             fills: Vec::new(),
             tick: None,
             ok,
@@ -305,6 +308,11 @@ impl Form {
                 for x in (ox + r.0).max(0)..(ox + r.2).min(w as i32) {
                     px[y as usize * w + x as usize] = *c;
                 }
+            }
+        }
+        for (n, i) in &self.pictures {
+            if let Some(r) = self.rect(n) {
+                reborn_core::ui::blit_alpha(px, w, h, i, ox + r.0, oy + r.1, reborn_core::ui::OPAQUE);
             }
         }
         for (n, i) in &self.overlays {

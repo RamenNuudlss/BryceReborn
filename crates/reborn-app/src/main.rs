@@ -2486,7 +2486,7 @@ impl App {
             "crep" => self.create_path(),
             "esky" => {
                 let Some(sc) = &self.scene_data else { return true };
-                let s = skyedit::SkyEdit::from_sky(&sc.sky);
+                let s = skyedit::SkyEdit::from_sky(&sc.sky, self.scene.as_deref().map(std::path::Path::new));
                 self.form = s.open(&self.bryce).map(|f| (cmd.to_string(), f));
                 self.skyedit = Some(s);
             }

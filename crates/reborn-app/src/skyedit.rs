@@ -69,6 +69,29 @@ pub struct SkyEdit {
     pub tab: usize,
     pub fields: Vec<(String, f32)>,
     pub checks: Vec<(String, bool)>,
+    /// Cloud Cover's Stratus and Cumulus previews.
+    previews: Vec<(String, reborn_core::picture::Image)>,
+}
+
+/// The Cloud Cover previews: the scene's "high cloud texture" in the Stratus box and its "low
+/// cloud texture" in the Cumulus box, each as the Materials Lab colour thumbnail at 92 x 92 with
+/// scale 0.2 (labthumbs::thumbnails_scaled). Real duck and oldcanyon: all four boxes match pixel
+/// for pixel. REBORN_SKYEDIT_NOPREVIEW: the art's grey boxes.
+fn cloud_previews(scene: Option<&std::path::Path>) -> Vec<(String, reborn_core::picture::Image)> {
+    if std::env::var_os("REBORN_SKYEDIT_NOPREVIEW").is_some() {
+        return Vec::new();
+    }
+    let Some(c) = scene.and_then(|p| std::fs::read(p).ok()).and_then(|d| reborn_core::br3::Composite::parse(d).ok()) else { return Vec::new() };
+    let Some(perm) = reborn_core::bnoise::Perm::locate() else { return Vec::new() };
+    let objs = c.objects();
+    let mut out = Vec::new();
+    for (tex, elem) in [("high cloud texture", "cloud preview stratus"), ("low cloud texture", "cloud preview cumulus")] {
+        let Some(o) = objs.iter().find(|o| o.class == "C3dTexture" && o.name == tex) else { continue };
+        let Some(t) = reborn_core::btexture::Texture::parse(&o.data, o.data[0] == 1) else { continue };
+        let [px, _, _] = reborn_core::labthumbs::thumbnails_scaled(&t, &perm, 92, 0.2);
+        out.push((elem.to_string(), reborn_core::picture::Image { w: 92, h: 92, px }));
+    }
+    out
 }
 
 pub fn enabled() -> bool {
@@ -76,7 +99,7 @@ pub fn enabled() -> bool {
 }
 
 impl SkyEdit {
-    pub fn from_sky(sky: &Sky) -> SkyEdit {
+    pub fn from_sky(sky: &Sky, scene: Option<&std::path::Path>) -> SkyEdit {
         let e = sky.env_values();
         let sun = sky.sun_record.unwrap_or(sky.sun_dir) * 100.0;
         let m = sky.cloud_motion.unwrap_or([1.0, 0.25, 0.0, 0.0]);
@@ -109,7 +132,7 @@ impl SkyEdit {
             _ => false,
         };
         let checks = TAB_CHECKS.iter().flat_map(|t| t.iter()).map(|n| (n.to_string(), flag(n))).collect();
-        SkyEdit { tab: 0, fields, checks }
+        SkyEdit { tab: 0, fields, checks, previews: cloud_previews(scene) }
     }
 
     /// The form for the current tab.
@@ -153,6 +176,7 @@ impl SkyEdit {
             form.overlay_part("cloud dir speed", "cloud dir speed", get("cloud text speed") / 100.0);
             form.overlay_part("cloud dir turbulence", "cloud dir turbulence", get("cloud text turbulence") / 100.0);
             form.overlay_own("cloud arrow stratus", "cloud arrow stratus");
+            form.pictures.extend(self.previews.iter().cloned());
             for (k, c) in SWATCHES.iter().enumerate() {
                 for layer in ["stratus", "cumulus"] {
                     form.fills.push((format!("cloud color {k} {layer}"), *c));

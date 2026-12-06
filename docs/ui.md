@@ -1076,14 +1076,16 @@ Matched against real captures of duck and oldcanyon (each tab):
   - The Speed and Turbulence bars are coloured to their value.
   - Only the Stratus Edit arrow is dark.
   - The swatches are (0, 36, 255), (125, 255, 255) and white.
+  - The Stratus box shows the scene's "high cloud texture" and the Cumulus box its "low cloud
+    texture". Each is the Materials Lab colour thumbnail at 92 x 92, scale 0.2, and all four
+    boxes match the real ones pixel for pixel (example cloudprev). REBORN_SKYEDIT_NOPREVIEW
+    leaves the grey boxes.
 
 Diffs against the real dialog (mean per pixel over the dialog):
-- **Duck:** 0.23, 8.19 and 0.07. Without the two cloud previews, Cloud Cover is 0.33.
-- **Oldcanyon:** 5.21, 8.18 and 0.08.
+- **Duck:** 0.23, 0.33 and 0.07.
+- **Oldcanyon:** 5.21, 0.29 and 0.08.
 
 Open:
-- **Cloud previews:** the real dialog renders the two cloud textures in the swatch colours.
-  Here they stay as the art's grey boxes.
 - **Undecoded storage:** Horizon Illusion, Rings, Moon Phase (and its shaded disc), Starfield,
   Comets, Disable Sunlight and the rainbow / volumetric / blend values. Oldcanyon shows
   Illusion 40, Rings 100 / 50 and Moon Phase on, but no f64, f32 or u32 of those values sits
