@@ -43,12 +43,14 @@ pub struct WireStyle {
     /// Ground shadow opacity (0: none) and the height they are dropped onto.
     pub shadow_alpha: f32,
     pub shadow_y: f32,
+    /// Director's View: the document camera, drawn as its view pyramid (see `camera_strokes`).
+    pub camera_obj: Option<Camera>,
 }
 
 impl Default for WireStyle {
     fn default() -> Self {
         // Colours sampled from the original's wireframe view.
-        WireStyle { background: [222, 222, 222, 255], object: [90, 90, 90, 255], ground: [210, 120, 210, 255], selected: [220, 30, 30, 255], depth_cue: false, hidden: Vec::new(), origins: Vec::new(), near: 0.01, near_rel: 0.0, paper: false, sel_light: None, half_res: Vec::new(), link: None, dragging: false, rest: Vec::new(), shadow_alpha: 0.0, shadow_y: 0.0 }
+        WireStyle { background: [222, 222, 222, 255], object: [90, 90, 90, 255], ground: [210, 120, 210, 255], selected: [220, 30, 30, 255], depth_cue: false, hidden: Vec::new(), origins: Vec::new(), near: 0.01, near_rel: 0.0, paper: false, sel_light: None, half_res: Vec::new(), link: None, dragging: false, rest: Vec::new(), shadow_alpha: 0.0, shadow_y: 0.0, camera_obj: None }
     }
 }
 
@@ -165,7 +167,8 @@ struct Pen {
     /// Keep each pixel's strongest coverage instead of blending over it (strokes of one object).
     max: bool,
     /// Dashed: two pixels on, two off along the major axis, counted from the line's start.
-    dash: bool,
+    /// Dashes: this many pixels on, then as many off (0: solid).
+    dash: u8,
 }
 
 thread_local! {
@@ -227,7 +230,7 @@ fn line(px: &mut [[u8; 4]], w: usize, h: usize, pen: Pen, a: (f32, f32), b: (f32
         let x0 = (a.0 - o).round() as i32;
         let x1 = (b.0 - o).round() as i32;
         for x in x0..=x1 {
-            if pen.dash && (x - x0).rem_euclid(4) >= 2 {
+            if pen.dash > 0 && (x - x0).rem_euclid(2 * pen.dash as i32) >= pen.dash as i32 {
                 continue;
             }
             let yf = a.1 + grad * (x as f32 + o - a.0) - o;
@@ -249,7 +252,7 @@ fn line(px: &mut [[u8; 4]], w: usize, h: usize, pen: Pen, a: (f32, f32), b: (f32
         return;
     }
     for i in 0..=n {
-        if pen.dash && i % 4 >= 2 {
+        if pen.dash > 0 && i % (2 * pen.dash as i32) >= pen.dash as i32 {
             continue;
         }
         let t = i as f32 / n as f32;
@@ -702,6 +705,42 @@ fn outline_n(shape: &Shape, N: usize) -> Vec<(Vec3, Vec3)> {
     s
 }
 
+/// Stroke index of the camera drawn in Director's View.
+const CAMERA_STROKE: usize = usize::MAX - 16;
+
+/// The camera as Director's View shows it (real/dir1, duck): dotted lines from the camera through
+/// the corners of its view to a frame 21.8 units ahead, the frame itself, and nothing below the
+/// ground, whose shadow drops onto it like any object's. The lines are dotted, one pixel on and
+/// one off (the negative booleans' dashes are two and two). Fitted on duck's director view: the
+/// frame's top-left corner at (112, 60) of the 640 x 480 view, the lower right ray meeting the
+/// ground at (206, 363), the frame's right edge meeting it at (628, 325), and the shadow line
+/// from below the camera through both. REBORN_WIRE_CAMLEN=<distance>.
+fn camera_strokes(cam: &Camera, w: usize, h: usize, ground: f32) -> Vec<(Vec3, Vec3)> {
+    let len = std::env::var("REBORN_WIRE_CAMLEN").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(21.8);
+    let p = Projector::new(cam, w, h);
+    let corner = |sx: f32, sy: f32| p.pos + (p.fwd + p.right * (sx * p.hx) + p.up * (sy * p.hy)) * len;
+    let c = [corner(-1.0, 1.0), corner(1.0, 1.0), corner(1.0, -1.0), corner(-1.0, -1.0)];
+    let mut out = Vec::new();
+    for k in 0..4 {
+        out.push((p.pos, c[k]));
+        out.push((c[k], c[(k + 1) % 4]));
+    }
+    // Only what is above the ground.
+    out.into_iter()
+        .filter_map(|(a, b)| {
+            let (a, b) = if a.y < b.y { (b, a) } else { (a, b) };
+            if a.y < ground {
+                return None;
+            }
+            if b.y >= ground {
+                return Some((a, b));
+            }
+            let t = (a.y - ground) / (a.y - b.y);
+            Some((a, a + (b - a) * t))
+        })
+        .collect()
+}
+
 /// Draw the scene as a wireframe. `selected` objects are highlighted.
 pub fn draw(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected: &[usize]) -> Vec<[u8; 4]> {
     draw_with(scene, w, h, style, selected, &[], &[])
@@ -711,7 +750,7 @@ pub fn draw(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected: &[us
 /// `paths` are motion paths (Objects ▸ Create Path), drawn as polylines with a dot at each key.
 pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected: &[usize], as_box: &[usize], paths: &[Vec<Vec3>]) -> Vec<[u8; 4]> {
     let mut px = vec![if style.paper { [0, 0, 0, 0] } else { style.background }; w * h];
-    let pen = Pen { aa: style.paper, alpha: 0.5, max: false, dash: false };
+    let pen = Pen { aa: style.paper, alpha: 0.5, max: false, dash: 0 };
     let dump = std::env::var("REBORN_WIRE_DEPTHDUMP").ok();
     DEPTH.with(|d| d.borrow_mut().0 = if dump.is_some() { vec![0.0; w * h] } else { Vec::new() });
     let mut pr = Projector::new(&scene.camera, w, h);
@@ -845,6 +884,11 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             strokes.push((m * a + t, m * b + t, col, i));
         }
     }
+    if let Some(cam) = style.camera_obj.as_ref().filter(|_| std::env::var_os("REBORN_WIRE_NOCAMOBJ").is_none()) {
+        for (a, b) in camera_strokes(cam, w, h, style.shadow_y) {
+            strokes.push((a, b, style.object, CAMERA_STROKE));
+        }
+    }
     front.resize(strokes.len(), false);
     // A mesh's triangles are blended one by one, so shared edges and crossings build up, where a
     // primitive's lines never do: a new 142 polygon stone drawn in full has a quarter of its red
@@ -862,7 +906,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         // filled ellipses under the dishes. Fitted on duck and calypso: ground y 0 (blurred diff
         // 0.24 / 1.68 against 0.40 / 1.81 at -0.5 and 0.40 / 1.85 at 0.5), opacity 0.1 (0.15: 0.27 /
         // 1.72; none: 0.34 / 1.99). REBORN_WIRE_SHADOW=<alpha>[,<ground y>] in the app; 0 hides them.
-        let sp = Pen { aa: pen.aa, alpha: style.shadow_alpha, max: false, dash: false };
+        let sp = Pen { aa: pen.aa, alpha: style.shadow_alpha, max: false, dash: 0 };
         let g = style.shadow_y;
         let below = std::env::var_os("REBORN_WIRE_SHBELOW").is_none();
         // The selection's shadow is darker and builds up to a flat tone: the box-edge colour
@@ -905,6 +949,10 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                         }
                         line(&mut selsh, w, h, Pen { alpha: st * c[3] as f32 / 255.0, ..sp }, sa, sb, [102, 32, 32, 255]);
                     }
+                    // The camera's shadow is dotted like the camera and bluish: real/dir1 drops
+                    // paper 222 to about (199, 200, 216) on every other pixel, which (60, 60, 180)
+                    // at 0.15 gives (fitted on that one line).
+                    None if *i == CAMERA_STROKE => layer.line(&mut px, Pen { alpha: 0.15, dash: 1, ..sp }, sa, sb, [60, 60, 180, 255]),
                     None => layer.line(&mut px, Pen { alpha: sp.alpha * c[3] as f32 / 255.0, ..sp }, sa, sb, [c[0], c[1], c[2], 255]),
                 }
             }
@@ -947,7 +995,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                 }
                 layer.next(i, &mut px);
                 if let Some((sa, sb)) = pr.segment_z(*a, *b) {
-                    layer.line(&mut px, Pen { alpha: pen.alpha * c[3] as f32 / 255.0, dash: negative(i), ..pen }, sa, sb, [c[0], c[1], c[2], 255]);
+                    layer.line(&mut px, Pen { alpha: pen.alpha * c[3] as f32 / 255.0, dash: if i == CAMERA_STROKE { 1 } else if negative(i) { 2 } else { 0 }, ..pen }, sa, sb, [c[0], c[1], c[2], 255]);
                 }
             }
         }
@@ -973,7 +1021,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         // none.
         let sel_box = selection_box_with(scene, selected, as_box, &style.rest).or_else(|| style.sel_light.and_then(|k| scene.lights.get(k)).map(light_box));
         if let Some(c) = sel_box {
-            let bp = Pen { aa: pen.aa, alpha: 0.1, max: false, dash: false };
+            let bp = Pen { aa: pen.aa, alpha: 0.1, max: false, dash: 0 };
             for a in 0..8usize {
                 for bit in [1usize, 2, 4] {
                     if a & bit == 0 {

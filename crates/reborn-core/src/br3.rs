@@ -387,6 +387,10 @@ pub struct Import {
     /// The rendered camera is not the director and tracks an object (Linking > Track): Bryce
     /// greys its camera controls (Bryce 3D.exe 0x409410).
     pub camera_tracks: bool,
+    /// The document was opened in Director's view (the director record renders).
+    pub in_director: bool,
+    /// The other view's camera: the director when opened in camera view, else the camera.
+    pub other_camera: Option<Camera>,
     /// Sky & Fog palette colour chips: picker element name -> colours (0..1) filling it in equal
     /// parts. Mapped by matching a real-Bryce capture of oldcanyon (every colour distinct) and
     /// earth's st-tab-sky.png: shadow = ambient (424), fog (464), haze (444), cloud height (392),
@@ -2874,8 +2878,13 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
     // heuristic is only a fallback.
     let by_heuristic = persp_flags.is_none() && cams.first().map_or(true, factory);
     let in_director = (director_view || by_heuristic) && !directors.is_empty() || std::env::var("REBORN_CAMNAME").is_ok_and(|n| n == "director");
+    // The other view's camera (View ▸ Director's View / Camera View switch between them).
+    let ndir = directors.len();
+    let other_idx = if in_director { Some(ndir) } else { (ndir > 0).then_some(cams.len()) };
     if in_director {
         cams.splice(0..0, directors.drain(..));
+    } else if let Some(d) = directors.drain(..).next() {
+        cams.push(d);
     }
     let pick: usize = std::env::var("REBORN_CAM").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
     // The rendered camera is the first "director" record; "perspective" is a fallback.
@@ -3085,8 +3094,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
         (n, polys)
     });
     let camera_tracks = !in_director && cams.get(pick).or(cams.first()).is_some_and(|c| track_links.iter().any(|(a, _)| *a == c.ptr));
-    let camera = match cams.get(pick).or(cams.first()) {
-        Some(c) if c.pos.is_finite() && c.fwd.is_finite() => {
+    let build = |c: &BrCamera| -> Camera {
             let ok = |v: f32| v.is_finite() && v.abs() > 1e-3 && v.abs() < 100.0;
             let zoom = if ok(c.zoom.0) && ok(c.zoom.1) { c.zoom } else { (1.0, 1.0) };
             let zp: f32 = std::env::var("REBORN_ZOOMPOW").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0);
@@ -3094,10 +3102,6 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
             let pan = if c.pan.0.is_finite() && c.pan.1.is_finite() && c.pan.0.abs() < 10.0 && c.pan.1.abs() < 10.0 { c.pan } else { (0.0, 0.0) };
             let mode = std::env::var("REBORN_PANZOOM").unwrap_or_else(|_| "1".into());
             let (zoom, pan) = if mode == "0" { ((1.0, 1.0), (0.0, 0.0)) } else { (zoom, pan) };
-            notes.push(format!(
-                "camera {}/{} at {:.2}, looking {:.2}, up {:.2}, fov {:.1}°, zoom {:.3?}, pan {:.3?}",
-                pick, cams.len(), c.pos, c.fwd, c.up, c.fov.to_degrees(), zoom, pan
-            ));
             let flip = |v: Vec3| if std::env::var_os("REBORN_CAMFLIP").is_some() { Vec3::new(-v.x, v.y, -v.z) } else { v };
             Camera {
                 position: flip(c.pos),
@@ -3123,6 +3127,13 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                         && ["REBORN_CAMFLIP", "REBORN_FOVK", "REBORN_FOVV", "REBORN_ZOOMPOW", "REBORN_PANZOOM"].iter().all(|k| std::env::var_os(k).is_none())
                 }),
             }
+    };
+    let usable = |c: &&BrCamera| c.pos.is_finite() && c.fwd.is_finite();
+    let other_camera = other_idx.and_then(|k| cams.get(k)).filter(usable).map(&build);
+    let camera = match cams.get(pick).or(cams.first()) {
+        Some(c) if usable(&c) => {
+            notes.push(format!("camera {}/{} at {:.2}, looking {:.2}, up {:.2}, fov {:.1}°", pick, cams.len(), c.pos, c.fwd, c.up, c.fov.to_degrees()));
+            build(c)
         }
         _ => {
             notes.push("no usable perspective camera; framing the scene".into());
@@ -3435,7 +3446,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
     };
     let link_parent: Vec<Option<usize>> = object_ptrs.iter().map(|ptr| groups.parent.get(ptr).and_then(|p| object_ptrs.iter().position(|q| q == p))).collect();
     let box_groups: Vec<u32> = box_tops.iter().map(|t| tops.iter().position(|x| x == t).map_or(0, |k| k as u32 + 1)).collect();
-    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub, wire_only, group_boxes, light_volumes }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, sky_chips, info, sky_widgets, object_groups, box_groups, link_parent, key_times: KEY_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())), track_times: TRACK_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())) })
+    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub, wire_only, group_boxes, light_volumes }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, in_director, other_camera, sky_chips, info, sky_widgets, object_groups, box_groups, link_parent, key_times: KEY_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())), track_times: TRACK_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())) })
 }
 
 /// Terrain record: 900-byte header then an N×N grid of 16-bit heights.

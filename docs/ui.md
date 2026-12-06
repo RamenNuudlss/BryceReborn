@@ -1055,8 +1055,18 @@ What the items do here:
 - **Ticked but inactive:** the space choice, the disperse mode, Spatial Optimization, the
   render kind, the nano view, wireframe and Auto-Update are ticked and kept, but nothing uses
   them yet.
-- **Not built yet:** Director's View and the Camera/Director swaps (there is no Director
-  camera).
+- **Director's View** (real/dir1, duck): the file's "director" camera, which matches real's
+  view; the view control shows its "view control 7" chair, the menu ticks Director's View and
+  the nano preview follows. The document camera shows as dotted lines (one pixel on, one off)
+  from it through its view's corners to a frame 21.8 units ahead, cut at the ground, with a
+  dotted bluish shadow (fitted on duck: the lines land pixel for pixel; 92% of real's camera
+  pixels lie within 2 px of ours). Camera View returns to the document camera; while either
+  view is shown the other keeps its camera. Opening a file saved in Director's view starts
+  there. REBORN_NODIRECTOR: the item does nothing; REBORN_WIRE_NOCAMOBJ: no camera lines;
+  REBORN_WIRE_CAMLEN: the frame's distance.
+- **Camera >> Director / Director >> Camera** copy one view's camera onto the other (by the
+  names; not captured).
+- **Not built yet:** the camera's own body near its position (off screen on duck).
 
 The palette titles' triangles open the preset libraries (Objects, Materials, Sky&Fog). Those
 are not built.
