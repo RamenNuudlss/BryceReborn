@@ -56,6 +56,8 @@ impl Kind {
 
 pub struct Preset {
     pub name: String,
+    /// Block ids of the preset's records: after the previous descriptor, up to its own.
+    pub ids: (u32, u32),
     /// The descriptor's description (NUL-terminated at byte 64).
     pub desc: String,
     pub preview: Image,
@@ -129,6 +131,13 @@ pub fn empty_preview() -> Image {
     Image { w: 96, h: 96, px: rgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect() }
 }
 
+/// The scene objects of preset `p` in the open category's file.
+pub fn preset_scene(bryce: &std::path::Path, file: &str, p: &Preset) -> Option<reborn_core::br3::Import> {
+    let bytes = std::fs::read(bryce.join("Presets").join(file)).ok()?;
+    let c = reborn_core::br3::Composite::parse(bytes).ok()?;
+    reborn_core::br3::import(c.keep_objects(p.ids.0, p.ids.1)).ok()
+}
+
 impl ObjLib {
     pub fn load(bryce: &std::path::Path, kind: Kind) -> Option<ObjLib> {
         let dat = std::fs::read(bryce.join("Data").join("objmatpresets.dat")).ok()?;
@@ -150,6 +159,7 @@ impl ObjLib {
         let Ok(bytes) = std::fs::read(self.bryce.join("Presets").join(f)) else { return };
         let Ok(c) = reborn_core::br3::Composite::parse(bytes) else { return };
         let objs = c.objects();
+        let mut last_desc = 0;
         for o in objs.iter().filter(|o| o.class == self.kind.prev_class()) {
             let Some(p) = reborn_core::picture::decode_rle2(&o.data, 96, 96) else { continue };
             let preview = Image { w: p.w, h: p.h, px: p.px.iter().map(|q| [q[0], q[1], q[2], 255]).collect() };
@@ -160,7 +170,10 @@ impl ObjLib {
             };
             let name = d.map(|d| cstr(&d.data));
             let desc = d.and_then(|d| d.data.get(64..)).map(cstr).unwrap_or_default();
-            self.presets.push(Preset { name: name.unwrap_or_default(), desc, thumb: shrink(&preview, 42, 42), preview });
+            let hi = d.map_or(o.id, |d| d.id);
+            let ids = (last_desc + 1, hi);
+            last_desc = hi;
+            self.presets.push(Preset { name: name.unwrap_or_default(), desc, ids, thumb: shrink(&preview, 42, 42), preview });
         }
     }
 

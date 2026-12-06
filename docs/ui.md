@@ -1188,8 +1188,16 @@ against a real duck capture:
 Diffs against the real window (mean per pixel): 2.78 overall; grid 3.65, categories 5.19,
 strip 0.28.
 
-Open: OK does not add the picked object yet (it logs the pick); real Bryce adds it as a
-selected group ("Group 3"). Not captured: the Materials library (the same file, ".mat" lists, "matprevcimage" and CPresetDescr;
+- **OK:** the picked preset's objects are merged in, made one group when there are two or
+  more, and selected (real/olib2: "Group 3" selected). The preset is read on its own: a
+  preset file keeps each preset's records together, ending at its descriptor, so every
+  scene-object record outside that id range is dropped from its class list before importing
+  (Composite::keep_objects; the tracks, textures and materials stay). Boolean Lesson #3 on
+  duck: 2 objects, at the real place; the whole screen is 0.76 mean per pixel from the real
+  one. The real ball is drawn a little larger (the group record's own transform, C3dGroupType,
+  is not read yet). REBORN_OBJLIB_NOADD only logs the pick.
+
+Open: Not captured: the Materials library (the same file, ".mat" lists, "matprevcimage" and CPresetDescr;
 command "matlib"), and Add / Delete / Import / Export.
 
 REBORN_OBJLIB_OFF: the triangle does nothing. REBORN_OBJLIB_PREV=floor,height,fov overrides

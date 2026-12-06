@@ -118,6 +118,49 @@ impl Composite {
         self.blocks.get(&id).map(|&(off, size)| (off + 12, size))
     }
 
+    /// The file with every scene-object record (shapes, groups, object lists: "C3d" classes other
+    /// than materials, textures, sky and sun) outside block ids lo..=hi dropped from its class
+    /// list, so `import` reads only those. A preset file keeps each preset's records together,
+    /// ending at its descriptor (Boolean Objects.obp: 161..213 for "Boolean Lesson #1"); the
+    /// tracks, textures and materials they use may sit earlier and are kept.
+    pub fn keep_objects(&self, lo: u32, hi: u32) -> Vec<u8> {
+        let mut out = self.data.clone();
+        let keep = ["C3dBaseMaterial", "C3dTexture", "C3dBaseSky", "C3dSunLight"];
+        for (class, _, list) in self.classes() {
+            if !class.starts_with("C3d") || keep.contains(&class.as_str()) {
+                continue;
+            }
+            let Some(&(off, size)) = self.blocks.get(&list) else { continue };
+            // File offset of each payload byte, following the pieces of a chained list.
+            let mut at: Vec<usize> = Vec::with_capacity(size);
+            let (mut o, mut n) = (off, (be32(&self.data, off + 4) as usize).min(size));
+            let mut guard = 0;
+            loop {
+                at.extend(o + 12..o + 12 + n);
+                let link = be32(&self.data, o + 8) as usize;
+                if at.len() >= size || link == 0 || link + 12 > self.data.len() || guard > 64 {
+                    break;
+                }
+                o = link;
+                n = (be32(&self.data, o + 4) as usize).min(size - at.len());
+                guard += 1;
+            }
+            if at.len() < size {
+                at = (off + 12..off + 12 + size).collect();
+            }
+            let block = self.block(list);
+            for k in 0..size / 60 {
+                let ib = be32(block, 60 * k + 8);
+                if ib != 0 && !(lo..=hi).contains(&ib) {
+                    for j in 0..4 {
+                        out[at[60 * k + j]] = 0;
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// Whether the block is stored in pieces (its block_range is only the first piece).
     pub fn is_chained(&self, id: u32) -> bool {
         self.chained.contains_key(&id)

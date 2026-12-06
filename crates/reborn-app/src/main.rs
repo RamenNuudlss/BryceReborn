@@ -3666,31 +3666,7 @@ impl App {
                     eprintln!("bryce-reborn: {} is not a scene Bryce Reborn can read", p.display());
                     return;
                 };
-                self.checkpoint();
-                self.pad();
-                if self.scene_data.is_none() {
-                    self.new_document();
-                }
-                let Some(sc) = &mut self.scene_data else { return };
-                let first = sc.objects.len();
-                for mut o in imp.scene.objects {
-                    // Group ids from the other file must not collide with ours.
-                    if let Some((g, r)) = o.csg {
-                        o.csg = Some((if g == 0 { 0 } else { g + 2_000_000 }, r));
-                    }
-                    sc.objects.push(o);
-                    self.links.push(None);
-                    self.groups.push(0);
-                }
-                // Preferences ▸ Copy sky with merge.
-                if self.prefs.copy_sky {
-                    sc.sky = imp.scene.sky;
-                }
-                let n = sc.objects.len();
-                self.set_selection((first..n).collect());
-                self.rendered = false;
-                self.refresh();
-                eprintln!("bryce-reborn: merged {} objects from {}", n - first, p.display());
+                self.merge_import(imp, &p.display().to_string(), false);
             }
             "impt" => match reborn_core::import::import_mesh(p) {
                 Ok(m) => {
@@ -3805,6 +3781,43 @@ impl App {
         on
     }
 
+    /// Add another file's objects to the scene and select them (File > Merge Scene). With
+    /// `group`, two or more objects become one new group, as an Objects library preset arrives
+    /// in real Bryce (real/olib2: "Group 3" selected after OK).
+    fn merge_import(&mut self, imp: reborn_core::br3::Import, from: &str, group: bool) {
+        self.checkpoint();
+        self.pad();
+        if self.scene_data.is_none() {
+            self.new_document();
+        }
+        let Some(sc) = &mut self.scene_data else { return };
+        let first = sc.objects.len();
+        for mut o in imp.scene.objects {
+            // Group ids from the other file must not collide with ours.
+            if let Some((g, r)) = o.csg {
+                o.csg = Some((if g == 0 { 0 } else { g + 2_000_000 }, r));
+            }
+            sc.objects.push(o);
+            self.links.push(None);
+            self.groups.push(0);
+        }
+        // Preferences ▸ Copy sky with merge.
+        if self.prefs.copy_sky && !group {
+            sc.sky = imp.scene.sky;
+        }
+        let n = sc.objects.len();
+        if group && n - first >= 2 {
+            let id = self.groups.iter().copied().max().unwrap_or(0) + 1;
+            for g in &mut self.groups[first..n] {
+                *g = id;
+            }
+        }
+        self.set_selection((first..n).collect());
+        self.rendered = false;
+        self.refresh();
+        eprintln!("bryce-reborn: merged {} objects from {from}", n - first);
+    }
+
     /// Top-left of the open dialog: centred, except the preset library, which real Bryce puts
     /// at the top palette's corner + (15, 5) (duck: 395, 237 with the palette at 380, 232;
     /// oldcanyon: 475, 297 with it at 460, 292). REBORN_SKYLIB_CENTRE centres it too.
@@ -3898,9 +3911,17 @@ impl App {
         }
         match cmd.as_str() {
             "objlib" | "matlib" => {
-                // Adding the picked preset to the scene is not done yet.
-                if let Some(p) = self.objlib.take().and_then(|l| l.sel.and_then(|k| l.presets.into_iter().nth(k))) {
-                    eprintln!("bryce-reborn: preset {:?} picked (adding it is not implemented)", p.name);
+                // OK with an object preset picked adds its objects, grouped and selected.
+                // REBORN_OBJLIB_NOADD only logs the pick.
+                let lib = self.objlib.take();
+                let pick = lib.as_ref().and_then(|l| Some((l.files.get(l.cat)?.clone(), l.sel.and_then(|k| l.presets.get(k))?, l.kind)));
+                match pick {
+                    Some((file, p, objlib::Kind::Objects)) if std::env::var_os("REBORN_OBJLIB_NOADD").is_none() => match objlib::preset_scene(&self.bryce, &file, p) {
+                        Some(imp) => self.merge_import(imp, &format!("{file} / {}", p.name), true),
+                        None => eprintln!("bryce-reborn: preset {:?} could not be read", p.name),
+                    },
+                    Some((_, p, _)) => eprintln!("bryce-reborn: preset {:?} picked", p.name),
+                    None => {}
                 }
                 self.refresh();
             }
