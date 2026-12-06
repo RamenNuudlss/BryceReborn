@@ -1158,6 +1158,8 @@ struct App {
     timeroom: Option<timeroom::TimeRoom>,
     /// Key times of the file's objects by block id (Import::key_times; the camera's under u32::MAX).
     key_times: std::collections::HashMap<u32, Vec<f64>>,
+    /// The same per track (Import::track_times).
+    track_times: std::collections::HashMap<u32, Vec<(String, Vec<f64>)>>,
     /// Each loaded object's link parent (Import::link_parent; scene indices at load).
     link_parent: Vec<Option<usize>>,
     ease: std::collections::HashMap<usize, usize>,
@@ -1310,6 +1312,7 @@ impl App {
                 self.box_groups = imp.box_groups.clone();
                 self.camera_tracks = imp.camera_tracks;
                 self.key_times = imp.key_times.clone();
+                self.track_times = imp.track_times.clone();
                 self.link_parent = imp.link_parent.clone();
                 self.info_base = imp.info.map(|(n, p)| (n as i64 - imp.scene.objects.len() as i64, p as i64 - imp.scene.objects.iter().map(|o| shape_polys(&o.shape)).sum::<i64>()));
                 // Chip bytes as Bryce 3D.exe 0x449916.. makes them: _ftol(value * 255.0).
@@ -3062,7 +3065,7 @@ impl App {
             };
             let keys = (0..ks.len()).filter(|&k| keep(k)).map(|k| ks[k].0).collect();
             let name = sc.objects.get(i).map_or_else(|| format!("object {i}"), |o| o.name.clone());
-            v.push(timeroom::Track { obj: i, name, keys, ease: self.ease.get(&i).copied().unwrap_or(0), camera: false, fixed: false, children: false });
+            v.push(timeroom::Track { obj: i, name, keys, ease: self.ease.get(&i).copied().unwrap_or(0), camera: false, fixed: false, children: false, props: Vec::new() });
         }
         if std::env::var_os("REBORN_TR_OLD").is_some() {
             return v;
@@ -3073,6 +3076,26 @@ impl App {
         let mut all: Vec<timeroom::Track> = Vec::new();
         // Linked children sit folded under their parent (duck: Sphere 1 under Mesh 1, which
         // alone shows the arrow); only top-level rows are listed.
+        // Property rows from the file's tracks, named as real lists them for objects (Position,
+        // Rotation, Scale, Shear, Origin: real/amb2 s2); camera tracks by their class suffix (not
+        // seen in real).
+        let props = |b: u32| -> Vec<(String, Vec<f64>)> {
+            self.track_times.get(&b).map_or(Vec::new(), |v| {
+                v.iter()
+                    .map(|(c, t)| {
+                        let n = match c.as_str() {
+                            "Obj_ePosition" => "Position",
+                            "Obj_eOrient" => "Rotation",
+                            "Obj_eScale" => "Scale",
+                            "Obj_eShear" => "Shear",
+                            "Obj_eOrigin" => "Origin",
+                            c => c.trim_start_matches("Cam_e").trim_start_matches("Obj_e"),
+                        };
+                        (n.to_string(), t.clone())
+                    })
+                    .collect()
+            })
+        };
         let parent_of = |i: usize| -> Option<usize> { self.links.get(i).copied().flatten().and_then(|k| self.link_parent.get(k).copied().flatten()).and_then(|pk| self.links.iter().position(|l| *l == Some(pk))) };
         for (i, o) in sc.objects.iter().enumerate() {
             if parent_of(i).is_some() {
@@ -3084,14 +3107,14 @@ impl App {
                 continue;
             }
             let keys = if drawer <= 1 { blocks.get(i).copied().flatten().and_then(|b| self.key_times.get(&b)).cloned().unwrap_or_default() } else { Vec::new() };
-            all.push(timeroom::Track { obj: i, name: o.name.clone(), keys, ease: self.ease.get(&i).copied().unwrap_or(0), camera: false, fixed: true, children: false });
+            all.push(timeroom::Track { obj: i, name: o.name.clone(), keys, ease: self.ease.get(&i).copied().unwrap_or(0), camera: false, fixed: true, children: false, props: blocks.get(i).copied().flatten().map_or(Vec::new(), props) });
         }
         all.extend(v);
         for t in all.iter_mut() {
             t.children = (0..sc.objects.len()).any(|j| parent_of(j) == Some(t.obj));
         }
         let keys = if drawer <= 1 { self.key_times.get(&u32::MAX).cloned().unwrap_or_default() } else { Vec::new() };
-        all.push(timeroom::Track { obj: usize::MAX, name: self.camera_name.clone(), keys, ease: 0, camera: true, fixed: true, children: false });
+        all.push(timeroom::Track { obj: usize::MAX, name: self.camera_name.clone(), keys, ease: 0, camera: true, fixed: true, children: false, props: props(u32::MAX) });
         all
     }
 
@@ -5586,7 +5609,7 @@ fn main() {
     }
     // Headless check: REBORN_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("REBORN_SNAPSHOT") {
-        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_tracks: false, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: 0, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_tracks: false, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: 0, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
         app.render_doc();
         // REBORN_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
         if let Ok(script) = std::env::var("REBORN_SCRIPT") {
@@ -5602,6 +5625,14 @@ fn main() {
                     "orbit" if nums.len() == 2 => app.drag_camera("trackball control", nums[0], nums[1]),
                     "pan" if nums.len() == 2 => app.drag_camera("camera XY control", nums[0], nums[1]),
                     "time" => app.set_time(arg.parse().unwrap_or(0.0)),
+                    // trclick:x,y: a press and release in the Advanced Motion Lab (lab coordinates).
+                    "trclick" if nums.len() == 2 && app.timeroom.is_some() => {
+                        let tracks = app.tr_tracks();
+                        let (sel, dur) = (app.selected, app.anim[0] as f64);
+                        let a = app.timeroom.as_mut().unwrap().press(nums[0], nums[1], &tracks, sel, dur, false);
+                        app.timeroom.as_mut().unwrap().release();
+                        app.tr_action(a);
+                    }
                     "undo" => app.undo(),
                     "redo" => app.redo(),
                     "delete" => app.delete_selected(),
@@ -6038,7 +6069,7 @@ fn main() {
     }
     let el = EventLoop::new().expect("event loop");
     PROXY.set(std::sync::Mutex::new(el.create_proxy())).ok();
-    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_tracks: false, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: 0, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_tracks: false, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: 0, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
     el.run_app(&mut app).expect("run");
 }
 

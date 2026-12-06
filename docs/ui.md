@@ -840,7 +840,8 @@ text, keyed-here objects only, rendered preview, invented easing).
 
 - **Rows.** Every top-level object in scene order, then the camera; objects linked to another
   object are folded under it (duck's Sphere 1 sits in Mesh 1's member list, so it has no row and
-  Mesh 1 shows "bar label arrow closed"). Each row is timeroom.dat's 20 px "bar": "show" eye,
+  Mesh 1 shows "bar label arrow closed", which stays closed when its property rows open, so it
+  may instead mark the current object). Each row is timeroom.dat's 20 px "bar": "show" eye,
   name in "big bar font" (caps from row + 4), "bar empty" groove, "bar green" from the first key
   to the last, and a 2 px "timemarker" per key (red for the camera, green otherwise; only these
   two colours are seen).
@@ -862,5 +863,21 @@ text, keyed-here objects only, rendered preview, invented easing).
   waits for the render buttons. Real shows the skull from another angle with the linked sphere as
   a blue box and dotted lines, which view that is is not known (none of our view presets matches).
 
-Open: the preview's view, the curve and scale labels for a selected object, hover looks, the
-drawers and expanded (arrow open) rows.
+- **Property rows** (real/amb2: Mesh 1's name clicked, then Rotation). Clicking an object's
+  name opens rows for its tracks, in file order, named Position, Rotation, Scale, Shear, Origin
+  (Obj_ePosition, Obj_eOrient, Obj_eScale, Obj_eShear, Obj_eOrigin; `Import::track_times`).
+  They have no eye; their names are "small bar font" from x 42, yellow when selected; each
+  shows that track's keys. The arrow does not change when a row opens. Once the rows overflow,
+  the scroll bar is drawn (groove, knob, arrows). Mean difference 2.5 (opened) and 2.7 (Rotation
+  selected).
+- **Property curve.** With a property row selected the curve panel shows purple axes, a dashed
+  line (4 on, 4 off, 95 grey at half strength, so overlapping keys are brighter) at each key's
+  time up the 0..length side, the object's preset curve in blue from corner to corner and cyan
+  corner marks; both scales read 0 to the animation length (sixths along the top, quarters up the
+  side); the read-outs show the property and the object. Selecting only an object shows none of
+  this (real/amb2 s2). Camera tracks are named by their class (Cam_eFOV → "FOV"); real's
+  names for them are not seen.
+
+Open: the preview's view, hover looks, the drawers, dragging keys of file tracks, what the arrow
+marks (only Mesh 1 shows one on duck: the object with a linked child, or perhaps the current
+object).

@@ -44,6 +44,8 @@ pub struct Track {
     pub fixed: bool,
     /// Has linked children folded under it: the row shows "bar label arrow closed".
     pub children: bool,
+    /// Property sub-rows shown when the row is opened: (name, key times).
+    pub props: Vec<(String, Vec<f64>)>,
 }
 
 pub struct TimeRoom {
@@ -62,6 +64,11 @@ pub struct TimeRoom {
     pub preview: Option<Image>,
     /// REBORN_TR_OLD: the earlier stand-in look (dark panels, bitmap text, 16 px rows).
     old: bool,
+    /// Animation length (the property curve's scales run 0 to this).
+    dur: f64,
+    /// Objects whose property rows are open, and the selected property row (object, index).
+    open: Vec<usize>,
+    pub prop_sel: Option<(usize, usize)>,
 }
 
 fn opaque(i: &Image) -> Image {
@@ -141,7 +148,7 @@ impl TimeRoom {
         // Real opens at 100 px a second whatever the animation's length: the duck (20 s) shows
         // 0.0 to 4.4 labelled every 40 px over the 463 px marker container (real/amb1 s4).
         let t1 = if old { dur.max(1.0) } else { 4.63 };
-        Some(TimeRoom { background: bg, ui, t0: 0.0, t1, top: 0, drawer: 0, mem: [None; 8], drag: None, pan: None, preview: None, old })
+        Some(TimeRoom { background: bg, ui, t0: 0.0, t1, top: 0, drawer: 0, mem: [None; 8], drag: None, pan: None, preview: None, old, dur: dur.max(1e-3), open: Vec::new(), prop_sel: None })
     }
 
     fn rect(&self, name: &str) -> (i32, i32, i32, i32) {
@@ -180,6 +187,18 @@ impl TimeRoom {
     fn t_of(&self, x: i32) -> f64 {
         let (x0, x1) = self.span_x();
         self.t0 + (x - x0) as f64 / (x1 - x0).max(1) as f64 * (self.t1 - self.t0)
+    }
+
+    /// The rows as listed: each object, then its property rows when opened (new look only).
+    fn flat(&self, tracks: &[Track]) -> Vec<(usize, Option<usize>)> {
+        let mut v = Vec::new();
+        for (i, t) in tracks.iter().enumerate() {
+            v.push((i, None));
+            if !self.old && self.open.contains(&t.obj) {
+                v.extend((0..t.props.len()).map(|p| (i, Some(p))));
+            }
+        }
+        v
     }
 
     fn rows(&self) -> usize {
@@ -339,20 +358,39 @@ impl TimeRoom {
         let el = |n: &str| self.rect(n);
         let (eye, arrow, txt, back, color) = (el("bar show/hide"), el("bar arrow"), el("bar text"), el("bar back"), el("bar color"));
         let bar_font = style("big bar font");
-        for (r, tr) in tracks.iter().skip(self.top).take(self.rows()).enumerate() {
+        let small_font = style("small bar font");
+        let flat = self.flat(tracks);
+        for (r, &(ti, prop)) in flat.iter().skip(self.top).take(self.rows()).enumerate() {
+            let tr = &tracks[ti];
             let y = a.1 + r as i32 * rh;
-            img(px, "show", a.0 + eye.0, y + eye.1);
-            if tr.children {
-                img(px, "bar label arrow closed", a.0 + arrow.0, y + arrow.1);
-            }
-            if let Some((font, size, argb)) = &bar_font {
-                // Cap tops on row + 4, from x 37 (real "Mesh 1" 37-58, rows 296-304).
-                ftext(px, [ox + a.0 + txt.0, oy + y + 4, ox + a.0 + txt.2, oy + y + txt.3], &tr.name, font, *size, *argb, 0);
+            let keys: &[f64] = match prop {
+                None => &tr.keys,
+                Some(p) => &tr.props[p].1,
+            };
+            match prop {
+                None => {
+                    img(px, "show", a.0 + eye.0, y + eye.1);
+                    if tr.children {
+                        img(px, "bar label arrow closed", a.0 + arrow.0, y + arrow.1);
+                    }
+                    if let Some((font, size, argb)) = &bar_font {
+                        // Cap tops on row + 4, from x 37 (real "Mesh 1" 37-58, rows 296-304).
+                        ftext(px, [ox + a.0 + txt.0, oy + y + 4, ox + a.0 + txt.2, oy + y + txt.3], &tr.name, font, *size, *argb, 0);
+                    }
+                }
+                Some(p) => {
+                    // Property rows (real/amb2 s2, s3): no eye, "small bar font" from x 42 with
+                    // caps on row + 4; the selected one yellow.
+                    if let Some((font, size, argb)) = &small_font {
+                        let c = if self.prop_sel == Some((tr.obj, p)) { 0xffff_ff00 } else { *argb };
+                        ftext(px, [ox + a.0 + txt.0 + 5, oy + y + 3, ox + a.0 + txt.2, oy + y + txt.3], &tr.props[p].0, font, *size, c, 0);
+                    }
+                }
             }
             img(px, "bar empty", a.0 + back.0, y + back.1);
             let (lo, hi) = (sx0, sx1);
             let cy = y + color.1;
-            if let (Some(&f), Some(&l)) = (tr.keys.first(), tr.keys.last()) {
+            if let (Some(&f), Some(&l)) = (keys.first(), keys.last()) {
                 let (x0, x1) = ((self.x_of(f) + 2).max(lo), self.x_of(l).min(hi));
                 if let Some(b) = self.ui.images.get("bar green") {
                     for x in x0..x1 {
@@ -361,11 +399,21 @@ impl TimeRoom {
                 }
             }
             let marker = if tr.camera { "timemarker red" } else { "timemarker green" };
-            for &k in &tr.keys {
+            for &k in keys {
                 let x = self.x_of(k);
                 if x >= lo && x + 2 <= hi {
                     img(px, marker, x, cy);
                 }
+            }
+        }
+        // Scroll bar, only when the rows overflow (real/amb2 s2).
+        if flat.len() > self.rows() {
+            let sb = self.rect("scroll bar");
+            // The groove: "scroll bar top" / "middle" / "bottom" at the nested "scroll top",
+            // "scroll middle" and "scroll bottom" rects, then the knob and the arrows.
+            for (n, e) in [("scroll bar top", "scroll top"), ("scroll bar middle", "scroll middle"), ("scroll bar bottom", "scroll bottom"), ("scroll knob", "scroll knob"), ("scroll up", "scroll up"), ("scroll down", "scroll down")] {
+                let r = self.rect(e);
+                img(px, n, sb.0 + r.0, sb.1 + r.1);
             }
         }
         // Scrubber: 2 px, light (real lifts the background 179 -> 200 and 140 -> 174).
@@ -414,10 +462,46 @@ impl TimeRoom {
         img(px, "scale indicator", si.0, si.1);
         let sa = self.rect("scale indicator arrow");
         img(px, "scale indicator arrow", si.0 + sa.0 + 15, si.1 + sa.1);
-        // Velocity curve: the area is 43 grey; the curve is drawn only for a selected object.
+        // Velocity curve: the area is 43 grey; the curve is drawn once a property row is
+        // selected (real/amb2 s3, Mesh 1 ▸ Rotation): purple axes on the left and bottom, a
+        // 4-on-4-off dashed line (95 grey at half strength) across at each key's time on the
+        // 0..length scale up the side, the preset's curve in anti-aliased blue from corner to
+        // corner, and cyan corner marks.
         let c = self.rect("curve area");
         fill(px, c, [43, 43, 43, 255]);
-        if let Some(tr) = selected.and_then(|s| tracks.iter().find(|t| t.obj == s)) {
+        let sel_prop = self.prop_sel.and_then(|(o, p)| tracks.iter().find(|t| t.obj == o).and_then(|t| t.props.get(p).map(|pr| (t, pr))));
+        if let Some((tr, (_, keys))) = sel_prop.filter(|_| !self.old) {
+            let (x0, y0, x1, y1) = (c.0 + 2, c.3 - 2, c.2 - 2, c.1 + 1);
+            for &k in keys {
+                let y = y0 - ((k / self.dur).clamp(0.0, 1.0) * (y0 - y1) as f64).round() as i32;
+                for x in x0..=x1 {
+                    if (x - c.0) % 8 < 4 {
+                        fill(px, (x, y, x + 1, y + 1), [95, 95, 95, 128]);
+                    }
+                }
+            }
+            fill(px, (x0, y1 + 3, x0 + 1, y0), [125, 110, 158, 255]);
+            fill(px, (x0 + 1, y0, x1 - 2, y0 + 1), [125, 110, 158, 255]);
+            let curve = preset_curve(tr.ease);
+            for wnd in curve.windows(2) {
+                let (a, b) = (wnd[0], wnd[1]);
+                let (ax, ay) = (x0 as f64 + a.0 * (x1 - x0) as f64, y0 as f64 - a.1 * (y0 - y1) as f64);
+                let (bx, by) = (x0 as f64 + b.0 * (x1 - x0) as f64, y0 as f64 - b.1 * (y0 - y1) as f64);
+                let n = ((bx - ax).abs().max((by - ay).abs()) * 2.0).ceil().max(1.0) as i32;
+                for s in 0..=n {
+                    let t = s as f64 / n as f64;
+                    let (x, y) = (ax + (bx - ax) * t, ay + (by - ay) * t);
+                    fill(px, (x.round() as i32, y.round() as i32, x.round() as i32 + 1, y.round() as i32 + 1), [64, 128, 255, 100]);
+                }
+            }
+            // Corner marks as real draws them (cyan 0, 208, 169).
+            for (dx, dy) in [(-1, 1), (-1, 2), (0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2)] {
+                fill(px, (x0 + dx, y1 + dy, x0 + dx + 1, y1 + dy + 1), [0, 208, 169, 255]);
+            }
+            for (dx, dy) in [(-2, -2), (-2, -1), (-2, 0), (-1, -1), (-1, 0), (0, 0)] {
+                fill(px, (x1 + dx, y0 + dy, x1 + dx + 1, y0 + dy + 1), [0, 208, 169, 255]);
+            }
+        } else if let Some(tr) = selected.and_then(|s| tracks.iter().find(|t| t.obj == s)).filter(|_| self.old) {
             let (cw, ch) = (c.2 - c.0, c.3 - c.1);
             for i in 0..cw {
                 let v = ease(tr.ease, i as f64 / (cw - 1).max(1) as f64);
@@ -437,7 +521,8 @@ impl TimeRoom {
             fill(px, (x, c.1 - tall, x + 1, c.1), WHITE);
             if k % 4 == 0 {
                 if let Some((font, size, argb)) = &cs {
-                    ftext(px, [ox + x - 20, oy + top.1, ox + x + 21, oy + top.3], "0.0", font, *size, *argb, 0x80);
+                    let v = if sel_prop.is_some() { format!("{:.1}", self.dur * (k / 4) as f64 / 6.0) } else { "0.0".into() };
+                    ftext(px, [ox + x - 20, oy + top.1, ox + x + 21, oy + top.3], &v, font, *size, *argb, 0x80);
                 }
             }
         }
@@ -447,7 +532,8 @@ impl TimeRoom {
             fill(px, (right.0, y, right.0 + long, y + 1), WHITE);
             if k % 4 == 0 {
                 if let Some((font, size, argb)) = &cs {
-                    ftext(px, [ox + right.0 + 7, oy + y - 3, ox + right.2, oy + y + 10], "0.0", font, *size, *argb, 0);
+                    let v = if sel_prop.is_some() { format!("{:.1}", self.dur * (4 - k / 4) as f64 / 4.0) } else { "0.0".into() };
+                    ftext(px, [ox + right.0 + 7, oy + y - 3, ox + right.2, oy + y + 10], &v, font, *size, *argb, 0);
                 }
             }
         }
@@ -471,7 +557,11 @@ impl TimeRoom {
             let tc = format!("{:02}:{:02}:{:02}.{:02}", (secs / 3600.0) as u32, (secs / 60.0) as u32 % 60, secs as u32 % 60, ((secs.fract()) * fps).round() as u32);
             let r = self.rect("smpte");
             ftext(px, [ox + r.0 + 1, oy + r.1, ox + r.2, oy + r.3], &tc, font, *size, *argb, 0);
-            if let Some(tr) = selected.and_then(|s| tracks.iter().find(|t| t.obj == s)) {
+            // With a property row selected: its name on the left, the object's on the right
+            // (real/amb2 s3 "Rotation", "Mesh 1"); empty otherwise, even with an object selected (s2).
+            if let Some((tr, (pn, _))) = sel_prop {
+                let r = self.rect("curtimelinetext");
+                ftext(px, [ox + r.0 + 1, oy + r.1, ox + r.2, oy + r.3], pn, font, *size, *argb, 0);
                 let r = self.rect("curobjecttext");
                 ftext(px, [ox + r.0 + 1, oy + r.1, ox + r.2, oy + r.3], &tr.name, font, *size, *argb, 0);
             }
@@ -513,7 +603,21 @@ impl TimeRoom {
             return TrAction::Redraw;
         }
         let sb = self.rect("scroll bar");
-        if inside(sb) && tracks.len() > 1 {
+        let nrows = self.flat(tracks).len();
+        if !self.old && inside(sb) && nrows > self.rows() {
+            // Arrows and bar are nested in the scroll bar.
+            let (u, d) = (self.rect("scroll up"), self.rect("scroll down"));
+            let max_top = nrows - self.rows();
+            if y < sb.1 + u.3 {
+                self.top = self.top.saturating_sub(1);
+            } else if y >= sb.1 + d.1 {
+                self.top = (self.top + 1).min(max_top);
+            } else {
+                self.top = ((((y - sb.1 - u.3) as f64 / (d.1 - u.3).max(1) as f64) * (max_top + 1) as f64) as usize).min(max_top);
+            }
+            return TrAction::Redraw;
+        }
+        if self.old && inside(sb) && tracks.len() > 1 {
             // Scroll bar / knob: jump to that fraction of the rows.
             self.top = (((y - sb.1) as f64 / (sb.3 - sb.1).max(1) as f64) * tracks.len() as f64) as usize;
             self.top = self.top.min(tracks.len() - 1);
@@ -600,7 +704,27 @@ impl TimeRoom {
         let a = self.line_area();
         if inside(a) {
             let r = self.top + ((y - a.1) / self.row_h()) as usize;
-            let Some(tr) = tracks.get(r) else { return TrAction::None };
+            let flat = self.flat(tracks);
+            let Some(&(ti, prop)) = flat.get(r) else { return TrAction::None };
+            let tr = &tracks[ti];
+            if !self.old && x < self.span_x().0 {
+                // The name opens or closes the property rows (real/amb2 s2); a property row's
+                // name selects it (s3).
+                match prop {
+                    None => {
+                        if let Some(k) = self.open.iter().position(|&o| o == tr.obj) {
+                            self.open.remove(k);
+                            if self.prop_sel.is_some_and(|(o, _)| o == tr.obj) {
+                                self.prop_sel = None;
+                            }
+                        } else if !tr.props.is_empty() {
+                            self.open.push(tr.obj);
+                        }
+                    }
+                    Some(p) => self.prop_sel = Some((tr.obj, p)),
+                }
+                return TrAction::Select(tr.obj, f64::NAN);
+            }
             if x >= self.span_x().0 {
                 if let Some(k) = tr.keys.iter().position(|&t| (self.x_of(t) - x).abs() <= 3).filter(|_| !tr.fixed) {
                     self.drag = Some((tr.obj, k));
