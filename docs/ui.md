@@ -1155,9 +1155,42 @@ captures of duck (large layout) and oldcanyon (small layout):
   nano preview matches the real one to 0.01 mean per pixel.
 
 Diffs against the real window (mean per pixel): duck 1.14, oldcanyon 1.67; outside the
-preview 0.98 on both; duck with grid5 picked 1.53 (the name sits 1 px right of the real one).
+preview 0.98 on both; duck with grid5 picked 1.09 (the name in "preset name"'s own helvetica
+20, 1 px left of the element).
 
 Open: Add / Delete / Import / Export, the scroll arrow's paging, and the Objects and Materials
 libraries (objmatpresets.dat).
 
 REBORN_SKYLIB_OFF: the triangle does nothing. REBORN_SKYLIB_CENTRE: the window is centred.
+
+## Objects preset library (objmatpresets.dat)
+
+The triangle right of the Create title ("create plopup") opens the Objects library at the same
+place as the Sky&Fog one (duck: 395, 237). Code: crates/reborn-app/src/objlib.rs. Matched
+against a real duck capture:
+- **Window:** 409 x 406 on white. The "objects title" picture sits at "preset title"; the strip
+  is the same as the Sky&Fog library's.
+- **Categories:** the .dat's own ixtx list of ".obp" names (Boolean Objects, Mountains,
+  Rocks&Trees, Paths, Imported Objects, Tutorial, User), without the extension. They are
+  right-aligned to the element's right edge in helvetica 14. The open one's ink reaches 10 and
+  the others' 150 (the style's own grey is 105). Clicking one reads that file; User.obp is
+  listed but not installed, so it shows no presets.
+- **Grid:** grid0..28 (42 x 42 inside "preset grid") hold each preset's 96 x 96
+  "objprevcimage", shrunk whole (a crop fits worse). The "objpresetdesc" sharing its slot
+  pointer holds the name and, from byte 64, the description.
+- **Pick (real/olib2, Boolean Lesson #3):** the red frame, the preview (exact), the name in the
+  style named "preset name" (helvetica 20, not the ixtx's "category text" 14) and the
+  description in "preset description" (helvetica 11, grey), wrapped at word breaks to the
+  element's width, 11 px per line. Picked window: 3.11 mean per pixel.
+- **Empty preview:** the Materials Lab's preview sky over a 0.8 grey floor, seen level with a
+  65 degree view (fitted: mean error 31.9 -> 7.6).
+
+Diffs against the real window (mean per pixel): 2.78 overall; grid 3.65, categories 5.19,
+strip 0.28.
+
+Open: OK does not add the picked object yet (it logs the pick); real Bryce adds it as a
+selected group ("Group 3"). Not captured: the Materials library (the same file, ".mat" lists, "matprevcimage" and CPresetDescr;
+command "matlib"), and Add / Delete / Import / Export.
+
+REBORN_OBJLIB_OFF: the triangle does nothing. REBORN_OBJLIB_PREV=floor,height,fov overrides
+the preview fit.

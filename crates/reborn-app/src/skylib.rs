@@ -179,7 +179,7 @@ impl SkyLib {
         }
         if let Some(p) = self.sel.and_then(|s| self.presets.get(s)) {
             f.pictures.push(("preview image".into(), p.preview.clone()));
-            f.labels.push(("preset name".into(), p.name.clone()));
+            f.lines.push(("preset name".into(), vec![p.name.clone()], 0.0));
         } else if let Some(i) = &self.current {
             f.pictures.push(("preview image".into(), i.clone()));
         }

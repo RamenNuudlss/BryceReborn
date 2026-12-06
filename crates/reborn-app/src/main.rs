@@ -20,6 +20,7 @@ mod texio;
 mod native_menu;
 mod skyedit;
 mod skylib;
+mod objlib;
 
 use reborn_core::picture::Image;
 use reborn_core::glam::{Mat3, Vec3};
@@ -1101,6 +1102,7 @@ struct App {
     /// Environmental Attributes values while the dialog is open (kept across its tabs).
     skyedit: Option<skyedit::SkyEdit>,
     skylib: Option<skylib::SkyLib>,
+    objlib: Option<objlib::ObjLib>,
     playing: Option<(std::time::Instant, f64)>,
     /// Edit menu clipboards: objects, a material, a placement.
     clip: Vec<reborn_core::scene::Object>,
@@ -2486,6 +2488,14 @@ impl App {
                 });
             }
             "crep" => self.create_path(),
+            "objlib" | "matlib" => {
+                let kind = if cmd == "objlib" { objlib::Kind::Objects } else { objlib::Kind::Materials };
+                if let Some(l) = objlib::ObjLib::load(&self.bryce, kind) {
+                    let fonts = &self.ws.fonts;
+                    self.form = l.open(&self.bryce, &|f, s, z| fonts.get(f).map_or(s.len() as f32 * z * 0.5, |x| x.width(s, z))).map(|f| (cmd.to_string(), f));
+                    self.objlib = Some(l);
+                }
+            }
             "skylib" => {
                 if let Some(mut l) = skylib::SkyLib::load(&self.bryce) {
                     l.current = self.scene_data.as_ref().map(|sc| skylib::sky_preview(sc));
@@ -2683,6 +2693,10 @@ impl App {
     fn palette_action(&mut self, name: &str, x: i32, y: i32, alt: bool) -> bool {
         if name == "sky&fog plopup" && skylib::enabled() {
             self.command_core("skylib");
+            return true;
+        }
+        if name == "create plopup" && objlib::enabled() {
+            self.command_core("objlib");
             return true;
         }
         if std::env::var_os("REBORN_POPUP_OLD").is_none() {
@@ -3795,7 +3809,7 @@ impl App {
     /// at the top palette's corner + (15, 5) (duck: 395, 237 with the palette at 380, 232;
     /// oldcanyon: 475, 297 with it at 460, 292). REBORN_SKYLIB_CENTRE centres it too.
     fn form_xy(&self, cmd: &str, w: i32, h: i32) -> (i32, i32) {
-        if cmd == "skylib" && std::env::var_os("REBORN_SKYLIB_CENTRE").is_none() {
+        if (cmd == "skylib" || cmd == "objlib" || cmd == "matlib") && std::env::var_os("REBORN_SKYLIB_CENTRE").is_none() {
             if let Some(p) = self.ws.palettes.get(1) {
                 return (p.x + 15, p.y + 5);
             }
@@ -3820,6 +3834,17 @@ impl App {
             f.set_check(if frames { "check frames" } else { "check time" }, true);
             if let Some(l) = f.labels.iter_mut().find(|l| l.0 == "text mode") {
                 l.1 = if frames { "Frames".into() } else { "SMPTE".into() };
+            }
+            return;
+        }
+        if cmd == "objlib" || cmd == "matlib" {
+            let fonts = &self.ws.fonts;
+            if let Some(l) = self.objlib.as_mut() {
+                if l.fired(&a) {
+                    if let Some(nf) = l.open(&self.bryce, &|f, s, z| fonts.get(f).map_or(s.len() as f32 * z * 0.5, |x| x.width(s, z))) {
+                        *f = nf;
+                    }
+                }
             }
             return;
         }
@@ -3872,6 +3897,13 @@ impl App {
             return;
         }
         match cmd.as_str() {
+            "objlib" | "matlib" => {
+                // Adding the picked preset to the scene is not done yet.
+                if let Some(p) = self.objlib.take().and_then(|l| l.sel.and_then(|k| l.presets.into_iter().nth(k))) {
+                    eprintln!("bryce-reborn: preset {:?} picked (adding it is not implemented)", p.name);
+                }
+                self.refresh();
+            }
             "skylib" => {
                 // OK with a preset picked: its sky and sun replace the scene's.
                 let lib = self.skylib.take();
@@ -6079,9 +6111,9 @@ impl ApplicationHandler for App {
                 // opens the preset library (real/lib: duck click 612,243; real/lib2: oldcanyon
                 // 692,302, from the Create tab too).
                 if skylib::enabled() {
-                    let plop = self.ws.palettes.get(1).and_then(|p| p.ui.elements.iter().enumerate().find(|(ei, e)| e.name == "sky&fog plopup" && p.rect(*ei).contains(cx - p.x, cy - p.y)).map(|_| ()));
-                    if plop.is_some() {
-                        self.command_core("skylib");
+                    let plop = self.ws.palettes.get(1).and_then(|p| p.ui.elements.iter().enumerate().find(|(ei, e)| (e.name == "sky&fog plopup" || e.name == "create plopup" && objlib::enabled()) && p.rect(*ei).contains(cx - p.x, cy - p.y)).map(|(_, e)| e.name.clone()));
+                    if let Some(n) = plop {
+                        self.command_core(if n == "create plopup" { "objlib" } else { "skylib" });
                         if let Some(w) = &self.window {
                             w.request_redraw();
                         }
@@ -6197,7 +6229,7 @@ fn main() {
     }
     // Headless check: REBORN_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("REBORN_SNAPSHOT") {
-        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, skyedit: None, skylib: None, playing: None, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, skyedit: None, skylib: None, objlib: None, playing: None, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
         app.render_doc();
         // REBORN_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
         if let Ok(script) = std::env::var("REBORN_SCRIPT") {
@@ -6697,7 +6729,7 @@ fn main() {
     }
     let el = EventLoop::new().expect("event loop");
     PROXY.set(std::sync::Mutex::new(el.create_proxy())).ok();
-    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, skyedit: None, skylib: None, playing: None, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, skyedit: None, skylib: None, objlib: None, playing: None, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
     el.run_app(&mut app).expect("run");
 }
 

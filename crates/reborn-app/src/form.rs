@@ -45,6 +45,13 @@ pub struct Form {
     /// 1 px outlines (left, top, right, bottom inclusive, colour) over everything else (the
     /// preset library's red frame round the picked cell).
     pub boxes: Vec<((i32, i32, i32, i32), [u8; 4])>,
+    /// List rows drawn right-aligned in their element's own text style: (element, text, on);
+    /// the on row near black, the others light grey (the preset libraries' category list).
+    pub right_labels: Vec<(String, String, bool)>,
+    /// Text lines from an element's top-left, `step` px apart, in the style named after the
+    /// element (the preset libraries' name and description: real/olib2 shows the name in
+    /// "preset name"'s helvetica 20, not the ixtx's "category text" 14).
+    pub lines: Vec<(String, Vec<String>, f32)>,
     /// The red tick for lone checks when the file has none (borrowed from docsetup.dat).
     pub tick: Option<Image>,
     ok: String,
@@ -170,6 +177,8 @@ impl Form {
             pictures: Vec::new(),
             fills: Vec::new(),
             boxes: Vec::new(),
+            right_labels: Vec::new(),
+            lines: Vec::new(),
             tick: None,
             ok,
             cancel,
@@ -194,6 +203,11 @@ impl Form {
     /// The file's picture `name`, if it has one.
     pub fn image(&self, name: &str) -> Option<&Image> {
         self.ui.images.get(name).map(|i| &**i)
+    }
+
+    /// The font and size of the style named after an element.
+    pub fn own_style(&self, name: &str) -> Option<(String, f32)> {
+        self.ui.styles.get(name).map(|s| (s.font.clone(), s.size))
     }
 
     /// An element's rect (left, top, right, bottom).
@@ -365,6 +379,26 @@ impl Form {
         for (n, i) in &self.overlays {
             if let Some(r) = self.rect(n) {
                 reborn_core::ui::blit_alpha(px, w, h, i, ox + r.0, oy + r.1, 256);
+            }
+        }
+        for (n, l, on) in &self.right_labels {
+            let Some(r) = self.rect(n) else { continue };
+            let style = self.ui.texts.get(n.as_str()).and_then(|t| self.ui.styles.get(&t.1));
+            if let Some(st) = style {
+                // Real objects library (real/olib): the open row's ink reaches 10, the others'
+                // 150 (not the style's 105), and both end at the element's right edge (ftext's
+                // right alignment stops 2 px in).
+                let argb = if *on { 0xff0a_0a0a } else { 0xff96_9696 };
+                let _ = st.argb;
+                ft(px, [ox + r.0, oy + r.1, ox + r.2 + 2, oy + r.3], l, &st.font, st.size, argb, 0x20);
+            }
+        }
+        for (n, ls, step) in &self.lines {
+            let (Some(r), Some(st)) = (self.rect(n), self.ui.styles.get(n.as_str())) else { continue };
+            for (i, l) in ls.iter().enumerate() {
+                // 1 px left of the rect: real Sky&Fog and Objects library names (fitted 4.8 -> 2.0).
+                let y = oy + r.1 + (i as f32 * step).round() as i32;
+                ft(px, [ox + r.0 - 1, y, ox + r.2, y + r.3 - r.1], l, &st.font, st.size, st.argb, 0);
             }
         }
         for &((l, t, r, b), c) in &self.boxes {
