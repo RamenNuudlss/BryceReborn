@@ -709,27 +709,20 @@ fn outline_n(shape: &Shape, N: usize) -> Vec<(Vec3, Vec3)> {
 const CAMERA_STROKE: usize = usize::MAX - 16;
 const CAMERA_BODY: usize = usize::MAX - 15;
 
-/// The camera's body: a box about the camera's position with an X across its lens face, in
-/// blue (real/amb1, the Motion Lab preview of duck: a 20 px square with its diagonals (1.8
-/// units across from the fitted preview eye), lines of
-/// (155, 158, 222) on paper 222, i.e. (90, 96, 222) at the usual half opacity).
-/// REBORN_WIRE_CAMBODY=<edge length>.
+/// The camera's body: a flat square about the camera's position, across its view, with an X
+/// corner to corner, in blue. Real/amb1 (duck's Motion Lab preview): a 20 px square with its
+/// diagonals, lines of (155, 158, 222) on paper 222, i.e. (90, 96, 222) at the usual half
+/// opacity; real arrangingobjectscompleted (saved in Director's View): a 78 x 74 px square
+/// centred within 3 px of ours, with no depth. Edge 2.1 fits both sizes. REBORN_WIRE_CAMBODY=<edge
+/// length>.
 fn camera_body(cam: &Camera, w: usize, h: usize) -> Vec<(Vec3, Vec3)> {
-    let s = std::env::var("REBORN_WIRE_CAMBODY").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.8) * 0.5;
+    let s = std::env::var("REBORN_WIRE_CAMBODY").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(2.1) * 0.5;
     let p = Projector::new(cam, w, h);
-    let at = |x: f32, y: f32, z: f32| p.pos + (p.right * x + p.up * y + p.fwd * z) * s;
-    let mut out = Vec::new();
-    for z in [-1.0, 1.0] {
-        let q = [at(-1.0, -1.0, z), at(1.0, -1.0, z), at(1.0, 1.0, z), at(-1.0, 1.0, z)];
-        for k in 0..4 {
-            out.push((q[k], q[(k + 1) % 4]));
-        }
-    }
-    for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
-        out.push((at(x, y, -1.0), at(x, y, 1.0)));
-    }
-    out.push((at(-1.0, -1.0, 1.0), at(1.0, 1.0, 1.0)));
-    out.push((at(1.0, -1.0, 1.0), at(-1.0, 1.0, 1.0)));
+    let at = |x: f32, y: f32| p.pos + (p.right * x + p.up * y) * s;
+    let q = [at(-1.0, -1.0), at(1.0, -1.0), at(1.0, 1.0), at(-1.0, 1.0)];
+    let mut out: Vec<(Vec3, Vec3)> = (0..4).map(|k| (q[k], q[(k + 1) % 4])).collect();
+    out.push((q[0], q[2]));
+    out.push((q[1], q[3]));
     out
 }
 

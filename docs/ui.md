@@ -518,7 +518,8 @@ scene (blurred mean difference over the document, `wfscore.py`).
 Open: the real group selection box is a few pixels larger than ours; ungrouping a file group is
 not written back on save; calypso's group boxes sit on real lines for only two thirds of their
 pixels; in arrangingobjectscompleted real draws the water plane's grid grey and sparse where ours
-is blue and dense, and a blue square with a cross at the top left that we do not draw.
+is blue and dense. (Its blue square with a cross at the top left is the camera's body, the
+document being saved in Director's View; ours now draws it within 3 px, see Director's View.)
 
 ### Terrain wire density (open)
 
@@ -532,9 +533,8 @@ terrains prefer 16), the top byte of flag word 0x10c (0x08 in both calypso and o
 adaptive right-triangle mesh (`REBORN_WIRE_TADAPT=<error>,<depth>`: 0.02,10 gives arranging 0.868
 but oldcanyon 9.349 and calypso 2.163). The default stays 32 until the rule is found.
 
-Also open in arrangingobjectscompleted: real draws a blue square with a cross and dotted lines at
-the top left of the document, which looks like the scene's camera seen from the director's view;
-we draw no camera object.
+The blue square with a cross and the dotted lines at the top left of arrangingobjectscompleted
+are its camera seen in Director's View; ours draws them (see Director's View).
 
 ## Object Attributes dialog
 
@@ -1070,7 +1070,9 @@ What the items do here:
   the nano preview follows. The document camera shows as dotted lines (one pixel on, one off)
   from it through its view's corners to a frame 21.8 units ahead, cut at the ground, with a
   dotted bluish shadow (fitted on duck: the lines land pixel for pixel; 92% of real's camera
-  pixels lie within 2 px of ours). Camera View returns to the document camera; while either
+  pixels lie within 2 px of ours). The camera's body is a flat blue square 2.1 units across
+  with an X, centred on it (real arrangingobjectscompleted, saved in Director's View: 78 x 74
+  px, centred within 3 px of ours). Camera View returns to the document camera; while either
   view is shown the other keeps its camera. Opening a file saved in Director's view starts
   there. REBORN_NODIRECTOR: the item does nothing; REBORN_WIRE_NOCAMOBJ: no camera lines;
   REBORN_WIRE_CAMLEN: the frame's distance.
