@@ -25,11 +25,16 @@ pub struct Form {
     /// Clickable elements that are neither fields nor checks (presets); a click is left in `fired`.
     pub actions: Vec<String>,
     pub fired: Option<String>,
+    /// Checks drawn as list rows (Document Setup's render resolutions): the "<name> title" text
+    /// element holds the row's ixtx text; the on row is inverted (black bar, white text).
+    pub rows: Vec<String>,
     /// Linking / Animation tabs (Camera dialog).
     pub tabs: Option<crate::tabs::Tabs>,
     ok: String,
     cancel: String,
     editing: Option<(usize, String)>,
+    /// The edited field's text is selected (typing replaces it): Document Setup opens so.
+    sel_all: bool,
 }
 
 fn opaque(i: &Image) -> Image {
@@ -56,8 +61,52 @@ impl Form {
         // Panels first (backgrounds, titles, strips), then button faces on top.
         let mut panels: Vec<_> = ui.elements.iter().skip(1).filter(|e| !skip.iter().any(|p| e.name.starts_with(p))).filter_map(|e| ui.images.get(&e.name).map(|i| (e, i))).collect();
         panels.sort_by_key(|(e, _)| -(e.rect.width() * e.rect.height()));
+        // Panels are copied exactly (REBORN_FORM_OLD: the alpha-255 blend, 1 level short).
+        let old = std::env::var_os("REBORN_FORM_OLD").is_some();
+        // A file whose backdrop is not an element (prefs.dat's 227 x 205 "prefs back"): its
+        // largest free image goes at the dialog's corner (it was left blank grey before).
+        if !old && !panels.iter().any(|(e, _)| e.rect.left == 0 && e.rect.top == 0) {
+            let free = ui.images.iter().filter(|(n, _)| !ui.elements.iter().any(|e| &e.name == *n)).max_by_key(|(_, i)| i.w * i.h);
+            if let Some((_, i)) = free.filter(|(_, i)| i.w * 2 >= w as usize && i.h * 2 >= h as usize) {
+                reborn_core::ui::blit_alpha(&mut bg.px, bg.w, bg.h, i, 0, 0, reborn_core::ui::OPAQUE);
+            }
+        }
         for (e, i) in panels {
-            blit(&mut bg.px, bg.w, bg.h, &opaque(i), e.rect.left, e.rect.top);
+            if old {
+                blit(&mut bg.px, bg.w, bg.h, &opaque(i), e.rect.left, e.rect.top);
+            } else {
+                reborn_core::ui::blit_alpha(&mut bg.px, bg.w, bg.h, i, e.rect.left, e.rect.top, reborn_core::ui::OPAQUE);
+            }
+        }
+        // Colour elements without art (Document Setup's "bottom color strip": the real dialog's
+        // bar beside OK / Cancel is its 113 grey, as in the Light Lab).
+        if !old {
+            // A check's colour (the render-resolution rows' black) is its "on" bar, drawn later.
+            for e in ui.elements.iter().skip(1).filter(|e| !ui.images.contains_key(&e.name) && !checks.iter().any(|c| c.0 == e.name)) {
+                if let Some(c) = ui.colors.get(&e.name) {
+                    for y in e.rect.top.max(0)..e.rect.bottom.min(h) {
+                        for x in e.rect.left.max(0)..e.rect.right.min(w) {
+                            bg.px[(y * w + x) as usize] = [c[0], c[1], c[2], 255];
+                        }
+                    }
+                }
+            }
+        }
+        // OK / Cancel sit on the bottom strip's colour (real Document Setup: 113 grey under the
+        // tick and cross, where the art has nothing).
+        if !old {
+            if let Some(c) = ui.colors.get("bottom color strip") {
+                for e in ui.elements.iter().filter(|e| e.name == "ok" || e.name == "cancel") {
+                    if ui.images.contains_key(&e.name) {
+                        continue;
+                    }
+                    for y in e.rect.top.max(0)..e.rect.bottom.min(h) {
+                        for x in e.rect.left.max(0)..e.rect.right.min(w) {
+                            bg.px[(y * w + x) as usize] = [c[0], c[1], c[2], 255];
+                        }
+                    }
+                }
+            }
         }
         let find = |names: &[&str]| names.iter().find(|n| ui.elements.iter().any(|e| e.name == **n)).map(|s| s.to_string()).unwrap_or_default();
         let ok = find(&["ok", "ok button"]);
@@ -81,10 +130,12 @@ impl Form {
             radios: radios.iter().map(|g| g.iter().map(|s| s.to_string()).collect()).collect(),
             actions: Vec::new(),
             fired: None,
+            rows: Vec::new(),
             tabs: None,
             ok,
             cancel,
             editing: None,
+            sel_all: false,
         })
     }
 
@@ -121,6 +172,20 @@ impl Form {
     }
 
     pub fn draw(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, text: &dyn Fn(&mut [[u8; 4]], i32, i32, &str, [u8; 4])) {
+        self.draw_with(px, w, h, ox, oy, text, None);
+    }
+
+    /// As `draw`; with `ft` (outline-font text: rect, string, font, size, argb, flags) the fields
+    /// and checks take the original's look: the background art already holds the white field
+    /// boxes and grey radio balls, so values are drawn into them in helvetica 8, centred, black
+    /// (real Animation Setup capture: digits 6 px tall from the box top + 1), "text mode" in its
+    /// own ixtx style, and an on check is the file's "microbead" image (red dot) over its ball.
+    /// REBORN_FORM_OLD keeps the flat grey boxes and black squares.
+    pub fn draw_with(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, text: &dyn Fn(&mut [[u8; 4]], i32, i32, &str, [u8; 4]), ft: Option<&dyn Fn(&mut [[u8; 4]], [i32; 4], &str, &str, f32, u32, u32) -> bool>) {
+        let ft = ft.filter(|_| std::env::var_os("REBORN_FORM_OLD").is_none());
+        if ft.is_some() {
+            return self.draw_new(px, w, h, ox, oy, text, ft.unwrap());
+        }
         blit(px, w, h, &self.background, ox, oy);
         if let Some(t) = &self.tabs {
             if t.draw(&self.ui, px, w, h, ox, oy, text, &|p, r, s, _f, _size, argb, _flags| {
@@ -174,6 +239,136 @@ impl Form {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn draw_new(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, text: &dyn Fn(&mut [[u8; 4]], i32, i32, &str, [u8; 4]), ft: &dyn Fn(&mut [[u8; 4]], [i32; 4], &str, &str, f32, u32, u32) -> bool) {
+        // The dialog is a solid window: copied exactly (an alpha-255 blend lands 1-2 levels
+        // short; real Animation Setup matches the "background" art pixel for pixel).
+        reborn_core::ui::blit_alpha(px, w, h, &self.background, ox, oy, reborn_core::ui::OPAQUE);
+        if let Some(t) = &self.tabs {
+            if t.draw(&self.ui, px, w, h, ox, oy, text, &|p, r, s, f, size, argb, flags| ft(p, r, s, f, size, argb, flags)) {
+                return;
+            }
+        }
+        // Field text sits 1 px lower than ftext's baseline rule (real capture: dialog diff 2.2 -> 2.0).
+        let dy: i32 = std::env::var("REBORN_FORM_DY").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+        let mut field = |px: &mut [[u8; 4]], r: (i32, i32, i32, i32), s: &str| {
+            let rr = [ox + r.0, oy + r.1 + dy, ox + r.2, oy + r.3 + dy];
+            if !ft(px, rr, s, "helvetica", 8.0, 0xff00_0000, 0x80) {
+                text(px, rr[0] + 2, rr[1] + 2, s, [0, 0, 0, 255]);
+            }
+        };
+        for (i, (n, v)) in self.fields.iter().enumerate() {
+            let Some(r) = self.rect(n) else { continue };
+            if let (true, Some((k, t))) = (self.sel_all, &self.editing) {
+                if *k == i {
+                    // Selected text: the Windows highlight (10, 36, 106) one pixel round the
+                    // glyphs, the text white (real capture: box 175..187 x 69..78 on "640").
+                    let rr = [ox + r.0, oy + r.1 + dy, ox + r.2, oy + r.3 + dy];
+                    let mut probe = vec![[255u8, 255, 255, 255]; w * h];
+                    ft(&mut probe, rr, t, "helvetica", 8.0, 0xff00_0000, 0x80);
+                    let (mut x0, mut x1) = (i32::MAX, i32::MIN);
+                    for y in rr[1].max(0)..rr[3].min(h as i32) {
+                        for x in rr[0].max(0)..rr[2].min(w as i32) {
+                            if probe[y as usize * w + x as usize][0] < 200 {
+                                x0 = x0.min(x);
+                                x1 = x1.max(x);
+                            }
+                        }
+                    }
+                    if x0 <= x1 {
+                        for y in (oy + r.1).max(0)..(oy + r.1 + 10).min(h as i32) {
+                            for x in (x0 - 1).max(0)..(x1 + 2).min(w as i32) {
+                                px[y as usize * w + x as usize] = [10, 36, 106, 255];
+                            }
+                        }
+                    }
+                    ft(px, rr, t, "helvetica", 8.0, 0xffff_ffff, 0x80);
+                    continue;
+                }
+            }
+            let s = match &self.editing {
+                Some((k, t)) if *k == i => format!("{t}_"),
+                _ if v.fract() == 0.0 => {
+                    // Minutes, seconds and frames show two digits ("00"), as the original.
+                    let two = n.ends_with(" minute") || n.ends_with(" second") || n.ends_with(" frame");
+                    if two { format!("{v:02.0}") } else { format!("{v:.0}") }
+                }
+                _ => format!("{v:.2}"),
+            };
+            field(px, r, &s);
+        }
+        for (k, (n, t)) in self.texts.iter().enumerate() {
+            let Some(r) = self.rect(n) else { continue };
+            let s = match &self.editing {
+                Some((e, t)) if *e == 1000 + k => format!("{t}_"),
+                _ => t.clone(),
+            };
+            field(px, r, &s);
+        }
+        for (n, l) in &self.labels {
+            let Some(r) = self.rect(n) else { continue };
+            let rr = [ox + r.0, oy + r.1, ox + r.2, oy + r.3];
+            let ixtx = self.ui.texts.get(n.as_str());
+            let style = ixtx.and_then(|t| self.ui.styles.get(&t.1)).or_else(|| self.ui.styles.get(n.as_str()));
+            // A list row: its ixtx text on the left (6 px in), ours right-aligned (4 px in); the
+            // on row is a bar of the row's colour element (black) over its rect with light text
+            // (real Document Setup capture: bar x 20..247, y 210..224 for the element 20,210-248,225).
+            if let Some(row) = n.strip_suffix(" title").filter(|row| self.rows.iter().any(|x| x == row)) {
+                let on = self.check(row);
+                if on {
+                    let c = self.ui.colors.get(row.to_string().as_str()).copied().unwrap_or([0, 0, 0, 255]);
+                    for y in rr[1].max(0)..rr[3].min(h as i32) {
+                        for x in rr[0].max(0)..rr[2].min(w as i32) {
+                            px[y as usize * w + x as usize] = [c[0], c[1], c[2], 255];
+                        }
+                    }
+                }
+                if let Some(st) = style {
+                    let white = std::env::var("REBORN_FORM_ROWWHITE").ok().and_then(|v| u32::from_str_radix(&v, 16).ok()).unwrap_or(0xffee_eeee);
+                    let argb = if on { white } else { st.argb };
+                    // On-row text peaks at 236 on the real capture (not 255): ee grey.
+                    // Glyphs y 198..206 / x 26..241 on the real "render res 0" row (20,195-248,210).
+                    let t = [rr[0] + 5, rr[1] + 2, rr[2] - 4, rr[3] + 2];
+                    ft(px, t, ixtx.map_or("", |x| x.0.as_str()), &st.font, st.size, argb, 0);
+                    ft(px, t, l, &st.font, st.size, argb, 0x20);
+                }
+                continue;
+            }
+            // Centred when the ixtx flags have 0x80 without 0x40: inferred from three real
+            // labels (doc title 0xa3 centred; "text mode" 0xfc and the rows' 0x63 left).
+            let centre = ixtx.map_or(0, |t| if t.2 & 0xc0 == 0x80 { 0x80 } else { 0 });
+            let centre = if std::env::var_os("REBORN_FORM_LEFTLABEL").is_some() { 0 } else { centre };
+            match style {
+                Some(st) if ft(px, rr, l, &st.font, st.size, st.argb, centre) => {}
+                _ => text(px, rr[0] + 16, rr[1] + (r.3 - r.1 - 8) / 2, l, [40, 40, 40, 255]),
+            }
+        }
+        let bead = self.ui.images.get("microbead").or_else(|| self.ui.images.get("button on"));
+        // A lone check (not in a radio group) shows the red tick "check selected" where the file
+        // has one (real Document Setup: Constrain Proportions).
+        let tick = self.ui.images.get("check selected").or_else(|| self.ui.images.get("check on"));
+        let (bx, by): (i32, i32) = std::env::var("REBORN_FORM_BEAD").ok().and_then(|v| v.split_once(',').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))).unwrap_or((0, 0));
+        for (n, on) in &self.checks {
+            let Some(r) = self.rect(n) else { continue };
+            if *on && !self.rows.contains(n) {
+                let radio = self.radios.iter().any(|g| g.contains(n));
+                if let Some(i) = if radio { bead } else { tick.or(bead) } {
+                    blit(px, w, h, i, ox + r.0 + bx, oy + r.1 + by);
+                }
+            }
+        }
+    }
+
+    /// Focus number field `i` with its text selected, as Document Setup opens (the real dialog
+    /// shows the width "640" highlighted).
+    pub fn focus(&mut self, i: usize) {
+        if let Some((_, v)) = self.fields.get(i) {
+            let s = if v.fract() == 0.0 { format!("{v:.0}") } else { format!("{v:.2}") };
+            self.editing = Some((i, s));
+            self.sel_all = true;
+        }
+    }
+
     pub fn text(&self, name: &str) -> String {
         self.texts.iter().find(|(n, _)| n == name).map(|t| t.1.clone()).unwrap_or_default()
     }
@@ -210,6 +405,7 @@ impl Form {
                 return LabResult::Redraw;
             }
         }
+        self.sel_all = false;
         for i in 0..self.fields.len() {
             if inside(self.rect(&self.fields[i].0)) {
                 self.editing = Some((i, String::new()));
@@ -258,12 +454,16 @@ impl Form {
                 _ => 0,
             };
             self.commit();
+            self.sel_all = false;
             if !self.fields.is_empty() {
                 self.editing = Some((next, String::new()));
             }
             return LabResult::Redraw;
         }
         if let Some((_, t)) = &mut self.editing {
+            if std::mem::take(&mut self.sel_all) {
+                t.clear();
+            }
             if backspace {
                 t.pop();
             } else {

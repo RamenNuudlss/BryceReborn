@@ -630,6 +630,8 @@ impl TimeRoom {
                     "drawer 5" => Some(TrAction::Transport("play")),
                     "drawer 6" => Some(TrAction::Transport("next")),
                     "drawer 7" => Some(TrAction::Transport("end")),
+                    // Real duck capture (amb7): drawer 1 opens Animation Setup; drawer 8 changes nothing.
+                    "drawer 1" if std::env::var_os("REBORN_TR_NOSETUP").is_none() => Some(TrAction::SetupTime),
                     "drawer 1" | "drawer 8" => Some(TrAction::Redraw),
                     _ => None,
                 };

@@ -1343,7 +1343,7 @@ impl App {
                 // Document and render resolution from the file's settings block.
                 if let Some((w, h)) = imp.doc_size {
                     self.doc_res = (w as _, h as _);
-                    self.render_res = 0;
+                    self.render_res = RES_1X;
                     if let Some((rw, _, _)) = imp.scene.screen_render {
                         if let Some(k) = RENDER_RES.iter().position(|&(n, d)| (w as usize * n / d).abs_diff(rw) <= 1) {
                             self.render_res = k;
@@ -2386,18 +2386,36 @@ impl App {
                 let aa = ["check aa", "check aa normal", "check aa fine"];
                 let res: Vec<String> = (0..RENDER_RES.len()).map(|k| format!("render res {k}")).collect();
                 let res_ref: Vec<&str> = res.iter().map(|s| s.as_str()).collect();
-                let checks: Vec<(&str, bool)> = aa
-                    .iter()
-                    .enumerate()
-                    .map(|(k, n)| (*n, k as u32 == self.doc_aa))
+                // AntiAliasing is a check of its own with Normal / Superfine as its choice. Real
+                // duck (flag word 0x23bf) and animatecamera (0x63bf) both open with all three off,
+                // so it is not the document's 0x2000 / 0x4000 bit: shown on only after
+                // "Antialiased Render" (doc_aa 2). REBORN_FORM_OLD keeps one radio group.
+                let old = std::env::var_os("REBORN_FORM_OLD").is_some();
+                let aa_on = self.doc_aa == 2;
+                let aa_checks: Vec<(&str, bool)> = if old {
+                    aa.iter().enumerate().map(|(k, n)| (*n, k as u32 == self.doc_aa)).collect()
+                } else {
+                    vec![("check aa", aa_on), ("check aa normal", aa_on), ("check aa fine", false)]
+                };
+                let checks: Vec<(&str, bool)> = aa_checks
+                    .into_iter()
                     .chain([("constrain prop", true), ("check report", self.report_time)])
                     .chain(res_ref.iter().enumerate().map(|(k, n)| (*n, k == self.render_res)))
                     .collect();
                 let (dw, dh) = self.doc_res;
-                self.form = form::Form::open(&self.bryce, "docsetup.dat", &[("doc res x", w), ("doc res y", h), ("doc aspect x", w / g), ("doc aspect y", h / g)], &checks, &[&aa, &res_ref]).map(|mut f| {
+                let aa_group: &[&str] = if old { &aa } else { &aa[1..] };
+                let title = self.scene.as_deref().and_then(|p| std::path::Path::new(p).file_stem().map(|s| s.to_string_lossy().into_owned())).unwrap_or_else(|| "Untitled".into());
+                self.form = form::Form::open(&self.bryce, "docsetup.dat", &[("doc res x", w), ("doc res y", h), ("doc aspect x", w / g), ("doc aspect y", h / g)], &checks, &[aa_group, &res_ref]).map(|mut f| {
                     // Render resolution: a multiple of the document size, as Bryce lists it.
                     for (k, (num, den)) in RENDER_RES.iter().enumerate() {
-                        f.labels.push((format!("render res {k} title"), format!("{num}:{den}  ({} x {})", dw * num / den, dh * num / den)));
+                        let (rw, rh) = (dw * num / den, dh * num / den);
+                        f.labels.push((format!("render res {k} title"), if old { format!("{num}:{den}  ({rw} x {rh})") } else { format!("{rw} x {rh}") }));
+                    }
+                    if !old {
+                        // Rows with the ixtx ratio on the left; the document's name over the fields.
+                        f.rows = res.clone();
+                        f.labels.push(("doc title".into(), title));
+                        f.focus(0);
                     }
                     f.actions = (0..DOC_PRESETS.len()).map(|k| format!("doc size{k}")).collect();
                     (cmd.to_string(), f)
@@ -2405,21 +2423,32 @@ impl App {
             }
             "aset" => {
                 let (d, fps) = (self.anim[0].max(0.0), self.anim[1].max(1.0));
+                // Whole frames are truncated: real Animation Setup shows duck's 20.05 s at 15 fps as
+                // 20:00 / 300 and oldcanyon's 10.03 s at 24 fps as 10:00 / 240. REBORN_ASET_ROUND
+                // keeps rounding.
+                let round = std::env::var_os("REBORN_ASET_ROUND").is_some();
+                let frames = |t: f32| if round { (t * fps).round() } else { (t * fps + 1e-3).floor() };
                 let split = |t: f32| {
-                    let s = t.floor();
-                    [(s / 3600.0).floor(), ((s / 60.0) % 60.0).floor(), s % 60.0, ((t - s) * fps).round()]
+                    let n = frames(t);
+                    let s = (n / fps).floor();
+                    [(s / 3600.0).floor(), ((s / 60.0) % 60.0).floor(), s % 60.0, n - s * fps]
                 };
                 let (c, dd) = (split(self.time as f32), split(d));
                 let f: Vec<(&str, f32)> = vec![
                     ("text cur hour", c[0]), ("text cur minute", c[1]), ("text cur second", c[2]), ("text cur frame", c[3]),
                     ("text dur hour", dd[0]), ("text dur minute", dd[1]), ("text dur second", dd[2]), ("text dur frame", dd[3]),
-                    ("text fps", fps), ("text cur number", (self.time as f32 * fps).round()), ("text dur number", (d * fps).round()),
+                    ("text fps", fps), ("text cur number", frames(self.time as f32)), ("text dur number", frames(d)),
                 ];
                 let modes = ["check once", "check repeat", "check pendulum"];
                 let tf = self.time_frames;
-                self.form = form::Form::open(&self.bryce, "edittime.dat", &f, &[("check once", true), ("check repeat", false), ("check pendulum", false), ("check time", !tf), ("check frames", tf), ("check scale", true), ("check crop", false)], &[&modes, &["check time", "check frames"], &["check scale", "check crop"]]).map(|mut f| {
+                // Real Animation Setup on duck and oldcanyon opens with "Extend or Clip" set;
+                // REBORN_ASET_SCALE keeps the old "Scale" default.
+                let scale = std::env::var_os("REBORN_ASET_SCALE").is_some();
+                self.form = form::Form::open(&self.bryce, "edittime.dat", &f, &[("check once", true), ("check repeat", false), ("check pendulum", false), ("check time", !tf), ("check frames", tf), ("check scale", scale), ("check crop", !scale)], &[&modes, &["check time", "check frames"], &["check scale", "check crop"]]).map(|mut f| {
                     // "text mode" names the display mode; clicking it switches SMPTE / frames.
-                    f.labels.push(("text mode".into(), if tf { "Frames".into() } else { "SMPTE".into() }));
+                    // Real capture (duck, oldcanyon): the label reads "Current" in its ixtx style.
+                    let cur = if std::env::var_os("REBORN_FORM_OLD").is_some() { if tf { "Frames" } else { "SMPTE" } } else { "Current" };
+                    f.labels.push(("text mode".into(), cur.into()));
                     f.actions.push("text mode".into());
                     (cmd.to_string(), f)
                 });
@@ -3522,8 +3551,14 @@ impl App {
                 self.doc_res = (w as usize, h as usize);
                 set_layout(None, Some(self.doc_res));
                 self.ws.relayout();
-                self.doc_aa = ["check aa", "check aa normal", "check aa fine"].iter().position(|n| f.check(n)).unwrap_or(1) as u32;
-                self.render_res = (0..RENDER_RES.len()).position(|k| f.check(&format!("render res {k}"))).unwrap_or(0);
+                if std::env::var_os("REBORN_FORM_OLD").is_some() {
+                    self.doc_aa = ["check aa", "check aa normal", "check aa fine"].iter().position(|n| f.check(n)).unwrap_or(1) as u32;
+                } else {
+                    // The AntiAliasing check is "Antialiased Render" (doc_aa 2); off keeps the
+                    // normal render.
+                    self.doc_aa = if f.check("check aa") { 2 } else { self.doc_aa.min(1) };
+                }
+                self.render_res = (0..RENDER_RES.len()).position(|k| f.check(&format!("render res {k}"))).unwrap_or(RES_1X);
                 self.report_time = f.check("check report");
                 eprintln!("bryce-reborn: document {}x{} aa {}", w, h, self.doc_aa);
             }
@@ -4805,8 +4840,12 @@ impl App {
             b.draw(&mut px, ws_w(), ws_h(), (ws_w() as i32 - browser::W) / 2, (ws_h() as i32 - browser::H) / 2, &|p, x, y, s, c| text(p, x, y, s, c));
         }
         if let Some((_, f)) = &self.form {
-            let (x, y) = ((ws_w() as i32 - f.w) / 2, (ws_h() as i32 - f.h) / 2);
-            f.draw(&mut px, ws_w(), ws_h(), x, y, &|p, x, y, s, c| text(p, x, y, s, c));
+            let (x, y) = form_origin(f.w, f.h);
+            // Real Animation Setup casts the same drop shadow as the labs (REBORN_FORM_OLD: none).
+            if std::env::var_os("REBORN_FORM_OLD").is_none() {
+                drop_shadow(&mut px, ws_w(), ws_h(), (x, y, f.w, f.h));
+            }
+            f.draw_with(&mut px, ws_w(), ws_h(), x, y, &|p, x, y, s, c| text(p, x, y, s, c), Some(&|p, r, s, f, size, argb, flags| self.ws.ftext(p, r, s, f, size, argb, flags)));
         }
         if let Some((_, items, x, y)) = &self.popup {
             let (x0, y0, w) = popup_box(items, *x, *y);
@@ -5213,7 +5252,7 @@ impl ApplicationHandler for App {
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if self.form.is_some() => {
                 let (cx, cy) = self.ws_cursor();
                 let f = &mut self.form.as_mut().unwrap().1;
-                let (x, y) = ((ws_w() as i32 - f.w) / 2, (ws_h() as i32 - f.h) / 2);
+                let (x, y) = form_origin(f.w, f.h);
                 let r = f.press(cx - x, cy - y);
                 self.form_fired();
                 self.lab_result(r);
@@ -5667,7 +5706,7 @@ fn main() {
     }
     // Headless check: REBORN_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("REBORN_SNAPSHOT") {
-        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_tracks: false, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: 0, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_tracks: false, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
         app.render_doc();
         // REBORN_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
         if let Ok(script) = std::env::var("REBORN_SCRIPT") {
@@ -6146,12 +6185,24 @@ fn main() {
     }
     let el = EventLoop::new().expect("event loop");
     PROXY.set(std::sync::Mutex::new(el.create_proxy())).ok();
-    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_tracks: false, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: 0, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 0, camera_tracks: false, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], playing: None, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
     el.run_app(&mut app).expect("run");
 }
 
 /// Document Setup render resolutions: render size = document size × num / den.
-const RENDER_RES: [(usize, usize); 7] = [(1, 1), (2, 1), (3, 1), (4, 1), (1, 2), (1, 4), (1, 8)];
+/// Top-left of a centred setup dialog. Odd sizes round right and down, as the labs (real
+/// Document Setup, 394 x 323, sits at y 351; Animation Setup, 350 x 230, at 465, 397).
+/// REBORN_FORM_OLD rounds up and left.
+fn form_origin(w: i32, h: i32) -> (i32, i32) {
+    let k = if std::env::var_os("REBORN_FORM_OLD").is_some() { 0 } else { 1 };
+    ((ws_w() as i32 - w + k) / 2, (ws_h() as i32 - h + k) / 2)
+}
+
+/// Document Setup's render resolutions, top to bottom, as the real dialog lists them (ixtx
+/// "1 : 0.25" .. "1 : 4.00" on "render res 0..6 title").
+const RENDER_RES: [(usize, usize); 7] = [(1, 4), (1, 2), (1, 1), (3, 2), (2, 1), (3, 1), (4, 1)];
+/// The 1:1 row of RENDER_RES.
+const RES_1X: usize = 2;
 
 /// Document Setup's size list (doc size0..21), top to bottom: Default, Max Recommended, Small,
 /// Square, Standard, then panorama, print and film formats at their usual aspect ratios.

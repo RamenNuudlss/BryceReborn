@@ -904,8 +904,10 @@ text, keyed-here objects only, rendered preview, invented easing).
   covers the transport row and is drawn after it), by placed (nested) rectangles. The four
   beside the preview zoom it in / out by 1.5 about its centre and fit it (the blue box 19 → 29 px
   wide); they no longer change the time line. "drawer 2" .. "drawer 7" under the preview are the
-  transport: to start, frame back, stop, play / pause, frame on, to end ("drawer 1" and "drawer 8"
-  are not identified). A held button shows its "hilite" state ("memory dot hilite" for the dots).
+  transport: to start, frame back, stop, play / pause, frame on, to end. "drawer 1" opens
+  Animation Setup over the lab (real duck capture amb7: the dialog at the same place as from the
+  menu); "drawer 8" changes nothing in real and does nothing here (REBORN_TR_NOSETUP: drawer 1
+  only redraws). A held button shows its "hilite" state ("memory dot hilite" for the dots).
   While playing, and after a jump, the time line keeps the scrubber in view: past the end it
   moves so the line ends at the scrubber, starting on a tenth of a second, and its labels count
   from its first tick (duck played to 20.0 s reads 15.4 ... 19.8). At the end the lab matches
@@ -916,6 +918,47 @@ text, keyed-here objects only, rendered preview, invented easing).
   away), i.e. a Director's-style view kept behind the camera. Ours draws the camera's own view
   (13.3 at the start, 4.2 at the end); our "director" record does not give real's view.
 
-Open: the preview's viewpoint and the camera object in it, pan, the end dots, the drawers, dragging keys of file tracks, what the arrow
+Open: the preview's viewpoint and the camera object in it, pan, the end dots, dragging keys of file tracks, what the arrow
 marks (only Mesh 1 shows one on duck: the object with a linked child, or perhaps the current
 object).
+
+## Setup dialogs (edittime.dat, docsetup.dat, prefs.dat, replicate.dat)
+
+form.rs draws them from the file's art; compared with real Animation Setup (duck from the Motion
+Lab's drawer 1, oldcanyon from Ctrl+Shift+N) and Document Setup (duck, animatecamera, Ctrl+Alt+N).
+REBORN_FORM_OLD restores the earlier flat look.
+
+- **Placement.** Centred on the screen, odd sizes rounding right and down (Document Setup 394 x 323
+  at 443, 351; Animation Setup 350 x 230 at 465, 397), with the labs' drop shadow.
+- **Art.** The background and panels are copied exactly; an alpha-255 blend left them 1-2 levels
+  dark. Colour elements without art are filled ("bottom color strip" 113 grey, also under OK and
+  Cancel). A file whose backdrop is not an element (prefs.dat's "prefs back") gets its largest
+  free image at the corner.
+- **Fields.** The white boxes are in the art; values are drawn in Helvetica 8, centred, black,
+  1 px below the ftext baseline rule. Minutes, seconds and frames read "00". Document Setup opens
+  with the width focused and selected: Windows highlight (10, 36, 106) one pixel round the
+  glyphs, white text; typing replaces it.
+- **Checks.** An on radio is the file's "microbead" (red dot, "button on" in prefs.dat) at the
+  element's corner, matching real to the pixel. A lone check shows "check selected" ("check
+  on"), the red tick of Constrain Proportions.
+- **Labels.** "text mode" reads "Current" in its ixtx style. Labels centre when the ixtx flags
+  have 0x80 without 0x40 (doc title 0xa3 centred; 0xfc and 0x63 left). This rule is inferred from
+  those three only. The doc title is the document's file name.
+- **Animation Setup values.** Frames truncate. Duck's 20.05 s at 15 fps reads 20:00 / 300 and
+  oldcanyon's 10.03 s at 24 fps reads 10:00 / 240 (REBORN_ASET_ROUND rounds). Both open with
+  "Extend or Clip" set (REBORN_ASET_SCALE: Scale).
+- **Document Setup list.** The render resolutions are listed as real lists them: 1 : 0.25, 0.50,
+  1.00, 1.50, 2.00, 3.00, 4.00, with the ixtx ratio at 5 px in and the size right-aligned 4 px in
+  (Helvetica Bold 12, 0x696969). The chosen row is a bar of the row's colour element (black) over
+  its rect, with ee-grey text.
+- **AntiAliasing.** Real duck (flags 0x23bf) and animatecamera (0x63bf) both open with
+  AntiAliasing, Normal and Superfine off, so the check is not the document's 0x2000 or 0x4000
+  bit. Here it is on only after "Antialiased Render".
+- **Match.** Animation Setup is within 0.41 of real; the red dots are exact and the rest is
+  digit anti-aliasing. Document Setup is within 2.1: the title reads "shot" in the capture
+  because the scene was copied under that name, and the row fonts differ slightly.
+
+Open: Preferences' memory rows (Bryce Reborn's render-thread share) sit below the original
+art; real has not been captured. The "Current" arrow's menu and the hover looks of these
+dialogs are not done.
+
