@@ -24,6 +24,7 @@ pub mod ui;
 pub mod wire;
 
 pub mod presets;
+pub mod presetfile;
 pub use glam;
 
 pub use rayon;

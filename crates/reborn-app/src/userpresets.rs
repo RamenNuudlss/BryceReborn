@@ -9,7 +9,10 @@
 //!   joined by U+001F;
 //! - `<file>.<id>.br3`, the document as File ▸ Save would write it when the preset was added
 //!   (its sky, the material of its first listed object, or its listed objects are the preset);
-//! - `<file>.<id>.rgb`, the preview: width and height (u32 little-endian) then RGB rows.
+//! - `<file>.<id>.rgb`, the preview: width and height (u32 little-endian) then RGB rows;
+//! - `<file>.<id>.imp`, a preset file brought in by Import (real/limp3: the chosen .bsk's
+//!   presets go on the end of the library), listed as `imp	<id>`; a deleted preset of it is
+//!   `hideimp	<id>	<index>`.
 
 use reborn_core::picture::Image;
 use std::path::PathBuf;
@@ -23,9 +26,16 @@ pub struct Added {
     pub objects: Vec<(usize, String)>,
 }
 
+pub enum Entry {
+    Add(Added),
+    /// An imported preset file and the indices of its presets deleted since.
+    Imp(u32, Vec<usize>),
+}
+
 #[derive(Default)]
 pub struct Overlay {
-    pub added: Vec<Added>,
+    /// Added presets and imported files, in the order they came.
+    pub entries: Vec<Entry>,
     /// Presets of the Bryce file not shown (their index in the file's own order).
     pub hidden: Vec<usize>,
 }
@@ -49,7 +59,7 @@ pub fn load(file: &str) -> Overlay {
         match f.as_slice() {
             ["add", id, name, desc, objs] => {
                 if let Ok(id) = id.parse() {
-                    o.added.push(Added { id, name: name.to_string(), desc: desc.to_string(), objects: objs.split('\u{1f}').filter_map(|x| x.split_once(':')).filter_map(|(i, n)| Some((i.parse().ok()?, n.to_string()))).collect() });
+                    o.entries.push(Entry::Add(Added { id, name: name.to_string(), desc: desc.to_string(), objects: objs.split('\u{1f}').filter_map(|x| x.split_once(':')).filter_map(|(i, n)| Some((i.parse().ok()?, n.to_string()))).collect() }));
                 }
             }
             ["hide", i] => {
@@ -59,7 +69,23 @@ pub fn load(file: &str) -> Overlay {
             }
             ["drop", id] => {
                 if let Ok(id) = id.parse::<u32>() {
-                    o.added.retain(|a| a.id != id);
+                    o.entries.retain(|e| !matches!(e, Entry::Add(a) if a.id == id));
+                }
+            }
+            ["imp", id] => {
+                if let Ok(id) = id.parse() {
+                    o.entries.push(Entry::Imp(id, Vec::new()));
+                }
+            }
+            ["hideimp", id, i] => {
+                if let (Ok(id), Ok(i)) = (id.parse::<u32>(), i.parse()) {
+                    for e in &mut o.entries {
+                        if let Entry::Imp(k, h) = e {
+                            if *k == id {
+                                h.push(i);
+                            }
+                        }
+                    }
                 }
             }
             _ => {}
@@ -132,4 +158,22 @@ pub fn pick(scene: &reborn_core::scene::Scene, objects: &[(usize, String)]) -> V
         }
     }
     out
+}
+
+pub fn import_path(file: &str, id: u32) -> PathBuf {
+    dir().join(format!("{file}.{id}.imp"))
+}
+
+/// Import: a copy of the chosen preset file joins the library's end.
+pub fn import(file: &str, from: &std::path::Path) -> std::io::Result<u32> {
+    std::fs::create_dir_all(dir())?;
+    let id = (1..).find(|i| !import_path(file, *i).exists()).unwrap_or(1);
+    std::fs::copy(from, import_path(file, id))?;
+    append(file, &format!("imp	{id}"))?;
+    Ok(id)
+}
+
+/// Delete a preset of an imported file (by its index there).
+pub fn hide_imported(file: &str, id: u32, index: usize) -> std::io::Result<()> {
+    append(file, &format!("hideimp	{id}	{index}"))
 }

@@ -60,10 +60,14 @@ impl Kind {
 pub enum Src {
     File(usize),
     User(u32, Vec<(usize, String)>),
+    /// The index-th preset of imported file id (userpresets::import).
+    Imp(u32, usize),
 }
 
 pub struct Preset {
     pub src: Src,
+    /// The preset file holding its records.
+    pub path: std::path::PathBuf,
     pub name: String,
     /// Block ids of the preset's records: after the previous descriptor, up to its own.
     pub ids: (u32, u32),
@@ -233,7 +237,8 @@ pub fn preset_material(bryce: &std::path::Path, file: &str, p: &Preset) -> Optio
         let k = *crate::userpresets::pick(&imp.scene, objs).first()?;
         return Some(imp.scene.objects[k].material.clone());
     }
-    let bytes = std::fs::read(bryce.join("Presets").join(file)).ok()?;
+    let _ = (bryce, file);
+    let bytes = std::fs::read(&p.path).ok()?;
     let c = reborn_core::br3::Composite::parse(bytes.clone()).ok()?;
     let id = c.objects().iter().filter(|o| o.class == "C3dBaseMaterial" && (p.ids.0..=p.ids.1).contains(&o.id)).map(|o| o.id).last()?;
     reborn_core::br3::preset_material(bytes, id)
@@ -254,7 +259,8 @@ pub fn preset_scene(bryce: &std::path::Path, file: &str, p: &Preset) -> Option<r
         imp.scene.light_volumes.clear();
         return Some(imp);
     }
-    let bytes = std::fs::read(bryce.join("Presets").join(file)).ok()?;
+    let _ = bryce;
+    let bytes = std::fs::read(&p.path).ok()?;
     let c = reborn_core::br3::Composite::parse(bytes).ok()?;
     reborn_core::br3::import(c.keep_objects(p.ids.0, p.ids.1)).ok()
 }
@@ -285,16 +291,35 @@ impl ObjLib {
         self.framed = true;
         let Some(f) = self.files.get(self.cat).cloned() else { return };
         let over = crate::userpresets::load(&f);
-        self.read_file(&f);
+        self.read_file(&self.bryce.join("Presets").join(&f), &Src::File);
         self.presets.retain(|p| !matches!(p.src, Src::File(i) if over.hidden.contains(&i)));
-        for a in over.added {
-            let Some(preview) = crate::userpresets::preview(&f, a.id) else { continue };
-            self.presets.push(Preset { src: Src::User(a.id, a.objects), name: a.name, desc: a.desc, ids: (0, 0), thumb: shrink(&preview, 42, 42), preview });
+        for e in over.entries {
+            match e {
+                crate::userpresets::Entry::Add(a) => {
+                    let Some(preview) = crate::userpresets::preview(&f, a.id) else { continue };
+                    let path = crate::userpresets::scene_path(&f, a.id);
+                    self.presets.push(Preset { src: Src::User(a.id, a.objects), path, name: a.name, desc: a.desc, ids: (0, 0), thumb: shrink(&preview, 42, 42), preview });
+                }
+                crate::userpresets::Entry::Imp(id, hidden) => {
+                    let at = self.presets.len();
+                    self.read_file(&crate::userpresets::import_path(&f, id), &|i| Src::Imp(id, i));
+                    let mut k = at;
+                    while k < self.presets.len() {
+                        if matches!(self.presets[k].src, Src::Imp(_, i) if hidden.contains(&i)) {
+                            self.presets.remove(k);
+                        } else {
+                            k += 1;
+                        }
+                    }
+                }
+            }
         }
     }
 
-    fn read_file(&mut self, f: &str) {
-        let Ok(bytes) = std::fs::read(self.bryce.join("Presets").join(f)) else { return };
+    /// Append the presets of a preset file; `mk` names each by its index there.
+    fn read_file(&mut self, path: &std::path::Path, mk: &dyn Fn(usize) -> Src) {
+        let first = self.presets.len();
+        let Ok(bytes) = std::fs::read(path) else { return };
         let Ok(c) = reborn_core::br3::Composite::parse(bytes) else { return };
         let objs = c.objects();
         let mut last_desc = 0;
@@ -312,8 +337,8 @@ impl ObjLib {
             let hi = d.map_or(o.id, |d| d.id);
             let ids = (last_desc + 1, hi);
             last_desc = hi;
-            let src = Src::File(self.presets.len());
-            self.presets.push(Preset { src, name: name.unwrap_or_default(), desc, ids, thumb: shrink(&preview, 42, 42), preview });
+            let src = mk(self.presets.len() - first);
+            self.presets.push(Preset { src, path: path.to_path_buf(), name: name.unwrap_or_default(), desc, ids, thumb: shrink(&preview, 42, 42), preview });
         }
     }
 
@@ -374,7 +399,7 @@ impl ObjLib {
     }
 
     /// A click on a cell, a category or the scroll arrow; true when the window needs rebuilding.
-    pub fn fired(&mut self, a: &str) -> bool {
+    pub fn fired(&mut self, a: &str, up: bool) -> bool {
         if let Some(k) = a.strip_prefix("grid").and_then(|k| k.parse::<usize>().ok()) {
             self.sel = Some(self.top + k);
             self.framed = true;
@@ -388,7 +413,7 @@ impl ObjLib {
             return true;
         }
         if a == "scroll item" {
-            self.top = if self.top + CELLS < self.presets.len() { self.top + 6 } else { 0 };
+            self.top = crate::skylib::scroll(self.top, self.presets.len(), up);
             return true;
         }
         false

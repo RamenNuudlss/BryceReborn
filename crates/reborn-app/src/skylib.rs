@@ -147,9 +147,49 @@ pub fn apply(scene: &std::path::Path, p: &Preset) -> Option<reborn_core::sky::Sk
     reborn_core::br3::import(bytes).ok().map(|i| i.scene.sky)
 }
 
+/// The first preset shown after a click on the scroll arrow (`up`: its upper half while both
+/// arrows show).
+pub fn scroll(top: usize, n: usize, up: bool) -> usize {
+        // One preset per click (real/limp3: seven clicks on the down arrow move the first cell
+        // from preset 0 to 7, the grid shifting along its rows). With both arrows shown the
+        // upper half goes back (assumed). REBORN_LIB_ROWSCROLL: a row of six, the old guess.
+    let step = if std::env::var_os("REBORN_LIB_ROWSCROLL").is_some() { 6 } else { 1 };
+    let both = top > 0 && top + CELLS < n;
+    if (up && both) || top + CELLS >= n {
+        if step == 6 && top + CELLS >= n && !both {
+            return 0;
+        }
+        return top.saturating_sub(step);
+    }
+    top + step
+}
+
 impl SkyLib {
     pub fn load(bryce: &std::path::Path) -> Option<SkyLib> {
         let bytes = std::fs::read(bryce.join("Presets").join(FILE)).ok()?;
+        let mut presets = parse(bytes, crate::objlib::Src::File)?;
+        let over = crate::userpresets::load(FILE);
+        presets.retain(|p| !matches!(p.src, crate::objlib::Src::File(i) if over.hidden.contains(&i)));
+        for e in over.entries {
+            match e {
+                crate::userpresets::Entry::Add(a) => {
+                    let Some(preview) = crate::userpresets::preview(FILE, a.id) else { continue };
+                    presets.push(Preset { src: crate::objlib::Src::User(a.id, a.objects), name: a.name, thumb: shrink(&preview, 63, 42), preview, sky: None, sun: None });
+                }
+                crate::userpresets::Entry::Imp(id, hidden) => {
+                    let Some(more) = std::fs::read(crate::userpresets::import_path(FILE, id)).ok().and_then(|b| parse(b, |i| crate::objlib::Src::Imp(id, i))) else { continue };
+                    presets.extend(more.into_iter().filter(|p| !matches!(p.src, crate::objlib::Src::Imp(_, i) if hidden.contains(&i))));
+                }
+            }
+        }
+        Some(SkyLib { presets, top: 0, sel: None, current: None, framed: true })
+    }
+}
+
+/// The presets of a .bsk file, in record order; `src` names each by its index.
+fn parse(bytes: Vec<u8>, src: impl Fn(usize) -> crate::objlib::Src) -> Option<Vec<Preset>> {
+    {
+        // (one block: the composite's borrows end with it)
         let c = reborn_core::br3::Composite::parse(bytes).ok()?;
         let objs = c.objects();
         let mut presets = Vec::new();
@@ -162,7 +202,7 @@ impl SkyLib {
             });
             let preview = Image { w: preview.w, h: preview.h, px: preview.px.iter().map(|p| [p[0], p[1], p[2], 255]).collect() };
             presets.push(Preset {
-                src: crate::objlib::Src::File(presets.len()),
+                src: src(presets.len()),
                 name: name.unwrap_or_default(),
                 thumb: shrink(&preview, 63, 42),
                 preview,
@@ -170,15 +210,11 @@ impl SkyLib {
                 sun: same("C3dSunLight").map(|r| r.data.clone()),
             });
         }
-        let over = crate::userpresets::load(FILE);
-        presets.retain(|p| !matches!(p.src, crate::objlib::Src::File(i) if over.hidden.contains(&i)));
-        for a in over.added {
-            let Some(preview) = crate::userpresets::preview(FILE, a.id) else { continue };
-            presets.push(Preset { src: crate::objlib::Src::User(a.id, a.objects), name: a.name, thumb: shrink(&preview, 63, 42), preview, sky: None, sun: None });
-        }
-        Some(SkyLib { presets, top: 0, sel: None, current: None, framed: true })
+        Some(presets)
     }
+}
 
+impl SkyLib {
     pub fn open(&self, bryce: &std::path::Path) -> Option<Form> {
         let mut f = Form::open_on(bryce, "skyfogpresets.dat", &[], &[], &[], &[], [255, 255, 255, 255])?;
         f.nest("grid", "preset grid");
@@ -215,15 +251,14 @@ impl SkyLib {
     }
 
     /// A click on a cell or the scroll arrow; true when the window needs rebuilding.
-    pub fn fired(&mut self, a: &str) -> bool {
+    pub fn fired(&mut self, a: &str, up: bool) -> bool {
         if let Some(k) = a.strip_prefix("grid").and_then(|k| k.parse::<usize>().ok()) {
             self.sel = Some(self.top + k);
             self.framed = true;
             return true;
         }
         if a == "scroll item" {
-            // One row of six per click; the last page ends at the last preset.
-            self.top = if self.top + CELLS < self.presets.len() { self.top + 6 } else { 0 };
+            self.top = scroll(self.top, self.presets.len(), up);
             return true;
         }
         false

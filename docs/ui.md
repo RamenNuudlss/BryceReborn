@@ -1237,9 +1237,27 @@ strip 0.28.
 - Preset names lose the tab Bryce stores after them. REBORN_LIBEDIT_OFF: the buttons do
   nothing.
 
-Open: Import (real/limp: the system Open dialog filtered "Skies(*.bsk)"), Export with a preset
-picked (real/lexp: with none picked it does nothing, as ours), and picture textures in material
-presets.
+- **Import** (real/limp, limp3): a file chooser for the library's kind of file (.bsk, .obp,
+  .mat); the chosen file's presets go on the end of the library, which shows again from its top
+  with nothing picked (real: Sky Presets.bsk grew by 136 KB importing a copy of itself). Ours
+  keeps a copy of the file in the overlay (`imp`); deleting one of its presets is `hideimp`.
+  Real uses the system Open dialog; ours is Bryce Reborn's own chooser, as for File > Open.
+- **Scrolling** moves one preset per click, not a row (real/limp3: seven clicks on the down
+  arrow put preset 7 in the first cell; ours now matches that grid at 1.42 mean). With both
+  arrows showing, the upper half goes back (assumed). REBORN_LIB_ROWSCROLL: the old row step.
+
+- **Export** (real/lexp2): with a preset picked, a save dialog named after the library file
+  ("Sky Presets.bsk"), writing a small preset file with just that preset's records (two
+  C3dTexture, C3dBaseSky, C3dSunLight, skyprevcimage, CPresetDescr: 36 KB). Ours is Bryce
+  Reborn's chooser in save mode (a name field under the list, Save), starting in the overlay
+  folder and refusing the Bryce folder. reborn_core::presetfile rebuilds real's file block for
+  block (ids, sizes and offsets equal; only runtime pointers and unset bytes differ), and real
+  Bryce imports ours (real/limpours: the preset joins the end of its library with its picture).
+  Sky and material presets of the Bryce file or of an imported file can be exported; object
+  presets and presets added in Bryce Reborn cannot yet. With nothing picked Export does nothing
+  (real/lexp), as ours.
+
+Open: picture textures in material presets.
 
 REBORN_OBJLIB_OFF: the triangle does nothing. REBORN_OBJLIB_PREV=floor,height,fov overrides
 the preview fit.

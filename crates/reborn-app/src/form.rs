@@ -25,6 +25,8 @@ pub struct Form {
     /// Clickable elements that are neither fields nor checks (presets); a click is left in `fired`.
     pub actions: Vec<String>,
     pub fired: Option<String>,
+    /// Where in the fired element the click fell, as a share of its height (0 top .. 1 bottom).
+    pub fired_y: f32,
     /// Checks drawn as list rows (Document Setup's render resolutions): the "<name> title" text
     /// element holds the row's ixtx text; the on row is inverted (black bar, white text).
     pub rows: Vec<String>,
@@ -172,6 +174,7 @@ impl Form {
             radios: radios.iter().map(|g| g.iter().map(|s| s.to_string()).collect()).collect(),
             actions: Vec::new(),
             fired: None,
+            fired_y: 0.5,
             rows: Vec::new(),
             tabs: None,
             disabled: Vec::new(),
@@ -622,7 +625,8 @@ impl Form {
             }
         }
         for a in &self.actions {
-            if inside(self.rect(a)) {
+            if let Some(r) = self.rect(a).filter(|r| inside(Some(*r))) {
+                self.fired_y = (y - r.1) as f32 / (r.3 - r.1).max(1) as f32;
                 self.fired = Some(a.clone());
                 return LabResult::Redraw;
             }

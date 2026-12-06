@@ -3669,6 +3669,39 @@ impl App {
 
     /// Act on a file picked in the chooser for File ▸ Open / Merge / Import Object / Open Image.
     fn file_chosen(&mut self, cmd: &str, p: &std::path::Path) {
+        if let Some(lib) = cmd.strip_prefix("libexp ") {
+            match self.lib_export(lib) {
+                Some(_) if p.starts_with(&self.bryce) => eprintln!("bryce-reborn: export: not writing into the Bryce folder ({})", p.display()),
+                Some(bytes) => match std::fs::write(p, bytes) {
+                    Ok(()) => eprintln!("bryce-reborn: exported preset to {}", p.display()),
+                    Err(e) => eprintln!("bryce-reborn: export failed: {e}"),
+                },
+                None => eprintln!("bryce-reborn: export: this preset cannot be exported yet"),
+            }
+            return;
+        }
+        if let Some(lib) = cmd.strip_prefix("libimp ") {
+            let file = if lib == "skylib" { Some(skylib::FILE.to_string()) } else { self.objlib.as_ref().and_then(|l| l.file().map(str::to_string)) };
+            if let Some(file) = file {
+                match userpresets::import(&file, p) {
+                    Ok(_) => eprintln!("bryce-reborn: imported {} into {file}", p.display()),
+                    Err(e) => eprintln!("bryce-reborn: import failed: {e}"),
+                }
+                // The library is read again, shown from its top with nothing picked (real/limp3).
+                if lib == "skylib" {
+                    let current = self.skylib.as_ref().and_then(|l| l.current.clone());
+                    if let Some(mut l) = skylib::SkyLib::load(&self.bryce) {
+                        l.current = current;
+                        self.skylib = Some(l);
+                    }
+                } else if let Some(l) = self.objlib.as_mut() {
+                    l.deleted();
+                    l.top = 0;
+                }
+                self.lib_reopen(lib);
+            }
+            return;
+        }
         match cmd {
             "open" => {
                 self.scene = Some(p.display().to_string());
@@ -3890,6 +3923,32 @@ impl App {
                 (format!("addpreset {lib}"), f)
             }),
             // real/mdel: 236 grey, "Delete" the dark default face, "Cancel" the grey one.
+            // Import (real/limp, limp3): a file chooser for the library's kind of preset file;
+            // the chosen file's presets join the end of the library.
+            "import" => {
+                let ext = match lib {
+                    "skylib" => "bsk",
+                    "objlib" => "obp",
+                    _ => "mat",
+                };
+                let start = self.bryce.join("Presets");
+                self.browse = Some((format!("libimp {lib}"), browser::Browser::open("Import Presets", &start, &[ext])));
+                None
+            }
+            // Export (real/lexp, lexp2): with a preset picked, a save chooser named like the
+            // library's file ("Sky Presets.bsk"); the file written holds that preset alone
+            // (reborn_core::presetfile). Ours starts in the overlay folder and never writes
+            // into the Bryce folder.
+            "export" if picked => {
+                let file = if lib == "skylib" { Some(skylib::FILE.to_string()) } else { self.objlib.as_ref().and_then(|l| l.file().map(str::to_string)) };
+                if let Some(file) = file {
+                    let start = userpresets::dir();
+                    std::fs::create_dir_all(&start).ok();
+                    let ext = std::path::Path::new(&file).extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+                    self.browse = Some((format!("libexp {lib}"), browser::Browser::save_as("Export Presets", &start, &[&ext], &file)));
+                }
+                None
+            }
             "delete" if picked => form::Form::open_on(&self.bryce, "deletepreset.dat", &[], &[], &[], &[], [236, 236, 236, 255]).map(|mut f| {
                 f.overlay_own("delete", "delete normal");
                 f.overlay_own("cancel", "cancel normal");
@@ -3904,6 +3963,28 @@ impl App {
             self.form_under = self.form.take();
             self.form = Some(f);
         }
+    }
+
+    /// The picked preset as a preset file of its own: sky and material presets of the Bryce
+    /// file or of an imported file (object presets and ones added in Bryce Reborn: not yet).
+    fn lib_export(&self, lib: &str) -> Option<Vec<u8>> {
+        use objlib::Src;
+        let (src, file, class) = if lib == "skylib" {
+            let l = self.skylib.as_ref()?;
+            (l.presets.get(l.sel?)?.src.clone(), skylib::FILE.to_string(), "skyprevcimage")
+        } else {
+            let l = self.objlib.as_ref()?;
+            if l.kind != objlib::Kind::Materials {
+                return None;
+            }
+            (l.presets.get(l.sel?)?.src.clone(), l.file()?.to_string(), "matprevcimage")
+        };
+        let (path, i) = match src {
+            Src::File(i) => (self.bryce.join("Presets").join(&file), i),
+            Src::Imp(id, i) => (userpresets::import_path(&file, id), i),
+            Src::User(..) => return None,
+        };
+        reborn_core::presetfile::extract(&std::fs::read(path).ok()?, class, i)
     }
 
     /// Add Preset's OK: the document as saved, the selection's objects (or the sky) and the
@@ -3958,6 +4039,7 @@ impl App {
         let r = match src {
             objlib::Src::File(i) => userpresets::hide(&file, i),
             objlib::Src::User(id, _) => userpresets::drop(&file, id),
+            objlib::Src::Imp(id, i) => userpresets::hide_imported(&file, id, i),
         };
         if let Err(e) = r {
             eprintln!("bryce-reborn: preset not deleted: {e}");
@@ -4005,6 +4087,7 @@ impl App {
     fn form_fired(&mut self) {
         let Some((cmd, f)) = self.form.as_mut() else { return };
         let Some(a) = f.fired.take() else { return };
+        let up = f.fired_y < 0.5;
         if matches!(cmd.as_str(), "objlib" | "matlib" | "skylib") && matches!(a.as_str(), "add" | "delete" | "import" | "export") {
             let lib = cmd.clone();
             self.lib_button(&lib, &a);
@@ -4029,7 +4112,7 @@ impl App {
         if cmd == "objlib" || cmd == "matlib" {
             let fonts = &self.ws.fonts;
             if let Some(l) = self.objlib.as_mut() {
-                if l.fired(&a) {
+                if l.fired(&a, up) {
                     if let Some(nf) = l.open(&self.bryce, &|f, s, z| fonts.get(f).map_or(s.len() as f32 * z * 0.5, |x| x.width(s, z))) {
                         *f = nf;
                     }
@@ -4039,7 +4122,7 @@ impl App {
         }
         if cmd == "skylib" {
             if let Some(l) = self.skylib.as_mut() {
-                if l.fired(&a) {
+                if l.fired(&a, up) {
                     if let Some(nf) = l.open(&self.bryce) {
                         *f = nf;
                     }
@@ -5515,7 +5598,9 @@ impl App {
             let tracks = self.tr_tracks();
             tr.draw(&mut px, ws_w(), ws_h(), (ws_w() as i32 - timeroom::W) / 2, (ws_h() as i32 - timeroom::H) / 2, &tracks, self.selected, self.time, self.anim[1] as f64, &|p, x, y, s, c| text(p, x, y, s, c), &|p, r, s, f, size, argb, flags| self.ws.ftext(p, r, s, f, size, argb, flags));
         }
-        if let Some((_, b)) = &self.browse {
+        // The file chooser goes over any dialog (a library's Import opens it over the library).
+        let browse_over = self.form.is_some();
+        if let (Some((_, b)), false) = (&self.browse, browse_over) {
             b.draw(&mut px, ws_w(), ws_h(), (ws_w() as i32 - browser::W) / 2, (ws_h() as i32 - browser::H) / 2, &|p, x, y, s, c| text(p, x, y, s, c));
         }
         for (cmd, f) in self.form_under.iter().chain(self.form.iter()) {
@@ -5525,6 +5610,9 @@ impl App {
                 drop_shadow(&mut px, ws_w(), ws_h(), (x, y, f.w, f.h));
             }
             f.draw_with(&mut px, ws_w(), ws_h(), x, y, &|p, x, y, s, c| text(p, x, y, s, c), Some(&|p, r, s, f, size, argb, flags| self.ws.ftext(p, r, s, f, size, argb, flags)));
+        }
+        if let (Some((_, b)), true) = (&self.browse, browse_over) {
+            b.draw(&mut px, ws_w(), ws_h(), (ws_w() as i32 - browser::W) / 2, (ws_h() as i32 - browser::H) / 2, &|p, x, y, s, c| text(p, x, y, s, c));
         }
         if let Some((_, items, x, y)) = &self.popup.as_ref().filter(|_| native_popup()) {
             // Native menu look (real Animation Setup "Current" menu, wine): flat 212,208,200,
@@ -5985,7 +6073,8 @@ impl ApplicationHandler for App {
                 use winit::keyboard::{Key, NamedKey};
                 let k = &event.logical_key;
                 let is = |n: NamedKey| *k == Key::Named(n);
-                let r = self.browse.as_mut().unwrap().1.key(is(NamedKey::ArrowUp), is(NamedKey::ArrowDown), is(NamedKey::Enter), is(NamedKey::Escape), is(NamedKey::Backspace));
+                let typed = event.text.as_deref().unwrap_or("").to_string();
+                let r = self.browse.as_mut().unwrap().1.key(is(NamedKey::ArrowUp), is(NamedKey::ArrowDown), is(NamedKey::Enter), is(NamedKey::Escape), is(NamedKey::Backspace), &typed);
                 self.browse_result(r);
             }
             WindowEvent::MouseInput { state: ElementState::Pressed, .. } if self.flyaround.is_some() => {
