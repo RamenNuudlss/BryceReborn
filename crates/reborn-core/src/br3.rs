@@ -1881,6 +1881,23 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
 
 /// Import with the animation evaluated at time `at` (seconds) instead of the document's current
 /// time.
+/// The material of a preset file's C3dBaseMaterial record `id` (a .mat preset: the Materials
+/// library), with the file's procedural textures; picture textures are not read here.
+pub fn preset_material(bytes: Vec<u8>, id: u32) -> Option<Material> {
+    let comp = Composite::parse(bytes).ok()?;
+    let raw = comp.objects();
+    let perm = crate::bnoise::Perm::locate().map(Arc::new);
+    let mut textures: HashMap<u32, Arc<crate::btexture::Texture>> = HashMap::new();
+    for o in raw.iter().filter(|o| o.class == "C3dTexture" && o.data.len() >= 4) {
+        if let Some(mut t) = crate::btexture::Texture::parse(&o.data, o.data[0] == 1) {
+            t.name = o.name.clone();
+            textures.insert(o.ptr, Arc::new(t));
+        }
+    }
+    let rec = raw.iter().find(|o| o.id == id && o.class == "C3dBaseMaterial")?;
+    Some(read_material(&rec.data)?.to_material(&textures, perm.as_ref(), &HashMap::new()))
+}
+
 pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
     let comp = Composite::parse(bytes)?;
     let anim = comp.anim_settings();

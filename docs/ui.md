@@ -1197,8 +1197,19 @@ strip 0.28.
   one. The real ball is drawn a little larger (the group record's own transform, C3dGroupType,
   is not read yet). REBORN_OBJLIB_NOADD only logs the pick.
 
-Open: Not captured: the Materials library (the same file, ".mat" lists, "matprevcimage" and CPresetDescr;
-command "matlib"), and Add / Delete / Import / Export.
+- **Materials library:** the triangle right of the Edit title ("edit plopup") opens the same
+  window over the .dat's ".mat" list (Simple&Fast .. User), "matprevcimage" pictures and
+  CPresetDescr names (real/mlib, duck). Its empty preview is the lab's grey ball on the floor:
+  ball grey 0.7, camera 1.1 high at 50 degrees (mean error 40.6 with the lab's own camera ->
+  11.4). Window 3.91 mean per pixel from the real one; grid 3.67.
+- **Materials OK:** the picked preset's last C3dBaseMaterial (with its C3dTexture records) goes
+  on every selected object, as one undo step (br3::preset_material). Real/mlib2: "Shiny Red
+  Plastic" on duck's Mesh 2 gives a nano preview 0.00 and a screen 1.18 mean per pixel from
+  the real one. Picture (2D) textures inside presets are not read.
+- **Negative booleans:** real Bryce draws the added preset's negative cube dotted and boxes
+  it; our wireframe leaves it out, so our box is smaller around the same ball.
+
+Open: Add / Delete / Import / Export, and picture textures in material presets.
 
 REBORN_OBJLIB_OFF: the triangle does nothing. REBORN_OBJLIB_PREV=floor,height,fov overrides
 the preview fit.

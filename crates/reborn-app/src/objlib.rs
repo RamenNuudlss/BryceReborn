@@ -107,8 +107,12 @@ fn file_list(dat: &[u8], ext: &str) -> Vec<String> {
     Vec::new()
 }
 
-/// The empty preview: the Materials Lab's preview scene (sky and grey floor) seen level.
-pub fn empty_preview() -> Image {
+/// The empty preview: the Materials Lab's preview scene (sky and grey floor) seen level; the
+/// Materials library's has the lab's grey ball on the floor, seen from the lab's camera
+/// (real/mlib: duck, the Edit title's triangle). Fitted: ball grey 0.7, camera 1.1 high at
+/// 50 degrees (mean error 40.6 with the lab's own camera -> 11.4). REBORN_OBJLIB_PREV's 4th..6th
+/// values override these.
+pub fn empty_preview(kind: Kind) -> Image {
     use reborn_core::glam::{Mat3, Vec3};
     use reborn_core::scene::{Camera, Object, Shape, Xform};
     let k: Vec<f32> = std::env::var("REBORN_OBJLIB_PREV").ok().map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_default();
@@ -125,10 +129,24 @@ pub fn empty_preview() -> Image {
     sc.sky.bryce_clouds = None;
     sc.sky.night = 0.0;
     sc.sky.sun_dir = Vec3::new(-0.5, 0.6, 0.6).normalize();
-    let h = g(1, 1.0);
-    sc.camera = Camera::look(Vec3::new(0.0, h, 3.4), Vec3::new(0.0, h, 0.0), g(2, 65.0));
+    if kind == Kind::Materials {
+        let m = Mat3::from_diagonal(Vec3::splat(2.0));
+        sc.objects.push(Object { csg: None, name: "ball".into(), shape: Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, material: reborn_core::material::Material::matte(Vec3::splat(g(3, 0.7))), xform: Xform::from_world(m, Vec3::new(0.0, 1.0, 0.0)), wire: None });
+        sc.camera = Camera::look(Vec3::new(0.0, g(4, 1.1), 3.4), Vec3::new(0.0, 1.0, 0.0), g(5, 50.0));
+    } else {
+        let h = g(1, 1.0);
+        sc.camera = Camera::look(Vec3::new(0.0, h, 3.4), Vec3::new(0.0, h, 0.0), g(2, 65.0));
+    }
     let rgb = sc.render(&reborn_core::render::RenderSettings { width: 96, height: 96, aa: 1, max_depth: 2 });
     Image { w: 96, h: 96, px: rgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect() }
+}
+
+/// The material of preset `p` (its C3dBaseMaterial among its records) in a .mat file.
+pub fn preset_material(bryce: &std::path::Path, file: &str, p: &Preset) -> Option<reborn_core::material::Material> {
+    let bytes = std::fs::read(bryce.join("Presets").join(file)).ok()?;
+    let c = reborn_core::br3::Composite::parse(bytes.clone()).ok()?;
+    let id = c.objects().iter().filter(|o| o.class == "C3dBaseMaterial" && (p.ids.0..=p.ids.1).contains(&o.id)).map(|o| o.id).last()?;
+    reborn_core::br3::preset_material(bytes, id)
 }
 
 /// The scene objects of preset `p` in the open category's file.
@@ -214,7 +232,7 @@ impl ObjLib {
                     f.lines.push(("preset description".into(), out, step));
                 }
             }
-            None => f.pictures.push(("preview image".into(), empty_preview())),
+            None => f.pictures.push(("preview image".into(), empty_preview(self.kind))),
         }
         for (k, name) in self.files.iter().enumerate().take(14) {
             let n = format!("category text{k}");

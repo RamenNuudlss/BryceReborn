@@ -2699,6 +2699,10 @@ impl App {
             self.command_core("objlib");
             return true;
         }
+        if name == "edit plopup" && objlib::enabled() {
+            self.command_core("matlib");
+            return true;
+        }
         if std::env::var_os("REBORN_POPUP_OLD").is_none() {
             if let Some((items, ticks)) = self.option_menu(name) {
                 self.popup = Some((name.to_string(), items, x, y));
@@ -3919,6 +3923,32 @@ impl App {
                     Some((file, p, objlib::Kind::Objects)) if std::env::var_os("REBORN_OBJLIB_NOADD").is_none() => match objlib::preset_scene(&self.bryce, &file, p) {
                         Some(imp) => self.merge_import(imp, &format!("{file} / {}", p.name), true),
                         None => eprintln!("bryce-reborn: preset {:?} could not be read", p.name),
+                    },
+                    // A material preset goes on every selected object, placed as the Materials
+                    // Lab places its material (real/mlib2: the duck's "Mesh 2" turns red).
+                    Some((file, p, objlib::Kind::Materials)) if std::env::var_os("REBORN_OBJLIB_NOADD").is_none() => match objlib::preset_material(&self.bryce, &file, p) {
+                        Some(m) => {
+                            let sel = self.sel_all();
+                            if !sel.is_empty() {
+                                self.checkpoint();
+                            }
+                            if let Some(sc) = self.scene_data.as_mut() {
+                                for &i in &sel {
+                                    if let Some(o) = sc.objects.get_mut(i) {
+                                        let mut m = m.clone();
+                                        let (xm, xt) = o.xform.map_or((Mat3::IDENTITY, Vec3::ZERO), |x| (x.to_local.inverse(), x.origin));
+                                        m.place_textures(xm, xt, Vec3::splat(-1.0), Vec3::splat(1.0), reborn_core::material::ParamShape::Other);
+                                        o.material = m;
+                                        if let Some(Some(k)) = self.links.get(i) {
+                                            self.mat_edited.insert(*k);
+                                        }
+                                    }
+                                }
+                            }
+                            self.rendered = false;
+                            eprintln!("bryce-reborn: material {:?} on {} objects", p.name, sel.len());
+                        }
+                        None => eprintln!("bryce-reborn: material {:?} could not be read", p.name),
                     },
                     Some((_, p, _)) => eprintln!("bryce-reborn: preset {:?} picked", p.name),
                     None => {}
@@ -6132,9 +6162,9 @@ impl ApplicationHandler for App {
                 // opens the preset library (real/lib: duck click 612,243; real/lib2: oldcanyon
                 // 692,302, from the Create tab too).
                 if skylib::enabled() {
-                    let plop = self.ws.palettes.get(1).and_then(|p| p.ui.elements.iter().enumerate().find(|(ei, e)| (e.name == "sky&fog plopup" || e.name == "create plopup" && objlib::enabled()) && p.rect(*ei).contains(cx - p.x, cy - p.y)).map(|(_, e)| e.name.clone()));
+                    let plop = self.ws.palettes.get(1).and_then(|p| p.ui.elements.iter().enumerate().find(|(ei, e)| (e.name == "sky&fog plopup" || (e.name == "create plopup" || e.name == "edit plopup") && objlib::enabled()) && p.rect(*ei).contains(cx - p.x, cy - p.y)).map(|(_, e)| e.name.clone()));
                     if let Some(n) = plop {
-                        self.command_core(if n == "create plopup" { "objlib" } else { "skylib" });
+                        self.command_core(match n.as_str() { "create plopup" => "objlib", "edit plopup" => "matlib", _ => "skylib" });
                         if let Some(w) = &self.window {
                             w.request_redraw();
                         }
