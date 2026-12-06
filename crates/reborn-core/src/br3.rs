@@ -325,6 +325,12 @@ pub struct Import {
     pub object_groups: Vec<u32>,
     /// The same group number for each group bounding box (the last `group_boxes` of wire_only).
     pub box_groups: Vec<u32>,
+    /// Key times of each object's placement tracks by block id (SaveInfo::block); the animated
+    /// camera's under u32::MAX.
+    pub key_times: HashMap<u32, Vec<f64>>,
+    /// The scene object each object is linked to (its member list is owned by that object, as
+    /// duck's Sphere 1 under Mesh 1), by scene index; None at the top level or under a group.
+    pub link_parent: Vec<Option<usize>>,
 }
 
 /// File locations of one object's placement: record M1/t1 (kept), M2 at 0x17c and t2 at 0x1c4,
@@ -1279,6 +1285,9 @@ thread_local! {
     /// Channel blocks (56 bytes, as written into a material record) whose texture slot came from a later
     /// key, with the key fraction.
     static KEYTEX_FADE: std::cell::RefCell<HashMap<Vec<u8>, f32>> = std::cell::RefCell::new(HashMap::new());
+    /// Key times of each object's Obj_e / Cam_e tracks, by the object's block id (the camera that
+    /// owns Cam_e tracks also under u32::MAX), collected by `materialize` for Import::key_times.
+    static KEY_TIMES: std::cell::RefCell<HashMap<u32, Vec<f64>>> = std::cell::RefCell::new(HashMap::new());
 }
 
 /// Key-0 value bytes of a track and the track's byte order (true = little-endian).
@@ -1496,6 +1505,27 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
             continue;
         }
         let mut tracks = std::mem::take(&mut pending);
+        // Key times for the Advanced Motion Lab: every key of the object's placement tracks (each
+        // track has at least one key, at 0; later keys carry their time 44 bytes before the value).
+        {
+            let mut times: Vec<f64> = Vec::new();
+            for t in tracks.iter().filter(|t| t.class.starts_with("Obj_e") || t.class.starts_with("Cam_e")) {
+                if let Some((offs, _, le)) = track_key_offsets(&t.data) {
+                    times.extend(offs.iter().enumerate().map(|(k, &o)| if k == 0 { 0.0 } else { get_f64(&t.data, o - 44, le) }).filter(|t| t.is_finite() && *t >= 0.0));
+                }
+            }
+            if !times.is_empty() {
+                times.sort_by(|a, b| a.total_cmp(b));
+                times.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+                KEY_TIMES.with(|m| {
+                    let mut m = m.borrow_mut();
+                    if o.class == "C3dBaseCamera" && tracks.iter().any(|t| t.class.starts_with("Cam_e")) {
+                        m.insert(u32::MAX, times.clone());
+                    }
+                    m.insert(o.id, times);
+                });
+            }
+        }
         // Camera tracks with a single key are stale: moving the camera without animating it updates
         // the record only (earth, lighttut, spacestation). Animated camera tracks are evaluated.
         if o.class == "C3dBaseCamera" && std::env::var_os("REBORN_CAMDEBUG").is_some() {
@@ -1815,6 +1845,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
         }
     }
     let mut sources: Vec<Option<SaveInfo>> = Vec::new();
+    KEY_TIMES.with(|m| m.borrow_mut().clear());
     let (mut raw, applied) = materialize(comp.objects());
     // A square light that is a member of a boolean group and switched off (word 0x110: 0x10000000 set, the
     // "on" bit 0x100 clear) is a solid in the scene: citydesertdusklanding's Square Light 4 / 5 (0x10000048,
@@ -3281,8 +3312,9 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
             })
             .collect()
     };
+    let link_parent: Vec<Option<usize>> = object_ptrs.iter().map(|ptr| groups.parent.get(ptr).and_then(|p| object_ptrs.iter().position(|q| q == p))).collect();
     let box_groups: Vec<u32> = box_tops.iter().map(|t| tops.iter().position(|x| x == t).map_or(0, |k| k as u32 + 1)).collect();
-    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub, wire_only, group_boxes, light_volumes }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, sky_chips, info, sky_widgets, object_groups, box_groups })
+    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub, wire_only, group_boxes, light_volumes }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, sky_chips, info, sky_widgets, object_groups, box_groups, link_parent, key_times: KEY_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())) })
 }
 
 /// Terrain record: 900-byte header then an N×N grid of 16-bit heights.

@@ -830,3 +830,37 @@ Open: real's filter curve for WAVE60 component 1 is an oscillating trace (high, 
 then 0 from 57 % of the width), not the plot of the filter at constant slope that ours draws;
 the noise and phase panels' green edit light; the noise editor, the cube and sphere previews,
 the blend menus and hover in the editor were not compared.
+
+## Advanced Motion Lab
+
+Compared with real Bryce on duck (real/amb1 s4: timepalette ▸ time room button, nothing
+selected). Whole lab: mean difference 44.8 → 2.5 levels (rows 69.9 → 0.9, curve panel 13.7 →
+1.0, preview 111.9 → 13.3). `REBORN_TR_OLD` restores the earlier stand-in (dark panels, bitmap
+text, keyed-here objects only, rendered preview, invented easing).
+
+- **Rows.** Every top-level object in scene order, then the camera; objects linked to another
+  object are folded under it (duck's Sphere 1 sits in Mesh 1's member list, so it has no row and
+  Mesh 1 shows "bar label arrow closed"). Each row is timeroom.dat's 20 px "bar": "show" eye,
+  name in "big bar font" (caps from row + 4), "bar empty" groove, "bar green" from the first key
+  to the last, and a 2 px "timemarker" per key (red for the camera, green otherwise; only these
+  two colours are seen).
+- **Keys from the file.** The importer collects each object's Obj_e / Cam_e key times
+  (`Import::key_times`, by block id; key 0 at 0, later keys' time 44 bytes before the value).
+  Rows keep keys set in this session when there are any; file keys are shown but not dragged.
+- **Time scale.** Opens at 100 px a second whatever the animation's length (duck's 20 s shows 0.0
+  to 4.4). White ticks every 10 px, 4 px every 20, 6 px every 40 with "timescale font" labels; the
+  scrubber is a 2 px light line over the rows. The scale indicator's arrow sits 15 px in at this
+  scale; its place at other scales is not measured.
+- **Velocity presets.** The eight buttons show their curves: control points measured from the
+  capture (cyan), joined by a Catmull-Rom curve in anti-aliased blue on 43 grey. Easing now follows
+  these curves (the oscillating preset ends back at the start).
+- **Curve panel.** 43 grey, scales ticked as real (25 along the top, 17 down the right) and
+  labelled "0.0"; the curve is drawn only for a selected object (not compared).
+- **Read-outs.** Time code in white "timescale font"; the object read-out shows the selected
+  object; the time-range read-out is empty, as real's.
+- **Preview.** The workspace wireframe drawn at 232 x 176 over docwindow.dat's paper; rendering
+  waits for the render buttons. Real shows the skull from another angle with the linked sphere as
+  a blue box and dotted lines, which view that is is not known (none of our view presets matches).
+
+Open: the preview's view, the curve and scale labels for a selected object, hover looks, the
+drawers and expanded (arrow open) rows.

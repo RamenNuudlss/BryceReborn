@@ -38,6 +38,12 @@ pub struct Track {
     pub name: String,
     pub keys: Vec<f64>,
     pub ease: usize,
+    /// The camera's row (its markers are "timemarker red"; objects' are green).
+    pub camera: bool,
+    /// Keys read from the file only: shown, not draggable (indices are not session keys).
+    pub fixed: bool,
+    /// Has linked children folded under it: the row shows "bar label arrow closed".
+    pub children: bool,
 }
 
 pub struct TimeRoom {
@@ -54,15 +60,62 @@ pub struct TimeRoom {
     drag: Option<(usize, usize)>,
     pan: Option<i32>,
     pub preview: Option<Image>,
+    /// REBORN_TR_OLD: the earlier stand-in look (dark panels, bitmap text, 16 px rows).
+    old: bool,
 }
 
 fn opaque(i: &Image) -> Image {
     Image { w: i.w, h: i.h, px: i.px.iter().map(|p| [p[0], p[1], p[2], 255]).collect() }
 }
 
-/// Velocity presets (velocity preset0..7): maps 0..1 of a key interval to 0..1 of the motion.
+/// The control points of the eight velocity presets as real draws them in their 28 x 20 buttons
+/// (real/amb1 s4: cyan points on x 1..26, y 18 (0) .. 1 (1), joined by a smooth blue curve).
+/// Measured from the capture; the curve between points is taken to be Catmull-Rom (it leaves
+/// the oscillating preset's peaks flat, as real draws them).
+const PRESETS: [&[(f64, f64)]; 8] = [
+    &[(1.0, 18.0), (26.0, 1.0)],
+    &[(1.0, 18.0), (5.0, 12.0), (9.0, 18.0), (19.0, 2.0), (22.0, 8.0), (25.0, 2.0), (26.0, 1.0)],
+    &[(1.0, 18.0), (4.0, 16.0), (7.0, 13.0), (10.0, 12.0), (15.0, 8.0), (17.0, 5.0), (21.0, 4.0), (24.0, 1.0), (26.0, 1.0)],
+    &[(1.0, 18.0), (5.0, 1.0), (9.0, 18.0), (14.0, 1.0), (18.0, 18.0), (23.0, 1.0), (26.0, 18.0)],
+    &[(1.0, 18.0), (5.0, 17.0), (14.0, 1.0), (24.0, 17.0), (25.0, 18.0), (26.0, 18.0)],
+    &[(1.0, 18.0), (13.0, 5.0), (19.0, 1.0), (26.0, 1.0)],
+    &[(1.0, 18.0), (7.0, 18.0), (11.0, 17.0), (16.0, 13.0), (26.0, 1.0)],
+    &[(1.0, 18.0), (7.0, 18.0), (22.0, 1.0), (26.0, 1.0)],
+];
+
+/// Points along preset `k`'s curve in its 0..1 x 0..1 space (Catmull-Rom, ends doubled, clamped).
+fn preset_curve(k: usize) -> Vec<(f64, f64)> {
+    let p: Vec<(f64, f64)> = PRESETS[k.min(7)].iter().map(|&(x, y)| ((x - 1.0) / 25.0, (18.0 - y) / 17.0)).collect();
+    let mut out = Vec::new();
+    for i in 0..p.len() - 1 {
+        let (p0, p1, p2, p3) = (p[i.saturating_sub(1)], p[i], p[i + 1], p[(i + 2).min(p.len() - 1)]);
+        for s in 0..32 {
+            let t = s as f64 / 32.0;
+            let (t2, t3) = (t * t, t * t * t);
+            let f = |a: f64, b: f64, c: f64, d: f64| 0.5 * (2.0 * b + (c - a) * t + (2.0 * a - 5.0 * b + 4.0 * c - d) * t2 + (3.0 * b - a - 3.0 * c + d) * t3);
+            // Kept inside the box: real's flat runs (presets 6, 7) do not dip below 0.
+            out.push((f(p0.0, p1.0, p2.0, p3.0), f(p0.1, p1.1, p2.1, p3.1).clamp(0.0, 1.0)));
+        }
+    }
+    out.push(*p.last().unwrap());
+    out
+}
+
+/// Velocity presets (velocity preset0..7): maps 0..1 of a key interval to the motion's 0..1,
+/// along the preset's drawn curve. REBORN_TR_OLD: the earlier stand-in easing functions.
 pub fn ease(k: usize, u: f64) -> f64 {
     let u = u.clamp(0.0, 1.0);
+    if std::env::var_os("REBORN_TR_OLD").is_none() {
+        let c = preset_curve(k);
+        for w in c.windows(2) {
+            let ((x0, y0), (x1, y1)) = (w[0], w[1]);
+            if u <= x1.max(x0) && u >= x0.min(x1) {
+                let f = if (x1 - x0).abs() < 1e-12 { 1.0 } else { (u - x0) / (x1 - x0) };
+                return y0 + (y1 - y0) * f;
+            }
+        }
+        return c.last().map_or(u, |p| p.1);
+    }
     match k {
         1 => u * u,                                // ease in (start slow)
         2 => 1.0 - (1.0 - u) * (1.0 - u),          // ease out (end slow)
@@ -84,7 +137,11 @@ impl TimeRoom {
                 blit(&mut bg.px, bg.w, bg.h, &opaque(i), e.rect.left, e.rect.top);
             }
         }
-        Some(TimeRoom { background: bg, ui, t0: 0.0, t1: dur.max(1.0), top: 0, drawer: 0, mem: [None; 8], drag: None, pan: None, preview: None })
+        let old = std::env::var_os("REBORN_TR_OLD").is_some();
+        // Real opens at 100 px a second whatever the animation's length: the duck (20 s) shows
+        // 0.0 to 4.4 labelled every 40 px over the 463 px marker container (real/amb1 s4).
+        let t1 = if old { dur.max(1.0) } else { 4.63 };
+        Some(TimeRoom { background: bg, ui, t0: 0.0, t1, top: 0, drawer: 0, mem: [None; 8], drag: None, pan: None, preview: None, old })
     }
 
     fn rect(&self, name: &str) -> (i32, i32, i32, i32) {
@@ -95,26 +152,48 @@ impl TimeRoom {
         self.rect("timeline area")
     }
 
-    fn x_of(&self, t: f64) -> i32 {
+    /// Left and right of the time span: the row template's "marker container" (119 + 463 in
+    /// the 593 px "bar") inside the timeline area; the old look used a 110 px name column.
+    fn span_x(&self) -> (i32, i32) {
         let a = self.line_area();
-        let (x0, x1) = (a.0 + NAME_W, a.2 - 4);
+        if self.old {
+            return (a.0 + NAME_W, a.2 - 4);
+        }
+        let m = self.rect("marker container");
+        (a.0 + m.0, a.0 + m.2)
+    }
+
+    fn row_h(&self) -> i32 {
+        if self.old {
+            ROW
+        } else {
+            let b = self.rect("bar");
+            (b.3 - b.1).max(1)
+        }
+    }
+
+    fn x_of(&self, t: f64) -> i32 {
+        let (x0, x1) = self.span_x();
         x0 + ((t - self.t0) / (self.t1 - self.t0).max(1e-9) * (x1 - x0) as f64).round() as i32
     }
 
     fn t_of(&self, x: i32) -> f64 {
-        let a = self.line_area();
-        let (x0, x1) = (a.0 + NAME_W, a.2 - 4);
+        let (x0, x1) = self.span_x();
         self.t0 + (x - x0) as f64 / (x1 - x0).max(1) as f64 * (self.t1 - self.t0)
     }
 
     fn rows(&self) -> usize {
         let a = self.line_area();
-        ((a.3 - a.1) / ROW).max(1) as usize
+        ((a.3 - a.1) / self.row_h()).max(1) as usize
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn draw(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, tracks: &[Track], selected: Option<usize>, now: f64, fps: f64, text: &dyn Fn(&mut [[u8; 4]], i32, i32, &str, [u8; 4])) {
+    pub fn draw(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, tracks: &[Track], selected: Option<usize>, now: f64, fps: f64, text: &dyn Fn(&mut [[u8; 4]], i32, i32, &str, [u8; 4]), ftext: crate::attrs::FText) {
         blit(px, w, h, &self.background, ox, oy);
+        if !self.old {
+            self.draw_new(px, w, h, ox, oy, tracks, selected, now, fps, ftext);
+            return;
+        }
         let fill = |px: &mut [[u8; 4]], r: (i32, i32, i32, i32), c: [u8; 4]| {
             for y in (oy + r.1).max(0)..(oy + r.3).min(h as i32) {
                 for x in (ox + r.0).max(0)..(ox + r.2).min(w as i32) {
@@ -202,6 +281,204 @@ impl TimeRoom {
             if self.mem[k].is_some() {
                 let r = self.rect(&format!("memory dot {k}"));
                 fill(px, (r.0 + 6, r.1 + 2, r.2 - 6, r.3 - 2), [250, 210, 60, 255]);
+            }
+        }
+    }
+
+    /// The look measured on real/amb1 s4 (duck, nothing selected): the background art shows
+    /// through the timeline; each object is a 20 px "bar" row (eye, arrow when it has linked children, name in
+    /// "big bar font", "bar empty" groove, "bar green" from first to last key, a 2 px
+    /// "timemarker" per key, red for the camera); white ruler ticks every 10 px (taller every
+    /// 20 and 40) labelled every 40 px in "timescale font"; the scrubber a 2 px light line.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_new(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, tracks: &[Track], selected: Option<usize>, now: f64, fps: f64, ftext: crate::attrs::FText) {
+        let fill = |px: &mut [[u8; 4]], r: (i32, i32, i32, i32), c: [u8; 4]| {
+            for y in (oy + r.1).max(0)..(oy + r.3).min(h as i32) {
+                for x in (ox + r.0).max(0)..(ox + r.2).min(w as i32) {
+                    let d = &mut px[y as usize * w + x as usize];
+                    let a = c[3] as u32;
+                    for k in 0..3 {
+                        d[k] = ((d[k] as u32 * (255 - a) + c[k] as u32 * a) / 255) as u8;
+                    }
+                }
+            }
+        };
+        let img = |px: &mut [[u8; 4]], n: &str, x: i32, y: i32| {
+            if let Some(i) = self.ui.images.get(n) {
+                blit(px, w, h, i, ox + x, oy + y);
+            }
+        };
+        let style = |n: &str| self.ui.styles.get(n).map(|st| (st.font.clone(), st.size, st.argb));
+        const WHITE: [u8; 4] = [255, 255, 255, 255];
+        let (sx0, sx1) = self.span_x();
+        let pps = (sx1 - sx0) as f64 / (self.t1 - self.t0).max(1e-9);
+        // Ruler: ticks 1 px right of a key's marker, every 10 px; 6 px tall every 40 (labelled
+        // "0.0", "0.4", ... centred on it, digits on rows 272-279), 4 px every 20, else 2.
+        let ts = self.rect("timescale bar");
+        let step = 10.0 / pps;
+        let ts_font = style("timescale font");
+        let mut k = (self.t0 / step).ceil() as i64;
+        loop {
+            let t = k as f64 * step;
+            let x = sx0 + ((t - self.t0) * pps).round() as i32 + 1;
+            if x > ts.0 + 478 || k > 100_000 {
+                break;
+            }
+            let tall = if k % 4 == 0 { 6 } else if k % 2 == 0 { 4 } else { 2 };
+            fill(px, (x, ts.3 - tall, x + 1, ts.3), WHITE);
+            if k % 4 == 0 {
+                if let Some((font, size, argb)) = &ts_font {
+                    ftext(px, [ox + x - 20, oy + ts.1, ox + x + 21, oy + ts.3], &format!("{:.1}", t), font, *size, *argb, 0x80);
+                }
+            }
+            k += 1;
+        }
+        // Rows.
+        let a = self.line_area();
+        let rh = self.row_h();
+        let el = |n: &str| self.rect(n);
+        let (eye, arrow, txt, back, color) = (el("bar show/hide"), el("bar arrow"), el("bar text"), el("bar back"), el("bar color"));
+        let bar_font = style("big bar font");
+        for (r, tr) in tracks.iter().skip(self.top).take(self.rows()).enumerate() {
+            let y = a.1 + r as i32 * rh;
+            img(px, "show", a.0 + eye.0, y + eye.1);
+            if tr.children {
+                img(px, "bar label arrow closed", a.0 + arrow.0, y + arrow.1);
+            }
+            if let Some((font, size, argb)) = &bar_font {
+                // Cap tops on row + 4, from x 37 (real "Mesh 1" 37-58, rows 296-304).
+                ftext(px, [ox + a.0 + txt.0, oy + y + 4, ox + a.0 + txt.2, oy + y + txt.3], &tr.name, font, *size, *argb, 0);
+            }
+            img(px, "bar empty", a.0 + back.0, y + back.1);
+            let (lo, hi) = (sx0, sx1);
+            let cy = y + color.1;
+            if let (Some(&f), Some(&l)) = (tr.keys.first(), tr.keys.last()) {
+                let (x0, x1) = ((self.x_of(f) + 2).max(lo), self.x_of(l).min(hi));
+                if let Some(b) = self.ui.images.get("bar green") {
+                    for x in x0..x1 {
+                        blit(px, w, h, b, ox + x, oy + cy);
+                    }
+                }
+            }
+            let marker = if tr.camera { "timemarker red" } else { "timemarker green" };
+            for &k in &tr.keys {
+                let x = self.x_of(k);
+                if x >= lo && x + 2 <= hi {
+                    img(px, marker, x, cy);
+                }
+            }
+        }
+        // Scrubber: 2 px, light (real lifts the background 179 -> 200 and 140 -> 174).
+        let x = self.x_of(now);
+        let sl = self.rect("scrubber line");
+        if x >= sx0 && x < sx1 {
+            fill(px, (x, a.1, x + 2, a.1 + (sl.3 - sl.1)), [255, 255, 255, 72]);
+        }
+        // Velocity presets: each button a 43 grey cell with its curve anti-aliased in blue (at
+        // most (55, 89, 148) on the grey, so about half of (64, 128, 255)) and its control
+        // points in cyan (0, 255, 242).
+        for k in 0..8 {
+            let r = self.rect(&format!("velocity preset{k}"));
+            fill(px, r, [43, 43, 43, 255]);
+            let mut cov = vec![0f32; ((r.2 - r.0) * (r.3 - r.1)).max(0) as usize];
+            let (cw, chh) = (r.2 - r.0, r.3 - r.1);
+            let c = preset_curve(k);
+            for wnd in c.windows(2) {
+                let (a, b) = (wnd[0], wnd[1]);
+                let (ax, ay, bx, by) = (1.0 + a.0 * 25.0, 18.0 - a.1 * 17.0, 1.0 + b.0 * 25.0, 18.0 - b.1 * 17.0);
+                let n = ((bx - ax).abs().max((by - ay).abs()) * 4.0).ceil().max(1.0) as i32;
+                for s in 0..=n {
+                    let t = s as f64 / n as f64;
+                    let (x, y) = (ax + (bx - ax) * t, ay + (by - ay) * t);
+                    let (xi, yi) = (x.round() as i32, y.round() as i32);
+                    if xi >= 0 && yi >= 0 && xi < cw && yi < chh {
+                        let d = ((x - xi as f64).abs().max((y - yi as f64).abs())) as f32;
+                        let v = &mut cov[(yi * cw + xi) as usize];
+                        *v = v.max(1.0 - d);
+                    }
+                }
+            }
+            for (i, &v) in cov.iter().enumerate() {
+                if v > 0.0 {
+                    let (x, y) = (i as i32 % cw, i as i32 / cw);
+                    fill(px, (r.0 + x, r.1 + y, r.0 + x + 1, r.1 + y + 1), [64, 128, 255, (v * 128.0) as u8]);
+                }
+            }
+            for &(x, y) in PRESETS[k] {
+                fill(px, (r.0 + x as i32, r.1 + y as i32, r.0 + x as i32 + 1, r.1 + y as i32 + 1), [0, 255, 242, 255]);
+            }
+        }
+        // Scale indicator and its arrow (at 15 px in for the opening 100 px a second; where it
+        // sits at other scales is not measured).
+        let si = self.rect("scale indicator");
+        img(px, "scale indicator", si.0, si.1);
+        let sa = self.rect("scale indicator arrow");
+        img(px, "scale indicator arrow", si.0 + sa.0 + 15, si.1 + sa.1);
+        // Velocity curve: the area is 43 grey; the curve is drawn only for a selected object.
+        let c = self.rect("curve area");
+        fill(px, c, [43, 43, 43, 255]);
+        if let Some(tr) = selected.and_then(|s| tracks.iter().find(|t| t.obj == s)) {
+            let (cw, ch) = (c.2 - c.0, c.3 - c.1);
+            for i in 0..cw {
+                let v = ease(tr.ease, i as f64 / (cw - 1).max(1) as f64);
+                let yy = c.3 - 1 - (v * (ch - 2) as f64) as i32;
+                fill(px, (c.0 + i, yy, c.0 + i + 1, yy + 2), [120, 230, 120, 255]);
+            }
+        }
+        // Curve scales: 25 ticks over 28..276 along the top (4 px every other, else 2; rows
+        // 84-87) labelled every 4th, 17 down the right over 89..228 (5 / 3 px from x 278)
+        // labelled every 4th, all "0.0" in "curve scale font" (real, nothing selected).
+        let cs = style("curve scale font");
+        let top = self.rect("curve scale area top");
+        let right = self.rect("curve scale area right");
+        for k in 0..=24 {
+            let x = c.0 + 2 + (k as f64 * 248.0 / 24.0).round() as i32;
+            let tall = if k % 2 == 0 { 4 } else { 2 };
+            fill(px, (x, c.1 - tall, x + 1, c.1), WHITE);
+            if k % 4 == 0 {
+                if let Some((font, size, argb)) = &cs {
+                    ftext(px, [ox + x - 20, oy + top.1, ox + x + 21, oy + top.3], "0.0", font, *size, *argb, 0x80);
+                }
+            }
+        }
+        for k in 0..=16 {
+            let y = c.1 + 1 + (k as f64 * 139.0 / 16.0).round() as i32;
+            let long = if k % 2 == 0 { 5 } else { 3 };
+            fill(px, (right.0, y, right.0 + long, y + 1), WHITE);
+            if k % 4 == 0 {
+                if let Some((font, size, argb)) = &cs {
+                    ftext(px, [ox + right.0 + 7, oy + y - 3, ox + right.2, oy + y + 10], "0.0", font, *size, *argb, 0);
+                }
+            }
+        }
+        // Preview.
+        let p = self.rect("preview screen area");
+        if let Some(im) = &self.preview {
+            for y in 0..(p.3 - p.1) {
+                for xx in 0..(p.2 - p.0) {
+                    let s = im.px[(y as usize * im.h / (p.3 - p.1) as usize) * im.w + xx as usize * im.w / (p.2 - p.0) as usize];
+                    let (dx, dy) = (ox + p.0 + xx, oy + p.1 + y);
+                    if dx >= 0 && dy >= 0 && (dx as usize) < w && (dy as usize) < h {
+                        px[dy as usize * w + dx as usize] = s;
+                    }
+                }
+            }
+        }
+        // Read-outs in "timescale font", white: the time code (real "00:00:00.00", digits on
+        // rows 240-246 from x 127); the current object's name; the time line text stays empty.
+        if let Some((font, size, argb)) = &ts_font {
+            let secs = now.max(0.0);
+            let tc = format!("{:02}:{:02}:{:02}.{:02}", (secs / 3600.0) as u32, (secs / 60.0) as u32 % 60, secs as u32 % 60, ((secs.fract()) * fps).round() as u32);
+            let r = self.rect("smpte");
+            ftext(px, [ox + r.0 + 1, oy + r.1, ox + r.2, oy + r.3], &tc, font, *size, *argb, 0);
+            if let Some(tr) = selected.and_then(|s| tracks.iter().find(|t| t.obj == s)) {
+                let r = self.rect("curobjecttext");
+                ftext(px, [ox + r.0 + 1, oy + r.1, ox + r.2, oy + r.3], &tr.name, font, *size, *argb, 0);
+            }
+        }
+        for k in 0..8 {
+            if self.mem[k].is_some() {
+                img(px, "memory dot full", self.rect(&format!("memory dot {k}")).0, self.rect(&format!("memory dot {k}")).1);
             }
         }
     }
@@ -322,10 +599,10 @@ impl TimeRoom {
         }
         let a = self.line_area();
         if inside(a) {
-            let r = self.top + ((y - a.1) / ROW) as usize;
+            let r = self.top + ((y - a.1) / self.row_h()) as usize;
             let Some(tr) = tracks.get(r) else { return TrAction::None };
-            if x >= a.0 + NAME_W {
-                if let Some(k) = tr.keys.iter().position(|&t| (self.x_of(t) - x).abs() <= 3) {
+            if x >= self.span_x().0 {
+                if let Some(k) = tr.keys.iter().position(|&t| (self.x_of(t) - x).abs() <= 3).filter(|_| !tr.fixed) {
                     self.drag = Some((tr.obj, k));
                     return TrAction::Select(tr.obj, tr.keys[k]);
                 }
@@ -369,9 +646,12 @@ impl TimeRoom {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn presets_run_from_0_to_1() {
+    fn presets_start_at_0() {
         for k in 0..8 {
-            assert!(super::ease(k, 0.0).abs() < 1e-9 && (super::ease(k, 1.0) - 1.0).abs() < 1e-9, "preset {k}");
+            assert!(super::ease(k, 0.0).abs() < 1e-9, "preset {k}");
         }
+        // The linear preset is the identity; the oscillating one ends back at 0.
+        assert!((super::ease(0, 0.5) - 0.5).abs() < 1e-6);
+        assert!(super::ease(3, 1.0).abs() < 1e-9);
     }
 }
