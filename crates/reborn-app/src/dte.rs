@@ -30,7 +30,17 @@ fn next_noise(t: u32, back: bool) -> u32 {
     NOISE_TYPES[if back { (k + n - 1) % n } else { (k + 1) % n }]
 }
 
+/// The blend-mode menu (real/dteb: oldcanyon's WAVE60, a click on "blend mode 0"): 19 items,
+/// the stored mode is the item's index (Combine 1 and Blend Slope 10 on WAVE60, ticked).
+pub const BLEND_MENU: [&str; 19] = ["Parallel", "Combine", "Average", "Multiply", "Maximum", "Minimum", "Add", "Sub", "Blend v1", "Blend v2", "Blend Slope", "Blend Altitude", "Blend Orientation", "Fast Slope", "Blend Random", "Blend Min", "Blend Max", "Proc Blend", "Difference"];
+
+/// The filter panel's function menu (real/dtef: WAVE60 component 1, kind 9 ticked); the kind
+/// is the item's index.
+pub const FILTER_MENU: [&str; 14] = ["None", "Quantize (Xa+b, c)", "SawWave(Xa+b)", "Sin(aX)+b", "Abs(aX+b)", "(X pwr a)+ b", "Gaussian(a(X+ b))", "Clip aX+b", "Xb+a(Altitude-Slope)", "X(a*Slope+b)", "X(a*Altitude+b)", "X(a*Orientation+b)", "Smooth Clip aX+b", "Snow Puddles"];
+
 pub struct Dte {
+    /// A menu the editor asks the app to open: (owner, items, ticked item).
+    pub menu: Option<(String, Vec<String>, usize)>,
     ui: UiFile,
     background: Image,
     pub tex: Texture,
@@ -120,7 +130,7 @@ impl Dte {
             tex.comps.push(default_component());
             tex.ncomp = 1;
         }
-        let mut d = Dte { ui, background: bg, tex, perm, comp: 0, shape: 0, panel: 0, open: [std::env::var_os("REBORN_DTE_OLD").is_some(), false, false], nedit: None, previews: Vec::new(), editing: None, colordlg: None, bryce: bryce.to_path_buf(), status: String::new(), hover: None };
+        let mut d = Dte { menu: None, ui, background: bg, tex, perm, comp: 0, shape: 0, panel: 0, open: [std::env::var_os("REBORN_DTE_OLD").is_some(), false, false], nedit: None, previews: Vec::new(), editing: None, colordlg: None, bryce: bryce.to_path_buf(), status: String::new(), hover: None };
         d.update_previews();
         Some(d)
     }
@@ -231,6 +241,23 @@ impl Dte {
             }
         }
         Image { w: n, h: n, px }
+    }
+
+    /// An item chosen from a menu this editor asked for.
+    pub fn menu_choose(&mut self, owner: &str, item: &str) {
+        if owner == "dte filter" {
+            if let Some(v) = FILTER_MENU.iter().position(|s| *s == item) {
+                self.filter_mut().kind = v as i32;
+                self.update_previews();
+            }
+            return;
+        }
+        if let (Some(k), Some(v)) = (owner.strip_prefix("dte blend ").and_then(|k| k.parse::<usize>().ok()), BLEND_MENU.iter().position(|s| *s == item)) {
+            if k < 2 {
+                self.tex.blend[k] = v as i32;
+                self.update_previews();
+            }
+        }
     }
 
     pub fn perm(&self) -> &Perm {
@@ -452,14 +479,14 @@ impl Dte {
         img(px, sel, at);
         // Blend modes: the stored mode is 1-based into the file's menu (blend 1 "Combine",
         // 10 "Blend Slope" on WAVE60, as real shows), style "blend mode", centred.
-        let names = ["Combine", "Average", "Multiply", "Maximum", "Minimum", "Add", "Sub", "Blend v1", "Blend v2", "Blend Slope", "Blend Altitude", "Blend Orientation", "Fast Slope", "Blend Random", "Blend Min", "Blend Max", "Proc Blend"];
+        let names = BLEND_MENU;
         let style = |n: &str| self.ui.styles.get(n).map(|st| (st.font.clone(), st.size, st.argb));
         if let Some((font, size, argb)) = style("blend mode") {
             for k in 0..2 {
                 if k + 1 < self.tex.ncomp {
                     let r = self.el(&format!("blend mode {k}"));
                     let b = self.tex.blend[k];
-                    if let Some(n) = names.get((b - 1).max(0) as usize) {
+                    if let Some(n) = names.get(b.max(0) as usize) {
                         ftext(px, [ox + r.0, oy + r.1, ox + r.2, oy + r.3], n, &font, size, argb, 0x80);
                     }
                 }
@@ -522,7 +549,7 @@ impl Dte {
                     let f = self.filter_val();
                     // The file's "filter function" menu, indexed by the kind (WAVE60's
                     // component 1 has 9, "X(a*Slope+b)", as real shows).
-                    let names = ["None", "Quantize (Xa+b, c)", "SawWave(Xa+b)", "Sin(aX)+b", "Abs(aX+b)", "(X pwr a)+ b", "Gaussian(a(X+ b))", "Clip aX+b", "Xb+a(Altitude-Slope)", "X(a*Slope+b)", "X(a*Altitude+b)", "X(a*Orientation+b)", "Smooth Clip aX+b", "Snow Puddles"];
+                    let names = FILTER_MENU;
                     put(px, "filter list", "filter list", names.get(f.kind.max(0) as usize).copied().unwrap_or(""));
                     for (n, v) in [("filter A value", f.gain as f64), ("filter B value", f.bias as f64), ("filter C value", f.n as f64)] {
                         put(px, "filter values", n, &shown(n, v));
@@ -749,6 +776,12 @@ impl Dte {
         }
         for k in 0..2 {
             if inside(self.el(&format!("blend mode {k}"))) && k + 1 < self.tex.ncomp {
+                // Real: the menu of blend modes at the click (REBORN_DTE_BLENDCYCLE: the old
+                // click-to-cycle).
+                if std::env::var_os("REBORN_DTE_BLENDCYCLE").is_none() {
+                    self.menu = Some((format!("dte blend {k}"), BLEND_MENU.iter().map(|s| s.to_string()).collect(), self.tex.blend[k].max(0) as usize));
+                    return LabResult::Redraw;
+                }
                 self.tex.blend[k] = (self.tex.blend[k] + 1) % 8;
                 self.update_previews();
                 return LabResult::Redraw;
@@ -845,6 +878,12 @@ impl Dte {
         }
         match self.panel {
             1 => {
+                if inside(self.el("filter list")) && std::env::var_os("REBORN_DTE_BLENDCYCLE").is_none() {
+                    // Real: the function menu at the click (REBORN_DTE_BLENDCYCLE: cycle).
+                    let k = self.filter_val().kind.max(0) as usize;
+                    self.menu = Some(("dte filter".into(), FILTER_MENU.iter().map(|s| s.to_string()).collect(), k));
+                    return LabResult::Redraw;
+                }
                 if inside(self.el("filter list")) {
                     let f = self.filter_mut();
                     f.kind = (f.kind + if alt { FILTER_KINDS - 1 } else { 1 }) % FILTER_KINDS;

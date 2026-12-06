@@ -826,10 +826,24 @@ earlier stand-in.
   rock is taken to hide its panel (not captured). Difference with all three open: filter panel
   38.8 -> 3.8, noise 22.6 -> 2.1, phase 2.8 -> 1.9, editor 14.0 -> 4.0.
 
+- **Menus** (real/dteb, real/dtef: oldcanyon's WAVE60). A click on a blend mode opens a
+  native popup of 19 modes at the click + 3: Parallel, Combine, Average, Multiply, Maximum,
+  Minimum, Add, Sub, Blend v1, Blend v2, Blend Slope, Blend Altitude, Blend Orientation,
+  Fast Slope, Blend Random, Blend Min, Blend Max, Proc Blend, Difference. The stored mode is
+  the item's index (WAVE60: Combine 1 and Blend Slope 10 ticked), and the status line reads
+  "Blend Mode". The filter panel's function name opens its 14 functions the same way, with
+  the kind ticked. Ours cycled through 8 modes and the functions on each click
+  (REBORN_DTE_BLENDCYCLE keeps that). Both menus match real's rows, tick and width within
+  2 px; their text is our outline Helvetica, where real has wine's unsmoothed bitmap font
+  (menu diff 12.4).
+- **Black surround.** With the editor open real shows only the editor on black. Ours left
+  the lab's time strip showing below it (screen diff 2.65 -> 0.95). REBORN_DTE_OVERWS keeps
+  what is underneath.
+
 Open: real's filter curve for WAVE60 component 1 is an oscillating trace (high, low, high,
 then 0 from 57 % of the width), not the plot of the filter at constant slope that ours draws;
-the noise and phase panels' green edit light; the noise editor, the cube and sphere previews,
-the blend menus and hover in the editor were not compared.
+the noise and phase panels' green edit light; the noise editor, the cube and sphere previews
+and hover in the editor's menus were not compared.
 
 ### Hover
 

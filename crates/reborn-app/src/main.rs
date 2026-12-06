@@ -3051,6 +3051,12 @@ impl App {
             self.aset_switch(item);
             return;
         }
+        if owner.starts_with("dte ") {
+            if let Some(d) = self.dte.as_mut() {
+                d.menu_choose(owner, item);
+            }
+            return;
+        }
         if !owner.is_empty() && std::env::var_os("REBORN_POPUP_OLD").is_none() && self.option_choose(owner, item) {
             self.sync_sky_states();
             self.rendered = false;
@@ -5145,6 +5151,12 @@ impl App {
             }
         }
         if let Some(d) = &self.dte {
+            // Like the lab, the editor has the screen to itself: real shows black around it,
+            // with no trace of the lab's time strip below (real/dtef s3). REBORN_DTE_OVERWS
+            // keeps what is underneath.
+            if std::env::var_os("REBORN_DTE_OVERWS").is_none() {
+                px.fill([0, 0, 0, 255]);
+            }
             d.draw(&mut px, ws_w(), ws_h(), (ws_w() as i32 - dte::W) / 2, (ws_h() as i32 - dte::H) / 2, &|p, x, y, s, c| text(p, x, y, s, c), &|p, r, s, f, size, argb, flags| self.ws.ftext(p, r, s, f, size, argb, flags));
         }
         if let Some(pe) = &self.pictedit {
@@ -5531,10 +5543,15 @@ impl ApplicationHandler for App {
         match ev {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::RedrawRequested => self.redraw(),
-            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if self.dte.is_some() => {
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if self.dte.is_some() && self.popup.is_none() => {
                 let (cx, cy) = self.ws_cursor();
                 let alt = self.modifiers.alt_key();
                 let r = self.dte.as_mut().unwrap().press(cx - (ws_w() as i32 - dte::W) / 2, cy - (ws_h() as i32 - dte::H) / 2, alt);
+                // A blend-mode click asks for its menu: the native popup at the click.
+                if let Some((owner, items, tick)) = self.dte.as_mut().and_then(|d| d.menu.take()) {
+                    self.popup = Some((owner, items, cx, cy));
+                    self.popup_ticks = vec![tick];
+                }
                 self.dte_result(r);
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && self.dte.is_some() => {
@@ -6409,6 +6426,12 @@ fn main() {
                         };
                         if let Some(d) = app.dte.as_mut() {
                             let r = d.click(n, alt);
+                            // A menu opens at the script cursor (cursor:x,y).
+                            if let Some((owner, items, tick)) = d.menu.take() {
+                                let (cx, cy) = app.ws_cursor();
+                                app.popup = Some((owner, items, cx, cy));
+                                app.popup_ticks = vec![tick];
+                            }
                             app.dte_result(r);
                         }
                     }
