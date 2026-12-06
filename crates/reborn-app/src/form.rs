@@ -54,6 +54,9 @@ pub struct Form {
     pub lines: Vec<(String, Vec<String>, f32)>,
     /// The red tick for lone checks when the file has none (borrowed from docsetup.dat).
     pub tick: Option<Image>,
+    /// Text fields whose text starts at the left (`REBORN_FORM_TEXTX` px in, default 2) instead
+    /// of centred (real Add Preset: "preset name 42" from x 621 in the field at 619).
+    pub text_left: Vec<String>,
     ok: String,
     cancel: String,
     editing: Option<(usize, String)>,
@@ -184,6 +187,7 @@ impl Form {
             cancel,
             editing: None,
             sel_all: false,
+            text_left: Vec::new(),
         })
     }
 
@@ -419,11 +423,36 @@ impl Form {
         }
         // Field text sits 1 px lower than ftext's baseline rule (real capture: dialog diff 2.2 -> 2.0).
         let dy: i32 = std::env::var("REBORN_FORM_DY").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
-        let field = |px: &mut [[u8; 4]], r: (i32, i32, i32, i32), s: &str| {
-            let rr = [ox + r.0, oy + r.1 + dy, ox + r.2, oy + r.3 + dy];
-            if !ft(px, rr, s, "helvetica", 8.0, 0xff00_0000, 0x80) {
+        let field_al = |px: &mut [[u8; 4]], r: (i32, i32, i32, i32), s: &str, flags: u32, lx: i32| {
+            let rr = [ox + r.0 + lx, oy + r.1 + dy, ox + r.2, oy + r.3 + dy];
+            if !ft(px, rr, s, "helvetica", 8.0, 0xff00_0000, flags) {
                 text(px, rr[0] + 2, rr[1] + 2, s, [0, 0, 0, 255]);
             }
+        };
+        let field = |px: &mut [[u8; 4]], r: (i32, i32, i32, i32), s: &str| field_al(px, r, s, 0x80, 0);
+        // Selected text: the Windows highlight (10, 36, 106) one pixel round the glyphs, the
+        // text white (real capture: box 175..187 x 69..78 on "640").
+        let selected = |px: &mut [[u8; 4]], r: (i32, i32, i32, i32), t: &str, flags: u32, lx: i32| {
+            let rr = [ox + r.0 + lx, oy + r.1 + dy, ox + r.2, oy + r.3 + dy];
+            let mut probe = vec![[255u8, 255, 255, 255]; w * h];
+            ft(&mut probe, rr, t, "helvetica", 8.0, 0xff00_0000, flags);
+            let (mut x0, mut x1) = (i32::MAX, i32::MIN);
+            for y in rr[1].max(0)..rr[3].min(h as i32) {
+                for x in rr[0].max(0)..rr[2].min(w as i32) {
+                    if probe[y as usize * w + x as usize][0] < 200 {
+                        x0 = x0.min(x);
+                        x1 = x1.max(x);
+                    }
+                }
+            }
+            if x0 <= x1 {
+                for y in (oy + r.1).max(0)..(oy + r.1 + 10).min(h as i32) {
+                    for x in (x0 - 1).max(0)..(x1 + 2).min(w as i32) {
+                        px[y as usize * w + x as usize] = [10, 36, 106, 255];
+                    }
+                }
+            }
+            ft(px, rr, t, "helvetica", 8.0, 0xffff_ffff, flags);
         };
         for (i, (n, v)) in self.fields.iter().enumerate() {
             let Some(r) = self.rect(n) else { continue };
@@ -437,28 +466,7 @@ impl Form {
             }
             if let (true, Some((k, t))) = (self.sel_all, &self.editing) {
                 if *k == i {
-                    // Selected text: the Windows highlight (10, 36, 106) one pixel round the
-                    // glyphs, the text white (real capture: box 175..187 x 69..78 on "640").
-                    let rr = [ox + r.0, oy + r.1 + dy, ox + r.2, oy + r.3 + dy];
-                    let mut probe = vec![[255u8, 255, 255, 255]; w * h];
-                    ft(&mut probe, rr, t, "helvetica", 8.0, 0xff00_0000, 0x80);
-                    let (mut x0, mut x1) = (i32::MAX, i32::MIN);
-                    for y in rr[1].max(0)..rr[3].min(h as i32) {
-                        for x in rr[0].max(0)..rr[2].min(w as i32) {
-                            if probe[y as usize * w + x as usize][0] < 200 {
-                                x0 = x0.min(x);
-                                x1 = x1.max(x);
-                            }
-                        }
-                    }
-                    if x0 <= x1 {
-                        for y in (oy + r.1).max(0)..(oy + r.1 + 10).min(h as i32) {
-                            for x in (x0 - 1).max(0)..(x1 + 2).min(w as i32) {
-                                px[y as usize * w + x as usize] = [10, 36, 106, 255];
-                            }
-                        }
-                    }
-                    ft(px, rr, t, "helvetica", 8.0, 0xffff_ffff, 0x80);
+                    selected(px, r, t, 0x80, 0);
                     continue;
                 }
             }
@@ -473,13 +481,15 @@ impl Form {
             };
             field(px, r, &s);
         }
+        let lx: i32 = std::env::var("REBORN_FORM_TEXTX").ok().and_then(|v| v.parse().ok()).unwrap_or(2);
         for (k, (n, t)) in self.texts.iter().enumerate() {
             let Some(r) = self.rect(n) else { continue };
-            let s = match &self.editing {
-                Some((e, t)) if *e == 1000 + k => format!("{t}_"),
-                _ => t.clone(),
-            };
-            field(px, r, &s);
+            let (flags, x) = if self.text_left.contains(n) { (0, lx) } else { (0x80, 0) };
+            match &self.editing {
+                Some((e, t)) if *e == 1000 + k && self.sel_all => selected(px, r, t, flags, x),
+                Some((e, t)) if *e == 1000 + k => field_al(px, r, &format!("{t}_"), flags, x),
+                _ => field_al(px, r, t, flags, x),
+            }
         }
         for (n, l) in &self.labels {
             let Some(r) = self.rect(n) else { continue };
@@ -545,8 +555,25 @@ impl Form {
         }
     }
 
+    /// Focus text field `name` with its text selected (real Add Preset opens so).
+    pub fn focus_text(&mut self, name: &str) {
+        if let Some(k) = self.texts.iter().position(|(n, _)| n == name) {
+            self.editing = Some((1000 + k, self.texts[k].1.clone()));
+            self.sel_all = true;
+        }
+    }
+
     pub fn text(&self, name: &str) -> String {
         self.texts.iter().find(|(n, _)| n == name).map(|t| t.1.clone()).unwrap_or_default()
+    }
+
+    /// The text field's current text, including an edit in progress.
+    pub fn text_now(&self, name: &str) -> String {
+        let k = self.texts.iter().position(|(n, _)| n == name);
+        match (&self.editing, k) {
+            (Some((e, t)), Some(k)) if *e == 1000 + k => t.clone(),
+            _ => self.text(name),
+        }
     }
 
     pub fn set_text(&mut self, name: &str, v: &str) {

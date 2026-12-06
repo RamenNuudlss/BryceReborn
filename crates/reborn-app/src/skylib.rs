@@ -21,6 +21,7 @@ use crate::form::Form;
 use reborn_core::picture::Image;
 
 pub struct Preset {
+    pub src: crate::objlib::Src,
     pub name: String,
     pub preview: Image,
     pub thumb: Image,
@@ -35,7 +36,12 @@ pub struct SkyLib {
     pub sel: Option<usize>,
     /// The current sky's preview (shown until a preset is picked).
     pub current: Option<Image>,
+    /// The picked cell is framed (not after Add, see objlib::ObjLib::framed).
+    pub framed: bool,
 }
+
+/// The preset file the library shows.
+pub const FILE: &str = "Sky Presets.bsk";
 
 pub const CELLS: usize = 29;
 
@@ -95,6 +101,11 @@ pub fn shrink(src: &Image, w: usize, h: usize) -> Image {
 /// -z (fitted: duck's preview 41 -> 3.7 mean error over 0..345, oldcanyon 16.5 -> 12.4).
 /// REBORN_SKYLIB_PREV=fov,dist,below,radius,height,grey,yaw overrides the fit.
 pub fn sky_preview(scene: &reborn_core::scene::Scene) -> Image {
+    sky_preview_sized(scene, 130, 86)
+}
+
+/// As sky_preview at another size (Add Preset's 96 x 96 "preset preview", real/ladd).
+pub fn sky_preview_sized(scene: &reborn_core::scene::Scene, w: usize, h: usize) -> Image {
     use reborn_core::glam::{Mat3, Vec3};
     use reborn_core::scene::{Camera, Object, Shape, Xform};
     let k: Vec<f32> = std::env::var("REBORN_SKYLIB_PREV").ok().map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_default();
@@ -108,8 +119,8 @@ pub fn sky_preview(scene: &reborn_core::scene::Scene) -> Image {
     let fwd = Vec3::new(-yaw.sin(), 0.0, -yaw.cos());
     sc.objects.push(Object { csg: None, name: "ball".into(), shape: Shape::Sphere { center: Vec3::ZERO, radius: 1.0 }, material: reborn_core::material::Material::matte(Vec3::splat(grey)), xform: Xform::from_world(Mat3::from_diagonal(Vec3::splat(radius)), eye + fwd * dist + Vec3::new(0.0, -below, 0.0)), wire: None });
     sc.camera = Camera::look(eye, eye + fwd, fov);
-    let rgb = sc.render(&reborn_core::render::RenderSettings { width: 130, height: 86, aa: 1, max_depth: 2 });
-    Image { w: 130, h: 86, px: rgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect() }
+    let rgb = sc.render(&reborn_core::render::RenderSettings { width: w, height: h, aa: 1, max_depth: 2 });
+    Image { w, h, px: rgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect() }
 }
 
 /// The scene's sky with a preset's sky and sun records in place of its own: the scene file
@@ -138,7 +149,7 @@ pub fn apply(scene: &std::path::Path, p: &Preset) -> Option<reborn_core::sky::Sk
 
 impl SkyLib {
     pub fn load(bryce: &std::path::Path) -> Option<SkyLib> {
-        let bytes = std::fs::read(bryce.join("Presets").join("Sky Presets.bsk")).ok()?;
+        let bytes = std::fs::read(bryce.join("Presets").join(FILE)).ok()?;
         let c = reborn_core::br3::Composite::parse(bytes).ok()?;
         let objs = c.objects();
         let mut presets = Vec::new();
@@ -147,10 +158,11 @@ impl SkyLib {
             let same = |class: &str| objs.iter().find(|r| r.class == class && r.ptr == o.ptr);
             let name = same("CPresetDescr").map(|d| {
                 let end = d.data.iter().position(|&b| b == 0).unwrap_or(0);
-                String::from_utf8_lossy(&d.data[..end]).into_owned()
+                String::from_utf8_lossy(&d.data[..end]).trim_end().to_string()
             });
             let preview = Image { w: preview.w, h: preview.h, px: preview.px.iter().map(|p| [p[0], p[1], p[2], 255]).collect() };
             presets.push(Preset {
+                src: crate::objlib::Src::File(presets.len()),
                 name: name.unwrap_or_default(),
                 thumb: shrink(&preview, 63, 42),
                 preview,
@@ -158,7 +170,13 @@ impl SkyLib {
                 sun: same("C3dSunLight").map(|r| r.data.clone()),
             });
         }
-        Some(SkyLib { presets, top: 0, sel: None, current: None })
+        let over = crate::userpresets::load(FILE);
+        presets.retain(|p| !matches!(p.src, crate::objlib::Src::File(i) if over.hidden.contains(&i)));
+        for a in over.added {
+            let Some(preview) = crate::userpresets::preview(FILE, a.id) else { continue };
+            presets.push(Preset { src: crate::objlib::Src::User(a.id, a.objects), name: a.name, thumb: shrink(&preview, 63, 42), preview, sky: None, sun: None });
+        }
+        Some(SkyLib { presets, top: 0, sel: None, current: None, framed: true })
     }
 
     pub fn open(&self, bryce: &std::path::Path) -> Option<Form> {
@@ -172,7 +190,7 @@ impl SkyLib {
             }
         }
         // The picked cell: a 1 px pure red frame just outside it (real/lib3: duck, grid5).
-        if let Some(k) = self.sel.filter(|&s| s >= self.top && s < self.top + CELLS).map(|s| s - self.top) {
+        if let Some(k) = self.sel.filter(|&s| self.framed && s >= self.top && s < self.top + CELLS).map(|s| s - self.top) {
             if let Some((l, t, r, b)) = f.elem_rect(&format!("grid{k}")) {
                 f.boxes.push(((l - 1, t - 1, r, b), [255, 0, 0, 255]));
             }
@@ -186,6 +204,7 @@ impl SkyLib {
         // The strip's buttons: their "normal" faces (Add, Delete, Import, Export).
         for b in ["add", "delete", "import", "export"] {
             f.overlay_own(b, &format!("{b} normal"));
+            f.actions.push(b.into());
         }
         if self.presets.len() > self.top + CELLS || self.top > 0 {
             let face = if self.top == 0 { "scroll down" } else if self.top + CELLS >= self.presets.len() { "scroll up" } else { "scroll up down" };
@@ -199,6 +218,7 @@ impl SkyLib {
     pub fn fired(&mut self, a: &str) -> bool {
         if let Some(k) = a.strip_prefix("grid").and_then(|k| k.parse::<usize>().ok()) {
             self.sel = Some(self.top + k);
+            self.framed = true;
             return true;
         }
         if a == "scroll item" {

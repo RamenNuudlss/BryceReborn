@@ -1218,7 +1218,28 @@ strip 0.28.
 - **Land chiclet:** none for the preset's box standing 0.26 Bryce units up; the 1.5 unit
   tolerance below the ground is assumed above it too (REBORN_LAND_EXACT).
 
-Open: Add / Delete / Import / Export, and picture textures in material presets.
+- **Add** (real/ladd, madd, oadd): Add Preset (addpreset.dat) opens centred on white over the
+  library: the preview (the current sky at 96 x 96; the library's preview: the empty one, the
+  selection's material on the ball, or the selected objects), "preset name N" (the .dat's
+  "preset name %ld", N = presets shown: 42 skies, 48 in Simple&Fast) selected, an empty
+  description. Its OK puts the preset last in the library, named and previewed without the red
+  frame, the grid scrolled so it fills the last cell (real/madd: screen region 5.1 mean from the
+  real one; Add Preset itself 2.6). OK in the library then applies it like any preset.
+- **Delete** (real/mdel): with a preset picked, deletepreset.dat ("Are you sure you want to
+  delete ?") on 236 grey with the dark Delete and grey Cancel faces (2.1 mean); Delete removes it.
+- **Where they go:** real Bryce rewrites its own preset file. Bryce Reborn never writes into the
+  Bryce folder: added presets (the document as saved, the listed objects by index and name, the
+  preview) and deletions go to an overlay in the settings folder's Presets
+  (REBORN_USERPRESETS), merged in whenever a library opens (userpresets.rs).
+- **Selection preview:** with objects selected, the libraries' preview shows them (real/oadd,
+  osph); the framing is a weak fit (see objlib::selection_preview). REBORN_OBJLIB_NOSELPREV:
+  the empty preview always.
+- Preset names lose the tab Bryce stores after them. REBORN_LIBEDIT_OFF: the buttons do
+  nothing.
+
+Open: Import (real/limp: the system Open dialog filtered "Skies(*.bsk)"), Export with a preset
+picked (real/lexp: with none picked it does nothing, as ours), and picture textures in material
+presets.
 
 REBORN_OBJLIB_OFF: the triangle does nothing. REBORN_OBJLIB_PREV=floor,height,fov overrides
 the preview fit.

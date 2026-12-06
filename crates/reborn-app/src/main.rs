@@ -21,6 +21,7 @@ mod native_menu;
 mod skyedit;
 mod skylib;
 mod objlib;
+mod userpresets;
 
 use reborn_core::picture::Image;
 use reborn_core::glam::{Mat3, Vec3};
@@ -1086,6 +1087,8 @@ struct App {
     file_groups: Vec<u32>,
     /// Group number of each group bounding box (Scene::wire_only's last group_boxes entries).
     box_groups: Vec<u32>,
+    /// A preset library under its Add Preset / Delete dialog (the open form is the dialog).
+    form_under: Option<(String, form::Form)>,
     /// Objects merged in from a file (a preset or Merge Scene): drawn at the file resolution.
     merged: Vec<bool>,
     /// Animation: current time (s), duration, frames per second, and playback start (wall clock, time).
@@ -2145,7 +2148,9 @@ impl App {
 
     /// Save: write the edited placements into a copy of the opened .br3, next to the original as
     /// "<name> (Bryce Reborn).br3" (the original is never overwritten).
-    fn save(&mut self) -> Option<std::path::PathBuf> {
+    /// The document as File ▸ Save writes it: its path and bytes (also kept by the preset
+    /// libraries' Add, see userpresets).
+    fn scene_bytes(&self) -> Option<(String, Vec<u8>)> {
         use reborn_core::br3;
         let Some(scene) = &self.scene_data else {
             eprintln!("bryce-reborn: nothing to save");
@@ -2299,13 +2304,18 @@ impl App {
             // Block offsets move when the file is restructured: find the sky record again.
             br3::save_sky(&mut out, imp.sky_save, &old, &new, Some((self.orig_floor, scene.sky.diffuse_floor)));
         }
+        Some((path, out))
+    }
+
+    fn save(&mut self) -> Option<std::path::PathBuf> {
+        let (path, out) = self.scene_bytes()?;
         let p = std::path::Path::new(&path);
         let dest = p.with_file_name(format!("{} (Bryce Reborn).br3", p.file_stem()?.to_string_lossy()));
         match std::fs::write(&dest, out) {
             Ok(()) => {
                 eprintln!("bryce-reborn: saved {}", dest.display());
                 // Preferences ▸ Save image with scene: a render alongside, named like the scene.
-                if self.prefs.image_with_scene {
+                if let (true, Some(scene)) = (self.prefs.image_with_scene, &self.scene_data) {
                     let (w, h) = self.doc_res;
                     let rgb = scene.render(&RenderSettings { width: w, height: h, aa: self.doc_aa.max(1) as usize, max_depth: reborn_core::render::bryce_max_depth() });
                     write_png(&dest.with_extension("png"), w, h, &rgb).ok();
@@ -2497,7 +2507,11 @@ impl App {
             "crep" => self.create_path(),
             "objlib" | "matlib" => {
                 let kind = if cmd == "objlib" { objlib::Kind::Objects } else { objlib::Kind::Materials };
-                if let Some(l) = objlib::ObjLib::load(&self.bryce, kind) {
+                if let Some(mut l) = objlib::ObjLib::load(&self.bryce, kind) {
+                    // With objects selected the preview shows them (real/oadd).
+                    if std::env::var_os("REBORN_OBJLIB_NOSELPREV").is_none() {
+                        l.current = self.scene_data.as_ref().and_then(|sc| objlib::selection_preview(kind, sc, &self.sel_all()));
+                    }
                     let fonts = &self.ws.fonts;
                     self.form = l.open(&self.bryce, &|f, s, z| fonts.get(f).map_or(s.len() as f32 * z * 0.5, |x| x.width(s, z))).map(|f| (cmd.to_string(), f));
                     self.objlib = Some(l);
@@ -3846,6 +3860,135 @@ impl App {
         eprintln!("bryce-reborn: merged {} objects from {from}", n - first);
     }
 
+    /// A preset library's Add / Delete / Import / Export.
+    /// Add (real/ladd, madd, oadd): Add Preset (addpreset.dat) centred over the library, its
+    /// name "preset name N" (the .dat's "preset name %ld", N the number of presets shown)
+    /// selected, the description empty, the preview the library's own (the current sky, the
+    /// selection's material on the ball, the selected objects). Delete (real/mdel): with a
+    /// preset picked, deletepreset.dat ("Are you sure you want to delete ?", Cancel / Delete).
+    /// REBORN_LIBEDIT_OFF: the buttons do nothing, as before.
+    fn lib_button(&mut self, lib: &str, a: &str) {
+        if std::env::var_os("REBORN_LIBEDIT_OFF").is_some() {
+            return;
+        }
+        let Some(sc) = self.scene_data.as_ref() else { return };
+        let (count, picked, preview) = if lib == "skylib" {
+            let Some(l) = self.skylib.as_ref() else { return };
+            (l.presets.len(), l.sel.is_some(), skylib::sky_preview_sized(sc, 96, 96))
+        } else {
+            let Some(l) = self.objlib.as_ref() else { return };
+            (l.presets.len(), l.sel.is_some(), l.current.clone().unwrap_or_else(|| objlib::empty_preview(l.kind)))
+        };
+        let f = match a {
+            // Both on white paper (real/ladd: the fields and the strip left of the preview).
+            "add" => form::Form::open_on(&self.bryce, "addpreset.dat", &[], &[], &[], &[], [255, 255, 255, 255]).map(|mut f| {
+                f.texts.push(("preset name".into(), format!("preset name {count}")));
+                f.texts.push(("preset description".into(), String::new()));
+                f.text_left = vec!["preset name".into(), "preset description".into()];
+                f.pictures.push(("preset preview".into(), preview));
+                f.focus_text("preset name");
+                (format!("addpreset {lib}"), f)
+            }),
+            // real/mdel: 236 grey, "Delete" the dark default face, "Cancel" the grey one.
+            "delete" if picked => form::Form::open_on(&self.bryce, "deletepreset.dat", &[], &[], &[], &[], [236, 236, 236, 255]).map(|mut f| {
+                f.overlay_own("delete", "delete normal");
+                f.overlay_own("cancel", "cancel normal");
+                (format!("delpreset {lib}"), f)
+            }),
+            _ => {
+                eprintln!("bryce-reborn: preset library {a}: not done yet");
+                None
+            }
+        };
+        if let Some(f) = f {
+            self.form_under = self.form.take();
+            self.form = Some(f);
+        }
+    }
+
+    /// Add Preset's OK: the document as saved, the selection's objects (or the sky) and the
+    /// preview go into the user's preset overlay (userpresets), shown last in the library.
+    fn lib_add(&mut self, lib: &str, f: &form::Form) {
+        let name = f.text_now("preset name");
+        let desc = f.text_now("preset description");
+        let Some((_, bytes)) = self.scene_bytes() else { return };
+        let Some(sc) = self.scene_data.as_ref() else { return };
+        let sel: Vec<(usize, String)> = self.sel_all().into_iter().filter_map(|i| Some((i, sc.objects.get(i)?.name.clone()))).collect();
+        let (file, prev, objs) = if lib == "skylib" {
+            (skylib::FILE.to_string(), skylib::sky_preview(sc), Vec::new())
+        } else {
+            let Some(l) = self.objlib.as_ref() else { return };
+            let Some(file) = l.file() else { return };
+            let objs = if l.kind == objlib::Kind::Materials { sel.into_iter().take(1).collect() } else { sel };
+            (file.to_string(), l.current.clone().unwrap_or_else(|| objlib::empty_preview(l.kind)), objs)
+        };
+        match userpresets::add(&file, &name, &desc, &prev, &bytes, &objs) {
+            Ok(id) => eprintln!("bryce-reborn: preset {name:?} added to {file} ({id})"),
+            Err(e) => {
+                eprintln!("bryce-reborn: preset {name:?} not added: {e}");
+                return;
+            }
+        }
+        if lib == "skylib" {
+            let current = self.skylib.as_ref().and_then(|l| l.current.clone());
+            if let Some(mut l) = skylib::SkyLib::load(&self.bryce) {
+                let n = l.presets.len();
+                l.current = current;
+                l.sel = n.checked_sub(1);
+                l.framed = false;
+                l.top = n.saturating_sub(skylib::CELLS);
+                self.skylib = Some(l);
+            }
+        } else if let Some(l) = self.objlib.as_mut() {
+            l.added();
+        }
+    }
+
+    /// Delete's OK: the picked preset leaves the library (a Bryce preset is hidden, an added
+    /// one dropped).
+    fn lib_delete(&mut self, lib: &str) {
+        let (file, src) = if lib == "skylib" {
+            let Some(p) = self.skylib.as_ref().and_then(|l| l.presets.get(l.sel?)) else { return };
+            (skylib::FILE.to_string(), p.src.clone())
+        } else {
+            let Some(l) = self.objlib.as_ref() else { return };
+            let (Some(file), Some(p)) = (l.file(), l.sel.and_then(|k| l.presets.get(k))) else { return };
+            (file.to_string(), p.src.clone())
+        };
+        let r = match src {
+            objlib::Src::File(i) => userpresets::hide(&file, i),
+            objlib::Src::User(id, _) => userpresets::drop(&file, id),
+        };
+        if let Err(e) = r {
+            eprintln!("bryce-reborn: preset not deleted: {e}");
+        }
+        if lib == "skylib" {
+            let (current, top) = self.skylib.as_ref().map_or((None, 0), |l| (l.current.clone(), l.top));
+            if let Some(mut l) = skylib::SkyLib::load(&self.bryce) {
+                l.current = current;
+                l.top = top.min(l.presets.len().saturating_sub(1) / 6 * 6);
+                self.skylib = Some(l);
+            }
+        } else if let Some(l) = self.objlib.as_mut() {
+            l.deleted();
+        }
+    }
+
+    /// Rebuild the open library's window from its state.
+    fn lib_reopen(&mut self, lib: &str) {
+        let nf = if lib == "skylib" {
+            self.skylib.as_ref().and_then(|l| l.open(&self.bryce))
+        } else {
+            let fonts = &self.ws.fonts;
+            self.objlib.as_ref().and_then(|l| l.open(&self.bryce, &|f, s, z| fonts.get(f).map_or(s.len() as f32 * z * 0.5, |x| x.width(s, z))))
+        };
+        if let (Some(nf), Some((cmd, f))) = (nf, self.form.as_mut()) {
+            if cmd == lib {
+                *f = nf;
+            }
+        }
+    }
+
     /// Top-left of the open dialog: centred, except the preset library, which real Bryce puts
     /// at the top palette's corner + (15, 5) (duck: 395, 237 with the palette at 380, 232;
     /// oldcanyon: 475, 297 with it at 460, 292). REBORN_SKYLIB_CENTRE centres it too.
@@ -3862,6 +4005,11 @@ impl App {
     fn form_fired(&mut self) {
         let Some((cmd, f)) = self.form.as_mut() else { return };
         let Some(a) = f.fired.take() else { return };
+        if matches!(cmd.as_str(), "objlib" | "matlib" | "skylib") && matches!(a.as_str(), "add" | "delete" | "import" | "export") {
+            let lib = cmd.clone();
+            self.lib_button(&lib, &a);
+            return;
+        }
         if cmd == "aset" && a == "text mode" && std::env::var_os("REBORN_FORM_OLD").is_none() {
             // Real: a menu of Current Time / Working Range Low / High at the click, the shown
             // one ticked (aset_cur, aset_low captures).
@@ -3932,6 +4080,21 @@ impl App {
     /// OK / Cancel on a setup dialog.
     fn close_form(&mut self, ok: bool) {
         let Some((cmd, f)) = self.form.take() else { return };
+        // Add Preset / Delete over a library: back to the library, changed on OK.
+        if let Some((kind, lib)) = cmd.split_once(' ').filter(|(k, _)| *k == "addpreset" || *k == "delpreset") {
+            let lib = lib.to_string();
+            self.form = self.form_under.take();
+            if ok {
+                if kind == "addpreset" {
+                    self.lib_add(&lib, &f);
+                } else {
+                    self.lib_delete(&lib);
+                }
+            }
+            self.lib_reopen(&lib);
+            self.refresh();
+            return;
+        }
         let sky_edit = self.skyedit.take();
         if !ok {
             self.refresh();
@@ -3983,8 +4146,12 @@ impl App {
                 // OK with a preset picked: its sky and sun replace the scene's.
                 let lib = self.skylib.take();
                 let pick = lib.as_ref().and_then(|l| l.sel.and_then(|k| l.presets.get(k)));
-                if let (Some(p), Some(path)) = (pick, self.scene.clone()) {
-                    match skylib::apply(std::path::Path::new(&path), p) {
+                if let (Some(p), Some(path)) = (pick, self.scene.clone().or_else(|| Some(String::new()))) {
+                    let sky = match &p.src {
+                        objlib::Src::User(id, _) => objlib::user_import(skylib::FILE, *id).map(|i| i.scene.sky),
+                        _ => skylib::apply(std::path::Path::new(&path), p),
+                    };
+                    match sky {
                         Some(sky) => {
                             if let Some(sc) = self.scene_data.as_mut() {
                                 sc.sky = sky;
@@ -5351,7 +5518,7 @@ impl App {
         if let Some((_, b)) = &self.browse {
             b.draw(&mut px, ws_w(), ws_h(), (ws_w() as i32 - browser::W) / 2, (ws_h() as i32 - browser::H) / 2, &|p, x, y, s, c| text(p, x, y, s, c));
         }
-        if let Some((cmd, f)) = &self.form {
+        for (cmd, f) in self.form_under.iter().chain(self.form.iter()) {
             let (x, y) = self.form_xy(cmd, f.w, f.h);
             // Real Animation Setup casts the same drop shadow as the labs (REBORN_FORM_OLD: none).
             if std::env::var_os("REBORN_FORM_OLD").is_none() {
@@ -6316,7 +6483,7 @@ fn main() {
     }
     // Headless check: REBORN_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("REBORN_SNAPSHOT") {
-        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, skyedit: None, skylib: None, objlib: None, playing: None, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
         app.render_doc();
         // REBORN_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
         if let Ok(script) = std::env::var("REBORN_SCRIPT") {
@@ -6816,7 +6983,7 @@ fn main() {
     }
     let el = EventLoop::new().expect("event loop");
     PROXY.set(std::sync::Mutex::new(el.create_proxy())).ok();
-    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, skyedit: None, skylib: None, objlib: None, playing: None, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
     el.run_app(&mut app).expect("run");
 }
 

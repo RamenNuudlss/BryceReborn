@@ -54,7 +54,16 @@ impl Kind {
     }
 }
 
+/// Where a preset lives: the Bryce file (its index among the file's presets) or the user's
+/// overlay (see userpresets).
+#[derive(Clone)]
+pub enum Src {
+    File(usize),
+    User(u32, Vec<(usize, String)>),
+}
+
 pub struct Preset {
+    pub src: Src,
     pub name: String,
     /// Block ids of the preset's records: after the previous descriptor, up to its own.
     pub ids: (u32, u32),
@@ -71,6 +80,11 @@ pub struct ObjLib {
     pub presets: Vec<Preset>,
     pub top: usize,
     pub sel: Option<usize>,
+    /// The picked cell is framed in red; a preset just added is shown without the frame
+    /// (real/madd: "preset name 48" named and previewed, its cell unframed).
+    pub framed: bool,
+    /// The library's preview with no preset picked: the selection (real/oadd), or the empty one.
+    pub current: Option<Image>,
     bryce: std::path::PathBuf,
 }
 
@@ -113,6 +127,78 @@ fn file_list(dat: &[u8], ext: &str) -> Vec<String> {
 /// 50 degrees (mean error 40.6 with the lab's own camera -> 11.4). REBORN_OBJLIB_PREV's 4th..6th
 /// values override these.
 pub fn empty_preview(kind: Kind) -> Image {
+    render96(&preview_scene(kind))
+}
+
+fn render96(sc: &reborn_core::scene::Scene) -> Image {
+    let rgb = sc.render(&reborn_core::render::RenderSettings { width: 96, height: 96, aa: 1, max_depth: 2 });
+    Image { w: 96, h: 96, px: rgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect() }
+}
+
+/// The library's preview with the document's selection: the Materials library's ball in the
+/// first selected object's material; the Objects library's floor with the selected objects,
+/// scaled so their largest extent is `REBORN_OBJLIB_SELFIT` units (default 2.5), centred and
+/// standing on the floor, rendered 128 wide and squeezed into the 96 square
+/// (`REBORN_OBJLIB_SQUEEZE`, default 0.75). Real shows the selection there (real/oadd: duck's
+/// mesh; real/osph: a new sphere, drawn tall and narrow), and Add Preset takes the same
+/// picture. The framing is a weak fit: mean error new sphere 21.3 (27.7 unsqueezed at 2.6),
+/// duck's mesh 52.5 (48.7 for the empty preview); real's camera for the mesh is not found.
+/// `REBORN_OBJLIB_SELFIT` 0: unscaled, centred; negative: scaled about the world origin;
+/// `REBORN_OBJLIB_SELCAM=h,dist,fov,target h` another camera. None with nothing selected.
+pub fn selection_preview(kind: Kind, scene: &reborn_core::scene::Scene, sel: &[usize]) -> Option<Image> {
+    use reborn_core::glam::{Mat3, Vec3};
+    use reborn_core::scene::{Shape, Xform};
+    let first = sel.iter().find_map(|&i| scene.objects.get(i))?;
+    let mut sc = preview_scene(kind);
+    if kind == Kind::Materials {
+        if let Some(b) = sc.objects.iter_mut().find(|o| o.name == "ball") {
+            b.material = first.material.clone();
+        }
+        return Some(render96(&sc));
+    }
+    let objs: Vec<&reborn_core::scene::Object> = sel.iter().filter_map(|&i| scene.objects.get(i)).filter(|o| !matches!(o.shape, Shape::Plane { .. })).collect();
+    let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+    for o in &objs {
+        let (Some(x), Some((a, b))) = (&o.xform, reborn_core::wire::local_bounds(&o.shape)) else { continue };
+        let m = x.to_local.inverse();
+        for c in 0..8 {
+            let l = Vec3::new(if c & 1 == 0 { a.x } else { b.x }, if c & 2 == 0 { a.y } else { b.y }, if c & 4 == 0 { a.z } else { b.z });
+            let w = m * l + x.origin;
+            lo = lo.min(w);
+            hi = hi.max(w);
+        }
+    }
+    if !(lo.x <= hi.x) {
+        return Some(render96(&sc));
+    }
+    let fit = std::env::var("REBORN_OBJLIB_SELFIT").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(2.5);
+    let (k, c) = if fit > 0.0 { (fit / (hi - lo).max_element().max(1e-6), Vec3::new((lo.x + hi.x) * 0.5, lo.y, (lo.z + hi.z) * 0.5)) } else if fit < 0.0 { (-fit, Vec3::ZERO) } else { (1.0, Vec3::new((lo.x + hi.x) * 0.5, lo.y, (lo.z + hi.z) * 0.5)) };
+    if let Some(v) = std::env::var("REBORN_OBJLIB_SELCAM").ok() {
+        let v: Vec<f32> = v.split(',').filter_map(|x| x.parse().ok()).collect();
+        if let [h, d, fov, ty] = v[..] {
+            sc.camera = reborn_core::scene::Camera::look(Vec3::new(0.0, h, d), Vec3::new(0.0, ty, 0.0), fov);
+        }
+    }
+    for o in objs {
+        let mut o = o.clone();
+        if let Some(x) = o.xform {
+            let m = x.to_local.inverse() * k;
+            o.xform = Xform::from_world(Mat3::from_cols(m.x_axis, m.y_axis, m.z_axis), (x.origin - c) * k);
+        }
+        sc.objects.push(o);
+    }
+    // Rendered wider and squeezed into the square (REBORN_OBJLIB_SQUEEZE, width share).
+    let q = std::env::var("REBORN_OBJLIB_SQUEEZE").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.75).clamp(0.2, 1.0);
+    if q < 1.0 {
+        let w = (96.0 / q).round() as usize;
+        let rgb = sc.render(&reborn_core::render::RenderSettings { width: w, height: 96, aa: 1, max_depth: 2 });
+        let wide = Image { w, h: 96, px: rgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect() };
+        return Some(crate::skylib::shrink(&wide, 96, 96));
+    }
+    Some(render96(&sc))
+}
+
+fn preview_scene(kind: Kind) -> reborn_core::scene::Scene {
     use reborn_core::glam::{Mat3, Vec3};
     use reborn_core::scene::{Camera, Object, Shape, Xform};
     let k: Vec<f32> = std::env::var("REBORN_OBJLIB_PREV").ok().map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_default();
@@ -137,12 +223,16 @@ pub fn empty_preview(kind: Kind) -> Image {
         let h = g(1, 1.0);
         sc.camera = Camera::look(Vec3::new(0.0, h, 3.4), Vec3::new(0.0, h, 0.0), g(2, 65.0));
     }
-    let rgb = sc.render(&reborn_core::render::RenderSettings { width: 96, height: 96, aa: 1, max_depth: 2 });
-    Image { w: 96, h: 96, px: rgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect() }
+    sc
 }
 
 /// The material of preset `p` (its C3dBaseMaterial among its records) in a .mat file.
 pub fn preset_material(bryce: &std::path::Path, file: &str, p: &Preset) -> Option<reborn_core::material::Material> {
+    if let Src::User(id, objs) = &p.src {
+        let imp = user_import(file, *id)?;
+        let k = *crate::userpresets::pick(&imp.scene, objs).first()?;
+        return Some(imp.scene.objects[k].material.clone());
+    }
     let bytes = std::fs::read(bryce.join("Presets").join(file)).ok()?;
     let c = reborn_core::br3::Composite::parse(bytes.clone()).ok()?;
     let id = c.objects().iter().filter(|o| o.class == "C3dBaseMaterial" && (p.ids.0..=p.ids.1).contains(&o.id)).map(|o| o.id).last()?;
@@ -151,16 +241,35 @@ pub fn preset_material(bryce: &std::path::Path, file: &str, p: &Preset) -> Optio
 
 /// The scene objects of preset `p` in the open category's file.
 pub fn preset_scene(bryce: &std::path::Path, file: &str, p: &Preset) -> Option<reborn_core::br3::Import> {
+    if let Src::User(id, objs) = &p.src {
+        // The listed objects of the saved document, ungrouped, without its group boxes.
+        let mut imp = user_import(file, *id)?;
+        let keep = crate::userpresets::pick(&imp.scene, objs);
+        let all = std::mem::take(&mut imp.scene.objects);
+        imp.scene.objects = all.into_iter().enumerate().filter(|(i, _)| keep.contains(i)).map(|(_, o)| o).collect();
+        imp.object_groups = vec![0; imp.scene.objects.len()];
+        imp.scene.wire_only.clear();
+        imp.scene.group_boxes = 0;
+        imp.box_groups.clear();
+        imp.scene.light_volumes.clear();
+        return Some(imp);
+    }
     let bytes = std::fs::read(bryce.join("Presets").join(file)).ok()?;
     let c = reborn_core::br3::Composite::parse(bytes).ok()?;
     reborn_core::br3::import(c.keep_objects(p.ids.0, p.ids.1)).ok()
+}
+
+/// An added preset's saved document (userpresets).
+pub fn user_import(file: &str, id: u32) -> Option<reborn_core::br3::Import> {
+    let bytes = std::fs::read(crate::userpresets::scene_path(file, id)).ok()?;
+    reborn_core::br3::import(bytes).ok()
 }
 
 impl ObjLib {
     pub fn load(bryce: &std::path::Path, kind: Kind) -> Option<ObjLib> {
         let dat = std::fs::read(bryce.join("Data").join("objmatpresets.dat")).ok()?;
         let files = file_list(&dat, kind.ext());
-        let mut l = ObjLib { kind, files, cat: 0, presets: Vec::new(), top: 0, sel: None, bryce: bryce.to_path_buf() };
+        let mut l = ObjLib { kind, files, cat: 0, presets: Vec::new(), top: 0, sel: None, framed: true, current: None, bryce: bryce.to_path_buf() };
         l.read_category();
         if std::env::var_os("REBORN_OBJLIB_DEBUG").is_some() {
             eprintln!("objlib files {:?} presets {}", l.files, l.presets.len());
@@ -173,7 +282,18 @@ impl ObjLib {
         self.presets.clear();
         self.top = 0;
         self.sel = None;
-        let Some(f) = self.files.get(self.cat) else { return };
+        self.framed = true;
+        let Some(f) = self.files.get(self.cat).cloned() else { return };
+        let over = crate::userpresets::load(&f);
+        self.read_file(&f);
+        self.presets.retain(|p| !matches!(p.src, Src::File(i) if over.hidden.contains(&i)));
+        for a in over.added {
+            let Some(preview) = crate::userpresets::preview(&f, a.id) else { continue };
+            self.presets.push(Preset { src: Src::User(a.id, a.objects), name: a.name, desc: a.desc, ids: (0, 0), thumb: shrink(&preview, 42, 42), preview });
+        }
+    }
+
+    fn read_file(&mut self, f: &str) {
         let Ok(bytes) = std::fs::read(self.bryce.join("Presets").join(f)) else { return };
         let Ok(c) = reborn_core::br3::Composite::parse(bytes) else { return };
         let objs = c.objects();
@@ -186,12 +306,14 @@ impl ObjLib {
                 let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
                 String::from_utf8_lossy(&b[..end]).into_owned()
             };
-            let name = d.map(|d| cstr(&d.data));
+            // Names end in a tab in Bryce's files ("Shiny Red Plastic	"); it is not shown.
+            let name = d.map(|d| cstr(&d.data).trim_end().to_string());
             let desc = d.and_then(|d| d.data.get(64..)).map(cstr).unwrap_or_default();
             let hi = d.map_or(o.id, |d| d.id);
             let ids = (last_desc + 1, hi);
             last_desc = hi;
-            self.presets.push(Preset { name: name.unwrap_or_default(), desc, ids, thumb: shrink(&preview, 42, 42), preview });
+            let src = Src::File(self.presets.len());
+            self.presets.push(Preset { src, name: name.unwrap_or_default(), desc, ids, thumb: shrink(&preview, 42, 42), preview });
         }
     }
 
@@ -206,7 +328,7 @@ impl ObjLib {
                 f.actions.push(format!("grid{k}"));
             }
         }
-        if let Some(k) = self.sel.filter(|&s| s >= self.top && s < self.top + CELLS).map(|s| s - self.top) {
+        if let Some(k) = self.sel.filter(|&s| self.framed && s >= self.top && s < self.top + CELLS).map(|s| s - self.top) {
             if let Some((l, t, r, b)) = f.elem_rect(&format!("grid{k}")) {
                 f.boxes.push(((l - 1, t - 1, r, b), [255, 0, 0, 255]));
             }
@@ -232,7 +354,7 @@ impl ObjLib {
                     f.lines.push(("preset description".into(), out, step));
                 }
             }
-            None => f.pictures.push(("preview image".into(), empty_preview(self.kind))),
+            None => f.pictures.push(("preview image".into(), self.current.clone().unwrap_or_else(|| empty_preview(self.kind)))),
         }
         for (k, name) in self.files.iter().enumerate().take(14) {
             let n = format!("category text{k}");
@@ -241,6 +363,7 @@ impl ObjLib {
         }
         for b in ["add", "delete", "import", "export"] {
             f.overlay_own(b, &format!("{b} normal"));
+            f.actions.push(b.into());
         }
         if self.presets.len() > self.top + CELLS || self.top > 0 {
             let face = if self.top == 0 { "scroll down" } else if self.top + CELLS >= self.presets.len() { "scroll up" } else { "scroll up down" };
@@ -254,6 +377,7 @@ impl ObjLib {
     pub fn fired(&mut self, a: &str) -> bool {
         if let Some(k) = a.strip_prefix("grid").and_then(|k| k.parse::<usize>().ok()) {
             self.sel = Some(self.top + k);
+            self.framed = true;
             return true;
         }
         if let Some(k) = a.strip_prefix("category text").and_then(|k| k.parse::<usize>().ok()) {
@@ -268,5 +392,31 @@ impl ObjLib {
             return true;
         }
         false
+    }
+
+    /// The open category's file name.
+    pub fn file(&self) -> Option<&str> {
+        self.files.get(self.cat).map(|s| s.as_str())
+    }
+
+    /// After Add: the new preset at the end, named and previewed without the red frame, the
+    /// grid scrolled so it fills the last cell (real/madd: presets 20..48 of 49 shown).
+    pub fn added(&mut self) {
+        self.read_category_keep();
+        let n = self.presets.len();
+        self.sel = n.checked_sub(1);
+        self.framed = false;
+        self.top = n.saturating_sub(CELLS);
+    }
+
+    /// After Delete: the list re-read, nothing picked.
+    pub fn deleted(&mut self) {
+        let top = self.top;
+        self.read_category_keep();
+        self.top = top.min(self.presets.len().saturating_sub(1) / 6 * 6);
+    }
+
+    fn read_category_keep(&mut self) {
+        self.read_category();
     }
 }
