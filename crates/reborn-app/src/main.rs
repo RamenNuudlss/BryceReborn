@@ -7107,6 +7107,31 @@ fn lab_fit_centre(scene: &reborn_core::scene::Scene, cam: &reborn_core::scene::C
             }
         }
     }
+    // Group boxes too: real calypso's fit loop (0x460eac) takes Groups 6, 7 and 8 (box function
+    // 0x5500d0), whose 1% pad sets the box's bottom (y -10.523 against the lights' -10.306).
+    // REBORN_TR_FITNOGROUP: groups left out, as before.
+    if std::env::var_os("REBORN_TR_FITNOGROUP").is_none() {
+        let n = scene.wire_only.len();
+        for o in &scene.wire_only[n.saturating_sub(scene.group_boxes)..] {
+            if let (Some(x), Shape::Cube { min, max }) = (&o.xform, &o.shape) {
+                let (m, t) = (x.to_local.inverse(), x.origin);
+                for c in 0..8 {
+                    add(m * Vec3::new(if c & 1 == 0 { min.x } else { max.x }, if c & 2 == 0 { min.y } else { max.y }, if c & 4 == 0 { min.z } else { max.z }) + t);
+                }
+            }
+        }
+    }
+    // Cone lights by their box points (br3::cone_light_points, Bryce 0x53bd10).
+    // Real calypso (gdb at 0x460eac): its six cone lights' boxes, ours from the record matrix to 0.02.
+    // REBORN_TR_FITNOLIGHT: lights left out, as before.
+    if std::env::var_os("REBORN_TR_FITNOLIGHT").is_none() {
+        for l in scene.lights.iter().filter(|l| l.cone.is_some()) {
+            let (m, t) = reborn_core::wire::light_frame(l);
+            let mw = m * Mat3::from_diagonal(Vec3::new(0.5, 1.0 / 3.0, 0.5));
+            let c = t + mw * Vec3::new(0.0, 0.5, 0.0);
+            reborn_core::br3::cone_light_points(mw, c).into_iter().for_each(&mut add);
+        }
+    }
     let fwd = (cam.target - cam.position).normalize_or_zero();
     let right = cam.up.unwrap_or(Vec3::Y).cross(fwd).normalize_or_zero();
     let up = fwd.cross(right);

@@ -1983,7 +1983,17 @@ const PLACED: &[&str] = &["C3dTorusType", "C3dSphere", "C3dCube", "C3dSlab", "C3
 /// A group's box in its own frame, Bryce's way (0x54fb70): its direct children's boxes (an object
 /// as its unit cube, a cube or mesh as its own extent; a child group as its own box) taken in the
 /// group's frame, grown by 1% of the size on every side.
-fn nested_box(g: u32, frames: &HashMap<u32, (Mat3, Vec3)>, objects: &[Object], ptrs: &[u32], parent: &HashMap<u32, u32>, depth: usize) -> Option<(Vec3, Vec3)> {
+/// The points Bryce's cone light box (0x53bd10) merges, in world space: the light's matrix times a
+/// ring (sin a, -1, cos a) for a = 0, 15 .. 345 degrees (0x6282b0, step 0x628328, end 0x6282c8)
+/// and (0, 1, 0), (0, 0, 0), (0, -2, 0). Real calypso (gdb at 0x460eac, fitprobe6.sh): all six
+/// cone lights' boxes from the record matrix and centre to 0.02.
+pub fn cone_light_points(mw: Mat3, centre: Vec3) -> Vec<Vec3> {
+    let mut v: Vec<Vec3> = (0..24).map(|k| (k as f32 * 15.0).to_radians()).map(|a| mw * Vec3::new(a.sin(), -1.0, a.cos()) + centre).collect();
+    v.extend([1.0, 0.0, -2.0].map(|y| mw * Vec3::new(0.0, y, 0.0) + centre));
+    v
+}
+
+fn nested_box(lights: &[(u32, Vec<Vec3>)], g: u32, frames: &HashMap<u32, (Mat3, Vec3)>, objects: &[Object], ptrs: &[u32], parent: &HashMap<u32, u32>, depth: usize) -> Option<(Vec3, Vec3)> {
     let &(gm, gt) = frames.get(&g)?;
     if depth > 32 {
         return None;
@@ -1999,7 +2009,10 @@ fn nested_box(g: u32, frames: &HashMap<u32, (Mat3, Vec3)>, objects: &[Object], p
         }
     };
     for (ob, &ptr) in objects.iter().zip(ptrs) {
-        if parent.get(&ptr) != Some(&g) {
+        // A cone light counts by its own box points (below), not its lit volume's cube. Groups with
+        // cone lights in real calypso (gdb, 0x5500d0): Group 7 y -10.523 .. 11.585, the lights' ring
+        // and points padded by 1%. REBORN_GROUPBOX_LIGHTVOL: the volume's cube, as before.
+        if parent.get(&ptr) != Some(&g) || lights.iter().any(|(p, _)| *p == ptr) {
             continue;
         }
         let (Some(x), Some((mut a, mut b))) = (&ob.xform, crate::wire::local_bounds(&ob.shape)) else { continue };
@@ -2008,10 +2021,17 @@ fn nested_box(g: u32, frames: &HashMap<u32, (Mat3, Vec3)>, objects: &[Object], p
         }
         add(x.to_local.inverse(), x.origin, a, b);
     }
+    for (p, pts) in lights {
+        if parent.get(p) == Some(&g) {
+            for q in pts {
+                add(Mat3::IDENTITY, *q, Vec3::ZERO, Vec3::ZERO);
+            }
+        }
+    }
     let mut kids: Vec<u32> = frames.keys().copied().filter(|c| parent.get(c) == Some(&g)).collect();
     kids.sort_unstable();
     for c in kids {
-        if let (Some((a, b)), Some(&(cm, ct))) = (nested_box(c, frames, objects, ptrs, parent, depth + 1), frames.get(&c)) {
+        if let (Some((a, b)), Some(&(cm, ct))) = (nested_box(lights, c, frames, objects, ptrs, parent, depth + 1), frames.get(&c)) {
             add(cm, ct, a, b);
         }
     }
@@ -2240,6 +2260,8 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
     let mut objects = Vec::new();
     let mut wire_only: Vec<Object> = Vec::new();
     let mut light_volumes: Vec<usize> = Vec::new();
+    // Cone lights' box points by record pointer (see `cone_light_points`), for their groups' boxes.
+    let mut cone_pts: Vec<(u32, Vec<Vec3>)> = Vec::new();
     let mut csg_sub: Vec<(u32, u32, crate::scene::Role)> = Vec::new();
     let mut lights: Vec<crate::scene::Light> = Vec::new();
     let mut cams: Vec<BrCamera> = Vec::new();
@@ -2882,6 +2904,9 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                     let pos = if spot { centre + mw * Vec3::new(0.0, apex, 0.0) } else { centre };
                     centres.insert(o.ptr, centre);
                     let cone = spot.then(|| (mw.inverse(), o.class == "C3dCubeLight"));
+                    if o.class == "C3dConeLight" {
+                        cone_pts.push((o.ptr, cone_light_points(mw, centre)));
+                    }
                     let mut color = r.col(644);
                     // The light's own material tints it when that material has flag 0x40 (Bryce's
                     // light routine 0x59cf60 multiplies by the material's colour at the point).
@@ -3567,7 +3592,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
             let inv = gm.inverse();
             let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
             if nested {
-                match nested_box(o.ptr, &gframes, &objects, &object_ptrs, &groups.parent, 0) {
+                match nested_box(if std::env::var_os("REBORN_GROUPBOX_LIGHTVOL").is_some() { &[] } else { &cone_pts }, o.ptr, &gframes, &objects, &object_ptrs, &groups.parent, 0) {
                     Some((a, b)) => (lo, hi) = (a, b),
                     None => continue,
                 }

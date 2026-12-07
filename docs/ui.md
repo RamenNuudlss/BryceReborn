@@ -575,7 +575,10 @@ crop at (520, 280)). REBORN_GROUPBOX_FLAT: every member at once, unpadded, as be
 near the ground in real animatetutorcompleted (not the ball path's ground track, which would be
 straight) is not identified; the group's tracks
 (Obj_eScale / Obj_eShear) stay in the file, unreferenced; calypso's group boxes sit on real lines for only two thirds of their
-pixels. (In arrangingobjectscompleted the dense blue grid was the clipped Blanket terrain, now
+pixels. A cone light in a group counts by its box points (see Fit in view), not its lit volume:
+calypso's Groups 7 and 8 now agree with Bryce's to three decimals (Group 7 (-17.574, -10.523,
+15.946)..(0.953, 11.585, 45.197)); the rotated Group 6 is within 0.36 (wireframe blurred
+difference 1.242 -> 1.223). REBORN_GROUPBOX_LIGHTVOL: the volume, as before. (In arrangingobjectscompleted the dense blue grid was the clipped Blanket terrain, now
 drawn as real draws it: see Terrain wire density. Its blue square with a cross at the top left is the camera's body, the
 document being saved in Director's View; ours now draws it within 3 px, see Director's View.)
 
@@ -1141,6 +1144,15 @@ text, keyed-here objects only, rendered preview, invented easing).
   arrangingobjectscompleted, saved in Director's View, counts its Camera at (-10, 3, 10). Ours
   gives Bryce's whole box on all three scenes (lighttut (-8, -0.515, -8)..(8, 4.021, 8); arr
   (-10.71, 0.001, -8)..(8, 4.926, 10.71)).
+  Cone lights and groups count too (gdb on calypso, $TEMP/ui/real/fitprobe6.sh: 46 boxes, its
+  six cone lights and three groups among them). A cone light's box (0x53bd10) is its matrix times
+  a ring (sin a, -1, cos a) every 15 degrees from 0 to 345 and the points (0, 1, 0), (0, 0, 0)
+  and (0, -2, 0): ours from the record matrix agrees to 0.02 on all six. A group's box is its
+  1%-padded box (see Group boxes), which sets calypso's bottom (y -10.523; the lights alone reach
+  -10.306). Ours: calypso (-120.651, -10.523, -23.229)..(84.230, 112.946, 330.537) against real's
+  (-120.657, -10.523, -23.229)..(84.230, 112.946, 330.537); duck, lighttut and arr unchanged.
+  REBORN_TR_FITNOLIGHT, REBORN_TR_FITNOGROUP: without them, as before. Radial, square and
+  parallel lights are not yet probed (none in the scenes probed; suns are left out).
   Ours: centre (5.83, 4.17, 2.08); after a pan, fit in view (real/pk s23) is dark-line F 0.84,
   against 0.22 when it only reset the zoom (REBORN_TR_OLDFIT). A later drag in the preview
   orbits about that centre instead of the world origin, as the camera's frame has moved. Open:
