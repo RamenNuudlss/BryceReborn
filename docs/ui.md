@@ -943,8 +943,30 @@ earlier stand-in.
   3.35 -> 1.65, noise 1.21 -> 1.02, phase 1.70 -> 1.50. REBORN_DTE_NOEDITLIGHT and
   REBORN_DTE_TEXTTOP restore the earlier drawing.
 
-Open: the noise editor, the cube and sphere previews
-and hover in the editor's menus were not compared.
+- **Noise editor** (real/dten s8: noise rock, then its edit button; real/dten2: X right twice,
+  XY right, YZ left, then Type). Each component stores its noise's direction and frequency as
+  integers after its noise word (c+0xc: XY, YZ in degrees, X, Y, Z; the phase noise's at c+0x28),
+  and Bryce shows exactly these (WAVE60 component 1: 12, 195, 36, 109, 36; the read-out code is
+  0x47ea90, the values truncated). The file's matrix is built from them: rows X (cos a, sin a cos
+  b, -sin a sin b), Y (-sin a, cos a cos b, cos a sin b), Z (0, sin b, cos b) with a = XY, b = YZ
+  (`btexture::noise_matrix`); the phase matrix is the same with XY + 90 and the scales over 360
+  (`phase_matrix`). Both reproduce every component of every scene in workdata/scenes (5390;
+  worst relative difference 9e-11, `npcheck` example). The editor shows the type and mode
+  (accumulator) by name from the file's Type and Mode menus (27 and 13 items), "Octaves: n"
+  from the left of "octaves text", the five values centred in white "np values" type, and the
+  1D / 2D / 3D button of the dimension lit. Each arrow steps its value by 1 (YZ wraps at 360)
+  and the matrix is rebuilt; Type opens its menu at the click with the type ticked (Mode is
+  taken to do the same, not captured). The preview is Bryce's 0x47f570: a cube corner at (34,
+  26), faces sampled at whole-pixel points through the values' matrix times 0.00625, the raw
+  accumulated noise (no turbulence or filter) as 255 - trunc(v k) with k 160 / 100 / 255 for
+  the left, right and top faces, 63 x 63 with the last row and column black. Dialog difference
+  10.1 -> 2.6 levels, the preview 122.7 -> 0.00 (equal to real), also after the four arrow
+  clicks; texts within a pixel; the Type menu 2.3 (font). Direction and Frequency only light
+  (their function is not known). REBORN_DTE_OLDNEDIT and REBORN_DTE_OLDNPREVIEW restore the
+  earlier editor.
+
+Open: the cube and sphere previews and hover in the editor's menus were not compared; the
+component previews show coarser detail than real's.
 
 ### Hover
 

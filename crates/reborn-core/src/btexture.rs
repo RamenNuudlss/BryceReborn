@@ -80,6 +80,42 @@ pub struct Component {
     pub t: [f64; 9],
     pub filter: Filter,
     pub colour: ColourMap,
+    /// The noise's stored direction and frequency, as the Deep Texture Editor shows them
+    /// (file c+0xc..c+0x1c, integers: XY and YZ in degrees, then X, Y, Z): oldcanyon's WAVE60
+    /// component 1 holds 12, 195, 36, 109, 36, real's editor shows exactly these (real/dten),
+    /// and `m` is `noise_matrix` of them.
+    pub np: [i32; 5],
+    /// The phase (turbulence) noise's, likewise (file c+0x28..c+0x38).
+    pub tp: [i32; 5],
+}
+
+/// The noise matrix of stored direction and frequency [XY, YZ, X, Y, Z] (degrees, scales): rows
+/// X (cos a, sin a cos b, -sin a sin b), Y (-sin a, cos a cos b, cos a sin b), Z (0, sin b, cos b),
+/// a = XY, b = YZ. WAVE60 component 1's file matrix is this of (12, 195, 36, 109, 36) to the
+/// file's precision; the texture-wide turbulence uses the same form with a offset by 90.
+pub fn noise_matrix(p: [i32; 5]) -> [f64; 9] {
+    let (a, b) = ((p[0] as f64).to_radians(), (p[1] as f64).to_radians());
+    let (x, y, z) = (p[2] as f64, p[3] as f64, p[4] as f64);
+    let (ca, sa, cb, sb) = (a.cos(), a.sin(), b.cos(), b.sin());
+    [x * ca, x * sa * cb, -x * sa * sb, -y * sa, y * ca * cb, y * ca * sb, 0.0, z * sb, z * cb]
+}
+
+/// The phase (turbulence) matrix of stored [XY, YZ, X, Y, Z]: `noise_matrix` with XY offset by 90
+/// and the scales divided by 360 (WAVE60: (0, 0, 81, 81, 81) is stored as 0.225 on the diagonal
+/// after the turn, (0, 0, 564, ...) as 1.5667).
+pub fn phase_matrix(p: [i32; 5]) -> [f64; 9] {
+    noise_matrix([p[0] + 90, p[1], p[2], p[3], p[4]]).map(|v| v / 360.0)
+}
+
+/// Direction and frequency read back from a matrix of `noise_matrix`'s form (rounded), for
+/// components that carry only a matrix.
+pub fn noise_params(m: [f64; 9]) -> [i32; 5] {
+    let n = |r: usize| (m[r * 3] * m[r * 3] + m[r * 3 + 1] * m[r * 3 + 1] + m[r * 3 + 2] * m[r * 3 + 2]).sqrt();
+    let (x, y, z) = (n(0), n(1), n(2));
+    let deg = |v: f64| (v.to_degrees().round() as i32).rem_euclid(360);
+    let a = if x > 0.0 && y > 0.0 { deg((-m[3] / y).atan2(m[0] / x)) } else { 0 };
+    let b = if z > 0.0 { deg((m[7] / z).atan2(m[8] / z)) } else { 0 };
+    [a, b, x.round() as i32, y.round() as i32, z.round() as i32]
 }
 
 #[derive(Clone, Debug)]
@@ -248,6 +284,8 @@ impl Texture {
                     t: r.m9(c + 0xb8),
                     filter: r.filter(c + 0x3c),
                     colour: r.cmap(c + 0x4c),
+                    np: std::array::from_fn(|k| r.i(c + 0xc + 4 * k)),
+                    tp: std::array::from_fn(|k| r.i(c + 0x28 + 4 * k)),
                 }
             })
             .collect();

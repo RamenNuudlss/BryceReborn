@@ -117,6 +117,8 @@ pub fn from_text(s: &str) -> Option<Texture> {
                     t_mode: a[7] as i32,
                     t_oct: a[8] as u32,
                     t_acc: a[9] as u32,
+                    np: reborn_core::btexture::noise_params(m),
+                    tp: reborn_core::btexture::noise_params(tm),
                     m,
                     t: tm,
                     filter,

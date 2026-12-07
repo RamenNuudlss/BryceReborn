@@ -36,6 +36,12 @@ pub const BLEND_MENU: [&str; 19] = ["Parallel", "Combine", "Average", "Multiply"
 
 /// The filter panel's function menu (real/dtef: WAVE60 component 1, kind 9 ticked); the kind
 /// is the item's index.
+/// The noise editor's "Type" menu (dteditors.dat, in file order), indexed by the noise type
+/// (WAVE60 component 1: 5, "RND Linear", as real/dten shows).
+pub const NOISE_MENU: [&str; 27] = ["Nothing", "Sine", "Square", "Triangle", "RND Discrete", "RND Linear", "RND Continuous", "RND Saw", "Vortex Noise", "Fractal", "Turbulence", "Spots", "Fract Stone", "Triangles Discrete", "Square Lines", "Sparse RND Paths", "RND Lines", "Waves", "Liquid", "Linear Sine", "Stucco Noise", "Stone Cliff", "Multifractal", "Leopard", "Techno", "Distance Origin", "Time Random"];
+/// Its "Mode" menu, indexed by the accumulator (WAVE60 component 1: 4, "MultiFractal").
+pub const NMODE_MENU: [&str; 13] = ["Standard", "Irregular", "More Irregular", "Maximum", "MultiFractal", "With Rotation", "Minimum", "Multiply", "Difference", "Minimum90", "Maximum90", "Auto-phased", "Displaced Max"];
+
 pub const FILTER_MENU: [&str; 14] = ["None", "Quantize (Xa+b, c)", "SawWave(Xa+b)", "Sin(aX)+b", "Abs(aX+b)", "(X pwr a)+ b", "Gaussian(a(X+ b))", "Clip aX+b", "Xb+a(Altitude-Slope)", "X(a*Slope+b)", "X(a*Altitude+b)", "X(a*Orientation+b)", "Smooth Clip aX+b", "Snow Puddles"];
 
 pub struct Dte {
@@ -93,6 +99,9 @@ pub fn default_component() -> Component {
         t: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
         filter: Filter { kind: 0, n: 0, gain: 0.5, bias: 0.5 },
         colour: reborn_core::btexture::ColourMap { mode: 4, c: [[0, 0, 0], [128, 128, 128], [255, 255, 255]] },
+        np: [0, 0, 4, 4, 4],
+        // phase_matrix of this is the identity `t` above.
+        tp: [270, 0, 360, 360, 360],
     }
 }
 
@@ -245,6 +254,23 @@ impl Dte {
 
     /// An item chosen from a menu this editor asked for.
     pub fn menu_choose(&mut self, owner: &str, item: &str) {
+        if let Some((k, phase)) = self.nedit.map(|(k, p, _)| (k, p)) {
+            let pick = |menu: &[&str]| menu.iter().position(|s| *s == item.trim_end());
+            if owner == "dte ntype" {
+                if let Some(v) = pick(&NOISE_MENU) {
+                    let c = self.comp_mut(k);
+                    *if phase { &mut c.t_type } else { &mut c.ntype } = v as u32;
+                }
+                return;
+            }
+            if owner == "dte nmode" {
+                if let Some(v) = pick(&NMODE_MENU) {
+                    let c = self.comp_mut(k);
+                    *if phase { &mut c.t_acc } else { &mut c.acc } = v as u32;
+                }
+                return;
+            }
+        }
         if owner == "dte filter" {
             if let Some(v) = FILTER_MENU.iter().position(|s| *s == item) {
                 self.filter_mut().kind = v as i32;
@@ -301,7 +327,7 @@ impl Dte {
             self.draw_parts(px, w, h, ox, oy, ftext);
             self.draw_panels(px, w, h, ox, oy, text, ftext);
             if let Some((k, phase, freq)) = self.nedit {
-                self.draw_nedit(px, w, h, ox, oy, k, phase, freq, text);
+                self.draw_nedit(px, w, h, ox, oy, k, phase, freq, text, Some(ftext));
             }
             if let Some((_, _, d)) = &self.colordlg {
                 d.draw(px, w, h, ox + (W - d.w) / 2, oy + (H - d.h) / 2, text);
@@ -401,7 +427,7 @@ impl Dte {
         let r = self.el("status text");
         text(px, ox + r.0, oy + r.1 + 4, &self.status, [230, 230, 230, 255]);
         if let Some((k, phase, freq)) = self.nedit {
-            self.draw_nedit(px, w, h, ox, oy, k, phase, freq, text);
+            self.draw_nedit(px, w, h, ox, oy, k, phase, freq, text, None);
         }
         if let Some((_, _, d)) = &self.colordlg {
             d.draw(px, w, h, ox + (W - d.w) / 2, oy + (H - d.h) / 2, text);
@@ -656,12 +682,39 @@ impl Dte {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn draw_nedit(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, k: usize, phase: bool, freq: bool, text: &dyn Fn(&mut [[u8; 4]], i32, i32, &str, [u8; 4])) {
+    fn draw_nedit(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, k: usize, phase: bool, freq: bool, text: &dyn Fn(&mut [[u8; 4]], i32, i32, &str, [u8; 4]), ftext: Option<crate::attrs::FText>) {
         if let Some(i) = self.ui.images.get("nedit background") {
             blit(px, w, h, i, ox + NEDIT.0, oy + NEDIT.1);
         }
         let c = &self.tex.comps[k.min(self.tex.ncomp - 1)];
         let (ty, mode, oct, m) = if phase { (c.t_type, c.t_mode, c.t_oct, c.t) } else { (c.ntype, c.mode, c.octaves, c.m) };
+        // As real shows it (real/dten, WAVE60 component 1): the type and mode by name from the
+        // file's menus, "Octaves:" and the count, the stored direction (XY, YZ) and frequency
+        // (X, Y, Z) as whole numbers, centred in white "np values" type at the rect's top
+        // (ink within a pixel of real's), and the 1D / 2D /
+        // 3D button of the noise's dimension lit. REBORN_DTE_OLDNEDIT: the earlier read-out.
+        if let (Some(ft), None, Some(st)) = (ftext, std::env::var_os("REBORN_DTE_OLDNEDIT"), self.ui.styles.get("np values")) {
+            let (acc, p) = if phase { (c.t_acc, c.tp) } else { (c.acc, c.np) };
+            let put = |px: &mut [[u8; 4]], n: &str, s: &str, flags: u32| {
+                let r = self.el(n);
+                ft(px, [ox + r.0, oy + r.1, ox + r.2, oy + r.3], s, &st.font, st.size, st.argb, flags);
+            };
+            put(px, "nedit noise type", NOISE_MENU.get(ty as usize).copied().unwrap_or(""), 0x80);
+            put(px, "nedit noise mode", NMODE_MENU.get(acc as usize).copied().unwrap_or(""), 0x80);
+            // "Octaves: n" starts at the left of the "octaves text" rect (real: ink from x 51).
+            put(px, "octaves text", &format!("Octaves: {oct}"), 0);
+            for (n, v) in ["nedit XY value", "nedit YZ value", "nedit X value", "nedit Y value", "nedit Z value"].iter().zip(p) {
+                put(px, n, &v.to_string(), 0x80);
+            }
+            let lit = ["1D noise hilite", "2D noise hilite", "3D noise hilite"][mode.clamp(0, 2) as usize];
+            if let Some(i) = self.ui.images.get(lit) {
+                let r = self.el(&lit.replace(" hilite", ""));
+                blit(px, w, h, i, ox + r.0, oy + r.1);
+            }
+            self.nedit_preview(px, w, h, ox, oy, k);
+            return;
+        }
+        let _ = freq;
         let put = |px: &mut [[u8; 4]], n: &str, s: &str| {
             let r = self.el(n);
             text(px, ox + r.0 + 3, oy + r.1 + 4, s, [20, 20, 20, 255]);
@@ -679,8 +732,49 @@ impl Dte {
         }
         put(px, "nedit XY value", &format!("{:.2}", scale(0) / scale(1).max(1e-9)));
         put(px, "nedit YZ value", &format!("{:.2}", scale(1) / scale(2).max(1e-9)));
-        // Preview of this component's noise.
+        self.nedit_preview(px, w, h, ox, oy, k);
+    }
+
+    /// The noise editor's preview of this component's noise.
+    fn nedit_preview(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, k: usize) {
         let r = self.el("nedit preview");
+        // Bryce's preview (0x47fb.. building the matrix, 0x47f570 drawing, 0x47fd90 sampling):
+        // a cube corner at (34, 26) of the 64 x 64 preview, three faces sampled at whole-pixel
+        // points through the stored direction and frequency's matrix times 0.00625 (0x623430),
+        // the raw accumulated noise (no turbulence, no filter) as 255 - trunc(v k), k = 160 on
+        // the lower left face, 100 on the right, 255 on the top (0x623400 / 08 / 10).
+        // REBORN_DTE_OLDNPREVIEW: the component's flat preview, as before.
+        if std::env::var_os("REBORN_DTE_OLDNPREVIEW").is_none() {
+            let (phase, c) = (self.nedit.is_some_and(|(_, p, _)| p), &self.tex.comps[k.min(self.tex.ncomp - 1)]);
+            let (ty, mode, oct, acc, p) = if phase { (c.t_type, c.t_mode, c.t_oct, c.t_acc, c.tp) } else { (c.ntype, c.mode, c.octaves, c.acc, c.np) };
+            let m = reborn_core::btexture::noise_matrix(p).map(|v| v * 0.00625);
+            // 63 x 63 samples; the box's last row and column stay black (real/dten s8: the
+            // rest equal to real's to the level).
+            let (pw, ph) = (r.2 - r.0, r.3 - r.1);
+            for y in 0..ph {
+                let s = 26 - y;
+                for x in 0..pw {
+                    if x == pw - 1 || y == ph - 1 {
+                        let (sx, sy) = (ox + r.0 + x, oy + r.1 + y);
+                        if sx >= 0 && sy >= 0 && (sx as usize) < w && (sy as usize) < h {
+                            px[sy as usize * w + sx as usize] = [0, 0, 0, 255];
+                        }
+                        continue;
+                    }
+                    let e = x - 34;
+                    let (a, b, cc, kk) = if e < 0 && s < 0 { (e, s, 0, 160.0) } else if e > s { (0, s - x + 34, e, 100.0) } else { (e - s, 0, s, 255.0) };
+                    let (a, b, cc) = (a as f64, b as f64, cc as f64);
+                    let mut q = [m[0] * a + m[1] * b + m[2] * cc, m[3] * a + m[4] * b + m[5] * cc, m[6] * a + m[7] * b + m[8] * cc];
+                    let v = reborn_core::bnoise::accumulate(&self.perm, ty, &mut q, mode, oct, acc).unwrap_or(0.0);
+                    let g = (255 - (v * kk) as i32).clamp(0, 255) as u8;
+                    let (sx, sy) = (ox + r.0 + x, oy + r.1 + y);
+                    if sx >= 0 && sy >= 0 && (sx as usize) < w && (sy as usize) < h {
+                        px[sy as usize * w + sx as usize] = [g, g, g, 255];
+                    }
+                }
+            }
+            return;
+        }
         let mut t = self.single(k.min(self.tex.ncomp - 1));
         t.comps[0].has_colour = false;
         t.colour.mode = 0;
@@ -728,6 +822,37 @@ impl Dte {
                 self.nedit = None;
                 return LabResult::Redraw;
             }
+            if std::env::var_os("REBORN_DTE_OLDNEDIT").is_none() {
+                // Real (real/dten2): Type opens its menu at the click with the current type
+                // ticked; each arrow steps its stored value by 1 (X 36 -> 37 -> 38, XY 12 -> 13,
+                // YZ 195 -> 194) and the matrix follows. Mode is taken to open its menu too.
+                let c = &self.tex.comps[k.min(self.tex.ncomp - 1)];
+                if inside(self.el("nedit noise type")) {
+                    let t = if phase { c.t_type } else { c.ntype };
+                    self.menu = Some(("dte ntype".into(), NOISE_MENU.iter().map(|s| s.to_string()).collect(), t as usize));
+                    return LabResult::Redraw;
+                }
+                if inside(self.el("nedit noise mode")) {
+                    let t = if phase { c.t_acc } else { c.acc };
+                    self.menu = Some(("dte nmode".into(), NMODE_MENU.iter().map(|s| s.to_string()).collect(), t as usize));
+                    return LabResult::Redraw;
+                }
+                for (i, a) in ["XY", "YZ", "X", "Y", "Z"].iter().enumerate() {
+                    for (d, side) in [(-1, "left"), (1, "right")] {
+                        if inside(self.el(&format!("nedit {a} {side}"))) {
+                            let c = self.comp_mut(k);
+                            let p = if phase { &mut c.tp } else { &mut c.np };
+                            p[i] = if i < 2 { (p[i] + d).rem_euclid(360) } else { p[i] + d };
+                            if phase {
+                                c.t = reborn_core::btexture::phase_matrix(c.tp);
+                            } else {
+                                c.m = reborn_core::btexture::noise_matrix(c.np);
+                            }
+                            return LabResult::Redraw;
+                        }
+                    }
+                }
+            }
             if inside(self.el("nedit noise type")) {
                 let c = self.comp_mut(k);
                 let t = if phase { &mut c.t_type } else { &mut c.ntype };
@@ -748,9 +873,9 @@ impl Dte {
                 let d = default_component();
                 let c = self.comp_mut(k);
                 if phase {
-                    (c.t, c.t_type, c.t_mode, c.t_oct) = (d.t, d.t_type, d.t_mode, d.t_oct);
+                    (c.t, c.tp, c.t_type, c.t_mode, c.t_oct) = (d.t, d.tp, d.t_type, d.t_mode, d.t_oct);
                 } else {
-                    (c.m, c.ntype, c.mode, c.octaves) = (d.m, d.ntype, d.mode, d.octaves);
+                    (c.m, c.np, c.ntype, c.mode, c.octaves) = (d.m, d.np, d.ntype, d.mode, d.octaves);
                 }
             } else {
                 for (n, m) in [("1D noise", 0), ("2D noise", 1), ("3D noise", 2)] {
