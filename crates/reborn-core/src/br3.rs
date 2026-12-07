@@ -2019,6 +2019,27 @@ pub fn square_light_points(mw: Mat3, centre: Vec3) -> Vec<Vec3> {
     v
 }
 
+/// The local points (our half-unit frame) Bryce's box function merges for a primitive, where it is
+/// not the unit cube: a sphere's (0x59c480) the 25 x 24 grid of `sphere_light_points`, a cone's
+/// (0x538f20) the ring (sin a, -1, cos a) for a = 0, 15 .. 345 degrees (to 360 at 0x628090, adding 15:
+/// fsub of -15 at 0x6280d8) and its apex (0, 1, 0), both in Bryce's two-unit frame. These differ from
+/// the cube's corners only in a turned group (calypso's Group 6). REBORN_GROUPBOX_CUBEPTS: the
+/// unit cube for every primitive, as before.
+fn primitive_box_points(shape: &Shape) -> Option<Vec<Vec3>> {
+    if std::env::var_os("REBORN_GROUPBOX_CUBEPTS").is_some() {
+        return None;
+    }
+    match shape {
+        Shape::Sphere { center, radius } if *center == Vec3::ZERO && *radius == 0.5 => Some(sphere_light_points(Mat3::from_diagonal(Vec3::splat(0.5)), Vec3::ZERO)),
+        Shape::Cone => {
+            let mut v: Vec<Vec3> = (0..24).map(|k| (k as f32 * 15.0).to_radians()).map(|a| Vec3::new(a.sin(), -1.0, a.cos()) * 0.5).collect();
+            v.push(Vec3::new(0.0, 0.5, 0.0));
+            Some(v)
+        }
+        _ => None,
+    }
+}
+
 fn nested_box(lights: &[(u32, Vec<Vec3>)], g: u32, frames: &HashMap<u32, (Mat3, Vec3)>, objects: &[Object], ptrs: &[u32], parent: &HashMap<u32, u32>, depth: usize) -> Option<(Vec3, Vec3)> {
     let &(gm, gt) = frames.get(&g)?;
     if depth > 32 {
@@ -2042,6 +2063,12 @@ fn nested_box(lights: &[(u32, Vec<Vec3>)], g: u32, frames: &HashMap<u32, (Mat3, 
             continue;
         }
         let (Some(x), Some((mut a, mut b))) = (&ob.xform, crate::wire::local_bounds(&ob.shape)) else { continue };
+        if let Some(pts) = primitive_box_points(&ob.shape) {
+            for q in pts {
+                add(x.to_local.inverse(), x.origin, q, q);
+            }
+            continue;
+        }
         if !matches!(ob.shape, Shape::Cube { .. } | Shape::Mesh(_)) {
             (a, b) = (Vec3::splat(-0.5), Vec3::splat(0.5));
         }

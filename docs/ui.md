@@ -585,8 +585,10 @@ straight) is not identified; the group's tracks
 (Obj_eScale / Obj_eShear) stay in the file, unreferenced; calypso's group boxes sit on real lines for only two thirds of their
 pixels. A cone light in a group counts by its box points (see Fit in view), not its lit volume:
 calypso's Groups 7 and 8 now agree with Bryce's to three decimals (Group 7 (-17.574, -10.523,
-15.946)..(0.953, 11.585, 45.197)); the rotated Group 6 is within 0.36 (wireframe blurred
-difference 1.242 -> 1.223). REBORN_GROUPBOX_LIGHTVOL: the volume, as before. (In arrangingobjectscompleted the dense blue grid was the clipped Blanket terrain, now
+15.946)..(0.953, 11.585, 45.197)); the rotated Group 6 now agrees too: Bryce takes a sphere by its 25 x 24 point grid (0x59c480, the
+radial light's) and a cone by its 15-degree base ring and apex (0x538f20), not by the unit cube, which
+only matters in a turned group (Group 6 (-47.663, -9.742, 16.452)..(-24.260, 11.577, 39.652), real's to
+0.001; it was 0.36 out). REBORN_GROUPBOX_CUBEPTS: the unit cube, as before. REBORN_GROUPBOX_LIGHTVOL: the volume, as before. (In arrangingobjectscompleted the dense blue grid was the clipped Blanket terrain, now
 drawn as real draws it: see Terrain wire density. Its blue square with a cross at the top left is the camera's body, the
 document being saved in Director's View; ours now draws it within 3 px, see Director's View.)
 
