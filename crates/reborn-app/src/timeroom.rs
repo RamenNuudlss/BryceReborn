@@ -88,6 +88,8 @@ pub struct TimeRoom {
     pub pcam: bool,
     /// Dragging in the preview orbits it: the drag so far, preview pixels right and down.
     pub porbit: (f32, f32),
+    /// "fit in view" pressed: the preview shows Bryce's fitted view (main.rs `tr_wire`).
+    pub pfit: bool,
     odrag: Option<((i32, i32), (f32, f32))>,
     /// The preview moved under "pan" or a drag and the button is still down: real draws it in
     /// draft (real/pk s20 against s21, pj s18 and s19).
@@ -171,7 +173,7 @@ impl TimeRoom {
         // Real opens at 100 px a second whatever the animation's length: the duck (20 s) shows
         // 0.0 to 4.4 labelled every 40 px over the 463 px marker container (real/amb1 s4).
         let t1 = if old { dur.max(1.0) } else { 4.63 };
-        Some(TimeRoom { background: bg, ui, t0: 0.0, t1, top: 0, drawer: 0, mem: [None; 8], drag: None, pan: None, preview: None, old, dur: dur.max(1e-3), open: Vec::new(), prop_sel: None, lit: None, held: None, pzoom: 1.0, ppan: (0.0, 0.0), phold: None, pcam: false, porbit: (0.0, 0.0), odrag: None, pdraft: false })
+        Some(TimeRoom { background: bg, ui, t0: 0.0, t1, top: 0, drawer: 0, mem: [None; 8], drag: None, pan: None, preview: None, old, dur: dur.max(1e-3), open: Vec::new(), prop_sel: None, lit: None, held: None, pzoom: 1.0, ppan: (0.0, 0.0), phold: None, pcam: false, porbit: (0.0, 0.0), odrag: None, pdraft: false, pfit: false })
     }
 
     fn rect(&self, name: &str) -> (i32, i32, i32, i32) {
@@ -630,8 +632,18 @@ impl TimeRoom {
                         self.pzoom /= 1.5;
                         Some(TrAction::PreviewView)
                     }
-                    "fit in view" => {
+                    // "fit in view" (Bryce 0x460c60, run from 0x459b22 only while the preview shows
+                    // the lab's own camera, not the scene camera): the lab camera goes back to its
+                    // default place and turns to face the middle of the scene; its zoom and pan
+                    // reset. See main.rs `tr_wire`. REBORN_TR_OLDFIT: only the zoom resets.
+                    "fit in view" if std::env::var_os("REBORN_TR_OLDFIT").is_some() => {
                         self.pzoom = 1.0;
+                        Some(TrAction::PreviewView)
+                    }
+                    "fit in view" => {
+                        if !self.pcam {
+                            (self.pfit, self.pzoom, self.ppan, self.porbit) = (true, 1.0, (0.0, 0.0), (0.0, 0.0));
+                        }
                         Some(TrAction::PreviewView)
                     }
                     // Held, "pan" pans the preview at a rate: as many preview pixels a second as

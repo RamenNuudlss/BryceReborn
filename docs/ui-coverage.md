@@ -390,7 +390,7 @@ Element names are Bryce's own internal identifiers.
 | timeroom | top controls | room body (art from timeroom.dat) | snapshot |
 | timeroom | zoom in | zooms the time line in / out, or fits all keys | script: trclick on the button |
 | timeroom | zoom out | zooms the time line in / out, or fits all keys | script: trclick on the button |
-| timeroom | fit in view | zooms the time line in / out, or fits all keys | script: trclick on the button |
+| timeroom | fit in view | turns the preview's lab camera to the middle of the scene (old layout: fits all keys) | script: trclick on the button |
 | timeroom | pan | drag pans the time line | code: timeroom.rs motion |
 | timeroom | smpte | current time code; click opens Animation Setup | code: TrAction::SetupTime |
 | timeroom | memory dot 0 | time memory: empty or option-click stores the scrubber time, click recalls | code: timeroom.rs press |

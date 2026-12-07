@@ -1063,14 +1063,32 @@ text, keyed-here objects only, rendered preview, invented easing).
   moves so the line ends at the scrubber, starting on a tenth of a second, and its labels count
   from its first tick (duck played to 20.0 s reads 15.4 ... 19.8). At the end the lab matches
   real within 1.4 levels.
-- **Preview content.** Real's preview is not the camera's view (real/amb1 s4, duck): it looks
-  back at the camera from beyond the scene, the camera drawn as in Director's View (a blue box
-  with an X on its lens face, dotted lines opening toward the viewer). Ours places the eye 30
-  units from the camera at 187 degrees round from straight behind it, level, aimed at the
-  camera, at 0.906 of its zoom (fitted on that capture: dark-line F 0.89, against 0.68 for the
-  camera's own view). Real's camera body sits 14 px left of ours; aiming elsewhere does not
-  improve the fit, so that is open. REBORN_TR_VIEW overrides the eye; REBORN_TR_CAMVIEW shows
-  the camera's own view as before.
+- **Preview content.** Real's preview is not the camera's view (real/amb1 s4, duck): it is the
+  lab's own camera (Bryce class 0x52e0d0, kept at lab+0xbc), looking back at the scene camera,
+  which is drawn as in Director's View (a blue box with an X on its lens face, dotted lines
+  opening toward the viewer). Read with gdb on duck ($TEMP/ui/real/fitprobe.sh, breaking at
+  0x460c60): on opening, the lab camera sits at (0, 3, -14.1421) in a frame turned -45 degrees
+  about the vertical, so at world (10, 3, -10), looking level along (-0.7071, 0, 0.7071), field
+  of view 1.0471973 rad (60 degrees), zoom 1, pan 0. The lab writes these on making the camera
+  each time it opens (0x45844f-0x458600, the same constants as fit in view), so they hold on
+  every scene. Ours uses that camera: dark-line F 0.946 on
+  amb1 s4, against 0.892 for the view fitted before (eye 30 units from the camera at 187
+  degrees, 0.906 of its zoom), which REBORN_TR_OLDVIEW (or REBORN_TR_VIEW=distance,azimuth,
+  elevation,zoom[,aim right,aim up]) brings back; REBORN_TR_CAMVIEW shows the scene camera's own
+  view.
+- **Fit in view** (Bryce 0x460c60, called from 0x459b22 only while the preview shows the lab's
+  camera). It puts the lab camera back at its opening place, zoom 1 and pan 0, then turns it,
+  eye kept, to face the middle of the scene: the centre of the box round every object's box
+  (0x56f680), the active camera's included, suns and other cameras left out. gdb on duck
+  ($TEMP/ui/real/fitprobe2.sh, breaking at 0x460eac and 0x460f15): an infinite plane counts as
+  its local 20 x 20 square (Water Plane 1, scale 0.4: x and z -4.1..3.9); the scene camera as
+  the box -1..1 across and up and 0..1 ahead on its own axes (x -11.79..-9.67, z 7.56..9.68);
+  the whole box (-11.79, 0.22, -5.62)..(23.49, 8.12, 9.68), centre (5.85, 4.17, 2.03), and the
+  camera's frame now has its origin there, the eye 12.78 back, still at world (10, 3, -10).
+  Ours: centre (5.83, 4.17, 2.08); after a pan, fit in view (real/pk s23) is dark-line F 0.84,
+  against 0.22 when it only reset the zoom (REBORN_TR_OLDFIT). A later drag in the preview
+  orbits about that centre instead of the world origin, as the camera's frame has moved. Open:
+  Bryce also counts lights other than the sun, whose boxes were not read; ours leaves them out.
 - **Render preview and pan** (real/pa, real/pi: duck, lab open). Pressing "render preview" (the
   round button above the zooms) does not render: the preview turns to the camera's own view,
   still in wireframe, and stays so (pa s13 to s16). Ours matches within 3.5 levels.
@@ -1085,19 +1103,17 @@ text, keyed-here objects only, rendered preview, invented easing).
   moves under "pan" or a drag, real draws it in draft until the button is let go: the duck
   is every 9th triangle, as in a workspace drag (pk s20 against s21; the same triangles show
   in ours, dark-line F 0.65 against 0.52 drawn in full, the rest being the known 14 px eye
-  offset). Ours does the same; REBORN_TR_NODRAFT draws in full. "fit in view" after a pan (pk s23) gives a new
-  framing in real, horizon 23 px below the centre, the duck large and cut off at the left
-  edge, the camera out of sight; ours only resets the zoom. A search over the preview eye
-  (distance, turn, tilt, zoom, aim) reached dark-line F 0.48 only, so it is open.
+  offset). Ours does the same; REBORN_TR_NODRAFT draws in full. "fit in view" after a pan (pk s23): see Fit in view.
 - **Preview drag** (real/pj: duck, 40 px right in the preview, let go, then 20 px down). The
   drag orbits the view: across turns it about the vertical, down raises the eye so the
   horizon climbs. Ours orbits the eye and its aim round the world origin, 1 degree a pixel
   across and half a degree a pixel down (fitted: dark-line F 0.89 after the first drag, 0.87
   after the second). REBORN_TR_ORBIT=across,down[,pivot x,y,z] overrides; REBORN_TR_NOORBIT
-  turns it off. The drag is drawn in draft, as for "pan". Whether real's pivot is the origin or the scene's
-  centre is not told apart on duck. Our horizon after the tilt is at row 37, real's 35.
+  turns it off. The drag is drawn in draft, as for "pan". The lab camera's frame has its origin at the world
+  origin until "fit in view" (gdb, see Fit in view), which fits ours turning about the origin; the
+  drag routine itself was not read. Our horizon after the tilt is at row 37, real's 35.
 
-Open: where real's eye comes from on other scenes, the end dots, dragging keys of file tracks, what the arrow
+Open: the end dots, dragging keys of file tracks, what the arrow
 marks (only Mesh 1 shows one on duck: the object with a linked child, or perhaps the current
 object).
 

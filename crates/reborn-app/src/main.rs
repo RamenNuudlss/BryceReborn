@@ -3632,7 +3632,7 @@ impl App {
             h
         });
         let mut style = self.wire_style();
-        let (ppan, pcam, porbit) = self.timeroom.as_ref().map_or(((0.0, 0.0), false, (0.0, 0.0)), |t| (t.ppan, t.pcam, t.porbit));
+        let (ppan, pcam, porbit, pfit) = self.timeroom.as_ref().map_or(((0.0, 0.0), false, (0.0, 0.0), false), |t| (t.ppan, t.pcam, t.porbit, t.pfit));
         // While "pan" or a preview drag moves it, the preview is drawn in draft, as a drag in the
         // workspace is (meshes every 9th triangle on duck: real/pk s20, drawn in full at s21 on
         // letting go). REBORN_TR_NODRAFT: always in full.
@@ -3645,8 +3645,32 @@ impl App {
         // 0.906 of its zoom. The body sits 14 px left of ours in real (open).
         // REBORN_TR_VIEW=distance,azimuth,elevation,zoom[,aim right,aim up] overrides;
         // REBORN_TR_CAMVIEW: the camera's own view, as before.
+        // That was a fit. Bryce's lab has its own camera (class 0x52e0d0 at lab+0xbc, shown while
+        // the lab's flag +0x680 is set; "render preview" swaps in the scene camera). Read with gdb
+        // on duck (probe $TEMP/ui/real/fitprobe.sh): on opening it sits at
+        // (0, 3, -14.1421) in a frame turned -45 degrees about the vertical, so at world
+        // (10, 3, -10), looking level along (-0.7071, 0, 0.7071); field of view 1.0471973 rad
+        // (60 degrees), zoom 1, pan 0. That view on real/amb1 s4: dark-line F 0.946, against 0.89
+        // for the fit. After "fit in view" (real/pk s23, F 0.84 against 0.22 before) the eye stays
+        // put and the camera turns to the middle of the scene (`lab_fit_centre`).
+        // REBORN_TR_OLDVIEW (or REBORN_TR_VIEW): the fitted view.
+        let lab_cam = !pcam && std::env::var_os("REBORN_TR_OLDVIEW").is_none() && std::env::var_os("REBORN_TR_VIEW").is_none() && std::env::var_os("REBORN_TR_CAMVIEW").is_none();
+        if lab_cam {
+            let cam = sc.camera.clone();
+            let eye = Vec3::new(10.0, 3.0, -10.0);
+            sc.camera.position = eye;
+            sc.camera.target = if pfit { lab_fit_centre(scene) } else { eye + Vec3::new(-std::f32::consts::FRAC_1_SQRT_2, 0.0, std::f32::consts::FRAC_1_SQRT_2) };
+            sc.camera.up = Some(Vec3::Y);
+            sc.camera.fov_deg = 60.0;
+            sc.camera.fov_horizontal = true;
+            sc.camera.zoom = (1.0 / z, 1.0 / z);
+            sc.camera.pan = (0.0, 0.0);
+            sc.camera.ortho = None;
+            sc.camera.hi = None;
+            style.camera_obj = Some(cam);
+        }
         let view = std::env::var("REBORN_TR_VIEW").ok().map(|v| v.split(',').filter_map(|x| x.parse::<f32>().ok()).collect::<Vec<_>>()).filter(|v| v.len() >= 4).unwrap_or_else(|| vec![30.0, 187.0, 0.0, 0.906]);
-        if let Some(v) = Some(view).filter(|_| !pcam && std::env::var_os("REBORN_TR_CAMVIEW").is_none()) {
+        if let Some(v) = Some(view).filter(|_| !lab_cam && !pcam && std::env::var_os("REBORN_TR_CAMVIEW").is_none()) {
             let cam = sc.camera.clone();
             let fwd = (cam.target - cam.position).normalize();
             let up0 = cam.up.unwrap_or(Vec3::Y);
@@ -3672,7 +3696,10 @@ impl App {
         // 0.25-2). REBORN_TR_ORBIT=degrees per px across,down[,pivot x,y,z].
         if porbit != (0.0, 0.0) {
             let o = std::env::var("REBORN_TR_ORBIT").ok().map(|v| v.split(',').filter_map(|x| x.parse::<f32>().ok()).collect::<Vec<_>>()).filter(|v| v.len() >= 2).unwrap_or_else(|| vec![1.0, -0.5]);
-            let pivot = if o.len() >= 5 { Vec3::new(o[2], o[3], o[4]) } else { Vec3::ZERO };
+            // The lab camera turns about its frame's origin: the world origin until "fit in
+            // view" moves it to the middle of the scene (gdb, duck: the frame's translation
+            // goes from 0 to the centre).
+            let pivot = if o.len() >= 5 { Vec3::new(o[2], o[3], o[4]) } else if pfit && lab_cam { lab_fit_centre(scene) } else { Vec3::ZERO };
             let (eye, tgt) = (sc.camera.position, sc.camera.target);
             let yaw = reborn_core::glam::Quat::from_axis_angle(Vec3::Y, (porbit.0 * o[0]).to_radians());
             let (eye, tgt) = (pivot + yaw * (eye - pivot), pivot + yaw * (tgt - pivot));
@@ -6997,6 +7024,44 @@ impl ApplicationHandler for App {
     }
 }
 
+/// Where the Motion Lab's "fit in view" aims (Bryce 0x460c60): the middle of the box round every
+/// object's box (0x56f680), the active camera's included, suns and other cameras left out. Read
+/// with gdb on duck ($TEMP/ui/real/fitprobe2.sh): an object's box is its local box placed in the
+/// world; an infinite plane counts as its local 20 x 20 square (Bryce's -10..10, our -5..5 with our
+/// doubled scale: Water Plane 1 at 0.4 gives -4.1..3.9); the camera as the box -1..1 across and
+/// up and 0..1 ahead on its own axes (camera at (-11.08, 3, 8.97) facing (0.71, 0, -0.71): box
+/// x -11.79..-9.67, z 7.56..9.68). Centre (5.85, 4.17, 2.03).
+/// Lights other than the sun count in Bryce but are left out here: their box was not read.
+fn lab_fit_centre(scene: &reborn_core::scene::Scene) -> Vec3 {
+    let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+    let mut add = |p: Vec3| {
+        lo = lo.min(p);
+        hi = hi.max(p);
+    };
+    for (i, o) in scene.objects.iter().enumerate() {
+        if let reborn_core::scene::Shape::Plane { y } = o.shape {
+            let (m, t) = o.xform.as_ref().map_or((Mat3::IDENTITY, Vec3::ZERO), |x| (x.to_local.inverse(), x.origin));
+            for c in 0..4 {
+                add(m * Vec3::new(if c & 1 == 0 { -5.0 } else { 5.0 }, y, if c & 2 == 0 { -5.0 } else { 5.0 }) + t);
+            }
+        } else if let Some(b) = reborn_core::wire::selection_box_with(scene, &[i], &[], &[]) {
+            b.iter().for_each(|p| add(*p));
+        }
+    }
+    let cam = &scene.camera;
+    let fwd = (cam.target - cam.position).normalize_or_zero();
+    let right = cam.up.unwrap_or(Vec3::Y).cross(fwd).normalize_or_zero();
+    let up = fwd.cross(right);
+    for c in 0..8 {
+        let s = |k: i32| if c & k == 0 { -1.0 } else { 1.0 };
+        add(cam.position + right * s(1) + up * s(2) + fwd * (c & 4 != 0) as i32 as f32);
+    }
+    let c = (lo + hi) * 0.5;
+    if std::env::var_os("REBORN_TR_FITDEBUG").is_some() {
+        eprintln!("lab fit box {lo:?} {hi:?} centre {c:?}");
+    }
+    c
+}
 fn main() {
     let bryce = std::env::var("REBORN_BRYCE").map(std::path::PathBuf::from).unwrap_or_else(|_| {
         eprintln!("bryce-reborn: set REBORN_BRYCE to your Bryce 3D folder (the one with Bryce 3D.exe and Data)");
