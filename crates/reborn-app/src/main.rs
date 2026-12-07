@@ -2308,6 +2308,12 @@ impl App {
                 }
             }
         }
+        // A wholly selected file group is saved as its own record's bit, its members' clear
+        // (real/gsel). REBORN_NOGROUPSEL: members' bits, as before.
+        let sel_groups = self.selected_file_groups();
+        if !fresh && std::env::var_os("REBORN_NOFILESEL").is_none() {
+            reborn_core::br3write::set_groups_selected(&mut w, &sel_groups);
+        }
         let mut added: Vec<(usize, u32)> = Vec::new();
         for (i, o) in scene.objects.iter().enumerate() {
             if links[i].is_some() {
@@ -2437,7 +2443,8 @@ impl App {
             let sel = self.sel_all();
             for (i, s) in srcs.iter().enumerate() {
                 if let Some(s) = s {
-                    br3::put_selected_bit(&mut out, s.record, s.le, sel.contains(&i));
+                    let in_group = self.file_chains.get(i).and_then(|c| c.first()).is_some_and(|g| sel_groups.contains(g));
+                    br3::put_selected_bit(&mut out, s.record, s.le, sel.contains(&i) && !in_group);
                 }
             }
         }
@@ -4830,6 +4837,26 @@ impl App {
     }
 
     /// Every selected object index: the primary first.
+    /// File groups selected whole: the outermost group of a selected object, when every object
+    /// under it is selected. REBORN_NOGROUPSEL: none.
+    fn selected_file_groups(&self) -> Vec<u32> {
+        if std::env::var_os("REBORN_NOGROUPSEL").is_some() {
+            return Vec::new();
+        }
+        let sel = self.sel_all();
+        let mut out: Vec<u32> = Vec::new();
+        for &i in &sel {
+            let Some(&g) = self.file_chains.get(i).and_then(|c| c.first()) else { continue };
+            if out.contains(&g) || !self.group_names.contains_key(&g) {
+                continue;
+            }
+            if self.file_chains.iter().enumerate().all(|(j, c)| !c.contains(&g) || sel.contains(&j)) {
+                out.push(g);
+            }
+        }
+        out
+    }
+
     fn sel_all(&self) -> Vec<usize> {
         let mut v: Vec<usize> = self.selected.into_iter().collect();
         for &i in &self.also {

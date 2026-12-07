@@ -397,6 +397,26 @@ pub fn selected_bit(d: &[u8]) -> Option<bool> {
     Some((if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }) & 1 != 0)
 }
 
+/// A group record's saved-selection bit, bit 0 of its word 0x10c as for objects. Groups carry no
+/// "base" tag, so the byte order comes from the placement (real/gsel, arrangingobjectscompleted:
+/// the umbrella's Group 4 selected and saved, 0x40 -> 0x41; its members' own bits stay clear).
+pub fn group_selected_bit(d: &[u8]) -> Option<bool> {
+    if d.len() < 0x1dc {
+        return None;
+    }
+    let le = record_le("C3dGroupType", d);
+    let b: [u8; 4] = d[0x10c..0x110].try_into().ok()?;
+    Some((if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }) & 1 != 0)
+}
+
+/// Set or clear a group record's saved-selection bit (see `group_selected_bit`).
+pub fn put_group_selected_bit(d: &mut [u8], on: bool) {
+    if d.len() >= 0x1dc {
+        let le = record_le("C3dGroupType", d);
+        put_selected_bit(d, 0, le, on);
+    }
+}
+
 /// Set or clear the saved-selection bit of the record at `r` in a file (see `selected_bit`).
 pub fn put_selected_bit(out: &mut [u8], r: usize, le: bool, on: bool) {
     let Some(b) = out.get(r + 0x10c..r + 0x110) else { return };
@@ -3507,6 +3527,18 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
             .collect()
     };
     let link_parent: Vec<Option<usize>> = object_ptrs.iter().map(|ptr| groups.parent.get(ptr).and_then(|p| object_ptrs.iter().position(|q| q == p))).collect();
+    // Groups saved selected: their members open selected (real/gsel).
+    let sel_groups: Vec<u32> = if std::env::var_os("REBORN_NOGROUPSEL").is_some() { Vec::new() } else { raw.iter().filter(|o| o.class == "C3dGroupType" && group_selected_bit(&o.data) == Some(true)).map(|o| o.ptr).collect() };
+    let chains_of = |ptr: u32| {
+        let (mut chain, mut p) = (Vec::new(), ptr);
+        for _ in 0..64 {
+            let Some(&g) = groups.parent.get(&p) else { break };
+            chain.push(g);
+            p = g;
+        }
+        chain
+    };
+    let selected: Vec<usize> = object_ptrs.iter().enumerate().filter(|(_, p)| raw.iter().find(|o| o.ptr == **p).and_then(|o| selected_bit(&o.data)) == Some(true) || chains_of(**p).iter().any(|g| sel_groups.contains(g))).map(|(k, _)| k).collect();
     let object_chains: Vec<Vec<u32>> = object_ptrs
         .iter()
         .map(|&ptr| {
@@ -3521,7 +3553,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
         })
         .collect();
     let box_groups: Vec<u32> = box_tops.iter().map(|t| tops.iter().position(|x| x == t).map_or(0, |k| k as u32 + 1)).collect();
-    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub, wire_only, group_boxes, light_volumes }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, in_director, other_camera, sky_chips, info, sky_widgets, object_groups, box_groups, object_chains, box_chains, group_names: raw.iter().filter(|o| o.class == "C3dGroupType").map(|o| (o.ptr, o.name.clone())).collect(), selected: object_ptrs.iter().enumerate().filter(|(_, p)| raw.iter().find(|o| o.ptr == **p).and_then(|o| selected_bit(&o.data)) == Some(true)).map(|(k, _)| k).collect(), link_parent, key_times: KEY_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())), track_times: TRACK_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())) })
+    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub, wire_only, group_boxes, light_volumes }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, in_director, other_camera, sky_chips, info, sky_widgets, object_groups, box_groups, object_chains, box_chains, group_names: raw.iter().filter(|o| o.class == "C3dGroupType").map(|o| (o.ptr, o.name.clone())).collect(), selected, link_parent, key_times: KEY_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())), track_times: TRACK_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())) })
 }
 
 /// Terrain record: 900-byte header then an N×N grid of 16-bit heights.

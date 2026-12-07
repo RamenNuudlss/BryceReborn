@@ -598,6 +598,21 @@ pub fn ungroup(w: &mut Writer, gptr: u32) -> bool {
     true
 }
 
+/// Set the saved-selection bit of every group record: on for the groups in `sel`, off for the
+/// others (real/gsel: a selected group is saved as the group's bit alone).
+pub fn set_groups_selected(w: &mut Writer, sel: &[u32]) {
+    let inst = w.instances();
+    for g in inst.get("C3dGroupType").into_iter().flatten() {
+        let mut d = w.block(g.ib).to_vec();
+        let on = sel.contains(&g.ptr);
+        if crate::br3::group_selected_bit(&d).is_none_or(|b| b == on) {
+            continue;
+        }
+        crate::br3::put_group_selected_bit(&mut d, on);
+        w.put_block(g.ib, &d);
+    }
+}
+
 /// Remove the object whose record is block `ib` from the scene's object lists (its records stay in
 /// the file, unreferenced, as Bryce's own deletes leave them).
 pub fn remove_object(w: &mut Writer, ib: u32) {

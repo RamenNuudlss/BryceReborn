@@ -539,7 +539,14 @@ REBORN_NOUNGROUPSAVE: not written.
   real/ugrp2: Cone 3 0x40 -> 0x41). 14 of our scenes carry one; real opens animatetutorcompleted
   with Beach Ball and torusballet with Torus 2 selected (real/sel_*), and so does ours now
   (`br3::selected_bit`, Import::selected). Save writes the current selection back
-  (`br3::put_selected_bit`). REBORN_NOFILESEL: neither.
+  (`br3::put_selected_bit`). REBORN_NOFILESEL: neither. A group selected whole is saved as the
+  group record's own bit, its members' bits clear (real/gsel: arrangingobjectscompleted, the
+  umbrella clicked and saved: Group 4 0x40 -> 0x41, nothing else set; groups carry no "base"
+  tag, so the byte order comes from the placement, `br3::group_selected_bit`). Ours writes the
+  same (`br3write::set_groups_selected`; ours picking the umbrella and saving, and ours
+  re-saving real's file, both give Group 4 alone), and a file group saved selected opens with
+  its members selected (the status line reads "Group 4", as real's does opening that file:
+  real/gsel_open). REBORN_NOGROUPSEL: members' bits.
 
 - **Motion paths.** A selected object animated in the file shows its path (real/sel_
   animatetutorcompleted: the bouncing ball): a grey curve drawn like an object line (85 at half
@@ -555,7 +562,7 @@ than ours on every side, while lighttut's boxes match. Group records carry an id
 stored box (REBORN_GROUPBOXDEBUG-style dump, since removed), and neither the members' own boxes
 nor their unit cubes reproduce real's handles; how Bryce sizes a nested group's box is open; a faint lavender curve
 near the ground in real animatetutorcompleted (not the ball path's ground track, which would be
-straight) is not identified; a group record's own selection bit is not written; the group's tracks
+straight) is not identified; the group's tracks
 (Obj_eScale / Obj_eShear) stay in the file, unreferenced; calypso's group boxes sit on real lines for only two thirds of their
 pixels; in arrangingobjectscompleted real draws the water plane's grid grey and sparse where ours
 is blue and dense. (Its blue square with a cross at the top left is the camera's body, the
