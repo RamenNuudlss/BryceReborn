@@ -77,7 +77,7 @@ timepalette	auto key	toggles auto-key: edits record a keyframe at the current ti
 timepalette	key controls	adds a key for the selection at the current time (option-click removes it)	script: key
 timepalette	time room button	opens the Time Room	script: click:time room button
 timepalette	(time palette|palette container|progress container)	palette body: time line, scrubber and buttons laid out inside it	snapshot
-displaypalette	depth cue control	wireframe depth cueing on/off	script: click:depth cue control
+displaypalette	depth cue control	no change on screen, as real (real/dcA, dcB); modern UI / REBORN_DEPTHCUE: wireframe depth cueing on/off	script: click:depth cue control
 displaypalette	zoom (in|out)	2D zoom of the camera view (or the orthographic views)	script: click:zoom in
 timeroom	drawer [1-8]	channel drawers: 1 all keys, 2 keys that move, 3-4 keys that turn or resize, 5-8 all keys (Bryce Reborn keys hold placement only)	script: trclick on a drawer
 timeroom	(scale indicator|scale indicator arrow|timescale selection arrow)	cycles the visible time span (1 s, 5 s, 10 s, 30 s, whole animation)	script: trclick:600,265

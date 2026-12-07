@@ -96,6 +96,11 @@ Matched against the real workspace right after opening (shot.sh, Escape) for old
 arrangingobjectscompleted, duck, calypso and lighttut (captures under `real/wf_<scene>/s0.png`,
 outside the repo).
 
+* **Depth Cue button.** Real oldcanyon, the display palette's Depth Cue clicked after hovering
+  (status "Wireframe / Depth Cue"), then the camera nudged with the trackball (real/dcA without
+  the click, dcB with it): the two redrawn wireframes are pixel for pixel the same, and so is the
+  button. Ours now changes nothing on that click either; the modern UI and REBORN_DEPTHCUE keep
+  our fading of far lines as a toggle.
 * **Family colours.** Each object's lines use its family colour: record word 0x1e0 as 0x00RRGGBB,
   with the family number at 0x1dc (`br3::family_colour`, `Object::wire`). Default family grey 85,
   water planes (217, 31, 255), oldcanyon black with a blue family 2, calypso purple 0x640080 and

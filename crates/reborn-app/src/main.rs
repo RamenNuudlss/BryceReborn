@@ -3011,6 +3011,11 @@ impl App {
                 self.open_timeroom();
                 false
             }
+            // Real oldcanyon (real/dcA, dcB): the camera nudged by the trackball redraws the wireframe
+            // pixel for pixel the same with and without a click on Depth Cue first, and the button looks
+            // the same, so the click changes nothing on screen. Ours does the same; the fading toggle is
+            // kept for the modern UI and REBORN_DEPTHCUE.
+            "depth cue control" if !self.prefs.modern_ui && std::env::var_os("REBORN_DEPTHCUE").is_none() => false,
             "depth cue control" => {
                 self.depth_cue = !self.depth_cue;
                 if self.depth_cue {
