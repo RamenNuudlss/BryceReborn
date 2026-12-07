@@ -1002,9 +1002,17 @@ text, keyed-here objects only, rendered preview, invented easing).
   rows (88, 123 after 3.5 s; script step `trhold:x,y,ms`). REBORN_TR_NOPAN: the button pans the
   time line as before. Not matched: while panning real draws a sparse draft and the horizon is
   grey, not blue; whether a second "render preview" press or "fit in view" undoes these is not
-  seen. Dragging inside real's preview orbits it (not done).
+  seen.
+- **Preview drag** (real/pj: duck, 40 px right in the preview, let go, then 20 px down). The
+  drag orbits the view: across turns it about the vertical, down raises the eye so the
+  horizon climbs. Ours orbits the eye and its aim round the world origin, 1 degree a pixel
+  across and half a degree a pixel down (fitted: dark-line F 0.89 after the first drag, 0.87
+  after the second). REBORN_TR_ORBIT=across,down[,pivot x,y,z] overrides; REBORN_TR_NOORBIT
+  turns it off. Not matched: real's draft drawing during the drag; after tilting, real's
+  horizon is grey where ours stays blue. Whether real's pivot is the origin or the scene's
+  centre is not told apart on duck.
 
-Open: where real's eye comes from on other scenes, the preview drag, the end dots, dragging keys of file tracks, what the arrow
+Open: where real's eye comes from on other scenes, the end dots, dragging keys of file tracks, what the arrow
 marks (only Mesh 1 shows one on duck: the object with a linked child, or perhaps the current
 object).
 

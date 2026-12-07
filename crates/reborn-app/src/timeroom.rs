@@ -86,6 +86,9 @@ pub struct TimeRoom {
     phold: Option<((i32, i32), (i32, i32), std::time::Instant)>,
     /// "render preview" pressed: the preview shows the camera's own view.
     pub pcam: bool,
+    /// Dragging in the preview orbits it: the drag so far, preview pixels right and down.
+    pub porbit: (f32, f32),
+    odrag: Option<((i32, i32), (f32, f32))>,
 }
 
 fn opaque(i: &Image) -> Image {
@@ -165,7 +168,7 @@ impl TimeRoom {
         // Real opens at 100 px a second whatever the animation's length: the duck (20 s) shows
         // 0.0 to 4.4 labelled every 40 px over the 463 px marker container (real/amb1 s4).
         let t1 = if old { dur.max(1.0) } else { 4.63 };
-        Some(TimeRoom { background: bg, ui, t0: 0.0, t1, top: 0, drawer: 0, mem: [None; 8], drag: None, pan: None, preview: None, old, dur: dur.max(1e-3), open: Vec::new(), prop_sel: None, lit: None, held: None, pzoom: 1.0, ppan: (0.0, 0.0), phold: None, pcam: false })
+        Some(TimeRoom { background: bg, ui, t0: 0.0, t1, top: 0, drawer: 0, mem: [None; 8], drag: None, pan: None, preview: None, old, dur: dur.max(1e-3), open: Vec::new(), prop_sel: None, lit: None, held: None, pzoom: 1.0, ppan: (0.0, 0.0), phold: None, pcam: false, porbit: (0.0, 0.0), odrag: None })
     }
 
     fn rect(&self, name: &str) -> (i32, i32, i32, i32) {
@@ -639,6 +642,12 @@ impl TimeRoom {
                     }
                     // "render preview" turns the preview to the camera's own view, still as
                     // wireframe (real/pa: one press, no render). REBORN_TR_RENDERBTN: it renders.
+                    // A drag in the preview orbits it (real/pj); see main.rs `tr_wire`.
+                    // REBORN_TR_NOORBIT: it does nothing.
+                    "preview screen area" if std::env::var_os("REBORN_TR_NOORBIT").is_none() => {
+                        self.odrag = Some(((x, y), self.porbit));
+                        Some(TrAction::None)
+                    }
                     "render preview" if std::env::var_os("REBORN_TR_RENDERBTN").is_none() => {
                         self.pcam = true;
                         Some(TrAction::PreviewView)
@@ -890,11 +899,19 @@ impl TimeRoom {
         }
     }
 
-    /// The cursor while "pan" is held.
-    pub fn hold_motion(&mut self, x: i32, y: i32) {
+    /// The cursor while "pan" is held, or while dragging in the preview. Returns whether the
+    /// preview's view changed.
+    pub fn hold_motion(&mut self, x: i32, y: i32) -> bool {
         if let Some((_, c, _)) = &mut self.phold {
             *c = (x, y);
         }
+        if let Some(((px, py), o)) = self.odrag {
+            let n = (o.0 + (x - px) as f32, o.1 + (y - py) as f32);
+            let moved = n != self.porbit;
+            self.porbit = n;
+            return moved;
+        }
+        false
     }
 
     pub fn panning(&self) -> bool {
@@ -925,6 +942,7 @@ impl TimeRoom {
 
     pub fn release(&mut self) {
         self.phold = None;
+        self.odrag = None;
         self.held = None;
         self.drag = None;
         self.pan = None;

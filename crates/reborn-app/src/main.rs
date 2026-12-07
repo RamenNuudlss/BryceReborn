@@ -3625,7 +3625,7 @@ impl App {
             h
         });
         let mut style = self.wire_style();
-        let (ppan, pcam) = self.timeroom.as_ref().map_or(((0.0, 0.0), false), |t| (t.ppan, t.pcam));
+        let (ppan, pcam, porbit) = self.timeroom.as_ref().map_or(((0.0, 0.0), false, (0.0, 0.0)), |t| (t.ppan, t.pcam, t.porbit));
         // Real's preview is not the camera's view (real/amb1 s4, duck): it looks back at the
         // camera from beyond the scene, the camera drawn as in Director's View (its body, an X
         // on the lens face, and dotted lines opening toward the viewer). Fitted on that capture
@@ -3654,6 +3654,23 @@ impl App {
             sc.camera.zoom = (cam.zoom.0 * v[3], cam.zoom.1 * v[3]);
             sc.camera.hi = None;
             style.camera_obj = Some(cam);
+        }
+        // A drag in the preview orbits the eye round the world origin: right turns it about the
+        // vertical at 1 degree a pixel, down raises it at half a degree a pixel (real/pj, duck:
+        // 40 px right then 20 px down; dark-line F 0.89 and 0.87, best of 0.8-1.2 and
+        // 0.25-2). REBORN_TR_ORBIT=degrees per px across,down[,pivot x,y,z].
+        if porbit != (0.0, 0.0) {
+            let o = std::env::var("REBORN_TR_ORBIT").ok().map(|v| v.split(',').filter_map(|x| x.parse::<f32>().ok()).collect::<Vec<_>>()).filter(|v| v.len() >= 2).unwrap_or_else(|| vec![1.0, -0.5]);
+            let pivot = if o.len() >= 5 { Vec3::new(o[2], o[3], o[4]) } else { Vec3::ZERO };
+            let (eye, tgt) = (sc.camera.position, sc.camera.target);
+            let yaw = reborn_core::glam::Quat::from_axis_angle(Vec3::Y, (porbit.0 * o[0]).to_radians());
+            let (eye, tgt) = (pivot + yaw * (eye - pivot), pivot + yaw * (tgt - pivot));
+            let right = (tgt - eye).cross(Vec3::Y).normalize_or_zero();
+            let pitch = reborn_core::glam::Quat::from_axis_angle(right, (porbit.1 * o[1]).to_radians());
+            sc.camera.position = pivot + pitch * (eye - pivot);
+            sc.camera.target = pivot + pitch * (tgt - pivot);
+            sc.camera.up = Some(Vec3::Y);
+            sc.camera.hi = None;
         }
         // The "pan" button's offset, preview pixels right and down (the projector's screen x is
         // (x / z / hx - pan.0 + 1) * w / 2, pan = camera pan * pan_k).
@@ -6406,8 +6423,14 @@ impl ApplicationHandler for App {
                 let (lx, ly) = (cx - (ws_w() as i32 - timeroom::W) / 2, cy - (ws_h() as i32 - timeroom::H) / 2);
                 let tr = self.timeroom.as_mut().unwrap();
                 let lit = tr.hover(lx, ly);
-                tr.hold_motion(lx, ly);
+                let orbit = tr.hold_motion(lx, ly);
                 let a = tr.motion(lx);
+                if orbit {
+                    self.tr_wire();
+                    if let Some(w) = &self.window {
+                        w.request_redraw();
+                    }
+                }
                 if lit {
                     if let Some(w) = &self.window {
                         w.request_redraw();
@@ -6981,8 +7004,8 @@ fn main() {
                     // ms milliseconds (the preview's "pan" button).
                     "trhold" if nums.len() == 3 && app.timeroom.is_some() => {
                         let tr = app.timeroom.as_mut().unwrap();
-                        tr.hold_motion(nums[0], nums[1]);
-                        if tr.advance(nums[2] as f32 / 1000.0) {
+                        let orbit = tr.hold_motion(nums[0], nums[1]);
+                        if tr.advance(nums[2] as f32 / 1000.0) || orbit {
                             app.tr_wire();
                         }
                     }
