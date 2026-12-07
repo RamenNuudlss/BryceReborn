@@ -1159,8 +1159,19 @@ text, keyed-here objects only, rendered preview, invented easing).
   1%-padded box (see Group boxes), which sets calypso's bottom (y -10.523; the lights alone reach
   -10.306). Ours: calypso (-120.651, -10.523, -23.229)..(84.230, 112.946, 330.537) against real's
   (-120.657, -10.523, -23.229)..(84.230, 112.946, 330.537); duck, lighttut and arr unchanged.
-  REBORN_TR_FITNOLIGHT, REBORN_TR_FITNOGROUP: without them, as before. Radial, square and
-  parallel lights are not yet probed (none in the scenes probed; suns are left out).
+  REBORN_TR_FITNOLIGHT, REBORN_TR_FITNOGROUP: without them, as before.
+  Radial and square lights (gdb on citydesertdusklanding, $TEMP/ui/real/fitprobe7.sh: 83 boxes,
+  two radial and three square lights among them). A radial light's box (0x59e630) is its matrix
+  times (sin t sin p, cos p, cos t sin p) for p = k pi/24, k = 0..24, and t = j 2pi/24,
+  j = 0..23: Sphere Light 3's x 3.151..18.397 is ours exactly. A square light's (0x5464c0) is
+  its record matrix times the +-0.5 cube's corners (globals 0x636fa8.., set at 0x5420a0) and
+  (0, 0, 0), (0, -1, 0). Every light object counts: Square Lights 4 and 5 are solids here (see
+  the square-light rule in br3.rs) and Square Light 6 is off with intensity 0, yet real takes
+  all three; Light 6 (rows 64 at y 13) sets the whole box's y range, -51..45. Ours keeps such
+  lights' points in Scene::light_fit and uses them in group boxes too (city's 16 group boxes
+  equal real's either way). Ours: city centre (69.686, -3.000, -2.620) against real's
+  (69.686, -3.000, -2.621); y was 6.62 before. Calypso unchanged. REBORN_LIGHTPTS_CONEONLY:
+  cone lights only, as before. Parallel lights: no scene has one; suns are left out.
   Ours: centre (5.83, 4.17, 2.08); after a pan, fit in view (real/pk s23) is dark-line F 0.84,
   against 0.22 when it only reset the zoom (REBORN_TR_OLDFIT). A later drag in the preview
   orbits about that centre instead of the world origin, as the camera's frame has moved. Open:

@@ -1164,6 +1164,10 @@ pub struct Scene {
     /// Objects that are a light's lit volume (br3's beam objects): rendered, never drawn in the
     /// wireframe view, which shows the light itself.
     pub light_volumes: Vec<usize>,
+    /// World points that Fit in View takes for light records that are not in `lights`: switched-off
+    /// lights and square lights that render as solids (br3's light box points; Bryce's fit loop at
+    /// 0x460eac counts every light object by its box function).
+    pub light_fit: Vec<Vec3>,
 }
 
 thread_local! {

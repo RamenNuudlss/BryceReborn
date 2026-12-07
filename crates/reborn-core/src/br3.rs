@@ -1993,6 +1993,32 @@ pub fn cone_light_points(mw: Mat3, centre: Vec3) -> Vec<Vec3> {
     v
 }
 
+/// The points Bryce's radial light box (0x59e630) merges: the light's matrix times
+/// (sin t sin p, cos p, cos t sin p) for p = k pi / 24, k = 0 .. 24 (end 0x62b0c8) and
+/// t = j 2 pi / 24, j = 0 .. 23 (count 0x62b0c0, factor 0x62b0b8). Real citydesertdusklanding
+/// (gdb at 0x460eac, fitprobe7.sh): Sphere Light 3's box x 3.151 .. 18.397, ours the same.
+pub fn sphere_light_points(mw: Mat3, centre: Vec3) -> Vec<Vec3> {
+    let mut v = Vec::with_capacity(25 * 24);
+    for k in 0..25 {
+        let p = k as f32 * std::f32::consts::PI / 24.0;
+        for j in 0..24 {
+            let t = j as f32 * std::f32::consts::TAU / 24.0;
+            v.push(mw * Vec3::new(t.sin() * p.sin(), p.cos(), t.cos() * p.sin()) + centre);
+        }
+    }
+    v
+}
+
+/// The points Bryce's square light box (0x5464c0) merges: the record matrix times the cube's eight
+/// corners (+-0.5 from 0x636fa8 .. 0x636fd4, set at 0x5420a0) and (0, 0, 0), (0, -1, 0). Real
+/// citydesertdusklanding (fitprobe7.sh), its matrix the record's: Square Light 4 (rows 12.74 x
+/// 0.2675 x 12.74) y 2.759 .. 3.161, Square Light 6 (rows 64, at y 13) y -51 .. 45.
+pub fn square_light_points(mw: Mat3, centre: Vec3) -> Vec<Vec3> {
+    let mut v: Vec<Vec3> = (0..8).map(|c| mw * Vec3::new(if c & 1 == 0 { -0.5 } else { 0.5 }, if c & 2 == 0 { -0.5 } else { 0.5 }, if c & 4 == 0 { -0.5 } else { 0.5 }) + centre).collect();
+    v.extend([0.0, -1.0].map(|y| mw * Vec3::new(0.0, y, 0.0) + centre));
+    v
+}
+
 fn nested_box(lights: &[(u32, Vec<Vec3>)], g: u32, frames: &HashMap<u32, (Mat3, Vec3)>, objects: &[Object], ptrs: &[u32], parent: &HashMap<u32, u32>, depth: usize) -> Option<(Vec3, Vec3)> {
     let &(gm, gt) = frames.get(&g)?;
     if depth > 32 {
@@ -2221,11 +2247,14 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
     // leaves at (33.775, 2.893, 31.521) through its underside (centre y 3.02 − 0.135): a box of the record's
     // rows, like C3dCube. REBORN_NOLIGHTBODY drops them as before.
     let mut body_ptrs = std::collections::HashSet::new();
+    // Square lights made solids here: still lights to Bryce's Fit in View (see `square_light_points`).
+    let mut square_solids = std::collections::HashSet::new();
     if std::env::var_os("REBORN_NOLIGHTBODY").is_none() {
         for o in raw.iter_mut().filter(|o| o.class == "C3dCubeLight" && o.data.len() >= 0x1dc) {
             if let Some(le) = record_endian(&o.data) {
                 let f = Rec { d: &o.data, le }.u32(0x110);
                 if f & 0x1000_0000 != 0 && f & 0x100 == 0 {
+                    square_solids.insert(o.ptr);
                     o.class = "C3dCube".to_string();
                 }
             }
@@ -2260,8 +2289,13 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
     let mut objects = Vec::new();
     let mut wire_only: Vec<Object> = Vec::new();
     let mut light_volumes: Vec<usize> = Vec::new();
-    // Cone lights' box points by record pointer (see `cone_light_points`), for their groups' boxes.
+    // Lights' box points by record pointer (see `cone_light_points`, `sphere_light_points`,
+    // `square_light_points`), for their groups' boxes. REBORN_LIGHTPTS_CONEONLY: cone lights only,
+    // as before (other lights by their cube, solids by their corners).
     let mut cone_pts: Vec<(u32, Vec<Vec3>)> = Vec::new();
+    let all_light_pts = std::env::var_os("REBORN_LIGHTPTS_CONEONLY").is_none();
+    // Fit in View's points for lights not in `lights` (Scene::light_fit).
+    let mut light_fit: Vec<Vec3> = Vec::new();
     let mut csg_sub: Vec<(u32, u32, crate::scene::Role)> = Vec::new();
     let mut lights: Vec<crate::scene::Light> = Vec::new();
     let mut cams: Vec<BrCamera> = Vec::new();
@@ -2687,6 +2721,12 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                 }
                 // Grouped objects are stored relative to their enclosing groups.
                 let (mg, mut tg) = groups.to_world(o.ptr, m, t);
+                // A square light made a solid keeps its light box (the record matrix: half the primitive's).
+                if all_light_pts && square_solids.contains(&o.ptr) {
+                    let p = square_light_points(mg * 0.5, tg);
+                    light_fit.extend(p.iter().copied());
+                    cone_pts.push((o.ptr, p));
+                }
                 // An object linked to a path sits on the path at its PathT parameter: Bryce's
                 // render-time sphere in bouncingbal is the path point to 4e-5 (its own t2 does not
                 // enter; whether the path also turns it is untested).
@@ -2904,8 +2944,14 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                     let pos = if spot { centre + mw * Vec3::new(0.0, apex, 0.0) } else { centre };
                     centres.insert(o.ptr, centre);
                     let cone = spot.then(|| (mw.inverse(), o.class == "C3dCubeLight"));
-                    if o.class == "C3dConeLight" {
-                        cone_pts.push((o.ptr, cone_light_points(mw, centre)));
+                    let box_pts = match o.class.as_str() {
+                        "C3dConeLight" => Some(cone_light_points(mw, centre)),
+                        "C3dSphereLight" if all_light_pts => Some(sphere_light_points(mw, centre)),
+                        "C3dCubeLight" if all_light_pts => Some(square_light_points(mw, centre)),
+                        _ => None,
+                    };
+                    if let Some(p) = &box_pts {
+                        cone_pts.push((o.ptr, p.clone()));
                     }
                     let mut color = r.col(644);
                     // The light's own material tints it when that material has flag 0x40 (Bryce's
@@ -3020,6 +3066,9 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                         // keep the old behaviour.
                         if flags & 0x100 == 0 && std::env::var_os("REBORN_LIGHTOFFLIT").is_none() {
                             notes.push(format!("light {} is switched off (flags {flags:#x})", o.name));
+                            // Still a light object to Fit in View: real citydesertdusklanding's fit loop
+                            // takes Square Light 6 (flags 0x8, rows 64) with box y -51 .. 45 (fitprobe7.sh).
+                            light_fit.extend(box_pts.into_iter().flatten());
                             continue;
                         }
                         let no_shadow = flags & 0x800 != 0 && std::env::var_os("REBORN_LIGHT800SHADOW").is_none();
@@ -3029,6 +3078,10 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                             // (0x08000040, 0x10000348). Which differing bit decides is not known; bit 4 of
                             // word 0x110 is taken. REBORN_WIRE_LIGHTALL draws every light.
                             wire_hidden: r.u32(0x110) & 0x4 != 0 && std::env::var_os("REBORN_WIRE_LIGHTALL").is_none() });
+                    } else {
+                        // A light without a usable intensity is still a light object to Fit in View
+                        // (citydesertdusklanding's Square Light 6, intensity 0; real fitprobe7.sh counts its box).
+                        light_fit.extend(box_pts.into_iter().flatten());
                     }
                 }
             }
@@ -3693,7 +3746,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
         })
         .collect();
     let box_groups: Vec<u32> = box_tops.iter().map(|t| tops.iter().position(|x| x == t).map_or(0, |k| k as u32 + 1)).collect();
-    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub, wire_only, group_boxes, light_volumes }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, in_director, other_camera, sky_chips, info, sky_widgets, object_groups, box_groups, object_chains, box_chains, group_names: raw.iter().filter(|o| o.class == "C3dGroupType").map(|o| (o.ptr, o.name.clone())).collect(), selected, locked, link_parent, key_times: KEY_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())), track_times: TRACK_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())) })
+    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub, wire_only, group_boxes, light_volumes, light_fit }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, in_director, other_camera, sky_chips, info, sky_widgets, object_groups, box_groups, object_chains, box_chains, group_names: raw.iter().filter(|o| o.class == "C3dGroupType").map(|o| (o.ptr, o.name.clone())).collect(), selected, locked, link_parent, key_times: KEY_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())), track_times: TRACK_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())) })
 }
 
 /// Terrain record: 900-byte header then an N×N grid of 16-bit heights.

@@ -7124,13 +7124,26 @@ fn lab_fit_centre(scene: &reborn_core::scene::Scene, cam: &reborn_core::scene::C
     // Cone lights by their box points (br3::cone_light_points, Bryce 0x53bd10).
     // Real calypso (gdb at 0x460eac): its six cone lights' boxes, ours from the record matrix to 0.02.
     // REBORN_TR_FITNOLIGHT: lights left out, as before.
+    // Radial and square lights likewise (sphere_light_points 0x59e630, square_light_points 0x5464c0),
+    // and the lights `lights` leaves out (Scene::light_fit): real citydesertdusklanding (fitprobe7.sh)
+    // has two radial and three square lights among its 83 boxes, one of them switched off.
+    // REBORN_LIGHTPTS_CONEONLY: cone lights only, as before. Parallel lights: no scene has one.
     if std::env::var_os("REBORN_TR_FITNOLIGHT").is_none() {
-        for l in scene.lights.iter().filter(|l| l.cone.is_some()) {
+        let all = std::env::var_os("REBORN_LIGHTPTS_CONEONLY").is_none();
+        for l in scene.lights.iter().filter(|l| l.parallel.is_none()) {
             let (m, t) = reborn_core::wire::light_frame(l);
-            let mw = m * Mat3::from_diagonal(Vec3::new(0.5, 1.0 / 3.0, 0.5));
-            let c = t + mw * Vec3::new(0.0, 0.5, 0.0);
-            reborn_core::br3::cone_light_points(mw, c).into_iter().for_each(&mut add);
+            match l.cone {
+                Some((_, square)) if !square || all => {
+                    let mw = m * Mat3::from_diagonal(Vec3::new(0.5, 1.0 / 3.0, 0.5));
+                    let c = t + mw * Vec3::new(0.0, 0.5, 0.0);
+                    let p = if square { reborn_core::br3::square_light_points(mw, c) } else { reborn_core::br3::cone_light_points(mw, c) };
+                    p.into_iter().for_each(&mut add);
+                }
+                None if all => reborn_core::br3::sphere_light_points(m * 0.5, t).into_iter().for_each(&mut add),
+                _ => {}
+            }
         }
+        scene.light_fit.iter().for_each(|p| add(*p));
     }
     let fwd = (cam.target - cam.position).normalize_or_zero();
     let right = cam.up.unwrap_or(Vec3::Y).cross(fwd).normalize_or_zero();
