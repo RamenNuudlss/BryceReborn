@@ -364,6 +364,30 @@ pub fn family_colour(d: &[u8], le: bool) -> Option<[u8; 3]> {
     Some([(v >> 16) as u8, (v >> 8) as u8, v as u8])
 }
 
+/// Fold a removed group's placement into a member group's record (ungroup on save): the child's
+/// M2 / t2 become Mo·M2 and Mo·t2 + To, (Mo, To) the parent's combined placement, so the child
+/// stays where it was (real/ugrp2: Group 3's record rewritten at 0x17c..0x1db when Group 4 goes).
+pub fn fold_group_placement(child: &mut [u8], parent: &[u8]) -> bool {
+    if child.len() < 0x1dc || parent.len() < 0x1dc {
+        return false;
+    }
+    let p = Rec { d: parent, le: record_le("C3dGroupType", parent) };
+    let (mo, to) = (p.dmat3(0x17c) * p.dmat3(0x11c), p.dmat3(0x17c) * p.dvec3(0x164) + p.dvec3(0x1c4));
+    let le = record_le("C3dGroupType", child);
+    let c = Rec { d: child, le };
+    let (m2, t2) = (mo * c.dmat3(0x17c), mo * c.dvec3(0x1c4) + to);
+    if !m2.is_finite() || !t2.is_finite() {
+        return false;
+    }
+    for i in 0..3 {
+        for j in 0..3 {
+            put_f64(child, 0x17c + 24 * i + 8 * j, m2.col(i)[j], le);
+        }
+        put_f64(child, 0x1c4 + 8 * i, t2[i], le);
+    }
+    true
+}
+
 /// Byte order of a record, from the "base" family tag.
 pub fn record_endian(d: &[u8]) -> Option<bool> {
     if d.len() < 0x118 {
@@ -412,6 +436,13 @@ pub struct Import {
     pub object_groups: Vec<u32>,
     /// The same group number for each group bounding box (the last `group_boxes` of wire_only).
     pub box_groups: Vec<u32>,
+    /// Per object: the runtime pointers of the groups holding it, outermost first (ungrouping a
+    /// file group removes one level, real/ugrp2).
+    pub object_chains: Vec<Vec<u32>>,
+    /// Per group box: the same chain ending with the box's own group.
+    pub box_chains: Vec<Vec<u32>>,
+    /// Group records' names by runtime pointer ("Group 4": the status line of a selected group).
+    pub group_names: HashMap<u32, String>,
     /// Key times of each object's placement tracks by block id (SaveInfo::block); the animated
     /// camera's under u32::MAX.
     pub key_times: HashMap<u32, Vec<f64>>,
@@ -3374,6 +3405,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
     // member's tight outline bounds, REBORN_GROUPBOX_TIGHT). REBORN_WIRE_NOGROUPBOX: none.
     let mut group_boxes = 0;
     let mut box_tops: Vec<u32> = Vec::new();
+    let mut box_chains: Vec<Vec<u32>> = Vec::new();
     if std::env::var_os("REBORN_WIRE_NOGROUPBOX").is_none() {
         let mut boxes = Vec::new();
         for o in raw.iter().filter(|o| o.class == "C3dGroupType" && o.data.len() >= 0x1e4 && !unlisted(o)) {
@@ -3420,6 +3452,15 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                     top = g;
                 }
                 box_tops.push(top);
+                let mut chain = vec![o.ptr];
+                let mut p = o.ptr;
+                for _ in 0..64 {
+                    let Some(&g) = groups.parent.get(&p) else { break };
+                    chain.push(g);
+                    p = g;
+                }
+                chain.reverse();
+                box_chains.push(chain);
                 boxes.push(Object { csg: None, name: o.name.clone(), shape: Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) }, material: crate::material::Material::matte(Vec3::splat(0.5)), xform: Some(x), wire: family_colour(&o.data, le) });
             }
         }
@@ -3445,8 +3486,21 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
             .collect()
     };
     let link_parent: Vec<Option<usize>> = object_ptrs.iter().map(|ptr| groups.parent.get(ptr).and_then(|p| object_ptrs.iter().position(|q| q == p))).collect();
+    let object_chains: Vec<Vec<u32>> = object_ptrs
+        .iter()
+        .map(|&ptr| {
+            let (mut chain, mut p) = (Vec::new(), ptr);
+            for _ in 0..64 {
+                let Some(&g) = groups.parent.get(&p) else { break };
+                chain.push(g);
+                p = g;
+            }
+            chain.reverse();
+            chain
+        })
+        .collect();
     let box_groups: Vec<u32> = box_tops.iter().map(|t| tops.iter().position(|x| x == t).map_or(0, |k| k as u32 + 1)).collect();
-    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub, wire_only, group_boxes, light_volumes }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, in_director, other_camera, sky_chips, info, sky_widgets, object_groups, box_groups, link_parent, key_times: KEY_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())), track_times: TRACK_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())) })
+    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub, wire_only, group_boxes, light_volumes }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, in_director, other_camera, sky_chips, info, sky_widgets, object_groups, box_groups, object_chains, box_chains, group_names: raw.iter().filter(|o| o.class == "C3dGroupType").map(|o| (o.ptr, o.name.clone())).collect(), link_parent, key_times: KEY_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())), track_times: TRACK_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())) })
 }
 
 /// Terrain record: 900-byte header then an N×N grid of 16-bit heights.

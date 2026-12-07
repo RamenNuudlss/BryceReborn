@@ -540,6 +540,64 @@ pub fn make_group(w: &mut Writer, library: Option<&[Writer]>, name: &str, member
     Some(gib)
 }
 
+/// Ungroup a group from the file (real/ugrp2, arrangingobjectscompleted's Group 4): the group's
+/// entry in the list that holds it is replaced by its members' entries, its own member list is
+/// emptied (its record stays, unreferenced, as Bryce's deletes leave records), and members that
+/// are groups get its placement folded into theirs. Object members are re-placed by
+/// `br3::save_edits` once the file is read again. False when the group is not found.
+pub fn ungroup(w: &mut Writer, gptr: u32) -> bool {
+    let inst = w.instances();
+    let Some(own) = inst.get("C3dObjList").and_then(|v| v.iter().find(|i| i.ptr == gptr)).copied() else { return false };
+    let Some(grec) = inst.get("C3dGroupType").and_then(|v| v.iter().find(|i| i.ptr == gptr)).copied() else { return false };
+    let ol = w.block(own.ib).to_vec();
+    if ol.len() < 12 {
+        return false;
+    }
+    let members: Vec<u8> = ol[12..].chunks(16).filter(|e| e.len() == 16).flatten().copied().collect();
+    let ptrs: Vec<u32> = members.chunks(16).map(|e| le32(e, 8)).collect();
+    let mut done = false;
+    for lists in ["C3dRootObjList", "C3dObjList"] {
+        for l in inst.get(lists).cloned().into_iter().flatten() {
+            if done || l.ib == own.ib {
+                continue;
+            }
+            let d = w.block(l.ib).to_vec();
+            if d.len() < 12 || !d[12..].chunks(16).any(|e| e.len() == 16 && le32(e, 8) == gptr) {
+                continue;
+            }
+            let (mut out, mut n) = (d[..12].to_vec(), 0u32);
+            for e in d[12..].chunks(16) {
+                if e.len() == 16 && le32(e, 8) == gptr {
+                    out.extend_from_slice(&members);
+                    n += ptrs.len() as u32;
+                } else {
+                    n += (e.len() == 16) as u32;
+                    out.extend_from_slice(e);
+                }
+            }
+            out[8..12].copy_from_slice(&n.to_le_bytes());
+            w.put_block(l.ib, &out);
+            w.set_list_count(&l, n);
+            done = true;
+        }
+    }
+    if !done {
+        return false;
+    }
+    let mut empty = ol[..12].to_vec();
+    empty[8..12].copy_from_slice(&0u32.to_le_bytes());
+    w.put_block(own.ib, &empty);
+    w.set_list_count(&own, 0);
+    let parent = w.block(grec.ib).to_vec();
+    for c in inst.get("C3dGroupType").into_iter().flatten().filter(|i| ptrs.contains(&i.ptr)) {
+        let mut d = w.block(c.ib).to_vec();
+        if crate::br3::fold_group_placement(&mut d, &parent) {
+            w.put_block(c.ib, &d);
+        }
+    }
+    true
+}
+
 /// Remove the object whose record is block `ib` from the scene's object lists (its records stay in
 /// the file, unreferenced, as Bryce's own deletes leave them).
 pub fn remove_object(w: &mut Writer, ib: u32) {

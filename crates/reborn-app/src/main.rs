@@ -1087,6 +1087,14 @@ struct App {
     file_groups: Vec<u32>,
     /// Group number of each group bounding box (Scene::wire_only's last group_boxes entries).
     box_groups: Vec<u32>,
+    /// Per object and per group box: the file's groups around it, outermost first
+    /// (br3::Import::object_chains / box_chains); ungrouping removes the first.
+    file_chains: Vec<Vec<u32>>,
+    box_chains: Vec<Vec<u32>>,
+    /// File groups ungrouped since loading (runtime pointers), taken out of the file on save.
+    ungrouped: Vec<u32>,
+    /// The file's group names by runtime pointer (br3::Import::group_names).
+    group_names: std::collections::HashMap<u32, String>,
     /// A preset library under its Add Preset / Delete dialog (the open form is the dialog).
     form_under: Option<(String, form::Form)>,
     /// Objects merged in from a file (a preset or Merge Scene): drawn at the file resolution.
@@ -1265,6 +1273,9 @@ struct Snapshot {
     groups: Vec<u32>,
     file_groups: Vec<u32>,
     box_groups: Vec<u32>,
+    file_chains: Vec<Vec<u32>>,
+    box_chains: Vec<Vec<u32>>,
+    ungrouped: Vec<u32>,
     merged: Vec<bool>,
 }
 
@@ -1341,6 +1352,10 @@ impl App {
                 self.groups = vec![0; imp.scene.objects.len()];
                 self.file_groups = if std::env::var_os("REBORN_NOFILEGROUPS").is_some() { Vec::new() } else { imp.object_groups.clone() };
                 self.box_groups = imp.box_groups.clone();
+                self.file_chains = if self.file_groups.is_empty() { Vec::new() } else { imp.object_chains.clone() };
+                self.box_chains = imp.box_chains.clone();
+                self.ungrouped.clear();
+                self.group_names = imp.group_names.clone();
                 self.merged = Vec::new();
                 self.camera_tracks = imp.camera_tracks;
                 self.director = imp.in_director;
@@ -1409,7 +1424,31 @@ impl App {
         let (first, polys) = if sel.is_empty() {
             (format!("14{} objects", bn + scene.objects.len() as i64), bp + scene.objects.iter().map(|o| shape_polys(&o.shape)).sum::<i64>())
         } else {
-            let first = if sel.len() == 1 { format!("14{}", scene.objects[sel[0]].name) } else { format!("14{} objects", sel.len()) };
+            // A whole file group counts as one item, named when it is the only one (real/ugrp2:
+            // the umbrella group shows "Group 4"; after Ungroup, Group 3 and Cone 3 "2 objects").
+            // REBORN_INFO_PEROBJECT: every object counts.
+            let mut units: Vec<(u8, u64)> = Vec::new();
+            for &i in &sel {
+                let fg = self.file_groups.get(i).copied().unwrap_or(0);
+                let u = if std::env::var_os("REBORN_INFO_PEROBJECT").is_some() {
+                    (0, i as u64)
+                } else if fg != 0 {
+                    self.file_chains.get(i).and_then(|c| c.first()).map_or((1, fg as u64), |&p| (2, p as u64))
+                } else if let Some(&g) = self.groups.get(i).filter(|g| **g != 0) {
+                    (3, g as u64)
+                } else {
+                    (0, i as u64)
+                };
+                if !units.contains(&u) {
+                    units.push(u);
+                }
+            }
+            let first = match units.as_slice() {
+                [(0, i)] => format!("14{}", scene.objects[*i as usize].name),
+                [(2, p)] if self.group_names.contains_key(&(*p as u32)) => format!("14{}", self.group_names[&(*p as u32)]),
+                _ if sel.len() == 1 => format!("14{}", scene.objects[sel[0]].name),
+                u => format!("14{} objects", u.len()),
+            };
             (first, sel.iter().map(|&i| shape_polys(&scene.objects[i].shape)).sum())
         };
         vec![first, format!("14{polys} polygons")]
@@ -2249,6 +2288,14 @@ impl App {
         let mut w = reborn_core::br3write::Writer::new(bytes.clone())?;
         for &b in self.deleted.iter().filter(|_| !fresh) {
             reborn_core::br3write::remove_object(&mut w, b);
+        }
+        // Ungrouped file groups leave the file (REBORN_NOUNGROUPSAVE: kept).
+        if !fresh && std::env::var_os("REBORN_NOUNGROUPSAVE").is_none() {
+            for &g in &self.ungrouped {
+                if !reborn_core::br3write::ungroup(&mut w, g) {
+                    eprintln!("bryce-reborn: ungroup {g:#x}: group not found in the file");
+                }
+            }
         }
         let mut added: Vec<(usize, u32)> = Vec::new();
         for (i, o) in scene.objects.iter().enumerate() {
@@ -3972,6 +4019,8 @@ impl App {
             sc.wire_only.extend(imp.scene.wire_only[imp.scene.wire_only.len() - nb..].iter().cloned());
             sc.group_boxes += sc.wire_only.len() - at;
             self.box_groups.extend(imp.box_groups.iter().map(|&g| shift(g)));
+            // Merged groups ungroup in one go (their pointers belong to the other file).
+            self.box_chains.resize(self.box_groups.len(), Vec::new());
         }
         let file_groups: Vec<u32> = imp.object_groups.iter().map(|&g| if boxes { shift(g) } else { 0 }).collect();
         for (k, mut o) in imp.scene.objects.into_iter().enumerate() {
@@ -4720,6 +4769,9 @@ impl App {
             groups: self.groups.clone(),
             file_groups: self.file_groups.clone(),
             box_groups: self.box_groups.clone(),
+            file_chains: self.file_chains.clone(),
+            box_chains: self.box_chains.clone(),
+            ungrouped: self.ungrouped.clone(),
             merged: self.merged.clone(),
         }
     }
@@ -4741,6 +4793,7 @@ impl App {
         self.links.resize(n, None);
         self.groups.resize(n, 0);
         self.file_groups.resize(n, 0);
+        self.file_chains.resize(n, Vec::new());
         self.merged.resize(n, false);
     }
 
@@ -4750,10 +4803,22 @@ impl App {
     fn wire_sel(&self) -> Vec<usize> {
         let mut sel = self.sel_all();
         let Some(scene) = &self.scene_data else { return sel };
-        let g = sel.first().and_then(|&i| self.file_groups.get(i)).copied().unwrap_or(0);
-        if g != 0 && sel.iter().all(|i| self.file_groups.get(*i) == Some(&g)) {
+        // Every file group whose members are all selected (real/ugrp2: after Ungroup, Group 3's
+        // boxes stay in the selection colour beside Cone 3). REBORN_GROUPSEL_ONE: only when the
+        // selection is one group.
+        let whole: Vec<u32> = if std::env::var_os("REBORN_GROUPSEL_ONE").is_some() {
+            let g = sel.first().and_then(|&i| self.file_groups.get(i)).copied().unwrap_or(0);
+            if g != 0 && sel.iter().all(|i| self.file_groups.get(*i) == Some(&g)) { vec![g] } else { Vec::new() }
+        } else {
+            let mut v: Vec<u32> = sel.iter().filter_map(|&i| self.file_groups.get(i).copied()).filter(|&g| g != 0).collect();
+            v.sort_unstable();
+            v.dedup();
+            v.retain(|g| self.file_groups.iter().enumerate().all(|(i, f)| f != g || sel.contains(&i)));
+            v
+        };
+        if !whole.is_empty() {
             let first = scene.objects.len() + scene.wire_only.len().saturating_sub(scene.group_boxes);
-            sel.extend(self.box_groups.iter().enumerate().filter(|(_, b)| **b == g).map(|(k, _)| first + k));
+            sel.extend(self.box_groups.iter().enumerate().filter(|(_, b)| whole.contains(b)).map(|(k, _)| first + k));
         }
         sel
     }
@@ -4799,6 +4864,9 @@ impl App {
             }
             if i < self.file_groups.len() {
                 self.file_groups.remove(i);
+            }
+            if i < self.file_chains.len() {
+                self.file_chains.remove(i);
             }
             if let Some(k) = self.links.remove(i) {
                 if let Some(Some(si)) = self.source.as_ref().and_then(|(_, s)| s.get(k)) {
@@ -4852,11 +4920,18 @@ impl App {
         let id = if on { self.groups.iter().copied().max().unwrap_or(0) + 1 } else { 0 };
         // In-app groups live above any group ids from the file.
         let base = 1_000_000u32;
+        // Ungrouping a file group removes only its outer level (real/ugrp2: Group 4 goes, Group 3
+        // inside it stays a group and its box stays; Group 4's box goes). REBORN_UNGROUP_FLAT:
+        // every level at once, as before.
+        let peel = !on && std::env::var_os("REBORN_UNGROUP_FLAT").is_none();
+        if peel {
+            self.peel_file_groups(&sel);
+        }
         for i in sel {
             if let Some(g) = self.groups.get_mut(i) {
                 *g = id;
             }
-            if let (false, Some(g)) = (on, self.file_groups.get_mut(i)) {
+            if let (false, false, Some(g)) = (on, peel, self.file_groups.get_mut(i)) {
                 *g = 0;
             }
             if let Some(o) = self.scene_data.as_mut().and_then(|s| s.objects.get_mut(i)) {
@@ -4867,6 +4942,59 @@ impl App {
         }
         self.rendered = false;
         self.refresh();
+    }
+
+    /// Take the outermost file group off the selected objects: objects and boxes inside it move
+    /// to the next group in (a new group number) or to none, and the group's own box goes.
+    /// Objects without a known chain (merged from another file) leave their file group outright.
+    fn peel_file_groups(&mut self, sel: &[usize]) {
+        let mut gone: Vec<u32> = Vec::new();
+        for &i in sel {
+            if self.file_groups.get(i).copied().unwrap_or(0) == 0 {
+                continue;
+            }
+            match self.file_chains.get(i).and_then(|c| c.first()) {
+                Some(&t) if !gone.contains(&t) => gone.push(t),
+                Some(_) => {}
+                None => self.file_groups[i] = 0,
+            }
+        }
+        if gone.is_empty() {
+            return;
+        }
+        let mut next = self.file_groups.iter().chain(self.box_groups.iter()).copied().max().unwrap_or(0) + 1;
+        let mut ids: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+        let mut id_of = |p: u32| *ids.entry(p).or_insert_with(|| {
+            next += 1;
+            next - 1
+        });
+        for i in 0..self.file_chains.len().min(self.file_groups.len()) {
+            if self.file_chains[i].first().is_some_and(|t| gone.contains(t)) {
+                self.file_chains[i].remove(0);
+                self.file_groups[i] = self.file_chains[i].first().map_or(0, |&p| id_of(p));
+            }
+        }
+        if let Some(sc) = self.scene_data.as_mut() {
+            let first = sc.wire_only.len().saturating_sub(sc.group_boxes);
+            for k in (0..self.box_chains.len().min(self.box_groups.len())).rev() {
+                if !self.box_chains[k].first().is_some_and(|t| gone.contains(t)) {
+                    continue;
+                }
+                self.box_chains[k].remove(0);
+                match self.box_chains[k].first() {
+                    Some(&p) => self.box_groups[k] = id_of(p),
+                    None => {
+                        if first + k < sc.wire_only.len() {
+                            sc.wire_only.remove(first + k);
+                            sc.group_boxes -= 1;
+                        }
+                        self.box_groups.remove(k);
+                        self.box_chains.remove(k);
+                    }
+                }
+            }
+        }
+        self.ungrouped.extend(gone);
     }
 
     /// Call before any edit: remembers the scene so Edit ▸ Undo can bring it back.
@@ -4889,6 +5017,9 @@ impl App {
         self.groups = s.groups;
         self.file_groups = s.file_groups;
         self.box_groups = s.box_groups;
+        self.file_chains = s.file_chains;
+        self.box_chains = s.box_chains;
+        self.ungrouped = s.ungrouped;
         self.merged = s.merged;
         self.rendered = false;
         self.refresh();
@@ -6724,7 +6855,7 @@ fn main() {
     }
     // Headless check: REBORN_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("REBORN_SNAPSHOT") {
-        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, director: false, other_cam: None, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, family_nums: Default::default(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, director: false, other_cam: None, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), file_chains: Vec::new(), box_chains: Vec::new(), ungrouped: Vec::new(), group_names: Default::default(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, family_nums: Default::default(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
         app.render_doc();
         // REBORN_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
         if let Ok(script) = std::env::var("REBORN_SCRIPT") {
@@ -7236,7 +7367,7 @@ fn main() {
     }
     let el = EventLoop::new().expect("event loop");
     PROXY.set(std::sync::Mutex::new(el.create_proxy())).ok();
-    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, director: false, other_cam: None, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, family_nums: Default::default(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, director: false, other_cam: None, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), file_chains: Vec::new(), box_chains: Vec::new(), ungrouped: Vec::new(), group_names: Default::default(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, family_nums: Default::default(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
     el.run_app(&mut app).expect("run");
 }
 

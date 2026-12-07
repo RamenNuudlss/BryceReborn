@@ -520,11 +520,23 @@ Ungrouping a file group, as real does it (real/ugrp2: arrangingobjectscompleted,
 status line reads "2 objects" (inner Group 3 and Cone 3 stay selected, Group 3 still a group) and
 the U chiclet becomes G. The saved file loses Group 4's record, its C3dObjList and its
 Obj_eScale / Obj_eShear tracks; Cone 3's placement (0x17c, 0x1c4) becomes absolute ((0, 0.25, 0)
--> (1.21, 1.80, 1.82)) and Group 3's record is rewritten at 0x17c..0x1db. Ours clears the file
-group for every member instead (flattening nested groups) and does not write it back.
+-> (1.21, 1.80, 1.82)) and Group 3's record is rewritten at 0x17c..0x1db.
 
-Open: the real group selection box is a few pixels larger than ours; ungrouping a file group
-peels every level and is not written back on save (see above); calypso's group boxes sit on real lines for only two thirds of their
+Ours now does the same: Ungroup takes off the outermost file group only (br3 Import's
+object_chains / box_chains, App::peel_file_groups); its box goes, inner groups keep theirs, and
+the status line counts a whole file group as one item, named when alone ("Group 4" / "2
+objects", from the records' names; REBORN_INFO_PEROBJECT counts objects). Boxes of every fully
+selected file group draw in the selection colour (REBORN_GROUPSEL_ONE: only for a lone group).
+On save, `br3write::ungroup` puts the group's members in the list that held it, empties its
+list, and folds its placement into member groups (`br3::fold_group_placement`); object members
+are re-placed by save_edits. Ours saved and reopened: the wireframe is identical to the
+original's apart from Group 4's box; real Bryce 3D opens it with the umbrella where real's own
+save puts it (real/ugours vs ugreal). REBORN_UNGROUP_FLAT: every level at once, as before;
+REBORN_NOUNGROUPSAVE: not written.
+
+Open: the real group selection box is a few pixels larger than ours; real's save keeps the
+selection (the file reopens with the umbrella selected), ours does not; the group's tracks
+(Obj_eScale / Obj_eShear) stay in the file, unreferenced; calypso's group boxes sit on real lines for only two thirds of their
 pixels; in arrangingobjectscompleted real draws the water plane's grid grey and sparse where ours
 is blue and dense. (Its blue square with a cross at the top left is the camera's body, the
 document being saved in Director's View; ours now draws it within 3 px, see Director's View.)
