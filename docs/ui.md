@@ -1000,17 +1000,20 @@ text, keyed-here objects only, rendered preview, invented easing).
   where it was pressed, the way it points (pi: 10 px below the press, the horizon goes 88 →
   105 → 123 at about 1.75 s steps; 20 px below, twice as fast). Ours lands on the same horizon
   rows (88, 123 after 3.5 s; script step `trhold:x,y,ms`). REBORN_TR_NOPAN: the button pans the
-  time line as before. Not matched: while panning real draws a sparse draft and the horizon is
-  grey, not blue; whether a second "render preview" press or "fit in view" undoes these is not
-  seen.
+  time line as before. A second "render preview" press goes back to the view before it
+  (real/pk: s27 is s23 again); ours toggles likewise. The horizon stays blue throughout in real
+  (checked row by row on pi, pj, pk; a downscaled sheet had made it look grey). Not matched:
+  while panning real draws a sparse draft. "fit in view" after a pan (pk s23) gives a new
+  framing in real, horizon 23 px below the centre, the duck large and cut off at the left
+  edge, the camera out of sight; ours only resets the zoom. A search over the preview eye
+  (distance, turn, tilt, zoom, aim) reached dark-line F 0.48 only, so it is open.
 - **Preview drag** (real/pj: duck, 40 px right in the preview, let go, then 20 px down). The
   drag orbits the view: across turns it about the vertical, down raises the eye so the
   horizon climbs. Ours orbits the eye and its aim round the world origin, 1 degree a pixel
   across and half a degree a pixel down (fitted: dark-line F 0.89 after the first drag, 0.87
   after the second). REBORN_TR_ORBIT=across,down[,pivot x,y,z] overrides; REBORN_TR_NOORBIT
-  turns it off. Not matched: real's draft drawing during the drag; after tilting, real's
-  horizon is grey where ours stays blue. Whether real's pivot is the origin or the scene's
-  centre is not told apart on duck.
+  turns it off. Not matched: real's draft drawing during the drag. Whether real's pivot is the origin or the scene's
+  centre is not told apart on duck. Our horizon after the tilt is at row 37, real's 35.
 
 Open: where real's eye comes from on other scenes, the end dots, dragging keys of file tracks, what the arrow
 marks (only Mesh 1 shows one on duck: the object with a linked child, or perhaps the current

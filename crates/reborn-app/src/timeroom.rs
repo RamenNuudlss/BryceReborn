@@ -649,7 +649,8 @@ impl TimeRoom {
                         Some(TrAction::None)
                     }
                     "render preview" if std::env::var_os("REBORN_TR_RENDERBTN").is_none() => {
-                        self.pcam = true;
+                        // A second press goes back to the view before (real/pk s25, s27).
+                        self.pcam = !self.pcam;
                         Some(TrAction::PreviewView)
                     }
                     // Transport, left to right under the preview: the end dots (1, 8) are not
