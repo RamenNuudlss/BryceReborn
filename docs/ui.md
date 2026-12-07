@@ -923,9 +923,18 @@ earlier stand-in.
   the lab's time strip showing below it (screen diff 2.65 -> 0.95). REBORN_DTE_OVERWS keeps
   what is underneath.
 
-Open: real's filter curve for WAVE60 component 1 is an oscillating trace (high, low, high,
-then 0 from 57 % of the width), not the plot of the filter at constant slope that ours draws;
-the noise and phase panels' green edit light; the noise editor, the cube and sphere previews
+- **Filter curve** (real/dtef s4). Bryce's routine 0x47b8ad does not plot the filter against its
+  input: for each column i of the preview (w 101, h 67) it sets t = i / (w - 1), puts t in the
+  slope, altitude and orientation globals (0x637358, 0x637500, 0x637388), feeds the filter
+  (0x5a41d0) the test signal (1 - sin 12.48t) / 2 (0x5aa880 mode 0; 12.48 at 0x6233f0) and
+  plots y = bottom - trunc(trunc(h f) 0.95) - 2 (0.95 at 0x6233f8, just under 0.95 as a double,
+  so 60 gives 56). That is why WAVE60's "X(a*Slope+b)" (a -4, b 2.4747) oscillates and is 0
+  once a*t+b goes negative. Each column is lit (0, 126, 97) at its point and fades linearly
+  towards its neighbours' points; column 0 is not drawn. Preview difference 0.04 levels (two
+  top pixels real leaves dark, at columns 1 and 31, not explained); filter panel 3.99 -> 3.35.
+  The modern editor plots the same curve. REBORN_DTE_OLDCURVE: the filter at constant slope.
+
+Open: the noise and phase panels' green edit light; the noise editor, the cube and sphere previews
 and hover in the editor's menus were not compared.
 
 ### Hover

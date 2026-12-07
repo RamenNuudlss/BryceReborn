@@ -374,15 +374,13 @@ impl Dte {
                     };
                     text(px, ox + r.0 + 2, oy + r.1 + 4, &s, [20, 20, 20, 255]);
                 }
-                // Filter curve.
+                // Filter curve: the same plot as the classic editor's (Bryce 0x47b8ad).
                 let r = self.el("filter preview");
-                let g = reborn_core::btexture::Globals { g358: 0.0, g500: 0.0, g388: 1.0 };
                 let (cw, ch) = (r.2 - r.0, r.3 - r.1);
                 fill(px, r, [20, 22, 26, 255]);
-                for i in 0..cw {
-                    let v = reborn_core::btexture::filter(i as f64 / (cw - 1) as f64, &f, &g).clamp(0.0, 1.0);
-                    let yy = r.3 - 1 - (v * (ch - 2) as f64) as i32;
-                    fill(px, (r.0 + i, yy, r.0 + i + 1, yy + 2), [120, 230, 120, 255]);
+                for (i, yy) in filter_curve(&f, cw, ch).into_iter().enumerate().skip(1) {
+                    let yy = r.1 + yy;
+                    fill(px, (r.0 + i as i32, yy, r.0 + i as i32 + 1, yy + 2), [120, 230, 120, 255]);
                 }
                 self.comp_dots(px, w, h, ox, oy, "filter comp");
             }
@@ -554,18 +552,54 @@ impl Dte {
                     for (n, v) in [("filter A value", f.gain as f64), ("filter B value", f.bias as f64), ("filter C value", f.n as f64)] {
                         put(px, "filter values", n, &shown(n, v));
                     }
-                    // The curve: ours plots the filter at constant slope and altitude, one pixel
-                    // wide in real's green; real's own plot (an oscillating trace for WAVE60's
-                    // component 1) is not understood.
+                    // The curve, as Bryce's routine 0x47b8ad draws it: for column i of the
+                    // preview's width less 2, t = i / that, slope, altitude and orientation all t
+                    // (0x637358 / 0x637500 / 0x637388), the input (1 - sin 12.48t) / 2
+                    // (0x5aa880 mode 0; 12.48 at 0x6233f0) through the filter (0x5a41d0), then
+                    // y = bottom - trunc(trunc(h * f) * 0.95) - 2 (0x6233f8). Each column is lit
+                    // at its point and fades linearly towards its neighbours' points, as real
+                    // (real/dtef s4, WAVE60 component 1: green 0.07 levels from real, two pixels
+                    // off, where real leaves a top point unlit).
+                    // REBORN_DTE_OLDCURVE: the filter at constant slope, as before.
                     let r = self.el("filter preview");
-                    let g = reborn_core::btexture::Globals { g358: 0.0, g500: 0.0, g388: 1.0 };
                     let (cw, ch) = (r.2 - r.0, r.3 - r.1);
-                    for i in 0..cw {
-                        let v = reborn_core::btexture::filter(i as f64 / (cw - 1) as f64, &f, &g).clamp(0.0, 1.0);
-                        let y = oy + r.3 - 2 - (v * (ch - 4) as f64) as i32;
-                        let x = ox + r.0 + i;
-                        if x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h {
-                            px[y as usize * w + x as usize] = [0, 126, 97, 255];
+                    if std::env::var_os("REBORN_DTE_OLDCURVE").is_some() {
+                        let mut dot = |x: i32, y: i32| {
+                            if x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h {
+                                px[y as usize * w + x as usize] = [0, 126, 97, 255];
+                            }
+                        };
+                        let g = reborn_core::btexture::Globals { g358: 0.0, g500: 0.0, g388: 1.0 };
+                        for i in 0..cw {
+                            let v = reborn_core::btexture::filter(i as f64 / (cw - 1) as f64, &f, &g).clamp(0.0, 1.0);
+                            dot(ox + r.0 + i, oy + r.3 - 2 - (v * (ch - 4) as f64) as i32);
+                        }
+                    } else {
+                        let ys = filter_curve(&f, cw, ch);
+                        for (i, &y) in ys.iter().enumerate() {
+                            let x = ox + r.0 + i as i32;
+                            if i == 0 || x < 0 || x as usize >= w {
+                                continue;
+                            }
+                            let mut lit = |yy: i32, a: f64| {
+                                let yy = oy + r.1 + yy;
+                                if yy >= 0 && (yy as usize) < h {
+                                    let p = &mut px[yy as usize * w + x as usize];
+                                    let g = (126.0 * a).round() as u8;
+                                    if g >= p[1] {
+                                        *p = [0, g, (97.0 * a).round() as u8, 255];
+                                    }
+                                }
+                            };
+                            lit(y, 1.0);
+                            for j in [i.wrapping_sub(1), i + 1] {
+                                if let Some(&yn) = ys.get(j) {
+                                    let d = (yn - y).abs();
+                                    for s in 1..d {
+                                        lit(y + s * (yn - y).signum(), (d - s) as f64 / d as f64);
+                                    }
+                                }
+                            }
                         }
                     }
                     img(px, "filter bullet", self.el(&format!("filter comp{bullet}")));
@@ -1068,6 +1102,25 @@ mod tests {
 
 /// A number as the editor's fields show it: up to four decimals, trailing zeros dropped
 /// (real/dte4: -4, 2.4747, 2).
+/// Bryce's filter preview curve (0x47b8ad): the curve's y inside a preview `w` by `h` for each
+/// column x = 0 .. w - 2 (t = x / (w - 1); real draws from x = 1).
+pub fn filter_curve(f: &reborn_core::btexture::Filter, w: i32, h: i32) -> Vec<i32> {
+    let n = (w - 1).max(1);
+    (0..n)
+        .map(|i| {
+            let t = i as f64 / n as f64;
+            let g = reborn_core::btexture::Globals { g358: t, g500: t, g388: t };
+            let v = (1.0 - (t * 12.48).sin()) * 0.5;
+            let fv = reborn_core::btexture::filter(v, f, &g);
+            // trunc(m * 0.95) on the x87: 0.95 as a double is just below 0.95, so a product
+            // that would be whole falls to the integer below (60 -> 56).
+            let m = (h as f64 * fv) as i32;
+            let k = if m > 0 { (19 * m - 1) / 20 } else { 0 };
+            h - k - 2
+        })
+        .collect()
+}
+
 fn num4(v: f64) -> String {
     let s = format!("{v:.4}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
