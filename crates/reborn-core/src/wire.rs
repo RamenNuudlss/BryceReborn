@@ -634,9 +634,12 @@ fn outline_n(shape: &Shape, N: usize) -> Vec<(Vec3, Vec3)> {
             // A terrain made in this session gets 16, like the other new objects (N).
             let lines = std::env::var("REBORN_WIRE_TLINES").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(N);
             let step = (n / lines).max(1);
+            // Vertex i at 1/N of the box, as the renderer places it (scene.rs `grid_scale`).
+            // REBORN_WIRE_TOLDGRID: 1/(N-1), as before.
+            let g = if std::env::var_os("REBORN_WIRE_TOLDGRID").is_some() { (n - 1) as f32 } else { n as f32 };
             let at = |i: usize, j: usize| {
                 let hgt = t.field.h[j.min(n - 1) * n + i.min(n - 1)];
-                t.min + Vec3::new(i as f32 / (n - 1) as f32 * t.size.x, hgt * t.size.y, j as f32 / (n - 1) as f32 * t.size.z)
+                t.min + Vec3::new(i as f32 / g * t.size.x, hgt * t.size.y, j as f32 / g * t.size.z)
             };
             // REBORN_WIRE_TADAPT=<height error>,<max depth>: an adaptive mesh instead of the grid, right
             // triangles split at the middle of their long side while the surface strays from them
@@ -679,10 +682,27 @@ fn outline_n(shape: &Shape, N: usize) -> Vec<(Vec3, Vec3)> {
                 }
                 return s;
             }
+            // Cells outside the clipping bracket are not drawn, as they are not rendered
+            // (TerrainShape::clip). REBORN_WIRE_TCLIP=off|any|both: no clipping, or drop a line
+            // when either / both of its ends are outside.
+            let mode = std::env::var("REBORN_WIRE_TCLIP").unwrap_or_else(|_| "both".into());
+            let hidden = |i: usize, j: usize| {
+                let h = t.field.h[j.min(n - 1) * n + i.min(n - 1)];
+                h < t.clip.0 || h > t.clip.1
+            };
+            let drop = |a: (usize, usize), b: (usize, usize)| match mode.as_str() {
+                "off" => false,
+                "any" => hidden(a.0, a.1) || hidden(b.0, b.1),
+                _ => hidden(a.0, a.1) && hidden(b.0, b.1),
+            };
             for j in (0..n).step_by(step) {
                 for i in (0..n.saturating_sub(step)).step_by(step) {
-                    s.push((at(i, j), at(i + step, j)));
-                    s.push((at(j, i), at(j, i + step)));
+                    if !drop((i, j), (i + step, j)) {
+                        s.push((at(i, j), at(i + step, j)));
+                    }
+                    if !drop((j, i), (j, i + step)) {
+                        s.push((at(j, i), at(j, i + step)));
+                    }
                 }
             }
         }

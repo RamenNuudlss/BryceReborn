@@ -564,11 +564,24 @@ nor their unit cubes reproduce real's handles; how Bryce sizes a nested group's 
 near the ground in real animatetutorcompleted (not the ball path's ground track, which would be
 straight) is not identified; the group's tracks
 (Obj_eScale / Obj_eShear) stay in the file, unreferenced; calypso's group boxes sit on real lines for only two thirds of their
-pixels; in arrangingobjectscompleted real draws the water plane's grid grey and sparse where ours
-is blue and dense. (Its blue square with a cross at the top left is the camera's body, the
+pixels. (In arrangingobjectscompleted the dense blue grid was the clipped Blanket terrain, now
+drawn as real draws it: see Terrain wire density. Its blue square with a cross at the top left is the camera's body, the
 document being saved in Director's View; ours now draws it within 3 px, see Director's View.)
 
 ### Terrain wire density (open)
+
+Two fixes first (real/gsel_open, arrangingobjectscompleted saved with the umbrella selected,
+and the seven real/wf_ captures): a terrain's grid vertices sit at 1/N of its box, as the
+renderer places them (they were at 1/(N-1)), and grid lines whose two ends are both outside the
+terrain's clipping bracket are not drawn (the "Blanket", clip 0.0117, is 99% zero; real draws
+only its raised towel). The Blanket's blue lines now match real's (precision 0.79, recall 1.00
+within a pixel; before, 0.08 / 0.10). Blurred mean difference of the view, old → new:
+arrangingobjectscompleted 7.89 → 3.15, calypso 5.63 → 5.00, lighttut 3.76 → 3.69, oldcanyon
+1.93 → 1.93, duck, statue, thelight unchanged. REBORN_WIRE_TOLDGRID: 1/(N-1);
+REBORN_WIRE_TCLIP=off|any|both (both is the default; any scores lower on the Blanket). With
+both fixes, 16 lines a side still suits lighttut (2.94) and oldcanyon (1.59) better and 32
+suits calypso (5.00 against 10.25) and arrangingobjectscompleted (3.15 against 5.22), so the
+rule below stays open.
 
 Real scenes disagree about how many grid lines a terrain gets. Blurred difference with 16 / 32
 lines a side (`REBORN_WIRE_TLINES`): arrangingobjectscompleted 0.946 / 1.140, oldcanyon 6.633 /
