@@ -893,8 +893,8 @@ earlier stand-in.
 - **Flat previews** sample as the tray thumbnails do (point (u * 0.2, v * 0.2, 0) with the
   slope globals, `labthumbs`): real's previews are that large-scale picture, stable after 20 s
   (`real/dte3`), and the editor difference falls 6.8 -> 3.5. Scales 0.3 to 0.8 all score worse
-  (`REBORN_DTE_PSCALE`). `REBORN_DTE_OLDPREVIEW`: ours as before. Real's previews show finer
-  detail than ours at the same layout; not explained.
+  (`REBORN_DTE_PSCALE`). `REBORN_DTE_OLDPREVIEW`: ours as before. Real's finer detail is the bump
+  lighting (see "Component previews lit by the bump" below).
 
 - **Panels** (`real/dte4`: the noise, filter and phase rocks clicked in turn). Each rock adds its
   panel and the others stay, so all three can show; ours showed one at a time. They sit where
@@ -965,8 +965,22 @@ earlier stand-in.
   (their function is not known). REBORN_DTE_OLDNEDIT and REBORN_DTE_OLDNPREVIEW restore the
   earlier editor.
 
-Open: the cube and sphere previews and hover in the editor's menus were not compared; the
-component previews show coarser detail than real's.
+- **Component previews lit by the bump** (real/dte3 s13 flat; real/dtes s7 cube, s11 sphere).
+  Bryce's preview routine 0x5b16e0 lights every preview: the normal less 10 times the
+  texture's bump vector, s = (nz + 1) / 2 + 0.8 ny clamped to [0, 2], each channel trunc(c s).
+  The "finer detail" ours lacked was this relief. Colour when a component has the colour
+  output, else grey trunc(254 v) for alpha, else 0x7f7f7f; the combination bumps when any
+  component's bump word is set. The cube: A = (x - c - 12) / c, B = (c - 12 - y) / c (c = n / 2)
+  picks the front (both negative; point (0.2 A, 0.2 B, 0)), right (A > B; (0, 0.2 (B - A),
+  0.2 A), normal x) or top face ((0.2 (A - B), 0, 0.2 B), normal y), slope 1 - |ny|,
+  orientation |ny|, altitude 1 + 3 py. The sphere: normal (x - c, c - y, c - r) normalised, the
+  point 0.2 times it inside r <= c and the origin outside, slope 1 - |ny|, orientation nx in
+  [0, 1]. Previews (c0, c1, c2, c3): flat 21.6 / 8.2 / 5.1 / 42.8 -> 0.8 / 0.9 / 0.6 / 0.9,
+  cube 70.5 / 55.4 / 16.3 / 60.3 -> 0.9 / 1.2 / 0.7 / 1.2, sphere 55.5 / 57.9 / 19.4 / 71.5 ->
+  0.6 / 0.4 / 0.3 / 0.6. REBORN_DTE_NOPSHADE leaves them unlit; REBORN_DTE_OLDSHAPES keeps the
+  old cube and sphere.
+
+Open: hover in the editor's menus was not compared.
 
 ### Hover
 

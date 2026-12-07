@@ -217,12 +217,91 @@ impl Dte {
         t
     }
 
+    /// Bryce's flat preview (0x5b16e0, shape 0): at (u, v) = (x / n, 1 - y / n) the point
+    /// (0.2 u, 0.2 v, 0), slope |u|, altitude v; colour when a component has its colour output,
+    /// else the value as grey (trunc(254 v)) when one has alpha, else 0x7f7f7f; then lit through
+    /// the normal (0, 0, 1) less 10 times the bump vector when a component bumps (the combination:
+    /// any component's bump word): s = (nz + 1) / 2 + 0.8 ny, clamped to [0, 2], each channel
+    /// trunc(c s) clamped to 255. REBORN_DTE_NOPSHADE: unlit, as before.
+    ///
+    /// The cube (shape 1): A = (x - c - 12) / c, B = (c - 12 - y) / c with c = n / 2; where both
+    /// are negative the front face, point (0.2 A, 0.2 B, 0), normal z; where A > B the right
+    /// face, point (0, 0.2 (B - A), 0.2 A), normal x; else the top, point (0.2 (A - B), 0, 0.2 B),
+    /// normal y; slope 1 - |ny|, orientation |ny|, altitude 1 + 3 py.
+    /// The sphere (shape 2): d = (x - c, c - y), r = |d|, normal (dx, dy, c - r) normalised;
+    /// inside r <= c the point is 0.2 times the normal, outside it is the origin; slope 1 - |ny|,
+    /// orientation nx clamped to [0, 1], altitude 1 - y / n.
+    fn render_flat(&self, t: &Texture, n: usize, sc: f64) -> Image {
+        let mut t = t.clone();
+        t.outputs |= 2;
+        let cs = &t.comps[..t.ncomp];
+        let colour = cs.iter().any(|c| c.flags & 2 != 0);
+        let alpha = cs.iter().any(|c| c.flags & 1 != 0);
+        let bump = cs.iter().any(|c| c.bump_on);
+        let mut px = vec![[0u8, 0, 0, 255]; n * n];
+        for row in 0..n {
+            let v = 1.0 - row as f64 / n as f64;
+            for col in 0..n {
+                let u = col as f64 / n as f64;
+                let c0 = (n / 2) as f64;
+                let (x, y) = (col as f64, row as f64);
+                let (p, nrm, g) = match self.shape {
+                    1 => {
+                        let a = (x - c0 - 12.0) / c0;
+                        let b = (c0 - 12.0 - y) / c0;
+                        let (p, nm) = if a < 0.0 && b < 0.0 {
+                            ([a * sc, b * sc, 0.0], [0.0, 0.0, 1.0])
+                        } else if a > b {
+                            ([0.0, (b - a) * sc, a * sc], [1.0, 0.0, 0.0])
+                        } else {
+                            ([(a - b) * sc, 0.0, b * sc], [0.0, 1.0, 0.0])
+                        };
+                        let sl = 1.0 - f64::abs(nm[1]);
+                        (p, nm, reborn_core::btexture::Globals { g358: sl, g500: 1.0 + 3.0 * p[1], g388: 1.0 - sl })
+                    }
+                    2 => {
+                        let (dx, dy) = (x - c0, c0 - y);
+                        let r = (dx * dx + dy * dy).sqrt();
+                        let dz = c0 - r;
+                        let l = (dx * dx + dy * dy + dz * dz).sqrt().max(1e-12);
+                        let nm = [dx / l, dy / l, dz / l];
+                        let p = if r <= c0 { [nm[0] * sc, nm[1] * sc, nm[2] * sc] } else { [0.0; 3] };
+                        (p, nm, reborn_core::btexture::Globals { g358: 1.0 - nm[1].abs(), g500: v, g388: nm[0].clamp(0.0, 1.0) })
+                    }
+                    _ => ([u * sc, v * sc, 0.0], [0.0, 0.0, 1.0], reborn_core::btexture::Globals { g358: u.abs(), g500: v, g388: 1.0 - u.abs() }),
+                };
+                let (val, bgr) = t.eval(&self.perm, p, &g);
+                let c = if colour {
+                    [bgr[2], bgr[1], bgr[0]]
+                } else if alpha {
+                    let a = ((val * 254.0) as i64 & 0xff) as u8;
+                    [a, a, a]
+                } else {
+                    [0x7f; 3]
+                };
+                let (ny, nz) = if bump {
+                    let b = t.bump(&self.perm, p, &g);
+                    (nrm[1] - 10.0 * b[1], nrm[2] - 10.0 * b[2])
+                } else {
+                    (nrm[1], nrm[2])
+                };
+                let s = ((nz + 1.0) * 0.5 + 0.8 * ny).clamp(0.0, 2.0);
+                let sh = |c: u8| ((c as f64 * s) as i64).clamp(0, 255) as u8;
+                px[row * n + col] = [sh(c[0]), sh(c[1]), sh(c[2]), 255];
+            }
+        }
+        Image { w: n, h: n, px }
+    }
+
     fn render(&self, t: &Texture, n: usize) -> Image {
         // Flat previews sample as the Materials Lab tray thumbnails do (labthumbs: point
         // (u * 0.2, v * 0.2, 0) with the slope globals from u and v). Fitted on real/dte3, where
         // all four previews show that large-scale picture. REBORN_DTE_OLDPREVIEW: ours as before.
-        if self.shape == 0 && std::env::var_os("REBORN_DTE_OLDPREVIEW").is_none() {
+        if (self.shape == 0 || std::env::var_os("REBORN_DTE_OLDSHAPES").is_none()) && std::env::var_os("REBORN_DTE_OLDPREVIEW").is_none() {
             let sc = std::env::var("REBORN_DTE_PSCALE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.2);
+            if std::env::var_os("REBORN_DTE_NOPSHADE").is_none() {
+                return self.render_flat(t, n, sc);
+            }
             let [c, _, _] = reborn_core::labthumbs::thumbnails_scaled(t, &self.perm, n, sc);
             return Image { w: n, h: n, px: c };
         }
