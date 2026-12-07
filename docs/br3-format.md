@@ -30,6 +30,7 @@ Unused slots hold leftover memory from the original program, so a valid slot nee
 ## Object records (confirmed for placed objects)
 
 Records are raw C++ structs in the **saving machine's byte order**: Mac scenes are big-endian and PC scenes little-endian.
+Pointers inside records and in object-list entries follow the record's order too; a new object copied into a Mac scene (`br3write::add_object_from`) writes its material, track and root-list pointers big-endian. Before, duck.br3 dropped new objects on save ("can't save Sphere 2 yet"); now real Bryce opens our saved duck with the new sphere in place and selected (real/lk_ours).
 Placed objects carry the 4CC `base` at 0x114: `base` means big-endian, `esab` little-endian. Cameras, skies and suns have no tag,
 so use the byte order of the scene's other objects.
 

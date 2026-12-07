@@ -181,6 +181,14 @@ outside the repo).
     file explains the difference yet.
   * Real calypso's cone lights are much smaller than our white light cones.
   * Some of oldcanyon's mid-distance terrain rows are missing in real for no known reason.
+  * Tried for oldcanyon's near terrains and line count, none kept (blurred difference; oldcanyon
+    7.80 now): lines a side = 8192 / the field's resolution (its terrains are 512, the other
+    scenes' 256), oldcanyon 6.52, but real lighttut's 512-sample lighthouse base is denser than
+    even 32 lines (mean grey between 48 and 64), so resolution is not the rule; leaving out a whole
+    grid row or column with any point behind the camera, without the near clip: 15.5; leaving out
+    each segment nearer than a fixed depth, without the near clip: 5.99 at 60, 5.44 at 80, but it
+    loses the blue dome real keeps and costs calypso 1.22 -> 2.88, arrangingobjectscompleted
+    0.36 -> 0.89, lighttut 0.23 -> 0.50.
 
 ## Selection in the wireframe view (docwindow.dat chiclets)
 
@@ -392,7 +400,7 @@ the Create palette (785, 295), then the light's E button (709, 575): `real/ll/s2
   locked / unlocked 0.489, 0.48-0.51 in every darkness band); selected it is drawn as usual. Files'
   locked objects load locked: lighttut's Terrain 1, light house base, Cylinder 1 and Torus 1 are
   the faint ones in real's view (blurred difference 0.492 -> 0.226). Locked objects are left out of
-  Select All. Toggling Locked is saved for objects read from the file. `REBORN_WIRE_LOCKFULL`: full
+  Select All. Toggling Locked is saved, for new objects too. `REBORN_WIRE_LOCKFULL`: full
   strength; `REBORN_NOFILELOCK`: neither read nor written.
 * **Boolean roles.** The Attributes dialog's Neutral/Positive/Negative/Intersect radios set the object's boolean role. A role takes effect only when the object is grouped (Objects ▸ Group); ungrouped, it's kept but does nothing, as in Bryce. In-app group ids start at 1,000,000 so they never collide with group pointers from the file.
 * Checked: a positive sphere grouped with a negative cube renders with the cube's corner carved out.

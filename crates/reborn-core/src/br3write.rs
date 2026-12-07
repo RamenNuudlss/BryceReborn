@@ -412,7 +412,7 @@ pub fn add_object_from(w: &mut Writer, library: Option<&[Writer]>, class: &str, 
         .iter()
         .min_by_key(|i| {
             let r = src.block(i.ib);
-            let m = (r.len() >= OBJ_MATERIAL + 4).then(|| le32(r, OBJ_MATERIAL)).and_then(|p| by_ptr.get(&p)).map(|(_, mi)| src.block(mi.ib)).unwrap_or(&[]);
+            let m = (r.len() >= OBJ_MATERIAL + 4).then(|| if crate::br3::record_endian(r) == Some(false) { be32(r, OBJ_MATERIAL) } else { le32(r, OBJ_MATERIAL) }).and_then(|p| by_ptr.get(&p)).map(|(_, mi)| src.block(mi.ib)).unwrap_or(&[]);
             (tagged(m) as u32, src.block(i.ia).len())
         })?;
     let winst = w.instances();
@@ -425,6 +425,12 @@ pub fn add_object_from(w: &mut Writer, library: Option<&[Writer]>, class: &str, 
     if rec.len() < OBJ_TRACKS + 20 {
         return None;
     }
+    // Pointers inside records and object-list entries are in the record's byte order: a Mac file
+    // (duck.br3, "base" tags) holds them big-endian, so new objects in it were not saved (the root
+    // list entry was never found, after the copies were already written).
+    let be = crate::br3::record_endian(&rec) == Some(false);
+    let r32 = |d: &[u8], o: usize| if be { be32(d, o) } else { le32(d, o) };
+    let w32 = |d: &mut [u8], o: usize, v: u32| d[o..o + 4].copy_from_slice(&if be { v.to_be_bytes() } else { v.to_le_bytes() });
     // Pointers are opaque handles; new ones just have to be unique in the target file.
     let mut next_ptr = winst.values().flatten().map(|i| i.ptr).max().unwrap_or(0x100000).max(0x100000) + 0x100;
     let mut fresh = || {
@@ -432,11 +438,11 @@ pub fn add_object_from(w: &mut Writer, library: Option<&[Writer]>, class: &str, 
         next_ptr
     };
     let mut new_rec = rec.clone();
-    if let Some((c, mt)) = by_ptr.get(&le32(&rec, OBJ_MATERIAL)).filter(|(c, _)| c == "C3dBaseMaterial") {
+    if let Some((c, mt)) = by_ptr.get(&r32(&rec, OBJ_MATERIAL)).filter(|(c, _)| c == "C3dBaseMaterial") {
         let mut mrec = src.block(mt.ib).to_vec();
         // The copy is static and untextured unless it came from this same file.
         for o in (0x380..mrec.len().min(0x3d0)).step_by(4) {
-            if by_ptr.get(&le32(&mrec, o)).is_some_and(|(c, _)| c.starts_with("Mat_e")) {
+            if by_ptr.get(&r32(&mrec, o)).is_some_and(|(c, _)| c.starts_with("Mat_e")) {
                 mrec[o..o + 4].fill(0);
             }
         }
@@ -453,15 +459,15 @@ pub fn add_object_from(w: &mut Writer, library: Option<&[Writer]>, class: &str, 
         }
         let p = fresh();
         add_instance_like(w, c, &entry_of(mt), p, mrec, None)?;
-        new_rec[OBJ_MATERIAL..OBJ_MATERIAL + 4].copy_from_slice(&p.to_le_bytes());
+        w32(&mut new_rec, OBJ_MATERIAL, p);
     }
     for k in 0..5 {
         let o = OBJ_TRACKS + 4 * k;
-        if let Some((c, tt)) = by_ptr.get(&le32(&rec, o)) {
+        if let Some((c, tt)) = by_ptr.get(&r32(&rec, o)) {
             let data = src.block(tt.ib).to_vec();
             let p = fresh();
             add_instance_like(w, c, &entry_of(tt), p, data, None)?;
-            new_rec[o..o + 4].copy_from_slice(&p.to_le_bytes());
+            w32(&mut new_rec, o, p);
         }
     }
     new_rec[8..40].fill(0);
@@ -475,19 +481,19 @@ pub fn add_object_from(w: &mut Writer, library: Option<&[Writer]>, class: &str, 
         for l in sinst.get(lists).into_iter().flatten() {
             let d = src.block(l.ib);
             for k in (12..d.len().saturating_sub(15)).step_by(16) {
-                if le32(d, k + 8) == template.ptr {
+                if r32(d, k + 8) == template.ptr {
                     entry = Some(d[k..k + 16].to_vec());
                 }
             }
         }
     }
     let mut e = entry?;
-    e[8..12].copy_from_slice(&obj_ptr.to_le_bytes());
+    w32(&mut e, 8, obj_ptr);
     e[12..16].fill(0);
     let root = w.instances().get("C3dRootObjList")?.first().copied()?;
     let mut rl = w.block(root.ib).to_vec();
-    let n = le32(&rl, 8);
-    rl[8..12].copy_from_slice(&(n + 1).to_le_bytes());
+    let n = r32(&rl, 8);
+    w32(&mut rl, 8, n + 1);
     rl.extend_from_slice(&e);
     w.put_block(root.ib, &rl);
     w.set_list_count(&root, n + 1);
