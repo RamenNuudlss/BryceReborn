@@ -24,7 +24,7 @@ mod objlib;
 mod userpresets;
 
 use reborn_core::picture::Image;
-use reborn_core::glam::{Mat3, Vec3};
+use reborn_core::glam::{Mat3, Vec2, Vec3};
 use reborn_core::scene::Xform;
 use reborn_core::render::RenderSettings;
 use reborn_core::ui::{blit, UiFile};
@@ -3654,12 +3654,14 @@ impl App {
         // for the fit. After "fit in view" (real/pk s23, F 0.84 against 0.22 before) the eye stays
         // put and the camera turns to the middle of the scene (`lab_fit_centre`).
         // REBORN_TR_OLDVIEW (or REBORN_TR_VIEW): the fitted view.
+        // Bryce counts the camera object, which in Director's View is the other camera.
+        let fit_cam = if self.director { self.other_cam.as_ref().unwrap_or(&scene.camera) } else { &scene.camera };
         let lab_cam = !pcam && std::env::var_os("REBORN_TR_OLDVIEW").is_none() && std::env::var_os("REBORN_TR_VIEW").is_none() && std::env::var_os("REBORN_TR_CAMVIEW").is_none();
         if lab_cam {
             let cam = sc.camera.clone();
             let eye = Vec3::new(10.0, 3.0, -10.0);
             sc.camera.position = eye;
-            sc.camera.target = if pfit { lab_fit_centre(scene) } else { eye + Vec3::new(-std::f32::consts::FRAC_1_SQRT_2, 0.0, std::f32::consts::FRAC_1_SQRT_2) };
+            sc.camera.target = if pfit { lab_fit_centre(scene, fit_cam) } else { eye + Vec3::new(-std::f32::consts::FRAC_1_SQRT_2, 0.0, std::f32::consts::FRAC_1_SQRT_2) };
             sc.camera.up = Some(Vec3::Y);
             sc.camera.fov_deg = 60.0;
             sc.camera.fov_horizontal = true;
@@ -3699,7 +3701,7 @@ impl App {
             // The lab camera turns about its frame's origin: the world origin until "fit in
             // view" moves it to the middle of the scene (gdb, duck: the frame's translation
             // goes from 0 to the centre).
-            let pivot = if o.len() >= 5 { Vec3::new(o[2], o[3], o[4]) } else if pfit && lab_cam { lab_fit_centre(scene) } else { Vec3::ZERO };
+            let pivot = if o.len() >= 5 { Vec3::new(o[2], o[3], o[4]) } else if pfit && lab_cam { lab_fit_centre(scene, fit_cam) } else { Vec3::ZERO };
             let (eye, tgt) = (sc.camera.position, sc.camera.target);
             let yaw = reborn_core::glam::Quat::from_axis_angle(Vec3::Y, (porbit.0 * o[0]).to_radians());
             let (eye, tgt) = (pivot + yaw * (eye - pivot), pivot + yaw * (tgt - pivot));
@@ -7028,37 +7030,79 @@ impl ApplicationHandler for App {
 /// object's box (0x56f680), the active camera's included, suns and other cameras left out. Read
 /// with gdb on duck ($TEMP/ui/real/fitprobe2.sh): an object's box is its local box placed in the
 /// world; an infinite plane counts as its local 20 x 20 square (Bryce's -10..10, our -5..5 with our
-/// doubled scale: Water Plane 1 at 0.4 gives -4.1..3.9); the camera as the box -1..1 across and
-/// up and 0..1 ahead on its own axes (camera at (-11.08, 3, 8.97) facing (0.71, 0, -0.71): box
-/// x -11.79..-9.67, z 7.56..9.68). Centre (5.85, 4.17, 2.03).
-/// Lights other than the sun count in Bryce but are left out here: their box was not read.
-fn lab_fit_centre(scene: &reborn_core::scene::Scene) -> Vec3 {
+/// doubled scale: Water Plane 1 at 0.4 gives -4.1..3.9); the camera (0x530f20) as six points on
+/// its own axes: the corners (+-1, +-1) one unit ahead, one unit behind and two ahead (duck:
+/// camera at (-11.08, 3, 8.97) facing (0.71, 0, -0.71), box x -11.79..-9.67, z 7.56..9.68;
+/// lighttut: box (2.99, -0.52, -2.13)..(5.80, 1.43, -0.09)). Duck centre (5.85, 4.17, 2.03).
+/// `cam` is the scene's camera object, not the director (arrangingobjectscompleted, saved in
+/// Director's View: Bryce counts its Camera at (-10, 3, 10) only). Lights other than the sun
+/// count in Bryce but are left out here: their box was not read (no capture scene has one).
+fn lab_fit_centre(scene: &reborn_core::scene::Scene, cam: &reborn_core::scene::Camera) -> Vec3 {
     let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
     let mut add = |p: Vec3| {
         lo = lo.min(p);
         hi = hi.max(p);
     };
+    use reborn_core::scene::Shape;
     for (i, o) in scene.objects.iter().enumerate() {
-        if let reborn_core::scene::Shape::Plane { y } = o.shape {
-            let (m, t) = o.xform.as_ref().map_or((Mat3::IDENTITY, Vec3::ZERO), |x| (x.to_local.inverse(), x.origin));
-            for c in 0..4 {
-                add(m * Vec3::new(if c & 1 == 0 { -5.0 } else { 5.0 }, y, if c & 2 == 0 { -5.0 } else { 5.0 }) + t);
+        let (m, t) = o.xform.as_ref().map_or((Mat3::IDENTITY, Vec3::ZERO), |x| (x.to_local.inverse(), x.origin));
+        let mut cube = |a: Vec3, b: Vec3| {
+            for c in 0..8 {
+                add(m * Vec3::new(if c & 1 == 0 { a.x } else { b.x }, if c & 2 == 0 { a.y } else { b.y }, if c & 4 == 0 { a.z } else { b.z }) + t);
             }
-        } else if let Some(b) = reborn_core::wire::selection_box_with(scene, &[i], &[], &[]) {
-            b.iter().for_each(|p| add(*p));
+        };
+        // Round shapes have round boxes in Bryce (lighttut, gdb: Cone 1 and Torus 1 across
+        // their radius times the length of the local x and z axes' world images, not their
+        // corners): half-extent radius * |(x, z) axis row| + half-height * |y axis row|.
+        let round = |r: f32, h: f32, c: Vec3| {
+            let half = Vec3::new(
+                r * Vec2::new(m.x_axis.x, m.z_axis.x).length() + h * m.y_axis.x.abs(),
+                r * Vec2::new(m.x_axis.y, m.z_axis.y).length() + h * m.y_axis.y.abs(),
+                r * Vec2::new(m.x_axis.z, m.z_axis.z).length() + h * m.y_axis.z.abs(),
+            );
+            (m * c + t - half, m * c + t + half)
+        };
+        match &o.shape {
+            // An infinite plane: its local 20 x 20 square (our -5..5).
+            Shape::Plane { y } => cube(Vec3::new(-5.0, *y, -5.0), Vec3::new(5.0, *y, 5.0)),
+            // An infinite slab (lighttut's OCEAN): the same square, its own thickness.
+            Shape::Cube { min, max } if min.x <= -1000.0 => cube(Vec3::new(-5.0, min.y, -5.0), Vec3::new(5.0, max.y, 5.0)),
+            // A terrain: its whole unit box, not its heights (lighttut Terrain 1 up to y 4.02).
+            Shape::Terrain(_) => cube(Vec3::splat(-0.5), Vec3::splat(0.5)),
+            Shape::Sphere { center, radius } => {
+                let half = Vec3::new(m.row(0).length(), m.row(1).length(), m.row(2).length()) * *radius;
+                add(m * *center + t - half);
+                add(m * *center + t + half);
+            }
+            Shape::Cylinder | Shape::Cone | Shape::Disk => {
+                let (a, b) = round(0.5, if matches!(o.shape, Shape::Disk) { 0.0 } else { 0.5 }, Vec3::ZERO);
+                add(a);
+                add(b);
+            }
+            Shape::Torus { ring, tube } => {
+                let (a, b) = round(ring + tube, *tube, Vec3::ZERO);
+                add(a);
+                add(b);
+            }
+            _ => {
+                if let Some(b) = reborn_core::wire::selection_box_with(scene, &[i], &[], &[]) {
+                    b.iter().for_each(|p| add(*p));
+                }
+            }
         }
     }
-    let cam = &scene.camera;
     let fwd = (cam.target - cam.position).normalize_or_zero();
     let right = cam.up.unwrap_or(Vec3::Y).cross(fwd).normalize_or_zero();
     let up = fwd.cross(right);
-    for c in 0..8 {
+    for c in 0..4 {
         let s = |k: i32| if c & k == 0 { -1.0 } else { 1.0 };
-        add(cam.position + right * s(1) + up * s(2) + fwd * (c & 4 != 0) as i32 as f32);
+        add(cam.position + right * s(1) + up * s(2) + fwd);
     }
+    add(cam.position - fwd);
+    add(cam.position + fwd * 2.0);
     let c = (lo + hi) * 0.5;
     if std::env::var_os("REBORN_TR_FITDEBUG").is_some() {
-        eprintln!("lab fit box {lo:?} {hi:?} centre {c:?}");
+        eprintln!("lab fit box {lo:?} {hi:?} centre {c:?} cam {:?} -> {:?}", cam.position, cam.target);
     }
     c
 }

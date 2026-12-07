@@ -1096,10 +1096,21 @@ text, keyed-here objects only, rendered preview, invented easing).
   the box -1..1 across and up and 0..1 ahead on its own axes (x -11.79..-9.67, z 7.56..9.68);
   the whole box (-11.79, 0.22, -5.62)..(23.49, 8.12, 9.68), centre (5.85, 4.17, 2.03), and the
   camera's frame now has its origin there, the eye 12.78 back, still at world (10, 3, -10).
+  Each class has its own box (vtable +0x188; gdb on lighttut and arrangingobjectscompleted
+  too, $TEMP/ui/real/fitprobe5.sh): a terrain its whole unit box (not its heights); an
+  infinite slab (lighttut's OCEAN) the plane's square at its own thickness; a sphere its
+  ellipsoid's box; cones, cylinders and tori round boxes (radius times the length of the
+  local x and z axes' world images); the camera (0x530f20) the four corners (+-1, +-1) one unit
+  ahead plus the points one unit behind and two ahead, from the table (-1, -1, -1, 1, 1, 1) at
+  0x636e88. The camera counted is the scene's camera object, not the director:
+  arrangingobjectscompleted, saved in Director's View, counts its Camera at (-10, 3, 10). Ours
+  gives Bryce's whole box on all three scenes (lighttut (-8, -0.515, -8)..(8, 4.021, 8); arr
+  (-10.71, 0.001, -8)..(8, 4.926, 10.71)).
   Ours: centre (5.83, 4.17, 2.08); after a pan, fit in view (real/pk s23) is dark-line F 0.84,
   against 0.22 when it only reset the zoom (REBORN_TR_OLDFIT). A later drag in the preview
   orbits about that centre instead of the world origin, as the camera's frame has moved. Open:
-  Bryce also counts lights other than the sun, whose boxes were not read; ours leaves them out.
+  Bryce also counts lights other than the sun; none of the probed scenes has one, so their box
+  was not read and ours leaves them out.
 - **Render preview and pan** (real/pa, real/pi: duck, lab open). Pressing "render preview" (the
   round button above the zooms) does not render: the preview turns to the camera's own view,
   still in wireframe, and stays so (pa s13 to s16). Ours matches within 3.5 levels.
