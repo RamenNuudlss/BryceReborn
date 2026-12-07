@@ -534,8 +534,16 @@ original's apart from Group 4's box; real Bryce 3D opens it with the umbrella wh
 save puts it (real/ugours vs ugreal). REBORN_UNGROUP_FLAT: every level at once, as before;
 REBORN_NOUNGROUPSAVE: not written.
 
-Open: the real group selection box is a few pixels larger than ours; real's save keeps the
-selection (the file reopens with the umbrella selected), ours does not; the group's tracks
+- **Saved selection.** Bit 0 of record word 0x10c (in the record's byte order) marks an object
+  saved selected (real/famsave: the selected new sphere 0x08000041, the others 0x08000040;
+  real/ugrp2: Cone 3 0x40 -> 0x41). 14 of our scenes carry one; real opens animatetutorcompleted
+  with Beach Ball and torusballet with Torus 2 selected (real/sel_*), and so does ours now
+  (`br3::selected_bit`, Import::selected). Save writes the current selection back
+  (`br3::put_selected_bit`). REBORN_NOFILESEL: neither.
+
+Open: the real group selection box is a few pixels larger than ours; a selected animated object
+shows its motion path in real (animatetutorcompleted's bouncing ball curve with its key dots),
+not in ours; a group record's own selection bit is not written; the group's tracks
 (Obj_eScale / Obj_eShear) stay in the file, unreferenced; calypso's group boxes sit on real lines for only two thirds of their
 pixels; in arrangingobjectscompleted real draws the water plane's grid grey and sparse where ours
 is blue and dense. (Its blue square with a cross at the top left is the camera's body, the

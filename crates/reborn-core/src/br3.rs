@@ -388,6 +388,24 @@ pub fn fold_group_placement(child: &mut [u8], parent: &[u8]) -> bool {
     true
 }
 
+/// Whether a placed record was saved selected: bit 0 of word 0x10c in the record's byte order
+/// (real/famsave: the selected new sphere 0x08000041, the others 0x08000040; real/ugrp2: Cone 3
+/// 0x40 -> 0x41 when saved selected). None: not a placed record.
+pub fn selected_bit(d: &[u8]) -> Option<bool> {
+    let le = record_endian(d)?;
+    let b: [u8; 4] = d.get(0x10c..0x110)?.try_into().ok()?;
+    Some((if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }) & 1 != 0)
+}
+
+/// Set or clear the saved-selection bit of the record at `r` in a file (see `selected_bit`).
+pub fn put_selected_bit(out: &mut [u8], r: usize, le: bool, on: bool) {
+    let Some(b) = out.get(r + 0x10c..r + 0x110) else { return };
+    let b: [u8; 4] = b.try_into().unwrap();
+    let v = if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) };
+    let v = (v & !1) | on as u32;
+    out[r + 0x10c..r + 0x110].copy_from_slice(&if le { v.to_le_bytes() } else { v.to_be_bytes() });
+}
+
 /// Byte order of a record, from the "base" family tag.
 pub fn record_endian(d: &[u8]) -> Option<bool> {
     if d.len() < 0x118 {
@@ -443,6 +461,9 @@ pub struct Import {
     pub box_chains: Vec<Vec<u32>>,
     /// Group records' names by runtime pointer ("Group 4": the status line of a selected group).
     pub group_names: HashMap<u32, String>,
+    /// Objects saved selected (record word 0x10c bit 0, `selected_bit`): real Bryce 3D opens
+    /// animatetutorcompleted with Beach Ball selected, torusballet with Torus 2.
+    pub selected: Vec<usize>,
     /// Key times of each object's placement tracks by block id (SaveInfo::block); the animated
     /// camera's under u32::MAX.
     pub key_times: HashMap<u32, Vec<f64>>,
@@ -3500,7 +3521,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
         })
         .collect();
     let box_groups: Vec<u32> = box_tops.iter().map(|t| tops.iter().position(|x| x == t).map_or(0, |k| k as u32 + 1)).collect();
-    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub, wire_only, group_boxes, light_volumes }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, in_director, other_camera, sky_chips, info, sky_widgets, object_groups, box_groups, object_chains, box_chains, group_names: raw.iter().filter(|o| o.class == "C3dGroupType").map(|o| (o.ptr, o.name.clone())).collect(), link_parent, key_times: KEY_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())), track_times: TRACK_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())) })
+    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub, wire_only, group_boxes, light_volumes }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, in_director, other_camera, sky_chips, info, sky_widgets, object_groups, box_groups, object_chains, box_chains, group_names: raw.iter().filter(|o| o.class == "C3dGroupType").map(|o| (o.ptr, o.name.clone())).collect(), selected: object_ptrs.iter().enumerate().filter(|(_, p)| raw.iter().find(|o| o.ptr == **p).and_then(|o| selected_bit(&o.data)) == Some(true)).map(|(k, _)| k).collect(), link_parent, key_times: KEY_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())), track_times: TRACK_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())) })
 }
 
 /// Terrain record: 900-byte header then an N×N grid of 16-bit heights.

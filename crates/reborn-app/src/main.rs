@@ -1401,7 +1401,14 @@ impl App {
                 }
                 set_layout(None, Some(self.doc_res));
                 self.ws.relayout();
+                let fsel = imp.selected.clone();
                 self.scene_data = Some(imp.scene);
+                // The selection the file was saved with (real opens animatetutorcompleted with
+                // Beach Ball selected). REBORN_NOFILESEL: nothing selected.
+                self.selected = None;
+                if std::env::var_os("REBORN_NOFILESEL").is_none() && !fsel.is_empty() {
+                    self.set_selection(fsel);
+                }
             }
             Err(e) => eprintln!("bryce-reborn: {e}"),
         }
@@ -2420,6 +2427,15 @@ impl App {
                 eprintln!("families {fams:?}; wires {:?}", scene.objects.iter().enumerate().map(|(i, o)| (i, o.wire, srcs[i].is_some())).collect::<Vec<_>>());
             }
             br3::save_families(&mut out, &srcs, &fams);
+        }
+        // The selection goes into the file, as real Bryce saves it (REBORN_NOFILESEL: left as read).
+        if std::env::var_os("REBORN_NOFILESEL").is_none() {
+            let sel = self.sel_all();
+            for (i, s) in srcs.iter().enumerate() {
+                if let Some(s) = s {
+                    br3::put_selected_bit(&mut out, s.record, s.le, sel.contains(&i));
+                }
+            }
         }
         if let (Some(old), Some(new)) = (self.orig_sky, scene.sky.raw) {
             // Block offsets move when the file is restructured: find the sky record again.
