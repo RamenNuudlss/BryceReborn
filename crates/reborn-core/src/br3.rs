@@ -1586,7 +1586,7 @@ fn track_target(owner: &str, track: &str) -> Option<(usize, Kind)> {
             "SunL_eHaloClr" => (848, C3),
             _ => return None,
         },
-        ("C3dSphereLight" | "C3dConeLight" | "C3dCubeLight" | "C3dParallelLight", t) => match t {
+        ("C3dSphereLight" | "C3dConeLight" | "C3dCubeLight" | "C3dPyramidLight" | "C3dParallelLight", t) => match t {
             "Light_C" => (644, C3),
             "Light_Int" => (656, D),
             _ => return None,
@@ -2006,6 +2006,16 @@ pub fn sphere_light_points(mw: Mat3, centre: Vec3) -> Vec<Vec3> {
             v.push(mw * Vec3::new(t.sin() * p.sin(), p.cos(), t.cos() * p.sin()) + centre);
         }
     }
+    v
+}
+
+/// The points Bryce's square spotlight box (C3dPyramidLight, 0x58dab0) merges: the record matrix
+/// times the pyramid's base corners (+-0.5, -0.5, +-0.5) and apex (0, 0.5, 0) (globals 0x637160 ..
+/// 0x63718c, set at 0x5896da) and (0, 0, 0), (0, -1, 0). Real duck, a new square spotlight at
+/// (0, 3.25, 0): box (-1, 1.25, -1) .. (1, 4.25, 1) (fitprobe8.sh), matrix twice the identity.
+pub fn pyramid_light_points(mw: Mat3, centre: Vec3) -> Vec<Vec3> {
+    let mut v: Vec<Vec3> = [(-0.5, 0.5), (0.5, 0.5), (0.5, -0.5), (-0.5, -0.5)].iter().map(|&(x, z)| mw * Vec3::new(x, -0.5, z) + centre).collect();
+    v.extend([0.5, 0.0, -1.0].map(|y| mw * Vec3::new(0.0, y, 0.0) + centre));
     v
 }
 
@@ -2958,7 +2968,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                 objects.push(ob);
                 sources.push(save);
             }
-            "C3dSphereLight" | "C3dConeLight" | "C3dCubeLight" | "C3dParallelLight" if o.data.len() >= 664 && !unlisted(o) => {
+            "C3dSphereLight" | "C3dConeLight" | "C3dCubeLight" | "C3dPyramidLight" | "C3dParallelLight" if o.data.len() >= 664 && !unlisted(o) => {
                 if let Some(le) = record_endian(&o.data) {
                     let r = Rec { d: &o.data, le };
                     let (m2, t2) = (r.mat3(0x17c), r.vec3(0x1c4));
@@ -2970,11 +2980,12 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                     let apex: f32 = std::env::var("REBORN_SPOTAPEX").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0);
                     let pos = if spot { centre + mw * Vec3::new(0.0, apex, 0.0) } else { centre };
                     centres.insert(o.ptr, centre);
-                    let cone = spot.then(|| (mw.inverse(), o.class == "C3dCubeLight"));
+                    let cone = spot.then(|| (mw.inverse(), o.class == "C3dCubeLight" || o.class == "C3dPyramidLight"));
                     let box_pts = match o.class.as_str() {
                         "C3dConeLight" => Some(cone_light_points(mw, centre)),
                         "C3dSphereLight" if all_light_pts => Some(sphere_light_points(mw, centre)),
                         "C3dCubeLight" if all_light_pts => Some(square_light_points(mw, centre)),
+                        "C3dPyramidLight" if all_light_pts => Some(pyramid_light_points(mw, centre)),
                         _ => None,
                     };
                     if let Some(p) = &box_pts {
@@ -3104,7 +3115,8 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                             // 0x10c 0x14000040 / 0x14000041, 0x110 0x1104), real calypso shows all six
                             // (0x08000040, 0x10000348). Which differing bit decides is not known; bit 4 of
                             // word 0x110 is taken. REBORN_WIRE_LIGHTALL draws every light.
-                            wire_hidden: r.u32(0x110) & 0x4 != 0 && std::env::var_os("REBORN_WIRE_LIGHTALL").is_none() });
+                            wire_hidden: r.u32(0x110) & 0x4 != 0 && std::env::var_os("REBORN_WIRE_LIGHTALL").is_none(),
+                            kind: match o.class.as_str() { "C3dSphereLight" => crate::scene::LightKind::Radial, "C3dCubeLight" => crate::scene::LightKind::Parallel, "C3dPyramidLight" => crate::scene::LightKind::SquareSpot, _ => crate::scene::LightKind::Spot } });
                     } else {
                         // A light without a usable intensity is still a light object to Fit in View
                         // (citydesertdusklanding's Square Light 6, intensity 0; real fitprobe7.sh counts its box).

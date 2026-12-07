@@ -1028,6 +1028,21 @@ pub struct Light {
     pub wire: Option<[u8; 3]>,
     /// Not drawn in the wireframe view (see br3's light import).
     pub wire_hidden: bool,
+    /// Which of Bryce's light objects this is, for its box and wireframe (see wire::light_record).
+    pub kind: LightKind,
+}
+
+/// Bryce's light objects as the Create palette makes them (real duck, each button then Fit in View
+/// under gdb, $TEMP/ui/real/fitprobe8.sh): Radial Light C3dSphereLight (vtable 0x62b0d0),
+/// Spotlight C3dConeLight (0x628330), Square Spotlight C3dPyramidLight (0x62a5a0), Parallel Light
+/// C3dCubeLight (0x628728). The default names in docwindow.dat run Parallel, Radial, Spotlight,
+/// Square Spotlight, Cylinder Light: the order of Cube, Sphere, Cone, Pyramid, Cylinder.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LightKind {
+    Radial,
+    Spot,
+    SquareSpot,
+    Parallel,
 }
 
 impl Light {

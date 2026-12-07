@@ -502,7 +502,21 @@ scene (blurred mean difference over the document, `wfscore.py`).
   box to a base two thirds of the way down, with its axis drawn on to the box's bottom; a radial
   light is a coarse sphere (6 meridians, 6 bands) filling its 2 x 2 x 2 box. A new spotlight's
   box is 2 x 3 x 2 (all eight selection handles land on the real ones; document difference 1.81,
-  radial 1.93). `REBORN_WIRE_LIGHTSTAR` keeps the old star; parallel lights still use it.
+  radial 1.93). `REBORN_WIRE_LIGHTSTAR` keeps the old star.
+- Square spotlights and parallel lights. Real duck with one of each made from the Create palette
+  ($TEMP/ui/real/pl_sq, pl_par; classes from their vtables under gdb, fitprobe8.sh): the cube
+  button's Parallel Light is C3dCubeLight, the Square Spotlight C3dPyramidLight (docwindow.dat's
+  default names run Parallel, Radial, Spotlight, Square Spotlight, Cylinder Light, the order of
+  Cube, Sphere, Cone, Pyramid, Cylinder). Both are made at (0, 3.25, 0), a quarter above the
+  others, with twice the identity: a 2 x 2 x 2 cube from y 2.25 to 4.25. The box (selection and
+  Fit in View) also takes the box points (0, -1, 0), so it runs 1.25 .. 4.25. A parallel light
+  draws the cube and a line from its centre to the box's bottom; a square spotlight a pyramid from
+  the cube's top centre to its bottom corners and the axis from the apex. Both in the light colour,
+  with the light chiclets. Mean difference from real over the light: 5.8 -> 2.9 (square spotlight),
+  5.6 -> 2.7 (parallel). An imported C3dCubeLight is drawn and boxed as a parallel light (it still
+  renders as before), and C3dPyramidLight records are now imported, as square spotlights.
+  REBORN_WIRE_OLDSQUARE: as before (a square spotlight as a spotlight, a parallel light as a star);
+  REBORN_LIGHT_SAMEY: new ones at y 3.
 - **Imported lights** are drawn in their record's family colour (word 0x1e0; a new light's is
   (252, 239, 7)) from the record's matrix, doubled, with the same extra half height for a
   spotlight: real calypso's Cone Light 6 is a white pyramid the height and width of the light's
@@ -1173,7 +1187,8 @@ text, keyed-here objects only, rendered preview, invented easing).
   lights' points in Scene::light_fit and uses them in group boxes too (city's 16 group boxes
   equal real's either way). Ours: city centre (69.686, -3.000, -2.620) against real's
   (69.686, -3.000, -2.621); y was 6.62 before. Calypso unchanged. REBORN_LIGHTPTS_CONEONLY:
-  cone lights only, as before. Parallel lights: no scene has one; suns are left out.
+  cone lights only, as before. Suns are left out. Square spotlights (C3dPyramidLight, 0x58dab0)
+  take their base corners, apex, (0, 0, 0) and (0, -1, 0); a parallel light is C3dCubeLight, above.
   Ours: centre (5.83, 4.17, 2.08); after a pan, fit in view (real/pk s23) is dark-line F 0.84,
   against 0.22 when it only reset the zoom (REBORN_TR_OLDFIT). A later drag in the preview
   orbits about that centre instead of the world origin, as the camera's frame has moved. Open:

@@ -1,7 +1,7 @@
 //! Wireframe view (Bryce opens scenes in wireframe): object outlines projected through the
 //! scene camera into an RGBA buffer.
 
-use crate::scene::{Camera, Scene, Shape};
+use crate::scene::{Camera, LightKind, Scene, Shape};
 use glam::{Mat3, Vec3};
 
 pub struct WireStyle {
@@ -282,34 +282,47 @@ pub fn local_bounds(shape: &Shape) -> Option<(Vec3, Vec3)> {
     (lo.x <= hi.x).then_some((lo, hi))
 }
 
+/// Whether square spotlights and parallel lights are drawn and boxed as real Bryce does (below).
+/// REBORN_WIRE_OLDSQUARE: a square spotlight as a spotlight, a parallel light as a star, as before.
+pub fn square_lights() -> bool {
+    std::env::var_os("REBORN_WIRE_OLDSQUARE").is_none()
+}
+
+/// A light's matrix and centre as Bryce's box functions take them (br3's `*_light_points`): an
+/// imported light's record matrix and centre; a light made in the app has the identity there and
+/// takes its position, turned as its beam is, at the size a new one has in real Bryce (duck,
+/// fitprobe8.sh: boxes (-1, 2, -1) .. (1, 4, 1) radial, (-1, 1, -1) .. (1, 4, 1) spotlight, from
+/// the identity; (-1, 1.25, -1) .. (1, 4.25, 1) square spotlight and parallel light, from twice it).
+pub fn light_record(l: &crate::scene::Light) -> (Mat3, Vec3) {
+    let (mw, c) = l.mat_frame;
+    if (mw, c) != (Mat3::IDENTITY, Vec3::ZERO) && mw.is_finite() && mw.determinant().abs() > 1e-12 {
+        return (mw, c);
+    }
+    let rot = l.cone.map(|(to_local, _)| to_local).filter(|m| m.determinant().abs() > 1e-12).map_or(Mat3::IDENTITY, |m| m.inverse());
+    let big = square_lights() && matches!(l.kind, LightKind::SquareSpot | LightKind::Parallel);
+    (if big { rot * 2.0 } else { rot }, l.position)
+}
+
 /// A light's box as the wireframe shows it: world = m * local + t over the unit cube (half-size 0.5).
 /// Real Bryce, new lights in the duck scene (created at (0, 3, 0)): a radial light's box is
 /// 2 x 2 x 2 around the light; a spotlight's is 2 x 3 x 2 from y 1 to 4
-/// with the light a third of the way down from the apex. Imported spotlights use their object
-/// matrix (Light::cone) about their centre.
+/// with the light a third of the way down from the apex. Square spotlights and parallel lights
+/// (created at (0, 3.25, 0)): 2 x 3 x 2 from y 1.25 to 4.25, the light a third of the way down:
+/// the box of their box points (record cube and (0, -1, 0)).
 pub fn light_frame(l: &crate::scene::Light) -> (Mat3, Vec3) {
-    // An imported light carries its record's matrix and centre; a light made in the app has the
-    // identity there. The record's cube is half the light's size (br3 builds the lit volume from
+    // The record's cube is half a radial or spot light's size (br3 builds the lit volume from
     // twice the matrix), and a spotlight's box is half as tall again below its cone, as a new one's
     // is. Real calypso, Cone Light 6: a white pyramid from the apex down the height and width of
     // our 2 x 2 x 2 volume cone, its axis drawn on below the base. REBORN_WIRE_LIGHTREC: the
     // record's cube as it is.
-    let (mw, c) = l.mat_frame;
-    if (mw, c) != (Mat3::IDENTITY, Vec3::ZERO) && mw.is_finite() && mw.determinant().abs() > 1e-12 {
-        if std::env::var_os("REBORN_WIRE_LIGHTREC").is_some() {
-            return (mw, c);
-        }
-        if l.cone.is_some() {
-            return (mw * Mat3::from_diagonal(Vec3::new(2.0, 3.0, 2.0)), c - mw * Vec3::new(0.0, 0.5, 0.0));
-        }
-        return (mw * 2.0, c);
+    let (mw, c) = light_record(l);
+    if l.mat_frame != (Mat3::IDENTITY, Vec3::ZERO) && std::env::var_os("REBORN_WIRE_LIGHTREC").is_some() {
+        return (mw, c);
     }
-    match (l.cone, l.apex) {
-        (Some((to_local, _)), _) if to_local.determinant().abs() > 1e-12 => {
-            let m = to_local.inverse() * Mat3::from_diagonal(Vec3::new(2.0, 3.0, 2.0));
-            (m, l.position - m * Vec3::new(0.0, 1.0 / 6.0, 0.0))
-        }
-        _ => (Mat3::from_diagonal(Vec3::splat(2.0)), l.position),
+    match l.kind {
+        LightKind::SquareSpot | LightKind::Parallel if square_lights() => (mw * Mat3::from_diagonal(Vec3::new(1.0, 1.5, 1.0)), c - mw * Vec3::new(0.0, 0.25, 0.0)),
+        _ if l.cone.is_some() => (mw * Mat3::from_diagonal(Vec3::new(2.0, 3.0, 2.0)), c - mw * Vec3::new(0.0, 0.5, 0.0)),
+        _ => (mw * 2.0, c),
     }
 }
 
@@ -321,6 +334,33 @@ pub fn light_frame(l: &crate::scene::Light) -> (Mat3, Vec3) {
 /// its box.
 fn light_outline(l: &crate::scene::Light) -> Vec<(Vec3, Vec3)> {
     let mut s = Vec::new();
+    // Square spotlight and parallel light, real duck (pl_sq, pl_par): the record cube is the top two
+    // thirds of the box (local y -1/6 .. 1/2). A square spotlight is a pyramid from the apex at the
+    // top centre to the cube's four bottom corners; a parallel light is the cube itself. Both have
+    // their axis drawn on to the box's bottom, the spotlight's from the apex, the parallel light's
+    // from the cube's centre (the box points (0, 0, 0) and (0, -1, 0)).
+    if square_lights() && matches!(l.kind, LightKind::SquareSpot | LightKind::Parallel) {
+        let y0 = -1.0 / 6.0;
+        let base = [Vec3::new(-0.5, y0, -0.5), Vec3::new(0.5, y0, -0.5), Vec3::new(0.5, y0, 0.5), Vec3::new(-0.5, y0, 0.5)];
+        let bottom = Vec3::new(0.0, -0.5, 0.0);
+        if l.kind == LightKind::SquareSpot {
+            let apex = Vec3::new(0.0, 0.5, 0.0);
+            for k in 0..4 {
+                s.push((apex, base[k]));
+                s.push((base[k], base[(k + 1) % 4]));
+            }
+            s.push((apex, bottom));
+        } else {
+            let top = base.map(|p| Vec3::new(p.x, 0.5, p.z));
+            for k in 0..4 {
+                s.push((base[k], base[(k + 1) % 4]));
+                s.push((top[k], top[(k + 1) % 4]));
+                s.push((base[k], top[k]));
+            }
+            s.push((Vec3::new(0.0, 1.0 / 6.0, 0.0), bottom));
+        }
+        return s;
+    }
     if l.cone.is_some() {
         let apex = Vec3::new(0.0, 0.5, 0.0);
         let (y, r) = (-1.0 / 6.0, 1.0 / 3.0);
@@ -1181,14 +1221,15 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         });
     }
     // Lights: radial lights and spotlights as Bryce draws them (see `light_outline`), in the light
-    // family's yellow (252, 239, 7: the family chiclet of a new light); parallel lights keep our
-    // six-armed star. REBORN_WIRE_LIGHTSTAR: the star for every light, as before.
+    // family's yellow (252, 239, 7: the family chiclet of a new light), parallel lights too (with
+    // REBORN_WIRE_OLDSQUARE they keep our six-armed star). REBORN_WIRE_LIGHTSTAR: the star for every
+    // light, as before.
     let star = !style.paper || std::env::var_os("REBORN_WIRE_LIGHTSTAR").is_some();
     for (k, l) in scene.lights.iter().enumerate() {
         if l.wire_hidden && style.paper && style.sel_light != Some(k) {
             continue;
         }
-        if star || l.parallel.is_some() {
+        if star || (l.parallel.is_some() && !square_lights()) {
             for d in [Vec3::X, Vec3::Y, Vec3::Z] {
                 if let Some((a, b)) = pr.segment(l.position - d * 0.3, l.position + d * 0.3) {
                     line(&mut px, w, h, pen, a, b, [200, 160, 0, 255]);

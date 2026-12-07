@@ -1567,7 +1567,7 @@ impl App {
             return Vec::new();
         }
         // A selected light has the same column, with edit (its Light Lab) and the light family's yellow.
-        let light = if sel.is_empty() { self.sel_light.and_then(|k| scene.lights.get(k)).filter(|l| l.parallel.is_none()) } else { None };
+        let light = if sel.is_empty() { self.sel_light.and_then(|k| scene.lights.get(k)).filter(|l| l.parallel.is_none() || reborn_core::wire::square_lights()) } else { None };
         let corners = match light {
             Some(l) => reborn_core::wire::light_box(l),
             None => {
@@ -1764,8 +1764,18 @@ impl App {
             let cone = matches!(name, "spotlight" | "square spotlight").then(|| (Mat3::IDENTITY, name == "square spotlight"));
             // Parallel lights shine straight down by default, like Bryce's.
             let parallel = (name == "parallel light").then_some(Vec3::NEG_Y);
+            let kind = match name {
+                "radial light" => reborn_core::scene::LightKind::Radial,
+                "spotlight" => reborn_core::scene::LightKind::Spot,
+                "square spotlight" => reborn_core::scene::LightKind::SquareSpot,
+                _ => reborn_core::scene::LightKind::Parallel,
+            };
+            // A new square spotlight or parallel light sits a quarter unit higher than the others: real
+            // duck (fitprobe8.sh) has them at (0, 3.25, 0), radial and spotlights at (0, 3, 0).
+            // REBORN_LIGHT_SAMEY: all at y 3, as before.
+            let y = if matches!(kind, reborn_core::scene::LightKind::SquareSpot | reborn_core::scene::LightKind::Parallel) && std::env::var_os("REBORN_LIGHT_SAMEY").is_none() { 3.25 } else { 3.0 };
             self.sel_light = Some(scene.lights.len());
-            scene.lights.push(reborn_core::scene::Light { no_shadow: false, position: Vec3::new(0.0, 3.0, 0.0), color: Vec3::ONE, intensity: if parallel.is_some() { 0.5 } else { 5.0 }, cone, parallel, softness: 0.0, falloff: 1, gel: None, visible: None, apex: None, mat: None, mat_frame: (reborn_core::glam::Mat3::IDENTITY, Vec3::ZERO), wire: None, wire_hidden: false });
+            scene.lights.push(reborn_core::scene::Light { no_shadow: false, position: Vec3::new(0.0, y, 0.0), color: Vec3::ONE, intensity: if parallel.is_some() { 0.5 } else { 5.0 }, cone, parallel, softness: 0.0, falloff: 1, gel: None, visible: None, apex: None, mat: None, mat_frame: (reborn_core::glam::Mat3::IDENTITY, Vec3::ZERO), wire: None, wire_hidden: false, kind });
             self.rendered = false;
             self.refresh();
             return true;
@@ -7127,21 +7137,23 @@ fn lab_fit_centre(scene: &reborn_core::scene::Scene, cam: &reborn_core::scene::C
     // Radial and square lights likewise (sphere_light_points 0x59e630, square_light_points 0x5464c0),
     // and the lights `lights` leaves out (Scene::light_fit): real citydesertdusklanding (fitprobe7.sh)
     // has two radial and three square lights among its 83 boxes, one of them switched off.
-    // REBORN_LIGHTPTS_CONEONLY: cone lights only, as before. Parallel lights: no scene has one.
+    // Square spotlights (pyramid_light_points 0x58dab0) and parallel lights (Bryce's C3dCubeLight, the
+    // square_light_points): real duck with one of each new (fitprobe8.sh) counts all four kinds.
+    // REBORN_LIGHTPTS_CONEONLY: cone lights only, as before.
     if std::env::var_os("REBORN_TR_FITNOLIGHT").is_none() {
         let all = std::env::var_os("REBORN_LIGHTPTS_CONEONLY").is_none();
-        for l in scene.lights.iter().filter(|l| l.parallel.is_none()) {
-            let (m, t) = reborn_core::wire::light_frame(l);
-            match l.cone {
-                Some((_, square)) if !square || all => {
-                    let mw = m * Mat3::from_diagonal(Vec3::new(0.5, 1.0 / 3.0, 0.5));
-                    let c = t + mw * Vec3::new(0.0, 0.5, 0.0);
-                    let p = if square { reborn_core::br3::square_light_points(mw, c) } else { reborn_core::br3::cone_light_points(mw, c) };
-                    p.into_iter().for_each(&mut add);
-                }
-                None if all => reborn_core::br3::sphere_light_points(m * 0.5, t).into_iter().for_each(&mut add),
-                _ => {}
-            }
+        for l in &scene.lights {
+            // Each light's box points from its record frame (wire::light_record).
+            let (mw, c) = reborn_core::wire::light_record(l);
+            use reborn_core::scene::LightKind;
+            let p = match l.kind {
+                LightKind::Spot => reborn_core::br3::cone_light_points(mw, c),
+                _ if !all => continue,
+                LightKind::Radial => reborn_core::br3::sphere_light_points(mw, c),
+                LightKind::SquareSpot => reborn_core::br3::pyramid_light_points(mw, c),
+                LightKind::Parallel => reborn_core::br3::square_light_points(mw, c),
+            };
+            p.into_iter().for_each(&mut add);
         }
         scene.light_fit.iter().for_each(|p| add(*p));
     }
