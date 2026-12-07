@@ -581,7 +581,12 @@ arrangingobjectscompleted 7.89 → 3.15, calypso 5.63 → 5.00, lighttut 3.76 �
 REBORN_WIRE_TCLIP=off|any|both (both is the default; any scores lower on the Blanket). With
 both fixes, 16 lines a side still suits lighttut (2.94) and oldcanyon (1.59) better and 32
 suits calypso (5.00 against 10.25) and arrangingobjectscompleted (3.15 against 5.22), so the
-rule below stays open.
+rule below stays open. On arrangingobjectscompleted's dunes alone 32 still wins (2.73 against
+3.34). lighttut's Terrain 1 is the same terrain as arrangingobjectscompleted's (same heights,
+16 x 4 x 16), and side by side real's ridge shows about 32 lines there too; what favours 16 is
+line strength: real draws lighttut's terrain and lighthouse faint (darkest 173 on paper 210,
+ours 147; on arrangingobjectscompleted real 108, ours 90). Not the family colour (85 grey in
+both) and not depth cueing (ours with it on: 205, far too faint). Open.
 
 Real scenes disagree about how many grid lines a terrain gets. Blurred difference with 16 / 32
 lines a side (`REBORN_WIRE_TLINES`): arrangingobjectscompleted 0.946 / 1.140, oldcanyon 6.633 /
