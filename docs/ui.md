@@ -980,7 +980,14 @@ earlier stand-in.
   0.6 / 0.4 / 0.3 / 0.6. REBORN_DTE_NOPSHADE leaves them unlit; REBORN_DTE_OLDSHAPES keeps the
   old cube and sphere.
 
-Open: hover in the editor's menus was not compared.
+Menu hover (real/dteh: noise editor Type menu open, cursor on Sine, Square, RND Linear): the
+item under the cursor gets the selection navy (10, 36, 106) across the menu, x 591..721, 19 rows
+(441..459, 460..478, 517..535) with white text; ours lands on the same pixels, and the tick on
+the current type (RND Linear) is the same 7 x 7 mark. Left: the item text, 13 levels over the
+text columns. Real's menus are drawn in the system font, here Wine's Tahoma 8 pt clone; ours
+uses Bryce's helvetica. Neither MS Sans Serif 8 (sserife.fon) nor Windows' own Tahoma 8 drawn by
+GDI gives Wine's glyphs (the S is 5 px wide in both, 6 in Wine), so this follows the system the
+capture was made on, not Bryce.
 
 ### Hover
 
