@@ -89,6 +89,9 @@ pub struct TimeRoom {
     /// Dragging in the preview orbits it: the drag so far, preview pixels right and down.
     pub porbit: (f32, f32),
     odrag: Option<((i32, i32), (f32, f32))>,
+    /// The preview moved under "pan" or a drag and the button is still down: real draws it in
+    /// draft (real/pk s20 against s21, pj s18 and s19).
+    pub pdraft: bool,
 }
 
 fn opaque(i: &Image) -> Image {
@@ -168,7 +171,7 @@ impl TimeRoom {
         // Real opens at 100 px a second whatever the animation's length: the duck (20 s) shows
         // 0.0 to 4.4 labelled every 40 px over the 463 px marker container (real/amb1 s4).
         let t1 = if old { dur.max(1.0) } else { 4.63 };
-        Some(TimeRoom { background: bg, ui, t0: 0.0, t1, top: 0, drawer: 0, mem: [None; 8], drag: None, pan: None, preview: None, old, dur: dur.max(1e-3), open: Vec::new(), prop_sel: None, lit: None, held: None, pzoom: 1.0, ppan: (0.0, 0.0), phold: None, pcam: false, porbit: (0.0, 0.0), odrag: None })
+        Some(TimeRoom { background: bg, ui, t0: 0.0, t1, top: 0, drawer: 0, mem: [None; 8], drag: None, pan: None, preview: None, old, dur: dur.max(1e-3), open: Vec::new(), prop_sel: None, lit: None, held: None, pzoom: 1.0, ppan: (0.0, 0.0), phold: None, pcam: false, porbit: (0.0, 0.0), odrag: None, pdraft: false })
     }
 
     fn rect(&self, name: &str) -> (i32, i32, i32, i32) {
@@ -910,6 +913,7 @@ impl TimeRoom {
             let n = (o.0 + (x - px) as f32, o.1 + (y - py) as f32);
             let moved = n != self.porbit;
             self.porbit = n;
+            self.pdraft |= moved;
             return moved;
         }
         false
@@ -938,7 +942,13 @@ impl TimeRoom {
         }
         self.ppan.0 += dx * dt;
         self.ppan.1 += dy * dt;
+        self.pdraft = true;
         true
+    }
+
+    /// Let go: returns whether the preview was in draft (and so needs drawing in full).
+    pub fn release_preview(&mut self) -> bool {
+        std::mem::take(&mut self.pdraft)
     }
 
     pub fn release(&mut self) {

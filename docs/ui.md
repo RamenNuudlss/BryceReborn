@@ -1002,8 +1002,11 @@ text, keyed-here objects only, rendered preview, invented easing).
   rows (88, 123 after 3.5 s; script step `trhold:x,y,ms`). REBORN_TR_NOPAN: the button pans the
   time line as before. A second "render preview" press goes back to the view before it
   (real/pk: s27 is s23 again); ours toggles likewise. The horizon stays blue throughout in real
-  (checked row by row on pi, pj, pk; a downscaled sheet had made it look grey). Not matched:
-  while panning real draws a sparse draft. "fit in view" after a pan (pk s23) gives a new
+  (checked row by row on pi, pj, pk; a downscaled sheet had made it look grey). Once the view
+  moves under "pan" or a drag, real draws it in draft until the button is let go: the duck
+  is every 9th triangle, as in a workspace drag (pk s20 against s21; the same triangles show
+  in ours, dark-line F 0.65 against 0.52 drawn in full, the rest being the known 14 px eye
+  offset). Ours does the same; REBORN_TR_NODRAFT draws in full. "fit in view" after a pan (pk s23) gives a new
   framing in real, horizon 23 px below the centre, the duck large and cut off at the left
   edge, the camera out of sight; ours only resets the zoom. A search over the preview eye
   (distance, turn, tilt, zoom, aim) reached dark-line F 0.48 only, so it is open.
@@ -1012,7 +1015,7 @@ text, keyed-here objects only, rendered preview, invented easing).
   horizon climbs. Ours orbits the eye and its aim round the world origin, 1 degree a pixel
   across and half a degree a pixel down (fitted: dark-line F 0.89 after the first drag, 0.87
   after the second). REBORN_TR_ORBIT=across,down[,pivot x,y,z] overrides; REBORN_TR_NOORBIT
-  turns it off. Not matched: real's draft drawing during the drag. Whether real's pivot is the origin or the scene's
+  turns it off. The drag is drawn in draft, as for "pan". Whether real's pivot is the origin or the scene's
   centre is not told apart on duck. Our horizon after the tilt is at row 37, real's 35.
 
 Open: where real's eye comes from on other scenes, the end dots, dragging keys of file tracks, what the arrow

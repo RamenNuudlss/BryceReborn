@@ -3626,6 +3626,10 @@ impl App {
         });
         let mut style = self.wire_style();
         let (ppan, pcam, porbit) = self.timeroom.as_ref().map_or(((0.0, 0.0), false, (0.0, 0.0)), |t| (t.ppan, t.pcam, t.porbit));
+        // While "pan" or a preview drag moves it, the preview is drawn in draft, as a drag in the
+        // workspace is (meshes every 9th triangle on duck: real/pk s20, drawn in full at s21 on
+        // letting go). REBORN_TR_NODRAFT: always in full.
+        style.dragging |= self.timeroom.as_ref().is_some_and(|t| t.pdraft) && std::env::var_os("REBORN_TR_NODRAFT").is_none();
         // Real's preview is not the camera's view (real/amb1 s4, duck): it looks back at the
         // camera from beyond the scene, the camera drawn as in Director's View (its body, an X
         // on the lens face, and dotted lines opening toward the viewer). Fitted on that capture
@@ -6412,9 +6416,16 @@ impl ApplicationHandler for App {
                     let a = self.timeroom.as_mut().unwrap().press(cx - (ws_w() as i32 - timeroom::W) / 2, cy - (ws_h() as i32 - timeroom::H) / 2, &tracks, sel, dur, alt);
                     self.tr_action(a);
                 } else {
+                    let draft = self.timeroom.as_mut().unwrap().release_preview();
                     self.timeroom.as_mut().unwrap().release();
                     let t = self.time;
                     self.set_time(t);
+                    if draft {
+                        self.tr_wire();
+                        if let Some(w) = &self.window {
+                            w.request_redraw();
+                        }
+                    }
                 }
             }
             WindowEvent::CursorMoved { position, .. } if self.timeroom.is_some() => {
