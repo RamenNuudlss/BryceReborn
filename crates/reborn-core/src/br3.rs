@@ -1951,6 +1951,48 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
 const PLACED: &[&str] = &["C3dTorusType", "C3dSphere", "C3dCube", "C3dSlab", "C3dCylinder", "C3dCone", "C3dPlane", "C3dHeightField", "C3dTriMeshType2", "C3dSquare", "C3dDisk"];
 
 /// Build a renderable scene from a .br3 file.
+/// A group's box in its own frame, Bryce's way (0x54fb70): its direct children's boxes (an object
+/// as its unit cube, a cube or mesh as its own extent; a child group as its own box) taken in the
+/// group's frame, grown by 1% of the size on every side.
+fn nested_box(g: u32, frames: &HashMap<u32, (Mat3, Vec3)>, objects: &[Object], ptrs: &[u32], parent: &HashMap<u32, u32>, depth: usize) -> Option<(Vec3, Vec3)> {
+    let &(gm, gt) = frames.get(&g)?;
+    if depth > 32 {
+        return None;
+    }
+    let inv = gm.inverse();
+    let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+    let mut add = |m: Mat3, t: Vec3, a: Vec3, b: Vec3| {
+        for c in 0..8 {
+            let l = Vec3::new(if c & 1 == 0 { a.x } else { b.x }, if c & 2 == 0 { a.y } else { b.y }, if c & 4 == 0 { a.z } else { b.z });
+            let q = inv * (m * l + t - gt);
+            lo = lo.min(q);
+            hi = hi.max(q);
+        }
+    };
+    for (ob, &ptr) in objects.iter().zip(ptrs) {
+        if parent.get(&ptr) != Some(&g) {
+            continue;
+        }
+        let (Some(x), Some((mut a, mut b))) = (&ob.xform, crate::wire::local_bounds(&ob.shape)) else { continue };
+        if !matches!(ob.shape, Shape::Cube { .. } | Shape::Mesh(_)) {
+            (a, b) = (Vec3::splat(-0.5), Vec3::splat(0.5));
+        }
+        add(x.to_local.inverse(), x.origin, a, b);
+    }
+    let mut kids: Vec<u32> = frames.keys().copied().filter(|c| parent.get(c) == Some(&g)).collect();
+    kids.sort_unstable();
+    for c in kids {
+        if let (Some((a, b)), Some(&(cm, ct))) = (nested_box(c, frames, objects, ptrs, parent, depth + 1), frames.get(&c)) {
+            add(cm, ct, a, b);
+        }
+    }
+    if lo.x > hi.x {
+        return None;
+    }
+    let pad = (hi - lo) * 0.01;
+    Some((lo - pad, hi + pad))
+}
+
 pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
     import_at(bytes, None)
 }
@@ -3465,6 +3507,22 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
     let mut box_chains: Vec<Vec<u32>> = Vec::new();
     if std::env::var_os("REBORN_WIRE_NOGROUPBOX").is_none() {
         let mut boxes = Vec::new();
+        // Bryce's group box (0x54fb70): the union of its direct children's boxes taken in the
+        // group's own frame (a child group's own box placed by its frame, 0x5500d0), then 1% of
+        // its size added on every side (0.01 at 0x628f10), so each level of nesting grows it.
+        // gdb on arrangingobjectscompleted ($TEMP/ui/real/fitprobe4.sh): Group 4's box is Group
+        // 3's grown by 1.020 on each axis, Group 1's the cones' by 1.019-1.020.
+        // REBORN_GROUPBOX_FLAT: every member at once, unpadded, as before.
+        let nested = std::env::var_os("REBORN_GROUPBOX_FLAT").is_none();
+        let gframes: HashMap<u32, (Mat3, Vec3)> = raw
+            .iter()
+            .filter(|o| o.class == "C3dGroupType" && o.data.len() >= 0x1e4 && !unlisted(o))
+            .map(|o| {
+                let (m, t) = Rec { d: &o.data, le: record_le(&o.class, &o.data) }.placement();
+                (o.ptr, groups.to_world(o.ptr, m, t))
+            })
+            .filter(|(_, (m, t))| m.is_finite() && t.is_finite() && m.determinant().abs() >= 1e-12)
+            .collect();
         for o in raw.iter().filter(|o| o.class == "C3dGroupType" && o.data.len() >= 0x1e4 && !unlisted(o)) {
             let le = record_le(&o.class, &o.data);
             let (m, t) = Rec { d: &o.data, le }.placement();
@@ -3474,7 +3532,13 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
             }
             let inv = gm.inverse();
             let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
-            for (ob, &ptr) in objects.iter().zip(object_ptrs.iter()) {
+            if nested {
+                match nested_box(o.ptr, &gframes, &objects, &object_ptrs, &groups.parent, 0) {
+                    Some((a, b)) => (lo, hi) = (a, b),
+                    None => continue,
+                }
+            }
+            for (ob, &ptr) in objects.iter().zip(object_ptrs.iter()).filter(|_| !nested) {
                 // Members: objects with this group among their ancestors.
                 let (mut p, mut member) = (ptr, false);
                 for _ in 0..64 {

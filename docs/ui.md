@@ -555,12 +555,16 @@ REBORN_NOUNGROUPSAVE: not written.
   edit) and its key squares land on real's (all six). The Animation tab's "never" hides it.
   REBORN_NOMOTIONPATH: none.
 
-Open: the real group selection box is a few pixels larger than ours (handles real (272, 22) /
-(274, 273), ours (275, 27) / (277, 265)). The cause is the group box itself: overlaying the lines
-that vanish on Ungroup (real/ugrp2 s15 vs s16, ours likewise) shows real's Group 4 box much larger
-than ours on every side, while lighttut's boxes match. Group records carry an identity M1 and no
-stored box (REBORN_GROUPBOXDEBUG-style dump, since removed), and neither the members' own boxes
-nor their unit cubes reproduce real's handles; how Bryce sizes a nested group's box is open; a faint lavender curve
+Group boxes (Bryce 0x54fb70, read with gdb on arrangingobjectscompleted through the fit-in-view
+loop, $TEMP/ui/real/fitprobe4.sh: each object's box function is its vtable +0x188, a group's
+0x5500d0): a group's box is the union of its direct children's boxes in the group's own frame, a
+child group counting as its own box, then grown by 1% of its size on every side (0.01 at
+0x628f10), so each level of nesting adds 2%: Group 4 is Group 3 grown 1.020 on each axis. Ours
+does the same (`br3::nested_box`) and all six of that scene's group boxes agree with Bryce's to
+three decimals (Group 4 (0.315, 0.719, 0.896)..(2.034, 2.428, 2.623)); the umbrella's nested red
+boxes now lie on real's (real/gsel_open s0) and the selection handles land within a pixel of
+real's ((211, 113) / (132, 239) / (161, 251) against (212, 113) / (131, 239) / (160, 251) in the
+crop at (520, 280)). REBORN_GROUPBOX_FLAT: every member at once, unpadded, as before. Open: a faint lavender curve
 near the ground in real animatetutorcompleted (not the ball path's ground track, which would be
 straight) is not identified; the group's tracks
 (Obj_eScale / Obj_eShear) stay in the file, unreferenced; calypso's group boxes sit on real lines for only two thirds of their
