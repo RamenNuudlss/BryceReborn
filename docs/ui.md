@@ -548,7 +548,12 @@ REBORN_NOUNGROUPSAVE: not written.
   edit) and its key squares land on real's (all six). The Animation tab's "never" hides it.
   REBORN_NOMOTIONPATH: none.
 
-Open: the real group selection box is a few pixels larger than ours; a faint lavender curve
+Open: the real group selection box is a few pixels larger than ours (handles real (272, 22) /
+(274, 273), ours (275, 27) / (277, 265)). The cause is the group box itself: overlaying the lines
+that vanish on Ungroup (real/ugrp2 s15 vs s16, ours likewise) shows real's Group 4 box much larger
+than ours on every side, while lighttut's boxes match. Group records carry an identity M1 and no
+stored box (REBORN_GROUPBOXDEBUG-style dump, since removed), and neither the members' own boxes
+nor their unit cubes reproduce real's handles; how Bryce sizes a nested group's box is open; a faint lavender curve
 near the ground in real animatetutorcompleted (not the ball path's ground track, which would be
 straight) is not identified; a group record's own selection bit is not written; the group's tracks
 (Obj_eScale / Obj_eShear) stay in the file, unreferenced; calypso's group boxes sit on real lines for only two thirds of their
@@ -987,8 +992,19 @@ text, keyed-here objects only, rendered preview, invented easing).
   camera's own view). Real's camera body sits 14 px left of ours; aiming elsewhere does not
   improve the fit, so that is open. REBORN_TR_VIEW overrides the eye; REBORN_TR_CAMVIEW shows
   the camera's own view as before.
+- **Render preview and pan** (real/pa, real/pi: duck, lab open). Pressing "render preview" (the
+  round button above the zooms) does not render: the preview turns to the camera's own view,
+  still in wireframe, and stays so (pa s13 to s16). Ours matches within 3.5 levels.
+  REBORN_TR_RENDERBTN: the button renders as before. "pan" (the bottom button) is a rate
+  control: while it is held, the preview moves as many pixels a second as the cursor is from
+  where it was pressed, the way it points (pi: 10 px below the press, the horizon goes 88 →
+  105 → 123 at about 1.75 s steps; 20 px below, twice as fast). Ours lands on the same horizon
+  rows (88, 123 after 3.5 s; script step `trhold:x,y,ms`). REBORN_TR_NOPAN: the button pans the
+  time line as before. Not matched: while panning real draws a sparse draft and the horizon is
+  grey, not blue; whether a second "render preview" press or "fit in view" undoes these is not
+  seen. Dragging inside real's preview orbits it (not done).
 
-Open: where real's eye comes from on other scenes, pan, the end dots, dragging keys of file tracks, what the arrow
+Open: where real's eye comes from on other scenes, the preview drag, the end dots, dragging keys of file tracks, what the arrow
 marks (only Mesh 1 shows one on duck: the object with a linked child, or perhaps the current
 object).
 

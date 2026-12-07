@@ -836,7 +836,7 @@ fn cyl_cone_f32(ray: &Ray, t_max: f32, cone: bool) -> Option<(f32, Vec3)> {
     best
 }
 
-pub(crate) fn pan_k() -> (f32, f32) {
+pub fn pan_k() -> (f32, f32) {
     std::env::var("REBORN_PANK")
         .ok()
         .and_then(|v| {

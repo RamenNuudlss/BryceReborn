@@ -80,6 +80,12 @@ pub struct TimeRoom {
     /// The preview's zoom (the buttons beside it zoom the preview 1.5x about its centre:
     /// real/amb6, the blue box 19 -> 29 px and the grid's top 31 -> 47 px from the horizon).
     pub pzoom: f32,
+    /// How far the preview has been panned, in preview pixels (right, down).
+    pub ppan: (f32, f32),
+    /// The "pan" button held: where it was pressed, where the cursor is, and the last tick.
+    phold: Option<((i32, i32), (i32, i32), std::time::Instant)>,
+    /// "render preview" pressed: the preview shows the camera's own view.
+    pub pcam: bool,
 }
 
 fn opaque(i: &Image) -> Image {
@@ -159,7 +165,7 @@ impl TimeRoom {
         // Real opens at 100 px a second whatever the animation's length: the duck (20 s) shows
         // 0.0 to 4.4 labelled every 40 px over the 463 px marker container (real/amb1 s4).
         let t1 = if old { dur.max(1.0) } else { 4.63 };
-        Some(TimeRoom { background: bg, ui, t0: 0.0, t1, top: 0, drawer: 0, mem: [None; 8], drag: None, pan: None, preview: None, old, dur: dur.max(1e-3), open: Vec::new(), prop_sel: None, lit: None, held: None, pzoom: 1.0 })
+        Some(TimeRoom { background: bg, ui, t0: 0.0, t1, top: 0, drawer: 0, mem: [None; 8], drag: None, pan: None, preview: None, old, dur: dur.max(1e-3), open: Vec::new(), prop_sel: None, lit: None, held: None, pzoom: 1.0, ppan: (0.0, 0.0), phold: None, pcam: false })
     }
 
     fn rect(&self, name: &str) -> (i32, i32, i32, i32) {
@@ -622,6 +628,21 @@ impl TimeRoom {
                         self.pzoom = 1.0;
                         Some(TrAction::PreviewView)
                     }
+                    // Held, "pan" pans the preview at a rate: as many preview pixels a second as
+                    // the cursor is from where it was pressed, the way it points (real/pi: held
+                    // at (645, 470) with the cursor 10 px below, the horizon moves down 17.5 px
+                    // every 1.75 s; 20 px below, 35 px). See `tick`. REBORN_TR_NOPAN: the old
+                    // time-scale pan.
+                    "pan" if std::env::var_os("REBORN_TR_NOPAN").is_none() => {
+                        self.phold = Some(((x, y), (x, y), std::time::Instant::now()));
+                        Some(TrAction::None)
+                    }
+                    // "render preview" turns the preview to the camera's own view, still as
+                    // wireframe (real/pa: one press, no render). REBORN_TR_RENDERBTN: it renders.
+                    "render preview" if std::env::var_os("REBORN_TR_RENDERBTN").is_none() => {
+                        self.pcam = true;
+                        Some(TrAction::PreviewView)
+                    }
                     // Transport, left to right under the preview: the end dots (1, 8) are not
                     // identified; then to start, frame back, stop, play, frame on, to end.
                     "drawer 2" => Some(TrAction::Transport("start")),
@@ -869,7 +890,41 @@ impl TimeRoom {
         }
     }
 
+    /// The cursor while "pan" is held.
+    pub fn hold_motion(&mut self, x: i32, y: i32) {
+        if let Some((_, c, _)) = &mut self.phold {
+            *c = (x, y);
+        }
+    }
+
+    pub fn panning(&self) -> bool {
+        self.phold.is_some()
+    }
+
+    /// While "pan" is held: move the preview by the cursor's offset from the press, per second
+    /// since the last tick. Returns whether it moved.
+    pub fn tick(&mut self) -> bool {
+        let Some((_, _, t)) = &mut self.phold else { return false };
+        let now = std::time::Instant::now();
+        let dt = now.duration_since(*t).as_secs_f32();
+        *t = now;
+        self.advance(dt)
+    }
+
+    /// `tick` for `dt` seconds.
+    pub fn advance(&mut self, dt: f32) -> bool {
+        let Some((p, c, _)) = self.phold else { return false };
+        let (dx, dy) = ((c.0 - p.0) as f32, (c.1 - p.1) as f32);
+        if dx == 0.0 && dy == 0.0 {
+            return false;
+        }
+        self.ppan.0 += dx * dt;
+        self.ppan.1 += dy * dt;
+        true
+    }
+
     pub fn release(&mut self) {
+        self.phold = None;
         self.held = None;
         self.drag = None;
         self.pan = None;

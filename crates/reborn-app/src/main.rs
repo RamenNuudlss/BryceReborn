@@ -3625,6 +3625,7 @@ impl App {
             h
         });
         let mut style = self.wire_style();
+        let (ppan, pcam) = self.timeroom.as_ref().map_or(((0.0, 0.0), false), |t| (t.ppan, t.pcam));
         // Real's preview is not the camera's view (real/amb1 s4, duck): it looks back at the
         // camera from beyond the scene, the camera drawn as in Director's View (its body, an X
         // on the lens face, and dotted lines opening toward the viewer). Fitted on that capture
@@ -3634,7 +3635,7 @@ impl App {
         // REBORN_TR_VIEW=distance,azimuth,elevation,zoom[,aim right,aim up] overrides;
         // REBORN_TR_CAMVIEW: the camera's own view, as before.
         let view = std::env::var("REBORN_TR_VIEW").ok().map(|v| v.split(',').filter_map(|x| x.parse::<f32>().ok()).collect::<Vec<_>>()).filter(|v| v.len() >= 4).unwrap_or_else(|| vec![30.0, 187.0, 0.0, 0.906]);
-        if let Some(v) = Some(view).filter(|_| std::env::var_os("REBORN_TR_CAMVIEW").is_none()) {
+        if let Some(v) = Some(view).filter(|_| !pcam && std::env::var_os("REBORN_TR_CAMVIEW").is_none()) {
             let cam = sc.camera.clone();
             let fwd = (cam.target - cam.position).normalize();
             let up0 = cam.up.unwrap_or(Vec3::Y);
@@ -3653,6 +3654,17 @@ impl App {
             sc.camera.zoom = (cam.zoom.0 * v[3], cam.zoom.1 * v[3]);
             sc.camera.hi = None;
             style.camera_obj = Some(cam);
+        }
+        // The "pan" button's offset, preview pixels right and down (the projector's screen x is
+        // (x / z / hx - pan.0 + 1) * w / 2, pan = camera pan * pan_k).
+        if ppan != (0.0, 0.0) {
+            let (kx, ky) = reborn_core::scene::pan_k();
+            let (dx, dy) = (-2.0 * ppan.0 / 232.0 / kx, 2.0 * ppan.1 / 176.0 / ky);
+            sc.camera.pan = (sc.camera.pan.0 + dx, sc.camera.pan.1 + dy);
+            sc.camera.hi = sc.camera.hi.map(|mut h| {
+                h.pan = (h.pan.0 + dx as f64, h.pan.1 + dy as f64);
+                h
+            });
         }
         let wire = reborn_core::wire::draw_with(&sc, 232, 176, &style, &self.wire_sel(), &self.as_box, &paths);
         // Over docwindow.dat's "paper", tiled from the screen's corner.
@@ -6225,6 +6237,17 @@ impl ApplicationHandler for App {
             el.set_control_flow(ControlFlow::WaitUntil(std::time::Instant::now() + std::time::Duration::from_millis(40)));
             return;
         }
+        if self.timeroom.as_mut().is_some_and(|t| t.panning()) {
+            // The Motion Lab's "pan" button held: the preview moves while it is down.
+            if self.timeroom.as_mut().is_some_and(|t| t.tick()) {
+                self.tr_wire();
+                if let Some(w) = &self.window {
+                    w.request_redraw();
+                }
+            }
+            el.set_control_flow(ControlFlow::WaitUntil(std::time::Instant::now() + std::time::Duration::from_millis(40)));
+            return;
+        }
         if let Some((start, t0)) = self.playing {
             let t = t0 + start.elapsed().as_secs_f64();
             if t >= self.anim[0] as f64 {
@@ -6383,6 +6406,7 @@ impl ApplicationHandler for App {
                 let (lx, ly) = (cx - (ws_w() as i32 - timeroom::W) / 2, cy - (ws_h() as i32 - timeroom::H) / 2);
                 let tr = self.timeroom.as_mut().unwrap();
                 let lit = tr.hover(lx, ly);
+                tr.hold_motion(lx, ly);
                 let a = tr.motion(lx);
                 if lit {
                     if let Some(w) = &self.window {
@@ -6951,6 +6975,15 @@ fn main() {
                         let a = app.timeroom.as_mut().unwrap().press(nums[0], nums[1], &tracks, sel, dur, false);
                         if matches!(a, timeroom::TrAction::Redraw | timeroom::TrAction::None) {
                             app.tr_action(a);
+                        }
+                    }
+                    // trhold:x,y,ms: with a lab button held (trdown), the cursor at lab (x, y) for
+                    // ms milliseconds (the preview's "pan" button).
+                    "trhold" if nums.len() == 3 && app.timeroom.is_some() => {
+                        let tr = app.timeroom.as_mut().unwrap();
+                        tr.hold_motion(nums[0], nums[1]);
+                        if tr.advance(nums[2] as f32 / 1000.0) {
+                            app.tr_wire();
                         }
                     }
                     // trmove:x,y: the cursor at lab coordinates (hover highlights).
