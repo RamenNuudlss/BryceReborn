@@ -541,9 +541,16 @@ REBORN_NOUNGROUPSAVE: not written.
   (`br3::selected_bit`, Import::selected). Save writes the current selection back
   (`br3::put_selected_bit`). REBORN_NOFILESEL: neither.
 
-Open: the real group selection box is a few pixels larger than ours; a selected animated object
-shows its motion path in real (animatetutorcompleted's bouncing ball curve with its key dots),
-not in ours; a group record's own selection bit is not written; the group's tracks
+- **Motion paths.** A selected object animated in the file shows its path (real/sel_
+  animatetutorcompleted: the bouncing ball): a grey curve drawn like an object line (85 at half
+  opacity) and a 3 x 3 pure blue square at each key. Ours samples the object's position from the
+  first to the last key (64 steps plus the keys, one file import each, cached until the next
+  edit) and its key squares land on real's (all six). The Animation tab's "never" hides it.
+  REBORN_NOMOTIONPATH: none.
+
+Open: the real group selection box is a few pixels larger than ours; a faint lavender curve
+near the ground in real animatetutorcompleted (not the ball path's ground track, which would be
+straight) is not identified; a group record's own selection bit is not written; the group's tracks
 (Obj_eScale / Obj_eShear) stay in the file, unreferenced; calypso's group boxes sit on real lines for only two thirds of their
 pixels; in arrangingobjectscompleted real draws the water plane's grid grey and sparse where ours
 is blue and dense. (Its blue square with a cross at the top left is the camera's body, the

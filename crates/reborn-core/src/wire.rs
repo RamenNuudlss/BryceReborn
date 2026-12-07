@@ -45,12 +45,16 @@ pub struct WireStyle {
     pub shadow_y: f32,
     /// Director's View: the document camera, drawn as its view pyramid (see `camera_strokes`).
     pub camera_obj: Option<Camera>,
+    /// Motion paths of selected animated objects: the sampled curve and the key positions
+    /// (real/sel_animatetutorcompleted: a grey curve like an object line, 3 x 3 pure blue squares
+    /// at the keys).
+    pub motion: Vec<(Vec<Vec3>, Vec<Vec3>)>,
 }
 
 impl Default for WireStyle {
     fn default() -> Self {
         // Colours sampled from the original's wireframe view.
-        WireStyle { background: [222, 222, 222, 255], object: [90, 90, 90, 255], ground: [210, 120, 210, 255], selected: [220, 30, 30, 255], depth_cue: false, hidden: Vec::new(), origins: Vec::new(), near: 0.01, near_rel: 0.0, paper: false, sel_light: None, half_res: Vec::new(), link: None, dragging: false, rest: Vec::new(), shadow_alpha: 0.0, shadow_y: 0.0, camera_obj: None }
+        WireStyle { background: [222, 222, 222, 255], object: [90, 90, 90, 255], ground: [210, 120, 210, 255], selected: [220, 30, 30, 255], depth_cue: false, hidden: Vec::new(), origins: Vec::new(), near: 0.01, near_rel: 0.0, paper: false, sel_light: None, half_res: Vec::new(), link: None, dragging: false, rest: Vec::new(), shadow_alpha: 0.0, shadow_y: 0.0, camera_obj: None, motion: Vec::new() }
     }
 }
 
@@ -1095,6 +1099,25 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             for d in [Vec3::X, Vec3::Y] {
                 if let Some((a, b)) = pr.segment(*p - d * 0.08, *p + d * 0.08) {
                     line(&mut px, w, h, pen, a, b, [0, 60, 200, 255]);
+                }
+            }
+        }
+    }
+    for (curve, keys) in &style.motion {
+        for seg in curve.windows(2) {
+            if let Some((a, b)) = pr.segment(seg[0], seg[1]) {
+                line(&mut px, w, h, pen, a, b, [85, 85, 85, 255]);
+            }
+        }
+        for k in keys {
+            if let Some((x, y)) = pr.point(*k) {
+                let (x, y) = (x.floor() as i32 + 1, y.floor() as i32 + 1);
+                for yy in y - 1..=y + 1 {
+                    for xx in x - 1..=x + 1 {
+                        if xx >= 0 && yy >= 0 && (xx as usize) < w && (yy as usize) < h {
+                            px[yy as usize * w + xx as usize] = [0, 0, 255, 255];
+                        }
+                    }
                 }
             }
         }
