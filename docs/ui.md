@@ -1336,7 +1336,12 @@ strip 0.28.
 - **Materials OK:** the picked preset's last C3dBaseMaterial (with its C3dTexture records) goes
   on every selected object, as one undo step (br3::preset_material). Real/mlib2: "Shiny Red
   Plastic" on duck's Mesh 2 gives a nano preview 0.00 and a screen 1.18 mean per pixel from
-  the real one. Picture (2D) textures inside presets are not read.
+  the real one. Picture (2D) textures inside presets are read as a scene's are
+  (`br3::picture_textures`), and the preset is placed with the object's own texture box and
+  shape (`br3::texture_box`, as the importer does). Real/mpict: Simple&Fast's "Terrain Editor
+  #1" (preset 33, a picture in mapping mode 10, Object Front) on Mesh 2: nano preview 34.2
+  (pictures left out) -> 12.95 (read, but mode 10 as world space and a +-1 box) -> 0.05.
+  REBORN_PRESET_NOPICT, REBORN_PRESET_UNITBOX, REBORN_NOMODE10 undo each step.
 - **Negative booleans** are drawn dashed, two pixels on and two off along each line from its
   start (real/olib2: Boolean Lesson #3's cube; on arrangingobjectscompleted the umbrella canopy
   region moves 25.95 -> 24.95 mean from the real wireframe). REBORN_WIRE_NEGSOLID: solid.
@@ -1388,7 +1393,7 @@ strip 0.28.
   presets and presets added in Bryce Reborn cannot yet. With nothing picked Export does nothing
   (real/lexp), as ours.
 
-Open: picture textures in material presets.
+Picture textures in material presets: see Materials OK above.
 
 REBORN_OBJLIB_OFF: the triangle does nothing. REBORN_OBJLIB_PREV=floor,height,fov overrides
 the preview fit.

@@ -1957,8 +1957,86 @@ pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
 
 /// Import with the animation evaluated at time `at` (seconds) instead of the document's current
 /// time.
+/// The local box an object's textures are normalised by (object space, Object Top / Front).
+pub fn texture_box(shape: &Shape) -> (Vec3, Vec3) {
+    match shape {
+        // Bryce normalises object-space textures by the record's box, not the vertices' (gdb texture
+        // calls, workdata/disktex.sh thelight 411 179: the lightning's CityLitsC22 point (0.047179326,
+        // 0.035701253, -0.007015245) is ours / 1.0200, the record box being (-2, -1.6316, -1.7523) ..
+        // (2, 1.6316, 1.7523) against the vertices' smaller one). REBORN_MESHVERTBOX keeps the
+        // vertices' box.
+        Shape::Mesh(ms) => ms.rec_bounds.filter(|_| std::env::var_os("REBORN_MESHVERTBOX").is_none()).unwrap_or_else(|| ms.bounds()),
+        Shape::Torus { ring, tube } => (Vec3::new(-ring - tube, -tube, -ring - tube), Vec3::new(ring + tube, *tube, ring + tube)),
+        Shape::Cube { min, max } if std::env::var_os("REBORN_CUBEBOX5").is_none() => (*min, *max),
+        // Bryce's plane maps object-space textures as if its box spanned ±10 of its memory
+        // matrix, ±5 of ours (gdb at 0x561aae, sulfurplanet: texture point = local·s/20).
+        Shape::Plane { .. } if std::env::var_os("REBORN_PLANEBOX1").is_none() => (Vec3::splat(-5.0), Vec3::splat(5.0)),
+        _ => (Vec3::splat(-0.5), Vec3::splat(0.5)),
+    }
+}
+
+/// The file's images (C3dCImage, by runtime pointer) and the picture textures (CPictTexture)
+/// that use them.
+#[allow(clippy::type_complexity)]
+fn picture_textures(comp: &Composite, raw: &[RawObject]) -> (HashMap<u32, Arc<crate::picture::Image>>, HashMap<u32, Arc<crate::picture::PictTexture>>) {
+    let headers = crate::picture::image_headers(comp.raw());
+    let mut used = vec![false; headers.len()];
+    let mut images: HashMap<u32, Arc<crate::picture::Image>> = HashMap::new();
+    for o in raw.iter().filter(|o| o.class == "C3dCImage") {
+        let Some(n) = crate::picture::rle2_pixels(&o.data) else { continue };
+        let pick = headers.iter().enumerate().find(|(i, (w, h))| !used[*i] && w * h == n).map(|(i, &wh)| (i, wh));
+        let (w, h) = match pick {
+            Some((i, wh)) => {
+                used[i] = true;
+                wh
+            }
+            None => {
+                let s = (n as f64).sqrt() as usize;
+                if s * s != n {
+                    continue;
+                }
+                (s, s)
+            }
+        };
+        if let Some(img) = crate::picture::decode_rle2(&o.data, w, h) {
+            if let Ok(dir) = std::env::var("REBORN_DUMPIMG") {
+                // Debug: the decoded image as a PPM (channels 0..2 as stored).
+                let mut f = format!("P6 {} {} 255\n", img.w, img.h).into_bytes();
+                for p in &img.px {
+                    f.extend_from_slice(&p[..3]);
+                }
+                let _ = std::fs::write(format!("{dir}/img_{:x}.ppm", o.ptr), f);
+                let mut a = format!("P5 {} {} 255\n", img.w, img.h).into_bytes();
+                a.extend(img.px.iter().map(|p| p[3]));
+                let _ = std::fs::write(format!("{dir}/img_{:x}_a.pgm", o.ptr), a);
+            }
+            images.insert(o.ptr, Arc::new(img));
+        }
+    }
+    let mut picts: HashMap<u32, Arc<crate::picture::PictTexture>> = HashMap::new();
+    for o in raw.iter().filter(|o| o.class == "CPictTexture" && o.data.len() >= 0x200) {
+        let le = o.data[4] == 1;
+        let ip = {
+            let b = [o.data[0x1f8], o.data[0x1f9], o.data[0x1fa], o.data[0x1fb]];
+            if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
+        };
+        if std::env::var_os("REBORN_TEXDEBUG").is_some() {
+            eprintln!("pict {:#x} -> image {ip:#x} found={} (images {:x?})", o.ptr, images.contains_key(&ip), images.keys().collect::<Vec<_>>());
+        }
+        if let Some(img) = images.get(&ip) {
+            let mapping = crate::btexture::Mapping::parse(&o.data, le, true);
+            if std::env::var_os("REBORN_TEXDEBUG").is_some() {
+                eprintln!("   mapping {mapping:?} freq {:?}", mapping.freq());
+            }
+            if std::env::var_os("REBORN_SLOTDEBUG").is_some() { eprintln!("pict {:#x} {:?}", o.ptr, mapping); }
+            picts.insert(o.ptr, Arc::new(crate::picture::PictTexture { mapping, image: img.clone() }));
+        }
+    }
+    (images, picts)
+}
+
 /// The material of a preset file's C3dBaseMaterial record `id` (a .mat preset: the Materials
-/// library), with the file's procedural textures; picture textures are not read here.
+/// library), with the file's procedural and picture textures.
 pub fn preset_material(bytes: Vec<u8>, id: u32) -> Option<Material> {
     let comp = Composite::parse(bytes).ok()?;
     let raw = comp.objects();
@@ -1971,7 +2049,10 @@ pub fn preset_material(bytes: Vec<u8>, id: u32) -> Option<Material> {
         }
     }
     let rec = raw.iter().find(|o| o.id == id && o.class == "C3dBaseMaterial")?;
-    Some(read_material(&rec.data)?.to_material(&textures, perm.as_ref(), &HashMap::new()))
+    // Picture textures as a scene's (Simple&Fast, Complex fx and Miscellaneous use them).
+    // REBORN_PRESET_NOPICT: left out, as before.
+    let picts = if std::env::var_os("REBORN_PRESET_NOPICT").is_some() { HashMap::new() } else { picture_textures(&comp, &raw).1 };
+    Some(read_material(&rec.data)?.to_material(&textures, perm.as_ref(), &picts))
 }
 
 pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
@@ -2122,59 +2203,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
         }
     }
     // Picture textures: rle2 images (sized by the file's "imge" headers) and their placements.
-    let headers = crate::picture::image_headers(comp.raw());
-    let mut used = vec![false; headers.len()];
-    let mut images: HashMap<u32, Arc<crate::picture::Image>> = HashMap::new();
-    for o in raw.iter().filter(|o| o.class == "C3dCImage") {
-        let Some(n) = crate::picture::rle2_pixels(&o.data) else { continue };
-        let pick = headers.iter().enumerate().find(|(i, (w, h))| !used[*i] && w * h == n).map(|(i, &wh)| (i, wh));
-        let (w, h) = match pick {
-            Some((i, wh)) => {
-                used[i] = true;
-                wh
-            }
-            None => {
-                let s = (n as f64).sqrt() as usize;
-                if s * s != n {
-                    continue;
-                }
-                (s, s)
-            }
-        };
-        if let Some(img) = crate::picture::decode_rle2(&o.data, w, h) {
-            if let Ok(dir) = std::env::var("REBORN_DUMPIMG") {
-                // Debug: the decoded image as a PPM (channels 0..2 as stored).
-                let mut f = format!("P6 {} {} 255\n", img.w, img.h).into_bytes();
-                for p in &img.px {
-                    f.extend_from_slice(&p[..3]);
-                }
-                let _ = std::fs::write(format!("{dir}/img_{:x}.ppm", o.ptr), f);
-                let mut a = format!("P5 {} {} 255\n", img.w, img.h).into_bytes();
-                a.extend(img.px.iter().map(|p| p[3]));
-                let _ = std::fs::write(format!("{dir}/img_{:x}_a.pgm", o.ptr), a);
-            }
-            images.insert(o.ptr, Arc::new(img));
-        }
-    }
-    let mut picts: HashMap<u32, Arc<crate::picture::PictTexture>> = HashMap::new();
-    for o in raw.iter().filter(|o| o.class == "CPictTexture" && o.data.len() >= 0x200) {
-        let le = o.data[4] == 1;
-        let ip = {
-            let b = [o.data[0x1f8], o.data[0x1f9], o.data[0x1fa], o.data[0x1fb]];
-            if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
-        };
-        if std::env::var_os("REBORN_TEXDEBUG").is_some() {
-            eprintln!("pict {:#x} -> image {ip:#x} found={} (images {:x?})", o.ptr, images.contains_key(&ip), images.keys().collect::<Vec<_>>());
-        }
-        if let Some(img) = images.get(&ip) {
-            let mapping = crate::btexture::Mapping::parse(&o.data, le, true);
-            if std::env::var_os("REBORN_TEXDEBUG").is_some() {
-                eprintln!("   mapping {mapping:?} freq {:?}", mapping.freq());
-            }
-            if std::env::var_os("REBORN_SLOTDEBUG").is_some() { eprintln!("pict {:#x} {:?}", o.ptr, mapping); }
-            picts.insert(o.ptr, Arc::new(crate::picture::PictTexture { mapping, image: img.clone() }));
-        }
-    }
+    let (images, picts) = picture_textures(&comp, &raw);
     if !images.is_empty() {
         notes.push(format!("{} images, {} picture textures", images.len(), picts.len()));
     }
@@ -2657,20 +2686,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                         x.hi = Some((md.inverse(), td));
                     }
                 }
-                let (blo, bhi) = match &shape {
-                    // Bryce normalises object-space textures by the record's box, not the vertices' (gdb texture
-                    // calls, workdata/disktex.sh thelight 411 179: the lightning's CityLitsC22 point (0.047179326,
-                    // 0.035701253, -0.007015245) is ours / 1.0200, the record box being (-2, -1.6316, -1.7523) ..
-                    // (2, 1.6316, 1.7523) against the vertices' smaller one). REBORN_MESHVERTBOX keeps the
-                    // vertices' box.
-                    Shape::Mesh(ms) => ms.rec_bounds.filter(|_| std::env::var_os("REBORN_MESHVERTBOX").is_none()).unwrap_or_else(|| ms.bounds()),
-                    Shape::Torus { ring, tube } => (Vec3::new(-ring - tube, -tube, -ring - tube), Vec3::new(ring + tube, *tube, ring + tube)),
-                    Shape::Cube { min, max } if std::env::var_os("REBORN_CUBEBOX5").is_none() => (*min, *max),
-                    // Bryce's plane maps object-space textures as if its box spanned ±10 of its memory
-                    // matrix, ±5 of ours (gdb at 0x561aae, sulfurplanet: texture point = local·s/20).
-                    Shape::Plane { .. } if std::env::var_os("REBORN_PLANEBOX1").is_none() => (Vec3::splat(-5.0), Vec3::splat(5.0)),
-                    _ => (Vec3::splat(-0.5), Vec3::splat(0.5)),
-                };
+                let (blo, bhi) = texture_box(&shape);
                 if c != "C3dPlane" {
                     for a in [blo.x, bhi.x] {
                         for b in [blo.y, bhi.y] {

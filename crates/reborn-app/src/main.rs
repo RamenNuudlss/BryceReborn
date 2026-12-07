@@ -4425,7 +4425,26 @@ impl App {
                                     if let Some(o) = sc.objects.get_mut(i) {
                                         let mut m = m.clone();
                                         let (xm, xt) = o.xform.map_or((Mat3::IDENTITY, Vec3::ZERO), |x| (x.to_local.inverse(), x.origin));
-                                        m.place_textures(xm, xt, Vec3::splat(-1.0), Vec3::splat(1.0), reborn_core::material::ParamShape::Other);
+                                        // Placed as the importer places a file's materials: the
+                                        // shape's own texture box and parametric kind (Object Top /
+                                        // Front normalise by the box). REBORN_PRESET_UNITBOX: +-1, as before.
+                                        use reborn_core::material::ParamShape as P;
+                                        use reborn_core::scene::Shape as S;
+                                        let (lo, hi, ps) = if std::env::var_os("REBORN_PRESET_UNITBOX").is_some() {
+                                            (Vec3::splat(-1.0), Vec3::splat(1.0), P::Other)
+                                        } else {
+                                            let (lo, hi) = reborn_core::br3::texture_box(&o.shape);
+                                            let ps = match o.shape {
+                                                S::Sphere { .. } => P::Sphere,
+                                                S::Cube { .. } => P::Cube,
+                                                S::Cylinder => P::Cylinder,
+                                                S::Cone => P::Cone,
+                                                S::Plane { .. } => P::Plane,
+                                                _ => P::Other,
+                                            };
+                                            (lo, hi, ps)
+                                        };
+                                        m.place_textures(xm, xt, lo, hi, ps);
                                         o.material = m;
                                         if let Some(Some(k)) = self.links.get(i) {
                                             self.mat_edited.insert(*k);

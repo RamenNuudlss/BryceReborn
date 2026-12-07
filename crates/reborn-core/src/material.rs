@@ -29,8 +29,9 @@ pub struct TexSpace {
     pub flat: bool,
     /// Parametric mapping: surface (u, v) of this primitive, from the world point via `to_local`.
     pub param: Option<(ParamShape, glam::DMat3, glam::DVec3)>,
-    /// Object Top (mode 9): to_local, origin, local bounds, threshold height.
-    pub top: Option<(glam::DMat3, glam::DVec3, glam::DVec3, glam::DVec3, f64)>,
+    /// Object Top (mode 9) and Object Front (mode 10): to_local, origin, local bounds,
+    /// threshold, and whether it is the front variant.
+    pub top: Option<(glam::DMat3, glam::DVec3, glam::DVec3, glam::DVec3, f64, bool)>,
     /// Modes 7 (sphere map of the hit normal) and 8 (noise of the object-local point): mode, world ->
     /// Bryce-local (our local × 2), object origin.
     pub special: Option<(u8, glam::DMat3, glam::DVec3)>,
@@ -159,7 +160,26 @@ impl TexSpace {
                     b: off,
                     flat: false,
                     param: None,
-                    top: Some((to_local, t.as_dvec3(), lo, hi, thr)),
+                    top: Some((to_local, t.as_dvec3(), lo, hi, thr, false)),
+                    special: None,
+                }
+            }
+            10 if std::env::var_os("REBORN_NOMODE10").is_none() => {
+                // Object Front (0x560ce0, the same code as Object Top with z for y): where the local z
+                // is at most the threshold (the bounding box's far z; a sphere's middle), the local
+                // (x, y) is placed, then normalised to the local box's x and y and clamped; elsewhere
+                // the point is the offset. Simple&Fast's "Terrain Editor" pictures use it (real/mpict:
+                // the picture once over Mesh 2's height, yellow above, red below).
+                // REBORN_NOMODE10: world space, as before.
+                let (lo, hi) = (lo.as_dvec3(), hi.as_dvec3());
+                let thr = if shape == ParamShape::Sphere { 0.5 * (lo.z + hi.z) } else { hi.z };
+                let to_local = m.as_dmat3().inverse();
+                TexSpace {
+                    a: glam::DMat3::from_diagonal(f) * rot,
+                    b: off,
+                    flat: false,
+                    param: None,
+                    top: Some((to_local, t.as_dvec3(), lo, hi, thr, true)),
                     special: None,
                 }
             }
@@ -238,7 +258,17 @@ impl TexSpace {
     }
 
     pub fn apply(&self, p: Vec3) -> [f64; 3] {
-        if let Some((inv, t, lo, hi, thr)) = self.top {
+        if let Some((inv, t, lo, hi, thr, true)) = self.top {
+            let l = inv * (p.as_dvec3() - t);
+            if l.z > thr {
+                return [self.b.x, self.b.y, 1.0];
+            }
+            let q = self.a * glam::DVec3::new(l.x, l.y, 1.0) + self.b;
+            let u = ((q.x - lo.x) / (hi.x - lo.x)).clamp(0.0, 1.0);
+            let v = ((q.y - lo.y) / (hi.y - lo.y)).clamp(0.0, 1.0);
+            return [u, v, 1.0];
+        }
+        if let Some((inv, t, lo, hi, thr, _)) = self.top {
             let l = inv * (p.as_dvec3() - t);
             if l.y < thr {
                 return [self.b.x, self.b.y, 1.0];

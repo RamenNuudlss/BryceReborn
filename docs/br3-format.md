@@ -210,6 +210,10 @@ default slots (Nothing, TurbuCloud, Nacra, fuzzy), so the modes that matter are 
 * 7: spherical angles of the unit vector at hit+0x30, u = atan(−x/z)/2π (+π when z < 0),
   v = (π − atan(√(1−y²)/y) (+π when y < 0)) / π.
 * 9, 10: check for the 'sphr' object type and use the bounding box; probably the "top" variants.
+* 10 Object Front (0x560ce0): Object Top's code with z for y. Where the local z is at most the
+  threshold (the box's far z; a sphere's middle) the local (x, y, 1) is placed and normalised to
+  the box's x and y, clamped to [0, 1]; elsewhere the point is the offset. Checked on real/mpict
+  (Simple&Fast "Terrain Editor #1" on duck's Mesh 2: nano preview 0.05 from real).
 
 Hit record: +0 is the world point, +0x18 the object-local point, +0x30 a direction,
 +0x50 the surface (u, v), +0x90/+0x94 the object.
