@@ -572,6 +572,17 @@ pixels. (In arrangingobjectscompleted the dense blue grid was the clipped Blanke
 drawn as real draws it: see Terrain wire density. Its blue square with a cross at the top left is the camera's body, the
 document being saved in Director's View; ours now draws it within 3 px, see Director's View.)
 
+### Slabs
+
+An infinite slab (C3dSlab, infinite across x and z) is drawn as the ground plane's grid, 8 cells
+over local -5..5 (the slab's box in Fit in View), on its top and bottom faces, in its family colour.
+Real lighttut (real/wf_lighttut) draws its OCEAN as magenta lines over rows 85-130 under the horizon;
+ours drew the slab's 20000-unit box, which collapsed into one line on the horizon. Magenta pixels
+within a pixel of real's (precision / recall): both faces 0.68 / 0.90, top face only 0.78 / 0.67,
+16 cells over -20..20 0.63 / 0.91, the old box 0 / 0. Real's magenta is a little fainter than ours
+(median green 145 against 136). `REBORN_WIRE_SLABBOX`: the box; `REBORN_WIRE_SLABFACES=top`;
+`REBORN_WIRE_SLABGRID=<cells/2>,<half extent>`.
+
 ### Terrain wire density (open)
 
 Two fixes first (real/gsel_open, arrangingobjectscompleted saved with the umbrella selected,
@@ -590,7 +601,13 @@ rule below stays open. On arrangingobjectscompleted's dunes alone 32 still wins 
 16 x 4 x 16), and side by side real's ridge shows about 32 lines there too; what favours 16 is
 line strength: real draws lighttut's terrain and lighthouse faint (darkest 173 on paper 210,
 ours 147; on arrangingobjectscompleted real 108, ours 90). Not the family colour (85 grey in
-both) and not depth cueing (ours with it on: 205, far too faint). Open.
+both) and not depth cueing (ours with it on: 205, far too faint).. Per object (real darkness over
+ours on the pixels our object covers alone, `REBORN_WIRE_ONLY`): in lighttut the two height fields
+are the faint ones (Terrain 1 0.49, the light house base 0.59) where Plane 1 and Cone 1 are 0.91
+and 0.92; in arrangingobjectscompleted the same terrain is 0.87, the Blanket 0.83, its primitives
+0.90-1.16. So it is not the class alone. Clicking real's depth cue control in wireframe (real/dc2,
+click and slow press) redraws nothing, the button included, so whether depth cueing was on is
+not settled. Open.
 
 Real scenes disagree about how many grid lines a terrain gets. Blurred difference with 16 / 32
 lines a side (`REBORN_WIRE_TLINES`): arrangingobjectscompleted 0.946 / 1.140, oldcanyon 6.633 /

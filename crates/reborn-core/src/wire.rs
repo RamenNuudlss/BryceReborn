@@ -578,6 +578,25 @@ fn outline_n(shape: &Shape, N: usize) -> Vec<(Vec3, Vec3)> {
                 ring(&mut s, &|t| c + Vec3::new(t.cos() * a.cos(), t.sin(), t.cos() * a.sin()) * r, 24);
             }
         }
+        Shape::Cube { min, max } if min.x <= -1000.0 && std::env::var_os("REBORN_WIRE_SLABBOX").is_none() => {
+            // An infinite slab (br3 C3dSlab) is drawn as the ground plane's grid, 8 cells over local
+            // -5..5 (the slab's box in Fit in View, docs/ui.md), on its top and bottom faces. Real
+            // lighttut draws its OCEAN as lines in its family magenta over rows 85-130 under the
+            // horizon (ours 85-131); its 20000-unit box collapsed onto the horizon. Magenta pixels
+            // within a pixel of real's: both faces precision 0.68 recall 0.90, top face only
+            // 0.78 / 0.67, 16 cells over -20..20 0.63 / 0.91, the old box 0 / 0.
+            // REBORN_WIRE_SLABBOX: the box. REBORN_WIRE_SLABFACES=top: the top face only.
+            // REBORN_WIRE_SLABGRID=<cells/2>,<half extent>.
+            let (n, ext) = std::env::var("REBORN_WIRE_SLABGRID").ok().and_then(|v| { let mut i = v.split(','); Some((i.next()?.parse().ok()?, i.next()?.parse().ok()?)) }).unwrap_or((4i32, 5.0f32));
+            let both = std::env::var("REBORN_WIRE_SLABFACES").map_or(true, |v| v != "top");
+            for y in if both { vec![min.y, max.y] } else { vec![max.y] } {
+                for k in -n..=n {
+                    let f = k as f32 * ext / n as f32;
+                    s.push((Vec3::new(f, y, -ext), Vec3::new(f, y, ext)));
+                    s.push((Vec3::new(-ext, y, f), Vec3::new(ext, y, f)));
+                }
+            }
+        }
         Shape::Cube { min, max } => {
             let (a, b) = (*min, *max);
             let p = |i: u8| Vec3::new(if i & 1 != 0 { b.x } else { a.x }, if i & 2 != 0 { b.y } else { a.y }, if i & 4 != 0 { b.z } else { a.z });
