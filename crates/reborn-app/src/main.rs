@@ -1762,7 +1762,9 @@ impl App {
             // Bryce places new lights above the origin, white, intensity 5.
             // Spotlights start pointing straight down, as in Bryce.
             let cone = matches!(name, "spotlight" | "square spotlight").then(|| (Mat3::IDENTITY, name == "square spotlight"));
-            // Parallel lights shine straight down by default, like Bryce's.
+            // Parallel lights shine straight down by default, like Bryce's. Real duck saved with a new one
+            // (real/par_s): C3dCubeLight "Parallel Light 1", intensity 5, flags 0x1100 (falloff 1/(d + 1)),
+            // matrix twice the identity at (0, 3.25, 0).
             let parallel = (name == "parallel light").then_some(Vec3::NEG_Y);
             let kind = match name {
                 "radial light" => reborn_core::scene::LightKind::Radial,
@@ -1775,7 +1777,7 @@ impl App {
             // REBORN_LIGHT_SAMEY: all at y 3, as before.
             let y = if matches!(kind, reborn_core::scene::LightKind::SquareSpot | reborn_core::scene::LightKind::Parallel) && std::env::var_os("REBORN_LIGHT_SAMEY").is_none() { 3.25 } else { 3.0 };
             self.sel_light = Some(scene.lights.len());
-            scene.lights.push(reborn_core::scene::Light { no_shadow: false, position: Vec3::new(0.0, y, 0.0), color: Vec3::ONE, intensity: if parallel.is_some() { 0.5 } else { 5.0 }, cone, parallel, softness: 0.0, falloff: 1, gel: None, visible: None, apex: None, mat: None, mat_frame: (reborn_core::glam::Mat3::IDENTITY, Vec3::ZERO), wire: None, wire_hidden: false, kind });
+            scene.lights.push(reborn_core::scene::Light { no_shadow: false, position: Vec3::new(0.0, y, 0.0), color: Vec3::ONE, intensity: if parallel.is_some() && !reborn_core::scene::parallel_columns() { 0.5 } else { 5.0 }, cone, parallel, softness: 0.0, falloff: if parallel.is_some() && reborn_core::scene::parallel_columns() { 3 } else { 1 }, gel: None, visible: None, apex: None, mat: None, mat_frame: (reborn_core::glam::Mat3::IDENTITY, Vec3::ZERO), wire: None, wire_hidden: false, kind, edge: [0.0; 2] });
             self.rendered = false;
             self.refresh();
             return true;

@@ -1030,6 +1030,9 @@ pub struct Light {
     pub wire_hidden: bool,
     /// Which of Bryce's light objects this is, for its box and wireframe (see wire::light_record).
     pub kind: LightKind,
+    /// Parallel light: the beam's edge exponents across local x and z (record 840 / 844, memory 0xb64 / 0xb68, f32; 0 a
+    /// hard edge). See `column`.
+    pub edge: [f32; 2],
 }
 
 /// Bryce's light objects as the Create palette makes them (real duck, each button then Fit in View
@@ -1045,9 +1048,52 @@ pub enum LightKind {
     Parallel,
 }
 
+/// Whether parallel lights light a square column (`Light::column`). REBORN_OLDPARALLEL: an imported
+/// C3dCubeLight as a square spotlight and a new parallel light everywhere, as before.
+pub fn parallel_columns() -> bool {
+    std::env::var_os("REBORN_OLDPARALLEL").is_none()
+}
+
 impl Light {
+    /// A parallel light's beam at world point `p`. Bryce's cube light (0x543380): in the light's frame
+    /// (its record cube, +-0.5) a point is lit when local y <= 0.5 (anywhere below the top face, the
+    /// rays parallel) and |x|, |z| <= 0.5, by (1 - 4x^2)^a (1 - 4z^2)^b with the record's edge exponents
+    /// (both 0: 1; both 1: the product; 0x5434af). Real duck, a new parallel light at (0, 3.25, 0):
+    /// only a small square on the water under it changes (126 pixels of the render), where ours lit the
+    /// whole scene. The frame is the record matrix about `position` (a new light: twice the identity).
+    /// How far a parallel light's shadow ray from `p` (towards the light, `ld`) runs: to the light's top
+    /// face, where its rays start, not to infinity (objects above the light do not shade its column).
+    pub fn column_reach(&self, p: Vec3, ld: Vec3) -> f32 {
+        let (mw, c) = self.mat_frame;
+        let m = if (mw, c) != (Mat3::IDENTITY, Vec3::ZERO) && mw.determinant().abs() > 1e-12 { mw } else { Mat3::from_diagonal(Vec3::splat(2.0)) };
+        let inv = m.inverse();
+        let (q, d) = (inv * (p - self.position), inv * ld);
+        if d.y <= 1e-9 {
+            return f32::INFINITY;
+        }
+        ((0.5 - q.y) / d.y).max(0.0)
+    }
+
+    pub fn column(&self, p: Vec3) -> f32 {
+        let (mw, c) = self.mat_frame;
+        let m = if (mw, c) != (Mat3::IDENTITY, Vec3::ZERO) && mw.determinant().abs() > 1e-12 { mw } else { Mat3::from_diagonal(Vec3::splat(2.0)) };
+        let q = m.inverse() * (p - self.position);
+        if !(q.y <= 0.5 && q.x.abs() <= 0.5 && q.z.abs() <= 0.5) {
+            return 0.0;
+        }
+        let (tx, tz) = (1.0 - 4.0 * q.x * q.x, 1.0 - 4.0 * q.z * q.z);
+        match self.edge {
+            [a, b] if a == 0.0 && b == 0.0 => 1.0,
+            [a, b] if a == 1.0 && b == 1.0 => tx * tz,
+            [a, b] => tx.max(0.0).powf(a) * tz.max(0.0).powf(b),
+        }
+    }
+
     /// Beam factor at world point `p` (direction `d` light → point, for the older models).
     pub fn beam_at(&self, p: Vec3, d: Vec3) -> f32 {
+        if self.kind == LightKind::Parallel && parallel_columns() {
+            return self.column(p);
+        }
         match (self.apex, self.cone) {
             (Some(a), Some((_, false))) if std::env::var_os("REBORN_OLDBEAM").is_none() => self.beam(p - a),
             _ => self.beam(d),

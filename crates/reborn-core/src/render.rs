@@ -1278,13 +1278,14 @@ impl Scene {
             SHADOW_IN.with(|c| c.set(starts_in(back_l)));
             SHADOW_IN_MESH.with(|c| c.set(medium_from_mesh));
             let old_shadow = std::env::var_os("REBORN_OLDSHADOW").is_some();
+            let reach = if l.kind == crate::scene::LightKind::Parallel && crate::scene::parallel_columns() { l.column_reach(p, ld) } else if far { f32::INFINITY } else { d2.sqrt() };
             let (tr, tcol) = if l.no_shadow || std::env::var_os("REBORN_NOLIGHTSHADOW").is_some() {
                 (1.0, Vec3::ONE)
             } else if old_shadow {
-                let b = self.light_blocked(shadow_ray.o, shadow_ray.d, if far { f32::INFINITY } else { d2.sqrt() });
+                let b = self.light_blocked(shadow_ray.o, shadow_ray.d, reach);
                 (if b { 0.0 } else { 1.0 }, Vec3::ONE)
             } else {
-                self.transmit(shadow_ray.o, shadow_ray.d, if far { f32::INFINITY } else { d2.sqrt() })
+                self.transmit(shadow_ray.o, shadow_ray.d, reach)
             };
             // A local light's shadow ray that meets nothing gets the cloud layers' factor like the sun's
             // (the miss branch of the shadow routine, 0x594130). gdb ray tree (ALL=1) and workdata/lightpx.sh,
@@ -1322,7 +1323,10 @@ impl Scene {
                 eprintln!("  light at {:.3}: nl {nl:.4} dist {:.4} tr {tr:.3} beam {beam:.3} fall {:.4} colour {:.4} tint {tint:.4} I {}", l.position, d2.sqrt(), l.falloff(d2), l.color, l.intensity);
             }
             if !blocked {
-                let fall = if far { 1.0 } else { l.falloff(d2) };
+                // A parallel light (Bryce's C3dCubeLight) still falls off with the distance from its centre:
+                // real duck with a new one (intensity 5, linear falloff, centre 3.25 above the water) adds
+                // (51, 26, 4) to the lit square, ours without falloff (200, 103, 15), 1/(d + 1) = 0.255.
+                let fall = if l.kind == crate::scene::LightKind::Parallel && crate::scene::parallel_columns() { l.falloff(to.length_squared().max(1e-4)) } else if far { 1.0 } else { l.falloff(d2) };
                 lit += l.color * tint * (l.intensity * lk * nl * beam / fall);
                 if spec_k > 0.0 && std::env::var_os("REBORN_NOLIGHTSPEC").is_none() {
                     if let (Some(e), None) = (m.spec_exp, std::env::var_os("REBORN_BLINNLIGHT")) {

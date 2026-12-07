@@ -2975,7 +2975,9 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                     let t1 = r.vec3(0x164);
                     let (mw, centre) = groups.to_world(o.ptr, m2 * r.mat3(0x11c), m2 * t1 + t2);
                     // Spotlights shine from the apex of their cone (local +Y end) down the axis.
-                    let par = o.class == "C3dParallelLight";
+                    // Bryce's parallel light is C3dCubeLight (see scene::LightKind): parallel rays down its
+                    // local -Y, in a square column (Light::column).
+                    let par = o.class == "C3dParallelLight" || (o.class == "C3dCubeLight" && crate::scene::parallel_columns());
                     let spot = !par && o.class != "C3dSphereLight" && mw.determinant().abs() > 1e-9;
                     let apex: f32 = std::env::var("REBORN_SPOTAPEX").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0);
                     let pos = if spot { centre + mw * Vec3::new(0.0, apex, 0.0) } else { centre };
@@ -3116,7 +3118,8 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                             // (0x08000040, 0x10000348). Which differing bit decides is not known; bit 4 of
                             // word 0x110 is taken. REBORN_WIRE_LIGHTALL draws every light.
                             wire_hidden: r.u32(0x110) & 0x4 != 0 && std::env::var_os("REBORN_WIRE_LIGHTALL").is_none(),
-                            kind: match o.class.as_str() { "C3dSphereLight" => crate::scene::LightKind::Radial, "C3dCubeLight" => crate::scene::LightKind::Parallel, "C3dPyramidLight" => crate::scene::LightKind::SquareSpot, _ => crate::scene::LightKind::Spot } });
+                            kind: match o.class.as_str() { "C3dSphereLight" => crate::scene::LightKind::Radial, "C3dCubeLight" => crate::scene::LightKind::Parallel, "C3dPyramidLight" => crate::scene::LightKind::SquareSpot, _ => crate::scene::LightKind::Spot },
+                            edge: if o.class == "C3dCubeLight" && o.data.len() >= 848 { [r.f32(840), r.f32(844)].map(|v| if v.is_finite() && (0.0..100.0).contains(&v) { v } else { 0.0 }) } else { [0.0; 2] } });
                     } else {
                         // A light without a usable intensity is still a light object to Fit in View
                         // (citydesertdusklanding's Square Light 6, intensity 0; real fitprobe7.sh counts its box).

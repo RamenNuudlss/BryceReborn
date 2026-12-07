@@ -517,6 +517,16 @@ scene (blurred mean difference over the document, `wfscore.py`).
   renders as before), and C3dPyramidLight records are now imported, as square spotlights.
   REBORN_WIRE_OLDSQUARE: as before (a square spotlight as a spotlight, a parallel light as a star);
   REBORN_LIGHT_SAMEY: new ones at y 3.
+- Parallel light rendering. Bryce's cube light beam (0x543380, vtable slot 0x1b4) lights a point
+  when, in the light's +-0.5 frame, y <= 0.5 and |x|, |z| <= 0.5: a square column straight down,
+  not the whole scene, edged by (1 - 4x^2)^a (1 - 4z^2)^b (exponents record 840 / 844). Real duck
+  with a new one (par_r render, par_s saved: intensity 5, flags 0x1100, matrix 2I at (0, 3.25, 0))
+  changes only a square on the water under it. Ours (Light::column, shadow rays only up to the
+  light's top face, falloff 1/(d + 1) from its centre): that square (83.2, 61.7, 175.0) real,
+  (85.8, 62.9, 175.2) ours, mean render difference 0.045, both for the saved file and a parallel
+  light made in our app (now intensity 5, falloff 1/(d + 1)). Before, ours lit everything (34875
+  pixels changed against real's 126). Imported C3dCubeLights now light this way too.
+  REBORN_OLDPARALLEL: as before.
 - **Imported lights** are drawn in their record's family colour (word 0x1e0; a new light's is
   (252, 239, 7)) from the record's matrix, doubled, with the same extra half height for a
   spotlight: real calypso's Cone Light 6 is a white pyramid the height and width of the light's
