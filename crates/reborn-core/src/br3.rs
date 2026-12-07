@@ -397,6 +397,15 @@ pub fn selected_bit(d: &[u8]) -> Option<bool> {
     Some((if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }) & 1 != 0)
 }
 
+/// Whether a placed record is Locked (Object Attributes): bit 1 of word 0x110. real/lock1: a new
+/// ellipsoid in the duck scene, Locked ticked and saved, goes from 0x00000000 to 0x00000002 there
+/// (and 0x10c gains 0x02); lighttut's Terrain 1, light house base, Cylinder 1 and Torus 1 carry it.
+pub fn locked_bit(d: &[u8]) -> Option<bool> {
+    let le = record_endian(d)?;
+    let b: [u8; 4] = d.get(0x110..0x114)?.try_into().ok()?;
+    Some((if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }) & 2 != 0)
+}
+
 /// A group record's saved-selection bit, bit 0 of its word 0x10c as for objects. Groups carry no
 /// "base" tag, so the byte order comes from the placement (real/gsel, arrangingobjectscompleted:
 /// the umbrella's Group 4 selected and saved, 0x40 -> 0x41; its members' own bits stay clear).
@@ -424,6 +433,22 @@ pub fn put_selected_bit(out: &mut [u8], r: usize, le: bool, on: bool) {
     let v = if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) };
     let v = (v & !1) | on as u32;
     out[r + 0x10c..r + 0x110].copy_from_slice(&if le { v.to_le_bytes() } else { v.to_be_bytes() });
+}
+
+/// Lock or unlock the record at `r` in a file as real Bryce saves it: bit 1 of words 0x10c and
+/// 0x110 (real/lock1: 0x08000040 / 0 -> 0x08000043 / 2 with the selection bit). Left alone when the
+/// record already says so.
+pub fn put_locked_bits(out: &mut [u8], r: usize, le: bool, on: bool) {
+    if out.get(r..).and_then(locked_bit) == Some(on) {
+        return;
+    }
+    for o in [r + 0x10c, r + 0x110] {
+        let Some(b) = out.get(o..o + 4) else { return };
+        let b: [u8; 4] = b.try_into().unwrap();
+        let v = if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) };
+        let v = if on { v | 2 } else { v & !2 };
+        out[o..o + 4].copy_from_slice(&if le { v.to_le_bytes() } else { v.to_be_bytes() });
+    }
 }
 
 /// Byte order of a record, from the "base" family tag.
@@ -484,6 +509,8 @@ pub struct Import {
     /// Objects saved selected (record word 0x10c bit 0, `selected_bit`): real Bryce 3D opens
     /// animatetutorcompleted with Beach Ball selected, torusballet with Torus 2.
     pub selected: Vec<usize>,
+    /// Objects saved Locked (`locked_bit`).
+    pub locked: Vec<usize>,
     /// Key times of each object's placement tracks by block id (SaveInfo::block); the animated
     /// camera's under u32::MAX.
     pub key_times: HashMap<u32, Vec<f64>>,
@@ -3626,6 +3653,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
         chain
     };
     let selected: Vec<usize> = object_ptrs.iter().enumerate().filter(|(_, p)| raw.iter().find(|o| o.ptr == **p).and_then(|o| selected_bit(&o.data)) == Some(true) || chains_of(**p).iter().any(|g| sel_groups.contains(g))).map(|(k, _)| k).collect();
+    let locked: Vec<usize> = object_ptrs.iter().enumerate().filter(|(_, p)| raw.iter().find(|o| o.ptr == **p).and_then(|o| locked_bit(&o.data)) == Some(true)).map(|(k, _)| k).collect();
     let object_chains: Vec<Vec<u32>> = object_ptrs
         .iter()
         .map(|&ptr| {
@@ -3640,7 +3668,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
         })
         .collect();
     let box_groups: Vec<u32> = box_tops.iter().map(|t| tops.iter().position(|x| x == t).map_or(0, |k| k as u32 + 1)).collect();
-    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub, wire_only, group_boxes, light_volumes }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, in_director, other_camera, sky_chips, info, sky_widgets, object_groups, box_groups, object_chains, box_chains, group_names: raw.iter().filter(|o| o.class == "C3dGroupType").map(|o| (o.ptr, o.name.clone())).collect(), selected, link_parent, key_times: KEY_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())), track_times: TRACK_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())) })
+    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub, wire_only, group_boxes, light_volumes }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, in_director, other_camera, sky_chips, info, sky_widgets, object_groups, box_groups, object_chains, box_chains, group_names: raw.iter().filter(|o| o.class == "C3dGroupType").map(|o| (o.ptr, o.name.clone())).collect(), selected, locked, link_parent, key_times: KEY_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())), track_times: TRACK_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())) })
 }
 
 /// Terrain record: 900-byte header then an N×N grid of 16-bit heights.

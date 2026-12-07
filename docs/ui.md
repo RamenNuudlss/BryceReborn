@@ -386,7 +386,14 @@ the Create palette (785, 295), then the light's E button (709, 575): `real/ll/s2
   * Rotate: XYZ Euler degrees
   * Size: world extent along each local axis, as Bryce shows for primitives
 * Click a field and type; Tab moves to the next field, Enter commits, ✓ applies (undoable) and ✗/Esc cancels.
-* Not built yet: the Neutral/Positive/Negative/Intersect boolean flags, Hidden/Locked/Show-as-box, and the Linking and Animation tabs.
+* **Locked.** Saved as bit 1 of record words 0x10c and 0x110 (real/lock1: a new ellipsoid in the duck
+  scene, Locked ticked and saved, 0x08000040 / 0 -> 0x08000043 / 2, with the selection bit). A locked
+  object's wireframe lines are half as strong (real/lock2 against real/nolock, deselected: darkness
+  locked / unlocked 0.489, 0.48-0.51 in every darkness band); selected it is drawn as usual. Files'
+  locked objects load locked: lighttut's Terrain 1, light house base, Cylinder 1 and Torus 1 are
+  the faint ones in real's view (blurred difference 0.492 -> 0.226). Locked objects are left out of
+  Select All. Toggling Locked is saved for objects read from the file. `REBORN_WIRE_LOCKFULL`: full
+  strength; `REBORN_NOFILELOCK`: neither read nor written.
 * **Boolean roles.** The Attributes dialog's Neutral/Positive/Negative/Intersect radios set the object's boolean role. A role takes effect only when the object is grouped (Objects ▸ Group); ungrouped, it's kept but does nothing, as in Bryce. In-app group ids start at 1,000,000 so they never collide with group pointers from the file.
 * Checked: a positive sphere grouped with a negative cube renders with the cube's corner carved out.
 
@@ -601,13 +608,12 @@ rule below stays open. On arrangingobjectscompleted's dunes alone 32 still wins 
 16 x 4 x 16), and side by side real's ridge shows about 32 lines there too; what favours 16 is
 line strength: real draws lighttut's terrain and lighthouse faint (darkest 173 on paper 210,
 ours 147; on arrangingobjectscompleted real 108, ours 90). Not the family colour (85 grey in
-both) and not depth cueing (ours with it on: 205, far too faint).. Per object (real darkness over
+both) and not depth cueing (ours with it on: 205, far too faint). Per object (real darkness over
 ours on the pixels our object covers alone, `REBORN_WIRE_ONLY`): in lighttut the two height fields
 are the faint ones (Terrain 1 0.49, the light house base 0.59) where Plane 1 and Cone 1 are 0.91
 and 0.92; in arrangingobjectscompleted the same terrain is 0.87, the Blanket 0.83, its primitives
-0.90-1.16. So it is not the class alone. Clicking real's depth cue control in wireframe (real/dc2,
-click and slow press) redraws nothing, the button included, so whether depth cueing was on is
-not settled. Open.
+0.90-1.16. So it is not the class alone. Solved: they are the locked ones (see Object Attributes, Locked); with them at half strength, 32
+lines a side suits lighttut better than 16 (0.226 against 0.310).
 
 Real scenes disagree about how many grid lines a terrain gets. Blurred difference with 16 / 32
 lines a side (`REBORN_WIRE_TLINES`): arrangingobjectscompleted 0.946 / 1.140, oldcanyon 6.633 /

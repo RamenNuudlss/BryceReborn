@@ -1406,6 +1406,14 @@ impl App {
                 set_layout(None, Some(self.doc_res));
                 self.ws.relayout();
                 let fsel = imp.selected.clone();
+                // Locked objects as saved (br3::locked_bit): drawn at half strength in the wireframe
+                // and left out of Select All. REBORN_NOFILELOCK: none locked.
+                self.obj_flags.clear();
+                if std::env::var_os("REBORN_NOFILELOCK").is_none() {
+                    for &i in &imp.locked {
+                        self.obj_flags.entry(i).or_default()[1] = true;
+                    }
+                }
                 self.scene_data = Some(imp.scene);
                 // The selection the file was saved with (real opens animatetutorcompleted with
                 // Beach Ball selected). REBORN_NOFILESEL: nothing selected.
@@ -2445,6 +2453,14 @@ impl App {
                 if let Some(s) = s {
                     let in_group = self.file_chains.get(i).and_then(|c| c.first()).is_some_and(|g| sel_groups.contains(g));
                     br3::put_selected_bit(&mut out, s.record, s.le, sel.contains(&i) && !in_group);
+                }
+            }
+        }
+        // Locked as set in Object Attributes (REBORN_NOFILELOCK: left as read).
+        if std::env::var_os("REBORN_NOFILELOCK").is_none() {
+            for (i, s) in srcs.iter().enumerate() {
+                if let Some(s) = s {
+                    br3::put_locked_bits(&mut out, s.record, s.le, self.obj_flags.get(&i).is_some_and(|f| f[1]));
                 }
             }
         }
@@ -5454,7 +5470,7 @@ impl App {
         // Lesson #3's sphere; mean screen difference 0.76 at 16 steps, 0.63 at 32).
         // REBORN_WIRE_MERGEHALF: 16 like objects made in the session.
         let merged_full = std::env::var_os("REBORN_WIRE_MERGEHALF").is_none();
-        let mut st = reborn_core::wire::WireStyle { depth_cue: self.depth_cue, hidden: flagged(0), origins: flagged(3), paper, sel_light: self.sel_light.filter(|_| self.selected.is_none()), half_res: (0..self.scene_data.as_ref().map_or(0, |s| s.objects.len())).filter(|&i| !matches!(self.links.get(i), Some(Some(_))) && !(merged_full && self.merged.get(i) == Some(&true))).collect(), ..Default::default() };
+        let mut st = reborn_core::wire::WireStyle { depth_cue: self.depth_cue, locked: flagged(1), hidden: flagged(0), origins: flagged(3), paper, sel_light: self.sel_light.filter(|_| self.selected.is_none()), half_res: (0..self.scene_data.as_ref().map_or(0, |s| s.objects.len())).filter(|&i| !matches!(self.links.get(i), Some(Some(_))) && !(merged_full && self.merged.get(i) == Some(&true))).collect(), ..Default::default() };
         st.rest = self.rest_boxes();
         st.dragging = matches!(self.obj_drag, Some((_, true)));
         if let Some((_, hover, true, (cx, cy))) = self.link_drag {

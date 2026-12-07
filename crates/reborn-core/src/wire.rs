@@ -11,6 +11,8 @@ pub struct WireStyle {
     pub selected: [u8; 4],
     /// Depth cueing: lines fade toward the background with distance from the camera.
     pub depth_cue: bool,
+    /// Locked objects (Object Attributes), drawn at half the usual strength.
+    pub locked: Vec<usize>,
     /// Objects not drawn (Attributes ▸ Hidden).
     pub hidden: Vec<usize>,
     /// Objects marked with an origin cross (Attributes ▸ Show Origin).
@@ -54,7 +56,7 @@ pub struct WireStyle {
 impl Default for WireStyle {
     fn default() -> Self {
         // Colours sampled from the original's wireframe view.
-        WireStyle { background: [222, 222, 222, 255], object: [90, 90, 90, 255], ground: [210, 120, 210, 255], selected: [220, 30, 30, 255], depth_cue: false, hidden: Vec::new(), origins: Vec::new(), near: 0.01, near_rel: 0.0, paper: false, sel_light: None, half_res: Vec::new(), link: None, dragging: false, rest: Vec::new(), shadow_alpha: 0.0, shadow_y: 0.0, camera_obj: None, motion: Vec::new() }
+        WireStyle { background: [222, 222, 222, 255], object: [90, 90, 90, 255], ground: [210, 120, 210, 255], selected: [220, 30, 30, 255], depth_cue: false, locked: Vec::new(), hidden: Vec::new(), origins: Vec::new(), near: 0.01, near_rel: 0.0, paper: false, sel_light: None, half_res: Vec::new(), link: None, dragging: false, rest: Vec::new(), shadow_alpha: 0.0, shadow_y: 0.0, camera_obj: None, motion: Vec::new() }
     }
 }
 
@@ -914,6 +916,15 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         if i >= scene.objects.len() + scene.wire_only.len().saturating_sub(scene.group_boxes) && !sel_full {
             let f = std::env::var("REBORN_WIRE_GROUPALPHA").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.5);
             col[3] = (255.0 * f.clamp(0.0, 1.0)) as u8;
+        }
+        // A locked object's lines are half as strong: real/lock2 against real/nolock, the same new
+        // ellipsoid in the duck scene deselected, darkness over the paper locked / unlocked 0.489
+        // (least squares; 0.48-0.51 in every darkness band). Real lighttut's four locked objects
+        // (Terrain 1, the light house base, Cylinder 1, Torus 1) are 0.48-0.59 of ours unhalved,
+        // its unlocked ones about 0.9. Selected, it is drawn as usual (real/lock1).
+        // REBORN_WIRE_LOCKFULL: full strength.
+        if style.locked.contains(&i) && !selected.contains(&i) && std::env::var_os("REBORN_WIRE_LOCKFULL").is_none() {
+            col[3] = (col[3] as f32 * 0.5).round() as u8;
         }
         // While a link or target drag is on, everything is drawn coarser. REBORN_WIRE_DRAGN=<steps>
         // (32: full detail).
