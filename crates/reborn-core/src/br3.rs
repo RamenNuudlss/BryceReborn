@@ -526,6 +526,8 @@ pub struct MatSave {
     pub record: usize,
     pub le: bool,
     pub tracks: Vec<(usize, Vec<usize>, usize)>,
+    /// The diffuse slot's C3dTexture record, for writing Deep Texture Editor edits back.
+    pub texture: Option<usize>,
 }
 
 impl<'a> Rec<'a> {
@@ -2132,7 +2134,12 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                             [field, field + 28].into_iter().find(|&f| o.data.get(f..f + vlen) == Some(&v0[..])).map(|f| (f, keys, vlen))
                         })
                         .collect();
-                    mat_saves.insert(o.id, MatSave { record: off, le, tracks });
+                    let texture = read_material(&o.data)
+                        .and_then(|m| m.diffuse_tex)
+                        .and_then(|p| all.iter().find(|t| t.class == "C3dTexture" && t.ptr == p))
+                        .and_then(|t| comp.block_range(t.id))
+                        .map(|(off, _)| off);
+                    mat_saves.insert(o.id, MatSave { record: off, le, tracks, texture });
                 }
             }
             let slot = match o.class.as_str() {
@@ -4277,6 +4284,18 @@ pub fn save_materials(out: &mut [u8], source: &[u8], sources: &[Option<SaveInfo>
                     if kk + vlen <= out.len() {
                         out[kk..kk + vlen].copy_from_slice(&v);
                     }
+                }
+            }
+        }
+        // A Deep Texture Editor edit replaces the diffuse texture: write what changed into the
+        // material's own C3dTexture record, against the record as the file has it. Only when the
+        // file's texture was taken as it is (one Bryce reproduces exactly), not an approximation
+        // standing in for it. REBORN_NOTEXSAVE: not written.
+        if let (Texture::Bryce { tex: a, .. }, Texture::Bryce { tex: b, .. }, Some(t)) = (&old.texture, &new.texture, ms.texture) {
+            if !std::sync::Arc::ptr_eq(a, b) && t < source.len() && std::env::var_os("REBORN_NOTEXSAVE").is_none() {
+                let le = source[t] == 1;
+                if let Some(file) = crate::btexture::Texture::parse(&source[t..], le).filter(|f| f.supported()) {
+                    crate::btexture::write_diff(&file, b, &mut out[t..], le);
                 }
             }
         }

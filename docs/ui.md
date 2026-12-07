@@ -984,6 +984,18 @@ earlier stand-in.
   0.6 / 0.4 / 0.3 / 0.6. REBORN_DTE_NOPSHADE leaves them unlit; REBORN_DTE_OLDSHAPES keeps the
   old cube and sphere.
 
+Saving (Ctrl+S after the editor's OK): the edited texture goes back into the material's own
+C3dTexture record (`btexture::write_diff`, called from `br3::save_materials`): only the fields
+that differ from the record as the file has it, each written as `Texture::parse` reads it (flags,
+noise and phase words, frequencies, filters, colour maps, matrices, blend modes, component
+count). No texture record is shared between materials (1044 diffuse textures over the 88
+library scenes), so the edit stays with its object. examples/texwrite: every one of the 3198
+texture records in the library writes nothing when unchanged and reads back each changed field.
+oldcanyon, its rock noise switched from RND Linear to Sine and saved: one byte differs (the noise
+word, 22 -> 6), and real Bryce opening that file shows Type Sine in its noise editor
+(real/texsave s6). Textures that ours only approximates are not written. REBORN_NOTEXSAVE: not
+written.
+
 Menu hover (real/dteh: noise editor Type menu open, cursor on Sine, Square, RND Linear): the
 item under the cursor gets the selection navy (10, 36, 106) across the menu, x 591..721, 19 rows
 (441..459, 460..478, 517..535) with white text; ours lands on the same pixels, and the tick on

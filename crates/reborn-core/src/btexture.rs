@@ -967,3 +967,101 @@ mod tests {
         }
     }
 }
+
+/// Write a DTE edit back into a C3dTexture record (`rec`: the whole record, `le`: its byte order):
+/// only the fields that differ between `old` (the record as parsed) and `new` are written, as the
+/// inverse of `Texture::parse`, so words the parser does not read stay as the file has them.
+/// Every texture record belongs to one material (none of the 1044 diffuse textures in the 88
+/// library scenes is named by two), so the edit reaches that object only.
+pub fn write_diff(old: &Texture, new: &Texture, rec: &mut [u8], le: bool) {
+    if rec.len() < BASE + 0x420 {
+        return;
+    }
+    let mut put = |o: usize, v: u32| {
+        let b = if le { v.to_le_bytes() } else { v.to_be_bytes() };
+        rec[BASE + o..BASE + o + 4].copy_from_slice(&b);
+    };
+    let col = |c: [u8; 3]| (c[2] as u32) << 16 | (c[1] as u32) << 8 | c[0] as u32;
+    let word = |ty: u32, mode: i32, oct: u32, acc: u32| (mode as u32 & 3) | (ty & 63) << 2 | (acc * 10 + oct % 10) << 8;
+    if old.ncomp != new.ncomp {
+        put(0, new.ncomp as u32);
+    }
+    if old.outputs != new.outputs {
+        put(4, new.outputs as u32);
+    }
+    for k in 0..2 {
+        if old.blend[k] != new.blend[k] {
+            put(8 + 4 * k, new.blend[k] as u32);
+        }
+    }
+    let cmap = |put: &mut dyn FnMut(usize, u32), o: usize, a: &ColourMap, b: &ColourMap| {
+        if a.mode != b.mode {
+            put(o, b.mode as u32);
+        }
+        for j in 0..3 {
+            if a.c[j] != b.c[j] {
+                put(o + 8 + 4 * j, col(b.c[j]));
+            }
+        }
+    };
+    let filt = |put: &mut dyn FnMut(usize, u32), o: usize, a: &Filter, b: &Filter| {
+        if a.kind != b.kind {
+            put(o, b.kind as u32);
+        }
+        if a.n != b.n {
+            put(o + 4, b.n as u32);
+        }
+        if a.gain != b.gain {
+            put(o + 8, b.gain.to_bits());
+        }
+        if a.bias != b.bias {
+            put(o + 12, b.bias.to_bits());
+        }
+    };
+    cmap(&mut put, 0x3c, &old.colour, &new.colour);
+    if let (Some(a), Some(b)) = (&old.gfilter, &new.gfilter) {
+        filt(&mut put, 0x2c, a, b);
+    }
+    for (k, &c) in COMPS.iter().enumerate() {
+        let (Some(a), Some(b)) = (old.comps.get(k), new.comps.get(k)) else { continue };
+        let flags = if a.has_colour != b.has_colour { (b.flags & !2) | if b.has_colour { 2 } else { 0 } } else { b.flags };
+        if flags != a.flags {
+            put(c, flags as u32);
+        }
+        if (a.ntype, a.mode, a.octaves, a.acc) != (b.ntype, b.mode, b.octaves, b.acc) {
+            put(c + 8, word(b.ntype, b.mode, b.octaves, b.acc));
+        }
+        if (a.t_type, a.t_mode, a.t_oct, a.t_acc) != (b.t_type, b.t_mode, b.t_oct, b.t_acc) {
+            put(c + 0x20, word(b.t_type, b.t_mode, b.t_oct, b.t_acc));
+        }
+        // The turbulence amount is an integer tenth in the file (see parse).
+        if a.turb != b.turb {
+            put(c + 0x24, (b.turb * 10.0).round() as i32 as u32);
+        }
+        for j in 0..5 {
+            if a.np[j] != b.np[j] {
+                put(c + 0xc + 4 * j, b.np[j] as u32);
+            }
+            if a.tp[j] != b.tp[j] {
+                put(c + 0x28 + 4 * j, b.tp[j] as u32);
+            }
+        }
+        filt(&mut put, c + 0x3c, &a.filter, &b.filter);
+        cmap(&mut put, c + 0x4c, &a.colour, &b.colour);
+        for (o, ma, mb) in [(c + 0x60, &a.m, &b.m), (c + 0xb8, &a.t, &b.t)] {
+            if ma != mb {
+                for j in 0..9 {
+                    let v = mb[j].to_bits();
+                    let (lo, hi) = (v as u32, (v >> 32) as u32);
+                    if le {
+                        put(o + 8 * j, lo);
+                        put(o + 8 * j + 4, hi);
+                    } else {
+                        put(o + 8 * j, hi);
+                        put(o + 8 * j + 4, lo);
+                    }
+                }
+            }
+        }
+    }
+}
