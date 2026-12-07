@@ -523,10 +523,20 @@ impl Dte {
             }
         };
         let style = |n: &str| self.ui.styles.get(n).map(|st| (st.font.clone(), st.size, st.argb));
+        // Panel texts sit lower than the top-of-rect baseline: real (real/dte4 s7, WAVE60) has
+        // a, b, c and the noise and phase values 3 px down and the filter's name 2 px down
+        // (measured on the ink; the blend-mode names, drawn the same way, already match).
+        // REBORN_DTE_TEXTTOP: as before.
+        let down = |st: &str| match st {
+            _ if std::env::var_os("REBORN_DTE_TEXTTOP").is_some() => 0,
+            "filter list" => 2,
+            _ => 3,
+        };
         let put = |px: &mut [[u8; 4]], st: &str, el: &str, s: &str| {
             if let Some((font, size, argb)) = style(st) {
                 let r = self.el(el);
-                if !ftext(px, [ox + r.0, oy + r.1, ox + r.2, oy + r.3], s, &font, size, argb, 0x80) {
+                let d = down(st);
+                if !ftext(px, [ox + r.0, oy + r.1 + d, ox + r.2, oy + r.3 + d], s, &font, size, argb, 0x80) {
                     text(px, ox + r.0 + 2, oy + r.1 + 4, s, [20, 20, 20, 255]);
                 }
             }
@@ -542,6 +552,15 @@ impl Dte {
                 continue;
             }
             img(px, n, self.el(n));
+            // The noise and phase panels' edit button rests lit: real (real/dte4 s5, s7) shows
+            // "np edit prelite" at 3/4 opacity as soon as either panel opens (13 -> 0.7 levels
+            // over the button). REBORN_DTE_NOEDITLIGHT leaves it dark.
+            if k != 1 && std::env::var_os("REBORN_DTE_NOEDITLIGHT").is_none() {
+                if let Some(i) = self.ui.images.get("np edit prelite") {
+                    let r = self.el(if k == 0 { "noise edit" } else { "phase edit" });
+                    reborn_core::ui::blit_k(px, w, h, i, ox + r.0, oy + r.1, 192, true);
+                }
+            }
             match k {
                 1 => {
                     let f = self.filter_val();

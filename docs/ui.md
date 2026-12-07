@@ -934,7 +934,16 @@ earlier stand-in.
   top pixels real leaves dark, at columns 1 and 31, not explained); filter panel 3.99 -> 3.35.
   The modern editor plots the same curve. REBORN_DTE_OLDCURVE: the filter at constant slope.
 
-Open: the noise and phase panels' green edit light; the noise editor, the cube and sphere previews
+- **Edit light and panel text** (real/dte4 s5, s7). The noise and phase panels' edit button
+  ("noise edit", "phase edit": no states of their own) rests lit as soon as its panel opens:
+  "np edit prelite" at 3/4 opacity (13 -> 0.3 levels over the button). The panel texts are
+  lower than the top-of-rect baseline the blend-mode names use: a, b, c and the noise and
+  phase values (sizes 11 and 12 in 16 px rects) 3 px, the filter's name (14 in 19) 2 px. All
+  these txels have flags 0x23 (`txels` example); what places them is not decoded. Filter panel
+  3.35 -> 1.65, noise 1.21 -> 1.02, phase 1.70 -> 1.50. REBORN_DTE_NOEDITLIGHT and
+  REBORN_DTE_TEXTTOP restore the earlier drawing.
+
+Open: the noise editor, the cube and sphere previews
 and hover in the editor's menus were not compared.
 
 ### Hover
