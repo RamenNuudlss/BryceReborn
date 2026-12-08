@@ -1279,8 +1279,21 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         // (Terrain 1, the light house base, Cylinder 1, Torus 1) are 0.48-0.59 of ours unhalved,
         // its unlocked ones about 0.9. Selected, it is drawn as usual (real/lock1).
         // REBORN_WIRE_LOCKFULL: full strength.
+        // Bryce itself (0x5d3f02-0x5d3fa0): when the object or a group above it has flag +0x878
+        // bit 1 (vtable +0xb4 = 0x575ec0), its colour is moved 0.6 of the way (0x3f19999a) to the
+        // fade colour 0xcacaca, per channel in floats of 1/255, truncated; it is drawn at the
+        // usual strength. REBORN_WIRE_LOCKHALF: the fitted half opacity instead.
+        // The shadow pass takes the colour before this (0x5d3fed works from the +0x888 floats).
+        let shadow_col = col;
         if style.locked.contains(&i) && !selected.contains(&i) && std::env::var_os("REBORN_WIRE_LOCKFULL").is_none() {
-            col[3] = (col[3] as f32 * 0.5).round() as u8;
+            if std::env::var_os("REBORN_WIRE_LOCKHALF").is_some() {
+                col[3] = (col[3] as f32 * 0.5).round() as u8;
+            } else {
+                for ch in 0..3 {
+                    let v = col[ch] as f32 * (1.0 / 255.0);
+                    col[ch] = ((v + (202.0 / 255.0 - v) * 0.6) * 255.0) as u8;
+                }
+            }
         }
         // While a link or target drag is on, everything is drawn coarser. REBORN_WIRE_DRAGN=<steps>
         // (32: full detail).
@@ -1329,7 +1342,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                     front.push(true);
                 }
             }
-            base.push(col);
+            base.push(shadow_col);
             let col = match fade {
                 Some((near, k)) => {
                     let zm = ((wa - pr.pos).dot(pr.fwd) + (wb - pr.pos).dot(pr.fwd)) * 0.5;

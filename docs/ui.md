@@ -148,6 +148,11 @@ outside the repo).
   strength fitted before the depth fade existed is gone). Blurred difference:
   arrangingobjectscompleted 1.37 → 0.52, thelight 0.77 → 0.64, calypso 0.70 → 0.65, lighttut
   1.22 → 1.17. REBORN_WIRE_GROUPALPHA=0.5: the old rule.
+* **Locked objects.** When an object or a group above it has flag +0x878 bit 1 (vtable +0xb4 =
+  0x575ec0), 0x5d3f02–0x5d3fa0 moves its colour 0.6 of the way (0x3f19999a) to 0xcacaca, per
+  channel in floats of 1/255, truncated, and it is drawn at the usual strength; its shadow still
+  starts from the unlocked colour. Blurred difference: lighttut 1.17 → 0.69, the rest unchanged.
+  REBORN_WIRE_LOCKHALF: the earlier fitted half opacity.
 * **Depth fade.** Every object line moves toward (202, 202, 202) with depth (view flag +0x1df, set
   to 1 at 0x5d21b1 / 0x5d2280 and never cleared, so the Depth Cue button does not touch it). Near
   and far are the camera depths of the eight corners of the scene's world box (0x56dc40,
