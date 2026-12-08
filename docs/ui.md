@@ -126,6 +126,17 @@ outside the repo).
   view border and none of it shows. Blurred difference: arrangingobjectscompleted 1.82 → 1.68,
   lighttut 1.48 → 1.29, oldcanyon 0.20 → 0.15, thelight 1.09 → 0.77, the rest unchanged.
   REBORN_WIRE_NOCLIP2D: no clip.
+* **Ground shadows.** The wire loop 0x5d39f0 runs the object list twice while view +0x1de is set;
+  the first run sets +0x1f8 and is the shadow pass. There the line-list add (0x5d30a0) sets both
+  ends' world y to 0 after the underground cut (0x5d322b) and draws the segment with the ordinary
+  rasteriser in the shadow colour +0x1d0, depth-faded toward +0x1d4 (0xcacaca) like any line
+  (0x5d32c5). That colour is the object's (+0x888) moved 0.8 of the way to 0xcacaca, per channel
+  in floats of 1/255, truncated (0x5d3fed–0x5d4097; 0.8 = 0x3f4ccccd); a selected object's is
+  0xb09090 (0x5d40ae). Ground planes also take the depth fade (their lines go through the same
+  add). Blurred difference against the line-clip build: calypso 1.70 → 0.70, duck 0.30 → 0.05,
+  oldcanyon 0.15 → 0.08, statue 0.71 → 0.61, arrangingobjectscompleted 1.68 → 1.46, lighttut
+  1.29 → 1.22, thelight 0.77 (unchanged). REBORN_WIRE_OLDSHADOW: the earlier fitted shadows (the
+  object colour at 0.1); REBORN_WIRE_PLANENOFADE: planes unfaded.
 * **Depth fade.** Every object line moves toward (202, 202, 202) with depth (view flag +0x1df, set
   to 1 at 0x5d21b1 / 0x5d2280 and never cleared, so the Depth Cue button does not touch it). Near
   and far are the camera depths of the eight corners of the scene's world box (0x56dc40,

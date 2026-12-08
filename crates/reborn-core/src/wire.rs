@@ -1092,6 +1092,8 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
     let layered = style.paper && if bryce_raster() { blend == "layers" } else { blend != "over" };
     // Every object stroke in world space, so the ground shadows can go down first.
     let mut strokes: Vec<(Vec3, Vec3, [u8; 4], usize)> = Vec::new();
+    // Each stroke's colour before the depth fade (the shadow pass derives its own from it).
+    let mut base: Vec<[u8; 4]> = Vec::new();
     // Bryce fades every object line toward (202, 202, 202) with its depth (view flag +0x1df, on by
     // default at 0x5d2280): the scene's box (0x56dc40) gives the nearest and farthest camera depths
     // of its eight corners (0x5d36fc-0x5d3906, the camera matrix +0x210), +0x1f4 = 0.5 (+0x1e8) /
@@ -1219,7 +1221,20 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             for k in -n..=n {
                 let f = k as f32 * ext / n as f32;
                 for (a, b) in [(Vec3::new(f, y, -ext), Vec3::new(f, y, ext)), (Vec3::new(-ext, y, f), Vec3::new(ext, y, f))] {
-                    strokes.push((m * a + t, m * b + t, if selected.contains(&i) { style.selected } else { fam.unwrap_or(style.ground) }, i));
+                    let c = if selected.contains(&i) { style.selected } else { fam.unwrap_or(style.ground) };
+                    let (wa, wb) = (m * a + t, m * b + t);
+                    base.push(c);
+                    // Plane lines go through the same line-list add (0x5d30a0) and so get the
+                    // depth fade like any other. REBORN_WIRE_PLANENOFADE: unfaded.
+                    let mut fc = c;
+                    if let Some((near, k)) = fade.filter(|_| std::env::var_os("REBORN_WIRE_PLANENOFADE").is_none()) {
+                        let zm = ((wa - pr.pos).dot(pr.fwd) + (wb - pr.pos).dot(pr.fwd)) * 0.5;
+                        let t = (((zm - near) * k * 256.0) as i32).clamp(0, 256);
+                        for ch in 0..3 {
+                            fc[ch] = (fc[ch] as i32 + ((202 - fc[ch] as i32) * t >> 8)) as u8;
+                        }
+                    }
+                    strokes.push((wa, wb, fc, i));
                 }
             }
             continue;
@@ -1292,6 +1307,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                     front.push(true);
                 }
             }
+            base.push(col);
             let col = match fade {
                 Some((near, k)) => {
                     let zm = ((wa - pr.pos).dot(pr.fwd) + (wb - pr.pos).dot(pr.fwd)) * 0.5;
@@ -1310,9 +1326,11 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
     if let Some(cam) = style.camera_obj.as_ref().filter(|_| std::env::var_os("REBORN_WIRE_NOCAMOBJ").is_none()) {
         for (a, b) in camera_strokes(cam, w, h, style.shadow_y) {
             strokes.push((a, b, style.object, CAMERA_STROKE));
+            base.push(style.object);
         }
         for (a, b) in camera_body(cam, w, h) {
             strokes.push((a, b, [90, 96, 222, 255], CAMERA_BODY));
+            base.push([90, 96, 222, 255]);
         }
     }
     front.resize(strokes.len(), false);
@@ -1349,7 +1367,47 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         let mut selsh: Vec<[u8; 4]> = Vec::new();
         let mut layer = Layer::new(w, h, layered);
         let (mut prev, mut k) = (usize::MAX, 0usize);
-        for (a, b, c, i) in strokes.iter() {
+        // Bryce's shadow pass (view +0x1f8, the first of the two passes of 0x5d39f0, run while
+        // +0x1de is set): the line-list add (0x5d30a0) sets both ends' world y to 0 after the
+        // underground cut (0x5d322b) and draws the segment with the ordinary rasteriser in the
+        // shadow colour +0x1d0, depth-faded toward +0x1d4 (0xcacaca) like any line (0x5d32c5). That
+        // colour is the object's (+0x888) moved 0.8 of the way to 0xcacaca, per channel in floats
+        // of 1/255 and truncated (0x5d3fed-0x5d4097: 0x597860 scale by 0.8 = 0x3f4ccccd, 0x597510
+        // add); a selected object's is 0xb09090 (0x5d40ae). Strokes already on the ground are
+        // drawn too. REBORN_WIRE_OLDSHADOW: the earlier fitted shadows (object colour at 0.1).
+        let bryce_shadow = bryce_raster() && std::env::var_os("REBORN_WIRE_OLDSHADOW").is_none();
+        for (si, (a, b, c, i)) in strokes.iter().enumerate() {
+            if bryce_shadow && *i != CAMERA_STROKE {
+                k = if *i == prev { k + 1 } else { 0 };
+                prev = *i;
+                if (per_tri(*i) && k % 3 == 0) || sel_over(*i) {
+                    layer.cur = usize::MAX - 1;
+                }
+                layer.next(*i, &mut px);
+                let (fa, fb) = (Vec3::new(a.x, g, a.z), Vec3::new(b.x, g, b.z));
+                let c0 = base[si];
+                let mut sc = if selected.contains(i) && *i < nobj {
+                    [0xb0, 0x90, 0x90, c0[3]]
+                } else {
+                    let mut o = c0;
+                    for ch in 0..3 {
+                        let v = c0[ch] as f32 * (1.0 / 255.0);
+                        o[ch] = ((v + (202.0 / 255.0 - v) * 0.8) * 255.0) as u8;
+                    }
+                    o
+                };
+                if let Some((near, kk)) = fade {
+                    let zm = ((fa - pr.pos).dot(pr.fwd) + (fb - pr.pos).dot(pr.fwd)) * 0.5;
+                    let t = (((zm - near) * kk * 256.0) as i32).clamp(0, 256);
+                    for ch in 0..3 {
+                        sc[ch] = (sc[ch] as i32 + ((202 - sc[ch] as i32) * t >> 8)) as u8;
+                    }
+                }
+                if let Some((sa, sb)) = pr.segment_z(fa, fb) {
+                    layer.line(&mut px, Pen { alpha: pen.alpha * sc[3] as f32 / 255.0, ..pen }, sa, sb, [sc[0], sc[1], sc[2], 255]);
+                }
+                continue;
+            }
             k = if *i == prev { k + 1 } else { 0 };
             prev = *i;
             let sel_sh = sel_shadow.is_some() && selected.contains(i);
