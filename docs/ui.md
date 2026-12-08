@@ -318,6 +318,22 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
   * A selected light is drawn as a red wire sphere with the same box and chiclets; ours shows a
     star and none of them.
 
+## Window art is copied, not blended
+
+Dialog and lab backgrounds are laid down with `ui::copy_art`: a plain copy of the art's colour, as
+Axiom draws a window's own background. Before, they were blended with alpha 255, which gives
+d + (s − d)·255/256. That left the art 1–2 levels toward whatever was underneath, and twice where
+the art was first laid on a grey fill. Real Bryce shows the art's own values: art 96 shows as 96,
+where the blend gave 94. Changes in mean difference over each dialog (exact pixels in brackets):
+
+* Deep Texture Editor (real/dte3): 1.65 → 0.26.
+* Light Lab (real/ll): 2.54 → 1.66 (39% → 84%).
+* Object Attributes (real/attr): 2.71 → 1.54 (18% → 84%).
+* Families (real/fam): 0.18 → 0.17.
+
+The colour dialog, forms, picture editor, quick textures and the time room use the same call.
+`REBORN_BLENDBG` blends as before.
+
 ## Light Lab (editlight.dat)
 
 Matched against the real "Edit Lights" dialog. The capture opens duck, clicks the radial light in

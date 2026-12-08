@@ -35,10 +35,6 @@ pub struct Family {
     seen: std::cell::Cell<Option<[u8; 3]>>,
 }
 
-fn opaque(i: &Image) -> Image {
-    Image { w: i.w, h: i.h, px: i.px.iter().map(|p| [p[0], p[1], p[2], 255]).collect() }
-}
-
 impl Family {
     /// `colour`: the selection's present family colour (None: the default family).
     pub fn open(bryce: &std::path::Path, colour: Option<[u8; 3]>) -> Option<Family> {
@@ -47,7 +43,7 @@ impl Family {
         for n in ["family title", "family background", "family color bar"] {
             let Some(e) = ui.elements.iter().find(|e| e.name == n) else { continue };
             if let Some(i) = ui.images.get(n) {
-                blit(&mut bg.px, bg.w, bg.h, &opaque(i), e.rect.left, e.rect.top);
+                reborn_core::ui::copy_art(&mut bg.px, bg.w, bg.h, i, e.rect.left, e.rect.top);
             }
         }
         for (n, e) in [("cancel normal", "cancel"), ("ok normal", "ok")] {
@@ -80,7 +76,7 @@ impl Family {
     }
 
     pub fn draw(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, ftext: FText) {
-        blit(px, w, h, &self.background, ox, oy);
+        reborn_core::ui::copy_art(px, w, h, &self.background, ox, oy);
         let fill = |px: &mut [[u8; 4]], r: (i32, i32, i32, i32), c: [u8; 3]| {
             for y in (oy + r.1).max(0)..(oy + r.3).min(h as i32) {
                 for x in (ox + r.0).max(0)..(ox + r.2).min(w as i32) {

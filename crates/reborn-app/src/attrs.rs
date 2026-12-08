@@ -62,10 +62,6 @@ pub type FText<'a> = &'a dyn Fn(&mut [[u8; 4]], [i32; 4], &str, &str, f32, u32, 
 
 pub const FLAGS: [&str; 4] = ["hidden check", "locked check", "show as box check", "show origin check"];
 
-fn opaque(i: &Image) -> Image {
-    Image { w: i.w, h: i.h, px: i.px.iter().map(|p| [p[0], p[1], p[2], 255]).collect() }
-}
-
 /// Placement → (offset, rotate degrees, size): world = R · diag(size) · local (unit shapes) + t.
 pub fn decompose(m: Mat3, t: Vec3) -> [f32; 9] {
     let size = Vec3::new(m.x_axis.length(), m.y_axis.length(), m.z_axis.length());
@@ -85,7 +81,7 @@ impl Attrs {
         let mut bg = Image { w: W as usize, h: H as usize, px: vec![[80, 80, 80, 255]; (W * H) as usize] };
         for (n, x, y) in [("edit objattrs title", 0, 0), ("tab 1 back", 0, 20)] {
             if let Some(i) = ui.images.get(n) {
-                blit(&mut bg.px, bg.w, bg.h, &opaque(i), x, y);
+                reborn_core::ui::copy_art(&mut bg.px, bg.w, bg.h, i, x, y);
             }
         }
         // The strip beside the buttons takes its colour element (as the Light Lab's does).
@@ -114,7 +110,7 @@ impl Attrs {
     }
 
     pub fn draw(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, text: &dyn Fn(&mut [[u8; 4]], i32, i32, &str, [u8; 4]), ftext: FText) {
-        blit(px, w, h, &self.background, ox, oy);
+        reborn_core::ui::copy_art(px, w, h, &self.background, ox, oy);
         if self.tabs.draw(&self.ui, px, w, h, ox, oy, text, ftext) {
             return;
         }

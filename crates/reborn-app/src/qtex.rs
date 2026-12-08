@@ -37,17 +37,13 @@ pub struct QuickTex {
     status: String,
 }
 
-fn opaque(i: &Image) -> Image {
-    Image { w: i.w, h: i.h, px: i.px.iter().map(|p| [p[0], p[1], p[2], 255]).collect() }
-}
-
 impl QuickTex {
     pub fn open(bryce: &std::path::Path, tex: &Texture, perm: Arc<Perm>, name: &str) -> Option<QuickTex> {
         let ui = UiFile::load(&bryce.join("Data").join("edit3dtexture.dat")).ok()?;
         let mut bg = Image { w: W as usize, h: H as usize, px: vec![[150, 150, 150, 255]; (W * H) as usize] };
         for n in ["edit 3dtexture title", "edit 3dtexture preview bk", "controls background", "components background"] {
             if let (Some(e), Some(i)) = (ui.elements.iter().find(|e| e.name == n), ui.images.get(n)) {
-                blit(&mut bg.px, bg.w, bg.h, &opaque(i), e.rect.left, e.rect.top);
+                reborn_core::ui::copy_art(&mut bg.px, bg.w, bg.h, i, e.rect.left, e.rect.top);
             }
         }
         for (b, face) in [("ok", "ok normal"), ("cancel", "cancel normal")] {
@@ -129,7 +125,7 @@ impl QuickTex {
     }
 
     pub fn draw(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, text: &dyn Fn(&mut [[u8; 4]], i32, i32, &str, [u8; 4])) {
-        blit(px, w, h, &self.background, ox, oy);
+        reborn_core::ui::copy_art(px, w, h, &self.background, ox, oy);
         let fill = |px: &mut [[u8; 4]], r: (i32, i32, i32, i32), c: [u8; 4]| {
             for y in (oy + r.1).max(0)..(oy + r.3).min(h as i32) {
                 for x in (ox + r.0).max(0)..(ox + r.2).min(w as i32) {

@@ -27,10 +27,6 @@ pub struct ColorDialog {
     editing: Option<(usize, String)>,
 }
 
-fn opaque(i: &Image) -> Image {
-    Image { w: i.w, h: i.h, px: i.px.iter().map(|p| [p[0], p[1], p[2], 255]).collect() }
-}
-
 /// RGB -> HSV, all 0..1.
 pub fn rgb_hsv(c: Vec3) -> Vec3 {
     let (mx, mn) = (c.max_element(), c.min_element());
@@ -93,7 +89,7 @@ impl ColorDialog {
         let (w, h) = (bg_el.rect.right.max(1), bg_el.rect.bottom.max(1) + 1);
         let mut bg = Image { w: w as usize, h: h as usize, px: vec![[200, 200, 200, 255]; (w * h) as usize] };
         if let Some(i) = ui.images.get("color picker background") {
-            blit(&mut bg.px, bg.w, bg.h, &opaque(i), 0, 0);
+            reborn_core::ui::copy_art(&mut bg.px, bg.w, bg.h, i, 0, 0);
         }
         for (b, face) in [("ok", "ok normal"), ("cancel", "cancel normal")] {
             if let (Some(e), Some(i)) = (ui.elements.iter().find(|e| e.name == b), ui.images.get(face)) {
@@ -140,7 +136,7 @@ impl ColorDialog {
     }
 
     pub fn draw(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, text: &dyn Fn(&mut [[u8; 4]], i32, i32, &str, [u8; 4])) {
-        blit(px, w, h, &self.background, ox, oy);
+        reborn_core::ui::copy_art(px, w, h, &self.background, ox, oy);
         let put = |px: &mut [[u8; 4]], x: i32, y: i32, c: [u8; 4]| {
             let (x, y) = (ox + x, oy + y);
             if x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h {

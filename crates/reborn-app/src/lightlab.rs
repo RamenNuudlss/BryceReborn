@@ -29,10 +29,6 @@ pub struct LightLab {
     bryce: std::path::PathBuf,
 }
 
-fn opaque(i: &Image) -> Image {
-    Image { w: i.w, h: i.h, px: i.px.iter().map(|p| [p[0], p[1], p[2], 255]).collect() }
-}
-
 /// A procedural texture gel (stripes of light, Bryce's "texture gel" look) as a picture.
 pub fn texture_gel() -> Image {
     let n = 64;
@@ -61,7 +57,7 @@ impl LightLab {
         for n in ["edit light title", "edit light background", "bottom color strip"] {
             let Some(e) = ui.elements.iter().find(|e| e.name == n) else { continue };
             if let Some(i) = ui.images.get(n) {
-                blit(&mut bg.px, bg.w, bg.h, &opaque(i), e.rect.left, e.rect.top);
+                reborn_core::ui::copy_art(&mut bg.px, bg.w, bg.h, i, e.rect.left, e.rect.top);
             } else if let Some(c) = ui.colors.get(n) {
                 // A colour element (the bottom strip, 113 grey in the real Light Lab).
                 for y in e.rect.top.max(0)..e.rect.bottom.min(h) {
@@ -154,7 +150,7 @@ impl LightLab {
     }
 
     pub fn draw(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, text: &dyn Fn(&mut [[u8; 4]], i32, i32, &str, [u8; 4])) {
-        blit(px, w, h, &self.background, ox, oy);
+        reborn_core::ui::copy_art(px, w, h, &self.background, ox, oy);
         for (n, v) in [("light intensity", self.intensity01()), ("light softness", self.light.softness)] {
             let r = self.rect(n);
             if let Some(i) = self.knob(n, v) {

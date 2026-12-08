@@ -636,6 +636,20 @@ pub fn blit(dst: &mut [[u8; 4]], w: usize, h: usize, img: &Image, x: i32, y: i32
     blit_alpha(dst, w, h, img, x, y, 256)
 }
 
+/// Lay window art down the way Axiom draws a window's own background: a plain copy of its colour
+/// (BlendIVs at weight 256), whatever the art's alpha. Blending it with alpha 255 instead gives
+/// d + (s - d) * 255 / 256, a level or two toward whatever was underneath; real Bryce shows the
+/// art's own values (Deep Texture Editor, real/dte3: art 96 shows as 96, the blend gave 94).
+/// REBORN_BLENDBG blends with alpha as before.
+pub fn copy_art(dst: &mut [[u8; 4]], w: usize, h: usize, img: &Image, x: i32, y: i32) {
+    if std::env::var_os("REBORN_BLENDBG").is_some() {
+        let o = Image { w: img.w, h: img.h, px: img.px.iter().map(|p| [p[0], p[1], p[2], 255]).collect() };
+        blit(dst, w, h, &o, x, y);
+    } else {
+        blit_k(dst, w, h, img, x, y, OPAQUE, false);
+    }
+}
+
 /// `blit_alpha` opacity that ignores the image's alpha plane and copies every pixel.
 pub const OPAQUE: u32 = u32::MAX;
 

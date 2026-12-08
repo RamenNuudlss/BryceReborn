@@ -66,10 +66,6 @@ pub struct Form {
     sel_all: bool,
 }
 
-fn opaque(i: &Image) -> Image {
-    Image { w: i.w, h: i.h, px: i.px.iter().map(|p| [p[0], p[1], p[2], 255]).collect() }
-}
-
 impl Form {
     /// `fields` and `checks` name elements of `file`; `radios` lists exclusive check groups.
     pub fn open(bryce: &std::path::Path, file: &str, fields: &[(&str, f32)], checks: &[(&str, bool)], radios: &[&[&str]]) -> Option<Form> {
@@ -117,7 +113,7 @@ impl Form {
         }
         for (e, i) in panels {
             if old {
-                blit(&mut bg.px, bg.w, bg.h, &opaque(i), e.rect.left, e.rect.top);
+                reborn_core::ui::copy_art(&mut bg.px, bg.w, bg.h, i, e.rect.left, e.rect.top);
             } else {
                 reborn_core::ui::blit_alpha(&mut bg.px, bg.w, bg.h, i, e.rect.left, e.rect.top, reborn_core::ui::OPAQUE);
             }
@@ -307,7 +303,7 @@ impl Form {
         if ft.is_some() {
             return self.draw_new(px, w, h, ox, oy, text, ft.unwrap());
         }
-        blit(px, w, h, &self.background, ox, oy);
+        reborn_core::ui::copy_art(px, w, h, &self.background, ox, oy);
         if let Some(t) = &self.tabs {
             if t.draw(&self.ui, px, w, h, ox, oy, text, &|p, r, s, _f, _size, argb, _flags| {
                 text(p, r[0], r[1] + 2, s, [(argb >> 16) as u8, (argb >> 8) as u8, argb as u8, 255]);

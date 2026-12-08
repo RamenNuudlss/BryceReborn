@@ -75,10 +75,6 @@ pub struct Dte {
     hover: Option<(String, Option<(String, i32, i32)>)>,
 }
 
-fn opaque(i: &Image) -> Image {
-    Image { w: i.w, h: i.h, px: i.px.iter().map(|p| [p[0], p[1], p[2], 255]).collect() }
-}
-
 /// A plain component: 3D noise of type 12 (the widest-ranging of the exact types), 4 octaves,
 /// black to white.
 pub fn default_component() -> Component {
@@ -132,7 +128,7 @@ impl Dte {
         let ui = UiFile::load(&bryce.join("Data").join("dteditors.dat")).map_err(|e| eprintln!("bryce-reborn: {e}")).ok()?;
         let mut bg = Image { w: W as usize, h: H as usize, px: vec![[60, 60, 60, 255]; (W * H) as usize] };
         if let Some(i) = ui.images.get("dte background") {
-            blit(&mut bg.px, bg.w, bg.h, &opaque(i), 0, 0);
+            reborn_core::ui::copy_art(&mut bg.px, bg.w, bg.h, i, 0, 0);
         }
         let mut tex = tex.clone();
         if tex.comps.is_empty() {
@@ -401,7 +397,8 @@ impl Dte {
     }
 
     pub fn draw(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, text: &dyn Fn(&mut [[u8; 4]], i32, i32, &str, [u8; 4]), ftext: crate::attrs::FText) {
-        blit(px, w, h, &self.background, ox, oy);
+        // Copied, not blended (ui::copy_art; REBORN_BLENDBG blends).
+        reborn_core::ui::copy_art(px, w, h, &self.background, ox, oy);
         if std::env::var_os("REBORN_DTE_OLD").is_none() {
             self.draw_parts(px, w, h, ox, oy, ftext);
             self.draw_panels(px, w, h, ox, oy, text, ftext);

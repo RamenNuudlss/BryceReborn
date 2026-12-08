@@ -70,7 +70,7 @@ impl PictEdit {
         let ui = UiFile::load(&bryce.join("Data").join("picttextures.dat")).ok()?;
         let mut bg = Image { w: W as usize, h: H as usize, px: vec![[60, 60, 60, 255]; (W * H) as usize] };
         if let Some(i) = ui.images.get("picttextures background") {
-            blit(&mut bg.px, bg.w, bg.h, &opaque(i), 0, 0);
+            reborn_core::ui::copy_art(&mut bg.px, bg.w, bg.h, i, 0, 0);
         }
         let mut library: Vec<(String, Image)> = std::fs::read_dir(folder())
             .into_iter()
@@ -100,7 +100,7 @@ impl PictEdit {
     }
 
     pub fn draw(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, text: &dyn Fn(&mut [[u8; 4]], i32, i32, &str, [u8; 4])) {
-        blit(px, w, h, &self.background, ox, oy);
+        reborn_core::ui::copy_art(px, w, h, &self.background, ox, oy);
         for (n, img) in [("pict preview", self.pict.clone()), ("alpha preview", self.alpha.clone()), ("total preview", self.total())] {
             if let Some(img) = img {
                 let r = self.el(n);

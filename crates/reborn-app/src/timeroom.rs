@@ -96,10 +96,6 @@ pub struct TimeRoom {
     pub pdraft: bool,
 }
 
-fn opaque(i: &Image) -> Image {
-    Image { w: i.w, h: i.h, px: i.px.iter().map(|p| [p[0], p[1], p[2], 255]).collect() }
-}
-
 /// The control points of the eight velocity presets as real draws them in their 28 x 20 buttons
 /// (real/amb1 s4: cyan points on x 1..26, y 18 (0) .. 1 (1), joined by a smooth blue curve).
 /// Measured from the capture; the curve between points is taken to be Catmull-Rom (it leaves
@@ -166,7 +162,7 @@ impl TimeRoom {
         let mut bg = Image { w: W as usize, h: H as usize, px: vec![[150, 150, 150, 255]; (W * H) as usize] };
         for n in ["time room background", "time room background middle", "time room background bottom"] {
             if let (Some(e), Some(i)) = (ui.elements.iter().find(|e| e.name == n), ui.images.get(n)) {
-                blit(&mut bg.px, bg.w, bg.h, &opaque(i), e.rect.left, e.rect.top);
+                reborn_core::ui::copy_art(&mut bg.px, bg.w, bg.h, i, e.rect.left, e.rect.top);
             }
         }
         let old = std::env::var_os("REBORN_TR_OLD").is_some();
@@ -233,7 +229,7 @@ impl TimeRoom {
 
     #[allow(clippy::too_many_arguments)]
     pub fn draw(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, tracks: &[Track], selected: Option<usize>, now: f64, fps: f64, text: &dyn Fn(&mut [[u8; 4]], i32, i32, &str, [u8; 4]), ftext: crate::attrs::FText) {
-        blit(px, w, h, &self.background, ox, oy);
+        reborn_core::ui::copy_art(px, w, h, &self.background, ox, oy);
         if !self.old {
             self.draw_new(px, w, h, ox, oy, tracks, selected, now, fps, ftext);
             return;
