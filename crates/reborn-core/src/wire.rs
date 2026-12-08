@@ -842,8 +842,19 @@ fn outline_n(shape: &Shape, N: usize) -> Vec<(Vec3, Vec3)> {
             // During a drag (N of 8 or less, see `draw_with`) the count drops: the duck's Mesh 2
             // under a link drag is every 9th triangle (precision 0.994, recall 0.998 on its blue
             // pixels; 0.48-0.64 for strides 5-8 and 10-20; real/link1), so N in (124.3, 138.1]: 128.
-            let limit = if N <= 8 { 128 } else { 307 };
-            let stride = std::env::var("REBORN_WIRE_MSTRIDE").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or((m.tris.len() / limit).max(1));
+            // The code (triangle mesh 'tmsh', vtable 0x62c0f8 +0x190 = 0x5bcb80) has the rule: t =
+            // (N - 1) / 127 (0x62c058) clamped to 0..1, stride = max(1, trunc(triangles x 0.01
+            // (0x62c030) x (1 - t)^4 (pow at 0x5bccd9, 4.0 at 0x62c060))), three edges a triangle.
+            // N = 32 gives triangles / 306.2, inside the fitted (304.4, 309.05]; N = 8 gives / 125.5.
+            // REBORN_WIRE_MSTRIDEFIT: the fitted divisors (307, 128 for N <= 8).
+            let stride = if std::env::var_os("REBORN_WIRE_MSTRIDEFIT").is_some() {
+                let limit = if N <= 8 { 128 } else { 307 };
+                (m.tris.len() / limit).max(1)
+            } else {
+                let t = ((N as f32 - 1.0) * (1.0f32 / 127.0)).clamp(0.0, 1.0);
+                ((m.tris.len() as f64 * 0.01 * (1.0 - t as f64).powi(4)) as usize).max(1)
+            };
+            let stride = std::env::var("REBORN_WIRE_MSTRIDE").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(stride);
             for t in m.tris.iter().step_by(stride) {
                 let v = t.v.map(|i| m.verts[i as usize]);
                 s.push((v[0], v[1]));

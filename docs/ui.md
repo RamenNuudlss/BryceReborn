@@ -145,7 +145,10 @@ outside the repo).
   * Meshes: every k-th triangle from the first, k = triangles / 307. Each real capture singles out
     one stride: duck 1243 → 4, statue 5476 → 17, thelight 20088 → 65 (precision 0.76 / 0.92 / 0.88
     against about 0.65 for neighbours), so the divisor lies in (304.4, 309.05]
-    (REBORN_WIRE_MSTRIDE). Duck: 1.88 → 0.34.
+    (REBORN_WIRE_MSTRIDE). Duck: 1.88 → 0.34. The code has the exact rule (triangle mesh vtable
+    0x62c0f8 +0x190 = 0x5bcb80): stride = max(1, trunc(triangles × 0.01 × (1 − (N − 1)/127)⁴)),
+    triangles / 306.2 at N = 32 and / 125.5 at N = 8; ours now uses it (REBORN_WIRE_MSTRIDEFIT: the
+    fitted divisors).
   * Planes: 8 cells a side over local −5..5. Against the real duck's grid that scores F1 0.988;
     the old 10 cells over ±20 scored 0.19 (REBORN_WIRE_PLANE=cells/2,extent).
 * **Ground shadows.** Every stroke is also dropped straight down onto y 0 and drawn under
