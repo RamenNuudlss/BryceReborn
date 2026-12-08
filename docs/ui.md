@@ -160,6 +160,21 @@ outside the repo).
   −2.203) and (−8.485, 4.944, −3.502). With the record's position they sat 7 units lower, which
   is why they had looked hidden; every light is now drawn. REBORN_LINKPATHREC: the record's
   position; REBORN_WIRE_LIGHTHIDE4: the old hidden-light rule (bit 4 of word 0x110).
+* **Spotlight outline.** gdb on statue (segprobe.sh) gives each cone light 13 segments. In its
+  record frame (light at the origin) they are a hexagon of radius 1 at y −1 with vertices
+  (sin 60k, −1, cos 60k), each vertex joined to the next and to the apex (0, 1, 0), then the
+  axis (0, 0, 0)..(0, −2, 0); fitted to the segments to 0.001. Blurred difference, calypso
+  0.646 → 0.408. REBORN_WIRE_SQUARECONE: the four-sided pyramid fitted before.
+* **A light saved selected** (bit 0 of word 0x10c, as for objects) opens selected when no
+  object is: real statue opens with Spotlight 1 boxed, its chiclets, and "Spotlight 1" /
+  "32 polygons" in the status lines. The count is the light class's vtable +0x180, the one
+  the status loop at 0x42ad34 sums: spotlight 32 (0x539aa0), radial light 256 (0x59b070),
+  square spotlight and parallel light 6 (0x58a430). Blurred difference, statue 0.607 → 0.370.
+  REBORN_NOFILELIGHTSEL: not selected; REBORN_INFO_NOLIGHT: the scene's counts instead.
+  Open: the real capture shows the lights where the camera's path puts them at time 0 while
+  the view is at time 10 (light 1 projects to (75, 89) of the document, where real draws a
+  yellow cone), and gdb, attached later, sees them at the time-10 place. This looks like
+  a stale first draw and is not copied.
 * **Depth fade.** Every object line moves toward (202, 202, 202) with depth (view flag +0x1df, set
   to 1 at 0x5d21b1 / 0x5d2280 and never cleared, so the Depth Cue button does not touch it). Near
   and far are the camera depths of the eight corners of the scene's world box (0x56dc40,
@@ -694,6 +709,13 @@ within a pixel of real's (precision / recall): both faces 0.68 / 0.90, top face 
 16 cells over -20..20 0.63 / 0.91, the old box 0 / 0. Real's magenta is a little fainter than ours
 (median green 145 against 136). `REBORN_WIRE_SLABBOX`: the box; `REBORN_WIRE_SLABFACES=top`;
 `REBORN_WIRE_SLABGRID=<cells/2>,<half extent>`.
+
+Exact since (gdb, segprobe.sh on lighttut, real/seglt): OCEAN adds 38 segments, all on local
+-5..5. First the 15 diagonals x + z = c of the top face, then the 15 diagonals x - z = c
+(c = -8.75 .. 8.75 in steps of 1.25, eight cells a side, cut to the square), then the top square,
+then the four vertical edges down to the ground cut. Anything on the bottom face is under the
+ground in lighttut and unseen; ours draws the box's bottom square there.
+`REBORN_WIRE_SLABOLDGRID`: the axis-aligned grid on both faces above.
 
 ### Terrain wire density (open)
 

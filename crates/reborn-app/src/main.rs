@@ -1406,6 +1406,7 @@ impl App {
                 set_layout(None, Some(self.doc_res));
                 self.ws.relayout();
                 let fsel = imp.selected.clone();
+                let flight = imp.selected_lights.first().copied();
                 // Locked objects as saved (br3::locked_bit): drawn at half strength in the wireframe
                 // and left out of Select All. REBORN_NOFILELOCK: none locked.
                 self.obj_flags.clear();
@@ -1420,6 +1421,13 @@ impl App {
                 self.selected = None;
                 if std::env::var_os("REBORN_NOFILESEL").is_none() && !fsel.is_empty() {
                     self.set_selection(fsel);
+                }
+                // A light saved selected opens selected when no object is (real statue: Spotlight 1,
+                // its chiclets and status line). REBORN_NOFILELIGHTSEL: not.
+                if std::env::var_os("REBORN_NOFILESEL").is_none() && std::env::var_os("REBORN_NOFILELIGHTSEL").is_none() && self.selected.is_none() {
+                    if let Some(k) = flight {
+                        self.sel_light = Some(k);
+                    }
                 }
             }
             Err(e) => eprintln!("bryce-reborn: {e}"),
@@ -1440,6 +1448,17 @@ impl App {
             return vec![format!("14{}", if track { "Track object" } else { "Link to Parent" }), format!("13{name}")];
         }
         let sel: Vec<usize> = self.sel_all().into_iter().filter(|&i| i < scene.objects.len()).collect();
+        // A selected light: its name over its polygon count, the light classes' vtable +0x180 (the
+        // count the status loop at 0x42ad34 sums): spotlight 32 (0x539aa0), radial light 256
+        // (0x59b070), square spotlight and parallel light 6 (0x58a430). Real statue opens with
+        // "Spotlight 1" / "32 polygons". REBORN_INFO_NOLIGHT: the scene's counts as before.
+        if sel.is_empty() && std::env::var_os("REBORN_INFO_NOLIGHT").is_none() {
+            if let Some(l) = self.sel_light.and_then(|k| scene.lights.get(k)).filter(|l| !l.name.is_empty()) {
+                use reborn_core::scene::LightKind as K;
+                let n = match l.kind { K::Radial => 256, K::Spot => 32, K::SquareSpot | K::Parallel => 6 };
+                return vec![format!("14{}", l.name), format!("14{n} polygons")];
+            }
+        }
         let (first, polys) = if sel.is_empty() {
             (format!("14{} objects", bn + scene.objects.len() as i64), bp + scene.objects.iter().map(|o| shape_polys(&o.shape)).sum::<i64>())
         } else {
@@ -1777,7 +1796,7 @@ impl App {
             // REBORN_LIGHT_SAMEY: all at y 3, as before.
             let y = if matches!(kind, reborn_core::scene::LightKind::SquareSpot | reborn_core::scene::LightKind::Parallel) && std::env::var_os("REBORN_LIGHT_SAMEY").is_none() { 3.25 } else { 3.0 };
             self.sel_light = Some(scene.lights.len());
-            scene.lights.push(reborn_core::scene::Light { no_shadow: false, position: Vec3::new(0.0, y, 0.0), color: Vec3::ONE, intensity: if parallel.is_some() && !reborn_core::scene::parallel_columns() { 0.5 } else { 5.0 }, cone, parallel, softness: 0.0, falloff: if parallel.is_some() && reborn_core::scene::parallel_columns() { 3 } else { 1 }, gel: None, visible: None, apex: None, mat: None, mat_frame: (reborn_core::glam::Mat3::IDENTITY, Vec3::ZERO), wire: None, wire_hidden: false, kind, edge: [0.0; 2] });
+            scene.lights.push(reborn_core::scene::Light { name: String::new(), no_shadow: false, position: Vec3::new(0.0, y, 0.0), color: Vec3::ONE, intensity: if parallel.is_some() && !reborn_core::scene::parallel_columns() { 0.5 } else { 5.0 }, cone, parallel, softness: 0.0, falloff: if parallel.is_some() && reborn_core::scene::parallel_columns() { 3 } else { 1 }, gel: None, visible: None, apex: None, mat: None, mat_frame: (reborn_core::glam::Mat3::IDENTITY, Vec3::ZERO), wire: None, wire_hidden: false, kind, edge: [0.0; 2] });
             self.rendered = false;
             self.refresh();
             return true;

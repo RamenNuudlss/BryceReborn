@@ -997,6 +997,9 @@ impl Camera {
 /// Bryce light object (radial, spot, square spot): colour (record 644) times intensity (656).
 #[derive(Clone)]
 pub struct Light {
+    /// The record's name ("Spotlight 1"), shown in the status line while it is selected; empty for
+    /// lights made in the app.
+    pub name: String,
     pub position: Vec3,
     pub color: Vec3,
     pub intensity: f32,

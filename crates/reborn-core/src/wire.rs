@@ -484,7 +484,23 @@ fn light_outline(l: &crate::scene::Light) -> Vec<(Vec3, Vec3)> {
         }
         return s;
     }
-    if l.cone.is_some() {
+    // Real statue, both cone lights (gdb, segments at 0x5d322b, segprobe.sh): 13 segments, in the
+    // record frame (light at the origin) a hexagon of radius 1 at y -1 with vertices
+    // (sin 60k, -1, cos 60k), each vertex joined to the next and to the apex (0, 1, 0), then the axis
+    // (0, 0, 0) .. (0, -2, 0); here in the box frame (x, z halved, y (r + 0.5) / 3).
+    // REBORN_WIRE_SQUARECONE: the four-sided pyramid fitted to the duck capture before.
+    if l.cone.is_some() && std::env::var_os("REBORN_WIRE_SQUARECONE").is_none() {
+        let apex = Vec3::new(0.0, 0.5, 0.0);
+        let h = |k: usize| {
+            let a = (k % 6) as f32 * std::f32::consts::FRAC_PI_3;
+            Vec3::new(a.sin() * 0.5, -1.0 / 6.0, a.cos() * 0.5)
+        };
+        for k in 0..6 {
+            s.push((h(k), h(k + 1)));
+            s.push((h(k), apex));
+        }
+        s.push((Vec3::new(0.0, 1.0 / 6.0, 0.0), Vec3::new(0.0, -0.5, 0.0)));
+    } else if l.cone.is_some() {
         let apex = Vec3::new(0.0, 0.5, 0.0);
         let (y, r) = (-1.0 / 6.0, 1.0 / 3.0);
         let base = [Vec3::new(-r, y, -r), Vec3::new(r, y, -r), Vec3::new(r, y, r), Vec3::new(-r, y, r)];
@@ -753,6 +769,35 @@ fn outline_n(shape: &Shape, N: usize) -> Vec<(Vec3, Vec3)> {
             // REBORN_WIRE_SLABBOX: the box. REBORN_WIRE_SLABFACES=top: the top face only.
             // REBORN_WIRE_SLABGRID=<cells/2>,<half extent>.
             let (n, ext) = std::env::var("REBORN_WIRE_SLABGRID").ok().and_then(|v| { let mut i = v.split(','); Some((i.next()?.parse().ok()?, i.next()?.parse().ok()?)) }).unwrap_or((4i32, 5.0f32));
+            // gdb on real lighttut (segprobe.sh, seglt): OCEAN adds 38 segments, all on local
+            // -5..5. On the top face, the 15 lines x + z = c and then the 15 lines x - z = c,
+            // c = -8.75 .. 8.75 in steps of 1.25 (8 cells a side), cut to the square; then the top
+            // square, then the four vertical edges down (cut at the ground). Anything on the bottom
+            // face is under the ground there, so it is not known; the box's bottom square is drawn.
+            // REBORN_WIRE_SLABOLDGRID: the axis-aligned grid on both faces fitted before.
+            if std::env::var_os("REBORN_WIRE_SLABOLDGRID").is_none() {
+                let (y, e, st) = (max.y, ext, ext / n as f32);
+                for sign in [1.0f32, -1.0] {
+                    for k in -(2 * n - 1)..=(2 * n - 1) {
+                        let c = k as f32 * st;
+                        // x + sign * z = c, cut to |x|, |z| <= e.
+                        let (x0, x1) = ((c - e).max(-e), (c + e).min(e));
+                        s.push((Vec3::new(x0, y, (c - x0) * sign), Vec3::new(x1, y, (c - x1) * sign)));
+                    }
+                }
+                let p = |x: f32, y: f32, z: f32| Vec3::new(x * e, y, z * e);
+                let sq = [(-1.0, -1.0), (-1.0, 1.0), (1.0, 1.0), (1.0, -1.0)];
+                for y in [max.y, min.y] {
+                    for k in 0..4 {
+                        let (a, b) = (sq[k], sq[(k + 1) % 4]);
+                        s.push((p(a.0, y, a.1), p(b.0, y, b.1)));
+                    }
+                }
+                for (x, z) in sq {
+                    s.push((p(x, max.y, z), p(x, min.y, z)));
+                }
+                return s;
+            }
             let both = std::env::var("REBORN_WIRE_SLABFACES").map_or(true, |v| v != "top");
             for y in if both { vec![min.y, max.y] } else { vec![max.y] } {
                 for k in -n..=n {
