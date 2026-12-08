@@ -160,12 +160,20 @@ outside the repo).
   below-ground strokes. Cost: oldcanyon 13.75 → 14.20, where the shadow adds to a terrain band
   that is already too dark (see the opacity item below); arrangingobjectscompleted 1.22 → 1.25,
   statue 0.207 → 0.221.
-* **Near clip.** Lines are clipped at a quarter of the camera's distance from the world origin.
-  This is fitted to oldcanyon, where real Bryce leaves out the two terrains around the camera and
-  the near rows of the others. Line recall stays flat up to 44 units, and the camera is 167
-  units out. The other four scenes lose nothing up to 0.4. Known gap: the real view still shows
-  the far crest of one near terrain (the blue "dome"), which this clip removes.
-  REBORN_WIRE_NEARREL=<fraction> (0 for off), REBORN_WIRE_NEAR=<units>.
+* **Near clip.** Bryce's line list (0x5d33c0) cuts each segment in camera space (the view's
+  matrix +0x148, whose rows have unit length: gdb on real oldcanyon) where its depth crosses 0.5
+  (0x62c6b8), before the perspective divide; ours clips at 0.5 units in front of the eye. It
+  replaces the quarter-distance plane fitted before to oldcanyon, whose near terrains are in fact
+  removed by the ground cut below. Blurred difference, old → new: oldcanyon 0.964 → 0.845,
+  thelight 8.052 → 3.132, arrangingobjectscompleted 2.317 → 2.351 (others unchanged).
+  REBORN_WIRE_NEARREL=<fraction of the camera's distance from the origin> (0.25 was the old
+  rule), REBORN_WIRE_NEAR=<units>.
+* **Underground cut.** With the display option "hide underground shadows" on (Bryce's default),
+  the line-list add (0x5d30a0) drops every object segment whose ends are both below world
+  y = −0.01 (0x62c6e0) and cuts one that crosses it (0x5d3151–0x5d3227); the option sets the
+  view's flag +0x1dd (0x409721, toggled at 0x41455c, string 0x62f72c). gdb on real oldcanyon: 173
+  of the first terrain's 681 segments pass. Blurred difference without → with: oldcanyon
+  1.965 → 0.964, calypso 4.516 → 4.446, lighttut 1.440 → 1.476. REBORN_WIRE_UNDERGROUND: no cut.
 * **Measuring aids.**
   * REBORN_WIRE_ONLY=<i> draws one object (−1 for none).
   * REBORN_WIRE_DEPTHDUMP=<file> writes the per-pixel camera depth as f32.
@@ -182,27 +190,14 @@ outside the repo).
   multiply by 1.25, which zoomed out. REBORN_ZOOMK=<k> for another step, REBORN_ZOOMBACK for the
   old direction.
 * **Open.**
-  * The near clip contradicts thelight. Real thelight draws spheres 4.4 units in front of a
-    camera 80 units from the origin, which the quarter-distance clip removes (thelight 24.3
-    with it, 13.1 without; oldcanyon needs it). Ruled out with real captures of patched copies of
-    thelight: field of view (1.89, oldcanyon's) and 2D zoom (0.60) leave the spheres in place.
-    Ruled out by scoring: a fraction of the scene's far depth, of its bounding-box centre
-    distance or diagonal, of each object's size (drops calypso's near terrain, which real
-    draws), dropping segments that leave the screen, and skipping objects whose box holds the
-    camera.
   * Real lighttut draws a box around the lighthouse.
   * Real arrangingobjectscompleted shows no terrain shadows where calypso does; nothing in the
     file explains the difference yet.
   * Real calypso's cone lights are much smaller than our white light cones.
-  * Some of oldcanyon's mid-distance terrain rows are missing in real for no known reason.
-  * Tried for oldcanyon's near terrains and line count, none kept (blurred difference; oldcanyon
-    7.80 now): lines a side = 8192 / the field's resolution (its terrains are 512, the other
-    scenes' 256), oldcanyon 6.52, but real lighttut's 512-sample lighthouse base is denser than
-    even 32 lines (mean grey between 48 and 64), so resolution is not the rule; leaving out a whole
-    grid row or column with any point behind the camera, without the near clip: 15.5; leaving out
-    each segment nearer than a fixed depth, without the near clip: 5.99 at 60, 5.44 at 80, but it
-    loses the blue dome real keeps and costs calypso 1.22 -> 2.88, arrangingobjectscompleted
-    0.36 -> 0.89, lighttut 0.23 -> 0.50.
+  * Some of oldcanyon's mid-distance terrain rows are missing in real; they lie under the ground
+    (see Underground cut), now matched.
+  * Tried for oldcanyon's near terrains before the underground cut was found, none kept: a line
+    count from the field's resolution, leaving out grid rows or segments by camera depth.
 
 ## Selection in the wireframe view (docwindow.dat chiclets)
 

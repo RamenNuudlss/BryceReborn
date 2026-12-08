@@ -5513,24 +5513,23 @@ impl App {
         // Lesson #3's sphere; mean screen difference 0.76 at 16 steps, 0.63 at 32).
         // REBORN_WIRE_MERGEHALF: 16 like objects made in the session.
         let merged_full = std::env::var_os("REBORN_WIRE_MERGEHALF").is_none();
-        let mut st = reborn_core::wire::WireStyle { depth_cue: self.depth_cue, locked: flagged(1), hidden: flagged(0), origins: flagged(3), paper, sel_light: self.sel_light.filter(|_| self.selected.is_none()), half_res: self.wire_half(merged_full), ..Default::default() };
+        let mut st = reborn_core::wire::WireStyle { depth_cue: self.depth_cue, locked: flagged(1), hidden: flagged(0), origins: flagged(3), paper, sel_light: self.sel_light.filter(|_| self.selected.is_none()), half_res: self.wire_half(merged_full), hide_underground: self.ws.options_on.contains("hide underground shadows"), ..Default::default() };
         st.rest = self.rest_boxes();
         st.dragging = matches!(self.obj_drag, Some((_, true)));
         if let Some((_, hover, true, (cx, cy))) = self.link_drag {
             let (dx, dy, _, _) = doc_rect();
             st.link = Some((hover, ((cx - dx) as f32, (cy - dy) as f32)));
         }
-        // Near clip at a quarter of the camera's distance from the world origin (fitted, likely): the real
-        // oldcanyon wireframe (camera 167 units out) leaves out the two terrains around the camera and the
-        // near rows of the others, keeping every real line up to about 44 units in front (knee of
-        // wireobjs' line recall); calypso, duck, lighttut and arrangingobjectscompleted (cameras 3 to 25
-        // units out) lose nothing real Bryce draws up to 0.4. Known gap: real oldcanyon still shows the
-        // far crest of one of those near terrains, which a plane at 42 removes.
-        // REBORN_WIRE_NEARREL=<fraction> (0 turns it off), REBORN_WIRE_NEAR=<units> for a fixed distance.
-        st.near_rel = std::env::var("REBORN_WIRE_NEARREL").ok().and_then(|v| v.parse().ok()).unwrap_or(0.25);
-        if let Some(n) = std::env::var("REBORN_WIRE_NEAR").ok().and_then(|v| v.parse().ok()) {
-            st.near = n;
-        }
+        // Near clip 0.5 units in front of the eye: Bryce's line list (0x5d33c0) cuts each segment, once
+        // in camera space (the view's matrix +0x148, rows of unit length: gdb on real oldcanyon), where
+        // its depth crosses 0.5 (0x62c6b8), before the perspective divide. The near terrains real
+        // oldcanyon leaves out are under the ground (see `WireStyle::hide_underground`), not near.
+        // Blurred difference, the old quarter-distance plane -> this (with the ground cut): oldcanyon
+        // 0.964 -> 0.845, thelight 8.052 -> 3.132, arrangingobjectscompleted 2.317 -> 2.351.
+        // REBORN_WIRE_NEARREL=<fraction of the camera's distance from the origin> (0.25 was the old
+        // fitted rule), REBORN_WIRE_NEAR=<units> for another fixed distance.
+        st.near_rel = std::env::var("REBORN_WIRE_NEARREL").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+        st.near = std::env::var("REBORN_WIRE_NEAR").ok().and_then(|v| v.parse().ok()).unwrap_or(0.5);
         // Ground shadows (see reborn-core::wire). REBORN_WIRE_SHADOW=<alpha>[,<ground y>]; alpha 0 hides them.
         let sh: Vec<f32> = std::env::var("REBORN_WIRE_SHADOW").ok().map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_default();
         st.shadow_alpha = sh.first().copied().unwrap_or(0.1);

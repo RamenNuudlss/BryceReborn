@@ -33,6 +33,9 @@ pub struct WireStyle {
     /// new ellipsoid 4.42 / 2.28, while objects loaded from files keep 32 (calypso 1.459 / 1.642,
     /// arrangingobjectscompleted 8.51 / 9.05, selected or not). REBORN_WIRE_NOHALF: 32 for all.
     pub half_res: Vec<usize>,
+    /// The display option "hide underground shadows" is on (Bryce's default): object lines are cut
+    /// at world y = -0.01 (see `draw_with`).
+    pub hide_underground: bool,
     /// A drag from the link or target chiclet: the object under the cursor, if any, and the cursor
     /// in document pixels. Real Bryce (real/link1, targ1): that object is drawn blue, a blue line
     /// runs from the selection to the cursor, and the selection loses its box and handles.
@@ -56,7 +59,7 @@ pub struct WireStyle {
 impl Default for WireStyle {
     fn default() -> Self {
         // Colours sampled from the original's wireframe view.
-        WireStyle { background: [222, 222, 222, 255], object: [90, 90, 90, 255], ground: [210, 120, 210, 255], selected: [220, 30, 30, 255], depth_cue: false, locked: Vec::new(), hidden: Vec::new(), origins: Vec::new(), near: 0.01, near_rel: 0.0, paper: false, sel_light: None, half_res: Vec::new(), link: None, dragging: false, rest: Vec::new(), shadow_alpha: 0.0, shadow_y: 0.0, camera_obj: None, motion: Vec::new() }
+        WireStyle { background: [222, 222, 222, 255], object: [90, 90, 90, 255], ground: [210, 120, 210, 255], selected: [220, 30, 30, 255], depth_cue: false, locked: Vec::new(), hidden: Vec::new(), origins: Vec::new(), near: 0.01, near_rel: 0.0, paper: false, sel_light: None, half_res: Vec::new(), hide_underground: true, link: None, dragging: false, rest: Vec::new(), shadow_alpha: 0.0, shadow_y: 0.0, camera_obj: None, motion: Vec::new() }
     }
 }
 
@@ -1031,6 +1034,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         }
         // While a link or target drag is on, everything is drawn coarser. REBORN_WIRE_DRAGN=<steps>
         // (32: full detail).
+        let underground_cut = std::env::var_os("REBORN_WIRE_UNDERGROUND").is_none();
         let dragn = (style.dragging || style.link.is_some()).then(|| std::env::var("REBORN_WIRE_DRAGN").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(8));
         let edges = if as_box.contains(&i) { outline(&Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) }) } else if let Some(n) = dragn.filter(|n| *n < 32) { outline_n(&o.shape, n) } else if style.half_res.contains(&i) && std::env::var_os("REBORN_WIRE_NOHALF").is_none() { outline_n(&o.shape, 16) } else { outline(&o.shape) };
         // The selection is drawn as two layers, the side facing away and the side facing the
@@ -1043,6 +1047,25 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         let nm = if two { m.inverse().transpose() } else { m };
         let lc = if two { local_bounds(&o.shape).map_or(Vec3::ZERO, |(lo, hi)| (lo + hi) * 0.5) } else { Vec3::ZERO };
         for (a, b) in edges {
+            let (mut wa, mut wb) = (m * a + t, m * b + t);
+            // Bryce's line-list add (0x5d30a0) takes each segment in world space and, while the view's
+            // flag +0x1dd is set, drops it when both ends are below y = -0.01 (0x62c6e0) and cuts it at
+            // that height when one is (0x5d3151-0x5d3227). The flag is the display option "hide
+            // underground shadows" (0x409721 copies it from the option toggled at 0x41455c, string
+            // 0x62f72c), on by default (0x5d2264). gdb on real oldcanyon: 173 of the first terrain's
+            // 681 segments pass. REBORN_WIRE_UNDERGROUND: no cut.
+            if style.hide_underground && underground_cut {
+                const Y0: f32 = -0.01;
+                let (ya, yb) = (wa.y, wb.y);
+                if ya < Y0 && yb < Y0 {
+                    continue;
+                }
+                if ya < Y0 {
+                    wa = wa.lerp(wb, (Y0 - ya) / (yb - ya));
+                } else if yb < Y0 {
+                    wb = wb.lerp(wa, (Y0 - yb) / (ya - yb));
+                }
+            }
             if two {
                 let mid = (a + b) * 0.5;
                 // Near and far are told apart from the object's centre. For a torus the tube's own
@@ -1056,7 +1079,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                     front.push(true);
                 }
             }
-            strokes.push((m * a + t, m * b + t, col, i));
+            strokes.push((wa, wb, col, i));
         }
     }
     if let Some(cam) = style.camera_obj.as_ref().filter(|_| std::env::var_os("REBORN_WIRE_NOCAMOBJ").is_none()) {
