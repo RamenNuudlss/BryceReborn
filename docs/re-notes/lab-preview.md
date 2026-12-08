@@ -71,8 +71,10 @@ from +0x254 (diffusion 1.0, ambience 0.1965). The sun is white at the set-up's i
 Check: the real library preview's lit floor 151 = (0.499 · 1.1255 · cos 45° + 0.1965) · 255 and its
 shadow 51 = 0.1965 · 255 + 1; both now match to the unit, and the sky pixel (25, 67, 198) is
 exact. Preview error: lab Current Selection (oldcanyon) 14.80 -> 2.85; Materials library
-11.28 -> 8.11. The library's remaining error is its sphere, still a placeholder grey matte, not the
-selected preset's material. Switches: REBORN_LAB_FLATSKY / REBORN_OBJLIB_FLATSKY (flat
+11.28 -> 8.11. The library's empty preview ball then takes the same default material (the only
+C3dBaseMaterial in the lab's object list): every sampled sphere pixel of real/mlib/s1 agrees
+within 3 (lit 143, rim 187, shade 55), preview error 8.11 -> 0.84 (REBORN_OBJLIB_FITBALL keeps
+the fitted 0.7 grey). Switches: REBORN_LAB_FLATSKY / REBORN_OBJLIB_FLATSKY (flat
 gradient), REBORN_LAB_OLDFLOOR, REBORN_LAB_PRESETAMB, REBORN_LAB_SUN1.
 
 Placement fields do sit at a fixed offset: an object's record placement (0x11c m1, 0x164 t1,

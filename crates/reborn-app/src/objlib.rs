@@ -126,10 +126,10 @@ fn file_list(dat: &[u8], ext: &str) -> Vec<String> {
 }
 
 /// The empty preview: the Materials Lab's preview scene (sky and grey floor) seen level; the
-/// Materials library's has the lab's grey ball on the floor, seen from the lab's camera
-/// (real/mlib: duck, the Edit title's triangle). Fitted: ball grey 0.7, camera 1.1 high at
-/// 50 degrees (mean error 40.6 with the lab's own camera -> 11.4). REBORN_OBJLIB_PREV's 4th..6th
-/// values override these.
+/// Materials library's is the lab world read from real Bryce (sphere, camera, sky, floor and
+/// the ball's default material; docs/re-notes/lab-preview.md), preview error 0.84 against
+/// real/mlib (duck, the Edit title's triangle). REBORN_OBJLIB_OLDPREV keeps the old fitted view
+/// (ball grey 0.7, camera 1.1 high at 50 degrees; REBORN_OBJLIB_PREV's values override these).
 pub fn empty_preview(kind: Kind) -> Image {
     render96(&preview_scene(kind))
 }
@@ -237,6 +237,14 @@ fn preview_scene(kind: Kind) -> reborn_core::scene::Scene {
                 crate::matlab::MatLab::lab_sky(&mut sc.sky);
                 if std::env::var_os("REBORN_LAB_OLDFLOOR").is_none() {
                     sc.objects[0].material = crate::matlab::MatLab::lab_floor();
+                }
+                // The empty preview's ball has the lab's default material too (the one material
+                // in the lab's object list): with it every sampled sphere pixel of real/mlib/s1
+                // agrees within 3 (lit 143, rim 187, shade 55) and the preview error drops from
+                // 8.11 to 0.84. A selection's material replaces it (selection_preview).
+                // REBORN_OBJLIB_FITBALL keeps the fitted 0.7 grey.
+                if std::env::var_os("REBORN_OBJLIB_FITBALL").is_none() {
+                    sc.objects[1].material = crate::matlab::MatLab::lab_floor();
                 }
             }
         } else {
