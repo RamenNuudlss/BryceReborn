@@ -997,7 +997,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
     DEPTH.with(|d| d.borrow_mut().0 = if dump.is_some() { vec![0.0; w * h] } else { Vec::new() });
     let mut pr = Projector::new(&scene.camera, w, h);
     pr.near = style.near.max(style.near_rel * scene.camera.position.length());
-    if style.paper && pr.ortho.is_none() && std::env::var_os("REBORN_WIRE_NOHORIZON").is_none() {
+    if style.paper && style.hide_underground && pr.ortho.is_none() && std::env::var_os("REBORN_WIRE_NOHORIZON").is_none() {
         // The horizon: where level directions meet the image, drawn under everything in blue
         // (real duck wireframe: one row of (111, 174, 238) over paper 222 and (105, 168, 232) over
         // 210, i.e. (0, 126, 254) at half opacity, across the whole document). REBORN_WIRE_NOHORIZON: none.
@@ -1010,7 +1010,12 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             if (b.0 - a.0).abs() > 1e-3 {
                 let slope = (b.1 - a.1) / (b.0 - a.0);
                 let y_at = |x: f32| a.1 + slope * (x - a.0);
-                line(&mut px, w, h, pen, (0.0, y_at(0.0)), (w as f32, y_at(w as f32)), [0, 126, 254, 255]);
+                // Bryce's horizon (0x5d4d60, colour 0x7fff, called while view flag +0x1dd is set) truncates
+                // both ends' rows to integers before drawing (0x5d4e88, 0x5d4eb9): real
+                // arrangingobjectscompleted's horizon at 499.97 is on row 499. REBORN_WIRE_HORIZONF:
+                // fractional rows.
+                let (ya, yb) = if std::env::var_os("REBORN_WIRE_HORIZONF").is_some() { (y_at(0.0), y_at(w as f32)) } else { (y_at(0.0).trunc(), y_at(w as f32).trunc()) };
+                line(&mut px, w, h, pen, (0.0, ya), (w as f32, yb), [0, 126, 254, 255]);
             }
         }
     }
@@ -1037,18 +1042,56 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
     // z the ends' camera depths after the ground cut and before the near clip.
     // REBORN_WIRE_NOFADE: no fade.
     let fade: Option<(f32, f32)> = (std::env::var_os("REBORN_WIRE_NOFADE").is_none() && style.paper).then(|| {
+        // The scene box (0x56dc40) is the union over the scene's top-level list of each item's local
+        // box (vtable +0x184) taken to world by its eight corners (0x5ca1c0). gdb on real
+        // arrangingobjectscompleted: planes flat at their height, terrains their whole box (not their
+        // heights), the sun light -1..1 about the origin, the camera a unit cube turned by its heading
+        // about its position. REBORN_WIRE_FADETIGHT: the objects' outlines only.
         let (mut bl, mut bh) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+        let tight = std::env::var_os("REBORN_WIRE_FADETIGHT").is_some();
+        let mut add = |p: Vec3| {
+            bl = bl.min(p);
+            bh = bh.max(p);
+        };
         for o in scene.objects.iter().chain(scene.wire_only.iter()) {
-            let Some((a, b)) = local_bounds(&o.shape) else { continue };
+            let bx = if tight {
+                local_bounds(&o.shape)
+            } else {
+                match &o.shape {
+                    Shape::Plane { y } => Some((Vec3::new(-5.0, *y, -5.0), Vec3::new(5.0, *y, 5.0))),
+                    Shape::Cube { min, max } if min.x <= -1000.0 => Some((Vec3::new(-5.0, min.y, -5.0), Vec3::new(5.0, max.y, 5.0))),
+                    Shape::Terrain(_) => Some((Vec3::splat(-0.5), Vec3::splat(0.5))),
+                    Shape::Sphere { center, radius } => Some((*center - Vec3::splat(*radius), *center + Vec3::splat(*radius))),
+                    Shape::Cylinder | Shape::Cone => Some((Vec3::splat(-0.5), Vec3::splat(0.5))),
+                    Shape::Disk => Some((Vec3::new(-0.5, 0.0, -0.5), Vec3::new(0.5, 0.0, 0.5))),
+                    Shape::Torus { ring, tube } => Some((-Vec3::new(ring + tube, *tube, ring + tube), Vec3::new(ring + tube, *tube, ring + tube))),
+                    _ => local_bounds(&o.shape),
+                }
+            };
+            let Some((a, b)) = bx else { continue };
             let (m, t): (Mat3, Vec3) = match &o.xform {
                 Some(x) => (x.to_local.inverse(), x.origin),
                 None => (Mat3::IDENTITY, Vec3::ZERO),
             };
             for k in 0..8 {
                 let c = Vec3::new(if k & 1 == 0 { a.x } else { b.x }, if k & 2 == 0 { a.y } else { b.y }, if k & 4 == 0 { a.z } else { b.z });
-                let wc = m * c + t;
-                bl = bl.min(wc);
-                bh = bh.max(wc);
+                add(m * c + t);
+            }
+        }
+        if !tight {
+            add(Vec3::splat(-1.0));
+            add(Vec3::splat(1.0));
+            // The document camera: Director's View draws it as an object (`camera_obj`), else it is
+            // the view's own eye.
+            let cam = match &style.camera_obj {
+                Some(c) => Some((c.position, c.target - c.position)),
+                None => pr.ortho.is_none().then_some((pr.pos, pr.fwd)),
+            };
+            if let Some((cp, cf)) = cam {
+                let f = Vec3::new(cf.x, 0.0, cf.z).normalize_or_zero();
+                let e = Vec3::new(f.x.abs() + f.z.abs(), 1.0, f.x.abs() + f.z.abs());
+                add(cp - e);
+                add(cp + e);
             }
         }
         // One world-aligned box for the scene, then its eight corners in camera space.
@@ -1062,7 +1105,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             }
         }
         if std::env::var_os("REBORN_WIRE_FADEDUMP").is_some() {
-            eprintln!("fade near {lo} far {hi}");
+            eprintln!("fade near {lo} far {hi} box {bl} {bh}");
         }
         (lo, 0.5 / (hi - lo).max(1.0))
     }).filter(|f| f.0 < f32::MAX);
@@ -1451,9 +1494,34 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         let col = if style.sel_light == Some(k) { style.selected } else { l.wire.map(|c| [c[0], c[1], c[2], 255]).unwrap_or([252, 239, 7, 255]) };
         let mut layer = Layer::new(w, h, layered);
         layer.next(k, &mut px);
+        // Lights are items of the scene's list like the objects, so their lines get the same depth
+        // fade (and underground cut) in the line-list add. REBORN_WIRE_LIGHTNOFADE: neither.
+        let lfade = std::env::var_os("REBORN_WIRE_LIGHTNOFADE").is_none();
         for (a, b) in light_outline(l) {
-            if let Some((sa, sb)) = pr.segment(m * a + t, m * b + t) {
-                layer.line(&mut px, pen, sa, sb, col);
+            let (mut wa, mut wb) = (m * a + t, m * b + t);
+            let mut c = col;
+            if lfade {
+                if style.hide_underground && std::env::var_os("REBORN_WIRE_UNDERGROUND").is_none() {
+                    const Y0: f32 = -0.01;
+                    if wa.y < Y0 && wb.y < Y0 {
+                        continue;
+                    }
+                    if wa.y < Y0 {
+                        wa = wa.lerp(wb, (Y0 - wa.y) / (wb.y - wa.y));
+                    } else if wb.y < Y0 {
+                        wb = wb.lerp(wa, (Y0 - wb.y) / (wa.y - wb.y));
+                    }
+                }
+                if let Some((near, k)) = fade {
+                    let zm = ((wa - pr.pos).dot(pr.fwd) + (wb - pr.pos).dot(pr.fwd)) * 0.5;
+                    let f = (((zm - near) * k * 256.0) as i32).clamp(0, 256);
+                    for ch in 0..3 {
+                        c[ch] = (c[ch] as i32 + ((202 - c[ch] as i32) * f >> 8)) as u8;
+                    }
+                }
+            }
+            if let Some((sa, sb)) = pr.segment(wa, wb) {
+                layer.line(&mut px, pen, sa, sb, c);
             }
         }
         layer.next(usize::MAX, &mut px);

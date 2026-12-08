@@ -122,11 +122,21 @@ outside the repo).
   to 1 at 0x5d21b1 / 0x5d2280 and never cleared, so the Depth Cue button does not touch it). Near
   and far are the camera depths of the eight corners of the scene's world box (0x56dc40,
   0x5d36fc–0x5d3906); t = clamp(trunc(((z0 + z1) / 2 − near) · 0.5 / max(far − near, 1) · 256),
-  0, 256) and the colour moves by t / 256 (0x5d327d–0x5d339c). Ours: oldcanyon near −81.6, far
-  947.1; gdb on real: −81.7, 947.7. REBORN_WIRE_NOFADE: none.
-* **Result of both** (blurred difference, before → after): oldcanyon 0.845 → 0.200, thelight
-  3.132 → 1.092, calypso 4.446 → 1.832, duck 0.992 → 0.611, statue 0.859 → 0.748, lighttut
-  1.470 → 1.479, arrangingobjectscompleted 2.351 → 2.357.
+  0, 256) and the colour moves by t / 256 (0x5d327d–0x5d339c). The scene box is the union over
+  the scene's list (camera and lights included) of each item's local box (vtable +0x184) taken to
+  world by its corners (0x5ca1c0); gdb per item on real arrangingobjectscompleted and calypso:
+  planes flat at their height, terrains their whole box, the sun light −1..1 about the origin,
+  the camera a unit cube turned by its heading. Near / far, ours against real: oldcanyon
+  −81.707 / 947.687 against −81.71 / 947.70, arrangingobjectscompleted −9.611 / 18.011 (equal),
+  calypso −1 / 352.766 (equal). Light lines get the same fade and underground cut.
+  REBORN_WIRE_NOFADE: no fade; REBORN_WIRE_FADETIGHT: the objects' outlines as the box;
+  REBORN_WIRE_LIGHTNOFADE: lights unfaded.
+* **Horizon.** Drawn by 0x5d4d60 (colour 0x7fff) only while "hide underground shadows" is on,
+  with both end rows truncated to integers (0x5d4e88, 0x5d4eb9): real arrangingobjectscompleted's
+  horizon at 499.97 sits on row 499. REBORN_WIRE_HORIZONF: fractional rows.
+* **Result** (blurred difference, before the rasteriser → now): oldcanyon 0.845 → 0.197,
+  thelight 3.132 → 1.093, calypso 4.446 → 1.695, duck 0.992 → 0.299, statue 0.859 → 0.714,
+  lighttut 1.470 → 1.478, arrangingobjectscompleted 2.351 → 1.816.
 * **Paper.** The document is transparent. The workspace paper shows through it, tiled from the
   document's own top-left corner: real oldcanyon inside the frame is the workspace tiling shifted
   by (8, −26), and now matches pixel for pixel. Only the 128 frame's edges are drawn.
