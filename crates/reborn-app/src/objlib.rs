@@ -231,6 +231,14 @@ fn preview_scene(kind: Kind) -> reborn_core::scene::Scene {
             sc.camera = Camera::look(Vec3::new(3.25, 1.25, -3.25), Vec3::new(0.0, 1.25, 0.0), 48.0);
             sc.sky.sun_dir = Vec3::new(1.0, 1.0, 0.0).normalize();
             sc.sky.sun_color = Vec3::ONE;
+            // The lab world's own sky as the exact Bryce dome (crate::matlab::MatLab::lab_sky):
+            // the white haze band at the horizon. REBORN_OBJLIB_FLATSKY keeps the flat gradient.
+            if std::env::var_os("REBORN_OBJLIB_FLATSKY").is_none() {
+                crate::matlab::MatLab::lab_sky(&mut sc.sky);
+                if std::env::var_os("REBORN_LAB_OLDFLOOR").is_none() {
+                    sc.objects[0].material = crate::matlab::MatLab::lab_floor();
+                }
+            }
         } else {
         let m = Mat3::from_diagonal(Vec3::splat(2.0));
         sc.objects.push(Object { csg: None, name: "ball".into(), shape: Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, material: reborn_core::material::Material::matte(Vec3::splat(g(3, 0.7))), xform: Xform::from_world(m, Vec3::new(0.0, 1.0, 0.0)), wire: None });

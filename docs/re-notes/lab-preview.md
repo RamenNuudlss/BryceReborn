@@ -55,6 +55,25 @@ Lab world values read from the dump (labp/labdump.bin; class names via vtname.py
   Sky_eHazeAmount (456; lab 0.4, scene 0.9), 0x300 = record 840 (lab 0, scene 35). 0x208 (lab
   0.1, scene 0.31) pairs with the scene's Sky_eShadowInt value (416, 0.31). So the lab sky has
   haze 0.4 with white colours: the source to port for the white horizon band.
+* Colour triples, matched the same way (oldcanyon's raw record via `rawrec.exe`): flags (268)
+  at +0x160 = 0x3e000083 (mode 3, Soft, no cloud bit, sun not linked); sky colour (280) +0x170
+  0.8 grey; cirrus (292) +0x17c white; base colour (368) +0x1d8 (0.2, 0.2, 1.0); horizon (380)
+  +0x1e4, ambient (424) +0x210, haze colour (444) +0x228 and fog colour (464) +0x240 white;
+  ambient intensity (436, f64) +0x220 = 1.0. Sun sizes / halo / tint at +0x280..0x2b0 equal the
+  record defaults (1, 4, 1, 5, 2.5; 1, 1).
+
+### Ported: lab sky, floor and sun
+
+`MatLab::lab_sky` builds the exact Bryce dome from those values. `MatLab::lab_floor` is the lab
+plane's material (C3dBaseMaterial 0x23145e8 at the plane's +0x88c): colour blocks 0x2c apart
+from +0x178 in record order (diffuse colour 0.499, ambient colour white, …), values 0x1c apart
+from +0x254 (diffusion 1.0, ambience 0.1965). The sun is white at the set-up's intensity 287/255.
+Check: the real library preview's lit floor 151 = (0.499 · 1.1255 · cos 45° + 0.1965) · 255 and its
+shadow 51 = 0.1965 · 255 + 1; both now match to the unit, and the sky pixel (25, 67, 198) is
+exact. Preview error: lab Current Selection (oldcanyon) 14.80 -> 2.85; Materials library
+11.28 -> 8.11. The library's remaining error is its sphere, still a placeholder grey matte, not the
+selected preset's material. Switches: REBORN_LAB_FLATSKY / REBORN_OBJLIB_FLATSKY (flat
+gradient), REBORN_LAB_OLDFLOOR, REBORN_LAB_PRESETAMB, REBORN_LAB_SUN1.
 
 Placement fields do sit at a fixed offset: an object's record placement (0x11c m1, 0x164 t1,
 0x17c m2, 0x1c4 t2, `examples/recxf.rs`) is at memory +0x14c (+0x268, +0x2b0, +0x2c8, +0x310).

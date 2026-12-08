@@ -375,6 +375,64 @@ impl MatLab {
         m
     }
 
+    /// The lab world's own sky (C3dBaseSky 0x233f0a0 in labp/labdump.bin, real Bryce), as the
+    /// exact Bryce dome: flags 0x3e000083 (mode 3, Soft; no clouds, sun not linked), base colour
+    /// (record 368, memory +0x1d8) (0.2, 0.2, 1.0), horizon, cirrus, haze and fog colours white,
+    /// haze amount 0.4 (record 456, memory +0x238), shadow 0.1 (record 416), haze-path scale
+    /// (record 0x110, memory +0x168) 36.1328, sun sizes / halo / tint the record defaults
+    /// (1, 4, 1, 5, 2.5 and 1, 1), no stars. Slot pairing in docs/re-notes/lab-preview.md.
+    /// Used by the lab's Current Selection preview and the Materials library preview.
+    pub fn lab_sky(sky: &mut reborn_core::sky::Sky) {
+        use reborn_core::sky::{BryceDome, SkyMode};
+        sky.bryce = Some(BryceDome {
+            mode: SkyMode::Soft,
+            sky_color: Vec3::new(0.2, 0.2, 1.0),
+            horizon_color: Vec3::ONE,
+            haze_amount: 0.4,
+            cloud_color: Vec3::ONE,
+            flags: 0x3e00_0083,
+            scale: 36.132_812_5,
+            sizes: [1.0, 4.0, 1.0, 5.0, 2.5],
+            stars: (0, 0, 0),
+            tint_k: (1.0, 1.0),
+        });
+        sky.bryce_clouds = None;
+        sky.flags = 0x3e00_0083;
+        sky.haze_color = Vec3::ONE;
+        sky.fog_color = Vec3::ONE;
+        sky.fog_density = 0.0;
+        sky.fog_density_raw = 0.0;
+        sky.diffuse_floor = 0.1;
+        // The lab sun's colour (1, 1, 1) at the sky set-up's sun intensity 287/255 (0x5901e0, as
+        // br3.rs applies to scene suns): the real library preview's lit floor 151 =
+        // (0.499 · 1.1255 · cos 45° + 0.1965) · 255. REBORN_LAB_SUN1 keeps intensity 1.
+        if std::env::var_os("REBORN_LAB_SUN1").is_none() {
+            sky.sun_color = Vec3::splat(287.0 / 255.0);
+        }
+        // Ambient colour (record 424, memory +0x210) white at intensity 1.0 (record 436, memory
+        // +0x220, the scene sky's 1.0 sits there too); fill rule as br3.rs reads flags (no 0x100).
+        // REBORN_LAB_PRESETAMB keeps the preset ambient.
+        if std::env::var_os("REBORN_LAB_PRESETAMB").is_none() {
+            sky.ambient = Vec3::ONE;
+            sky.exact_fill = true;
+        }
+        sky.cloud_cover = 0.0;
+        sky.night = 0.0;
+    }
+
+    /// The lab world's floor material (C3dBaseMaterial 0x23145e8, the lab plane's +0x88c, in
+    /// labp/labdump.bin): colour blocks 0x2c apart in record order from +0x178 (diffuse colour
+    /// 0.499 grey, ambient / specular colours white, spec exp 0.8, transparency colour white),
+    /// then values 0x1c apart from +0x254 (diffusion 1.0, ambience 0.1965, the rest 0).
+    pub fn lab_floor() -> Material {
+        let mut m = Material::matte(Vec3::splat(0.499));
+        m.diffuse = 1.0;
+        m.ambient = 0.1965;
+        m.ambient_color = Some(Vec3::ONE);
+        m.specular = 0.0;
+        m
+    }
+
     /// Bryce's preview: the material on a sphere over a grey floor under a blue sky.
     pub fn update_preview(&mut self) {
         use reborn_core::scene::{Camera, Object, Shape, Xform};
@@ -452,6 +510,13 @@ impl MatLab {
             // The lab's sun as dumped (sky +0x348, white): the library preview uses the same.
             sc.sky.sun_dir = Vec3::new(1.0, 1.0, 0.0).normalize();
             sc.sky.sun_color = Vec3::ONE;
+            if std::env::var_os("REBORN_LAB_FLATSKY").is_none() {
+                Self::lab_sky(&mut sc.sky);
+                // The lab's own floor (REBORN_LAB_OLDFLOOR keeps the fitted 0.55 matte).
+                if std::env::var_os("REBORN_LAB_OLDFLOOR").is_none() {
+                    sc.objects[0].material = Self::lab_floor();
+                }
+            }
         }
         let rgb = sc.render(&RenderSettings { width: 96, height: 96, aa: 1, max_depth: 4 });
         self.preview = Some(Image { w: 96, h: 96, px: rgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect() });
