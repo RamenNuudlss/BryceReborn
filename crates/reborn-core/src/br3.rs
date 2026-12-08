@@ -2345,11 +2345,26 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
     let mut lo = Vec3::splat(f32::MAX);
     let mut hi = Vec3::splat(f32::MIN);
     let mut skipped: HashMap<String, usize> = HashMap::new();
-    let groups = group_parents(&raw);
+    let mut groups = group_parents(&raw);
     // Motion paths (C3dPath): world nodes with their tension/continuity/bias, and each object's
     // path parameter s (node units) from the Obj_ePathT track just before its record.
     let path_nodes = path_nodes(&raw, &groups);
     let path_s: HashMap<u32, f64> = if std::env::var_os("REBORN_OLDPATH").is_some() { HashMap::new() } else { path_params(&comp.objects(), f64::from_bits(EVAL_TIME.load(std::sync::atomic::Ordering::Relaxed))) };
+    // A link parent that rides a path passes on its place on the path, not its record's stale
+    // position: real statue's spotlights are children of the path camera, and gdb at 0x5d322b
+    // (segprobe.sh) puts each cone's centre at (6.616, 6.894, -2.200) and (-8.489, 4.955,
+    // -3.512); camera-on-path + light position x camera matrix (record 0x17c) gives (6.616, 6.890,
+    // -2.203) and (-8.485, 4.944, -3.502), where the record's camera position put them 7 units
+    // lower. REBORN_LINKPATHREC: the record's position.
+    if std::env::var_os("REBORN_LINKPATHREC").is_none() {
+        let on: Vec<(u32, Vec3)> = groups
+            .xform
+            .keys()
+            .filter(|g| groups.parent.values().any(|p| p == *g))
+            .filter_map(|g| Some((*g, path_eval(path_nodes.get(groups.parent.get(g)?)?, *path_s.get(g)?))))
+            .collect();
+        groups.on_path.extend(on);
+    }
     // What the scene holds is what its object lists hold: a deleted object keeps its record and
     // class-list slot but leaves the lists (Bryce's own deletes, and ours).
     let listed: Option<std::collections::HashSet<u32>> = raw.iter().any(|o| o.class == "C3dRootObjList").then(|| {
@@ -3113,11 +3128,12 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                         }
                         let no_shadow = flags & 0x800 != 0 && std::env::var_os("REBORN_LIGHT800SHADOW").is_none();
                         lights.push(crate::scene::Light { no_shadow, position, color, intensity, cone, parallel, softness, falloff, gel: None, visible, apex: apex_w, mat: light_mat, mat_frame: (mw, centre), wire: family_colour(&o.data, le),
-                            // Real statue shows neither of its two cone lights in the wireframe view (words
-                            // 0x10c 0x14000040 / 0x14000041, 0x110 0x1104), real calypso shows all six
-                            // (0x08000040, 0x10000348). Which differing bit decides is not known; bit 4 of
-                            // word 0x110 is taken. REBORN_WIRE_LIGHTALL draws every light.
-                            wire_hidden: r.u32(0x110) & 0x4 != 0 && std::env::var_os("REBORN_WIRE_LIGHTALL").is_none(),
+                            // Every light is drawn: gdb at 0x5d322b on real statue (segprobe.sh) has both of
+                            // its cone lights (words 0x110 0x1104) add their 13 segments in the visible pass.
+                            // They had looked hidden because they were placed at the path camera's stale
+                            // record position, off the view (see `Groups::on_path`). REBORN_WIRE_LIGHTHIDE4
+                            // hides lights with bit 4 of word 0x110, the old rule.
+                            wire_hidden: r.u32(0x110) & 0x4 != 0 && std::env::var_os("REBORN_WIRE_LIGHTHIDE4").is_some(),
                             kind: match o.class.as_str() { "C3dSphereLight" => crate::scene::LightKind::Radial, "C3dCubeLight" => crate::scene::LightKind::Parallel, "C3dPyramidLight" => crate::scene::LightKind::SquareSpot, _ => crate::scene::LightKind::Spot },
                             edge: if o.class == "C3dCubeLight" && o.data.len() >= 848 { [r.f32(840), r.f32(844)].map(|v| if v.is_finite() && (0.0..100.0).contains(&v) { v } else { 0.0 }) } else { [0.0; 2] } });
                     } else {
@@ -3913,6 +3929,8 @@ struct Groups {
     xform: HashMap<u32, (glam::Mat3, Vec3)>,
     /// The same placements in the records' doubles (see Xform::hi).
     xform64: HashMap<u32, (glam::DMat3, glam::DVec3)>,
+    /// Parents that ride a motion path: their world position there (see `import`).
+    on_path: HashMap<u32, Vec3>,
 }
 
 impl Groups {
@@ -3921,6 +3939,11 @@ impl Groups {
         for _ in 0..64 {
             let Some(&g) = self.parent.get(&p) else { break };
             if let Some(&(gm, gt)) = self.xform.get(&g) {
+                if let Some(&w) = self.on_path.get(&g) {
+                    m = gm * m;
+                    t = gm * t + w;
+                    break;
+                }
                 m = gm * m;
                 t = gm * t + gt;
             }
@@ -4239,7 +4262,7 @@ fn group_parents(raw: &[RawObject]) -> Groups {
             _ => {}
         }
     }
-    Groups { parent, xform, xform64 }
+    Groups { parent, xform, xform64, on_path: HashMap::new() }
 }
 
 /// Inverse of `quat_rows`: the (x, y, z, w) whose rotation rows give `g`.

@@ -153,6 +153,13 @@ outside the repo).
   channel in floats of 1/255, truncated, and it is drawn at the usual strength; its shadow still
   starts from the unlocked colour. Blurred difference: lighttut 1.17 → 0.69, the rest unchanged.
   REBORN_WIRE_LOCKHALF: the earlier fitted half opacity.
+* **Lights linked to a path camera.** statue's two spotlights are children of its camera, which
+  rides Path 1. Bryce places them by the camera's place on the path, not its record's stale
+  position: gdb at 0x5d322b (segprobe.sh) puts the cone centres at (6.616, 6.894, −2.200) and
+  (−8.489, 4.955, −3.512); camera on path + light position · camera matrix gives (6.616, 6.890,
+  −2.203) and (−8.485, 4.944, −3.502). With the record's position they sat 7 units lower, which
+  is why they had looked hidden; every light is now drawn. REBORN_LINKPATHREC: the record's
+  position; REBORN_WIRE_LIGHTHIDE4: the old hidden-light rule (bit 4 of word 0x110).
 * **Depth fade.** Every object line moves toward (202, 202, 202) with depth (view flag +0x1df, set
   to 1 at 0x5d21b1 / 0x5d2280 and never cleared, so the Depth Cue button does not touch it). Near
   and far are the camera depths of the eight corners of the scene's world box (0x56dc40,
@@ -596,10 +603,10 @@ scene (blurred mean difference over the document, `wfscore.py`).
 - **Light bodies and lit volumes** (the second cone or sphere br3 builds for a light, flag 0x200,
   and the scattering volumes) render but are not drawn: real calypso shows only the pyramids
   where we drew six dense white cones. Calypso 1.678 -> 1.459. `REBORN_WIRE_LIGHTVOL` draws them.
-- **Lights that are not drawn.** Real statue shows neither of its two cone lights (words 0x10c
-  0x14000040 / 0x14000041, 0x110 0x1104) while calypso shows all six (0x08000040, 0x10000348).
-  Bit 4 of word 0x110 is taken as the deciding bit; that attribution rests on these two scenes
-  only. `REBORN_WIRE_LIGHTALL` draws every light.
+- **Lights that are not drawn.** None: statue's two cone lights had seemed hidden, but gdb shows
+  real statue drawing both; they were off the view because we placed them by the path camera's
+  stale record (see "Lights linked to a path camera"). `REBORN_WIRE_LIGHTHIDE4` brings back the
+  old bit-4 rule.
 - **Light chiclets.** A selected light gets the same chiclet column as an object, with the E
   (edit) chiclet opening the Light Lab (real duck scene, new radial light: E at (709, 575)).
 
