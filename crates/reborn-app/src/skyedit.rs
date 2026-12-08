@@ -23,7 +23,7 @@
 //! Not decoded: Disable Sunlight (off on every captured scene), and the rainbow,
 //! volumetric and blend values (off on every captured scene). They start off and are kept for
 //! the session only. The phase-shaded moon (oldcanyon: a dark disc with a thin crescent) is
-//! drawn as the picture darkened by the earthshine.
+//! real Bryce's phase mask over the picture (`moon_mask`, 0x4a50a0).
 //! REBORN_SKYEDIT_OLD: the menu item only logs, as before.
 
 use crate::form::Form;
@@ -100,6 +100,87 @@ pub struct SkyEdit {
     pub checks: Vec<(String, bool)>,
     /// Cloud Cover's Stratus and Cumulus previews.
     previews: Vec<(String, reborn_core::picture::Image)>,
+    /// The moon phase light's angles in whole degrees (Sky::moon_angles; dialog +0x180, +0x184).
+    moon_ang: [i32; 2],
+}
+
+/// floor(sqrt(v)), as CMath::isqrt.
+fn isqrt(v: i64) -> i64 {
+    if v <= 0 {
+        return 0;
+    }
+    let mut r = (v as f64).sqrt() as i64;
+    while r * r > v {
+        r -= 1;
+    }
+    while (r + 1) * (r + 1) <= v {
+        r += 1;
+    }
+    r
+}
+
+/// The moon phase shadow over the Sun & Moon tab's moon picture, as real Bryce draws it
+/// (0x4a50a0, tables from 0x4a4b20, light from 0x4a5040; docs/ui.md "Moon phase"). For a control
+/// `h` pixels high (R = h / 2), angles `a`, `b` in degrees and softness `hard` (0..100), returns
+/// the black's alpha at control pixel (x, y): 255 on the dark side, the softness ramp past the
+/// terminator, 0 outside the disc.
+fn moon_mask(h: i32, a: i32, b: i32, hard: i32) -> Vec<u32> {
+    let r = (h >> 1).max(9) as i64;
+    let n = (2 * r) as usize;
+    let mut out = vec![0u32; n * n];
+    let step = 0x40000 / r;
+    // z by r^2: isqrt(0xffdc0 - (k << 10)) (1023.9^2 for 1.0).
+    let zt: Vec<i64> = (0..1024).map(|k| isqrt(0xffdc0 - (k << 10))).collect();
+    let d = (((0x400 - (r >> 10)).pow(2) >> 10).pow(2)) >> 10;
+    let kk = (0x600 - zt[(0x400 - d).clamp(0, 1023) as usize]) << 6;
+    // Softness ramp: entry 255 - i holds trunc(i^s / 256^(s-1)), s = 11 - 0.1 * hard.
+    let s = 11.0 - hard as f64 * 0.1f32 as f64;
+    let c = 256f64.powf(s - 1.0);
+    let mut ramp = [0u32; 256];
+    for i in 0..256 {
+        ramp[255 - i] = ((i as f64).powf(s) / c) as i64 as u32 & 0xff;
+    }
+    // Light (sin A cos B, sin A sin B, cos A), its x and y scaled by (R - 8) / R into 1/1024 units.
+    let rad = 0.01745329251994f64;
+    let (fa, fb) = (a as f64 * rad, b as f64 * rad);
+    let (lx, ly, lz) = (fa.sin() * fb.cos(), fa.sin() * fb.sin(), fa.cos());
+    let m = r - 8;
+    let sc = |v: f64| -> i64 { (((((v * 100.0) as i64 * m) as f64 * 0.01f32 as f64) as i64) << 10) / r };
+    let (mut x1, mut y1) = (sc(lx), sc(ly));
+    if x1 * x1 + y1 * y1 > 0xffdc0 {
+        let len = isqrt(x1 * x1 + y1 * y1).max(1);
+        x1 = x1 * 1000 / len;
+        y1 = y1 * 1000 / len;
+    }
+    let sq = 0xffdc0 - y1 * y1 - x1 * x1;
+    let q = isqrt(sq);
+    let (l60, l5c) = ((q * y1) >> 9, (q * x1) >> 9);
+    let mut l50 = (sq >> 9) - 0x400;
+    if lz > 0.0 {
+        l50 = -l50;
+    }
+    let mut put = |dx: i64, dy: i64, dot: i64| {
+        let (x, y) = (r - 1 + dx, r - 1 + dy);
+        if (0..n as i64).contains(&x) && (0..n as i64).contains(&y) {
+            out[y as usize * n + x as usize] = if dot < 0 { ramp[((-dot) >> 12).min(255) as usize] } else { 255 };
+        }
+    };
+    for row in (0..r).rev() {
+        let yv = (row * step) >> 8;
+        for col in 0..=row {
+            let xv = (col * step) >> 8;
+            let r2 = xv * xv + yv * yv;
+            if r2 > 0x100000 {
+                break;
+            }
+            let base = zt[(r2 >> 10).min(1023) as usize] * l50 + kk;
+            // dot = base + L5c X - L60 Y over the eight symmetric pixels (y down).
+            for (dx, dy, xs, ys) in [(-col, -row, -xv, -yv), (col, -row, xv, -yv), (-col, row, -xv, yv), (col, row, xv, yv), (-row, -col, -yv, -xv), (-row, col, -yv, xv), (row, -col, yv, -xv), (row, col, yv, xv)] {
+                put(dx, dy, base + l5c * xs - l60 * ys);
+            }
+        }
+    }
+    out
 }
 
 /// The Cloud Cover previews: the scene's "high cloud texture" in the Stratus box and its "low
@@ -162,7 +243,8 @@ impl SkyEdit {
             None => SUN_CHECKS.iter().any(|(bit, c)| *c == n && sky.sun_word.is_some_and(|w| w & bit != 0)),
         };
         let checks = TAB_CHECKS.iter().flat_map(|t| t.iter()).map(|n| (n.to_string(), flag(n))).collect();
-        SkyEdit { tab: 0, fields, checks, previews: cloud_previews(scene) }
+        let moon_ang = sky.moon_angles.map_or([220, -30], |m| [m[0] as i32, m[1] as i32]);
+        SkyEdit { tab: 0, fields, checks, previews: cloud_previews(scene), moon_ang }
     }
 
     /// The form for the current tab.
@@ -201,7 +283,20 @@ impl SkyEdit {
             // around a round face: the inscribed circle (radius 30 of 24..30 best on thelight, duck,
             // torusballet and oldcanyon; REBORN_SKYEDIT_MOONR).
             let r = std::env::var("REBORN_SKYEDIT_MOONR").ok().and_then(|v| v.parse().ok()).unwrap_or(30.0);
-            form.overlay_shaded("moon phase control", pic, k, Some(r));
+            // With Moon Phase on, real Bryce lays its phase shadow over the picture (0x4a50a0): a
+            // black mask, opaque on the dark side, at (100 - earthshine) * 2.55. Real oldcanyon: a
+            // dark disc with a thin crescent at the lower right. REBORN_SKYEDIT_MOONDARK keeps the
+            // earlier picture darkened by the earthshine.
+            let rect = form.elem_rect("moon phase control");
+            if on("phase check") && rect.is_some() && std::env::var_os("REBORN_SKYEDIT_MOONDARK").is_none() {
+                let (_, t, _, bt) = rect.unwrap();
+                let mask = moon_mask(bt - t, self.moon_ang[0], self.moon_ang[1], get("phase s text") as i32);
+                let n = (((bt - t) >> 1).max(9) * 2) as usize;
+                let op = ((100.0 - get("phase e text").clamp(0.0, 100.0)) as f64 * 2.55) as u32;
+                form.overlay_masked("moon phase control", pic, |x, y| if x < n && y < n { mask[y * n + x] } else { 0 }, op, Some(r));
+            } else {
+                form.overlay_shaded("moon phase control", pic, k, Some(r));
+            }
         }
         if tab == 1 {
             // Real duck: the wind knob over the dial (its own alpha), the Speed and Turbulence

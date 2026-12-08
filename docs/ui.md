@@ -1535,7 +1535,27 @@ watertest, thelight, torusballet and asteroidcloud:
   order (Sky_eMoonPhES, Sky_eMoonPhHard, Sky_eMaxIllScl, Sky_eRingInt, Sky_eRingPriWid, and on
   to the wind's 840..856).
 - **Moon disc:** the file's "moon image" picture with Use Moon Image on, its "moon" picture
-  otherwise, cut to the inscribed circle. With Moon Phase on it is darkened by the earthshine.
+  otherwise, cut to the inscribed circle.
+- **Moon phase:** with Moon Phase on, real Bryce lays a black mask over the picture (static
+  disassembly, 0x4a50a0 with its tables from 0x4a4b20). The light is
+  L = (sin A cos B, sin A sin B, cos A) (0x4a5040) from the sky record's 680 (Sky_eMoonPhAng)
+  and 696 (Sky_eMoonPhTA), in whole degrees: oldcanyon 220 / -30, thelight 349 / -71.
+  - With R = half the control's height, L's x and y are scaled by (R - 8) / R into 1/1024
+    units (Lx', Ly'). They are cut to length 1000 if longer than 1023.9, and give
+    S = 0xffdc0 - Lx'^2 - Ly'^2 and q = isqrt(S). The terms are a = (q Lx') >> 9,
+    b = (q Ly') >> 9 and c = (S >> 9) - 1024, with c negated when cos A > 0.
+  - For a pixel (X, Y) from the centre (R - 1, R - 1), y down, in units of 0x40000 / R >> 8:
+    - Pixels with X^2 + Y^2 > 1024^2 are left alone (outside the disc).
+    - Otherwise dot = c * z + K + a X - b Y, with z = isqrt(0xffdc0 - (r^2 >> 10 << 10)) and
+      K = 32832 for these sizes.
+    - dot >= 0 is opaque black. Otherwise the alpha is ramp[min(255, -dot >> 12)], where
+      ramp[255 - i] = trunc(i^s / 256^(s - 1)) and s = 11 - 0.1 * softness.
+    - It is filled in eight symmetric octants.
+  - The mask is drawn over the picture at (100 - earthshine) * 2.55.
+  - Real oldcanyon shows a dark disc with a thin crescent at the lower right; ours matches it.
+    Sun & Moon diff: oldcanyon 0.69 -> 0.48, thelight 0.42 -> 0.38. Watertest has Moon Phase
+    off and is unchanged (0.35).
+  - REBORN_SKYEDIT_MOONDARK keeps the earlier picture darkened by the earthshine.
 - **Disabled fields:** a feature's fields are window grey (212, 208, 200) with no text while
   its check is off.
 - **Focus:** the dialog opens on the first field that takes input, with its text selected.
@@ -1551,9 +1571,12 @@ watertest, thelight, torusballet and asteroidcloud:
 
 Diffs against the real dialog (mean per pixel over the dialog):
 - **Duck:** 0.23, 0.33 and 0.07.
-- **Oldcanyon:** 0.69 (5.21 before the Sun & Moon values), 0.29 and 0.08.
-- **Sun & Moon elsewhere:** watertest 0.35, thelight 0.42, torusballet 0.38, asteroidcloud
+- **Oldcanyon:** 0.48 (5.21 before the Sun & Moon values, 0.69 before the moon phase), 0.29
+  and 0.08.
+- **Sun & Moon elsewhere:** watertest 0.35, thelight 0.38, torusballet 0.38, asteroidcloud
   0.23.
+- **Script:** `click:sky&fog menu;popup:Edit Sky&Fog...` opens the dialog, and
+  `formclick:tab 2` / `formclick:tab 3` switch tabs.
 
 Open:
 - **Starfield and Comets** are the sun record's word at 268. Real thelight shows both on with
@@ -1561,8 +1584,6 @@ Open:
   0x08000040, so the two bits are never seen apart, and which one is Starfield is a guess.
 - **Undecoded storage:** Disable Sunlight, and the rainbow, volumetric and blend values (off on
   every captured scene). These start off and are kept for the session only.
-- **Moon phase:** the real phase-shaded moon is a dark disc with a lit crescent on
-  oldcanyon. Ours is the darkened picture, without the crescent.
 - **On OK:** the cloud motion values are stored but do not change the render. A new sun
   position moves the sun when it is not linked to the view.
 

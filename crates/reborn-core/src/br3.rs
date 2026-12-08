@@ -2564,6 +2564,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                     if o.data.len() >= 864 {
                         sky.cloud_motion = Some([r.f64(SKY_AMPLITUDE), r.f64(SKY_FREQUENCY), r.f64(848), r.f64(856)]);
                         sky.sun_moon = Some([r.f64(688), r.f64(704), r.f64(720), r.f64(744), r.f64(752)]);
+                        sky.moon_angles = Some([r.f64(680), r.f64(696)]);
                     }
                     sky.haze_color = r.col(SKY_HAZE_COLOR);
                     sky.fog_color = r.col(SKY_FOG_COLOR);

@@ -48,3 +48,11 @@ Lab world values read from the dump (labp/labdump.bin; class names via vtname.py
   the lab, against coloured triples in the scene. Doubles: +0x198 0.5 (scene 0.7), +0x1a8 0.25
   (0.1), +0x208 0.1 (0.31), +0x238 0.4 (0.9). Mapping these slots to record fields (haze,
   ambient, fog) is still to do. A grey sky with a white haze colour fits the white horizon band.
+
+Placement fields do sit at a fixed offset: an object's record placement (0x11c m1, 0x164 t1,
+0x17c m2, 0x1c4 t2, `examples/recxf.rs`) is at memory +0x14c (+0x268, +0x2b0, +0x2c8, +0x310).
+The lab sphere reads m2 = 1.25 I, t2 = (0, 1.26, 0). The two C3dHeightFields reached from the
+lab world (0x1eb15e0, 0x230b218) carry exactly the placements of oldcanyon's records 78 and 86,
+so they are scene objects, not the lab's copy of the selection (record 116, the selected
+terrain, scale 128 x 15.18). The copy the lab renders for Current Selection is still to be
+found; the preview is left on its fitted view until then.

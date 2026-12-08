@@ -72,6 +72,11 @@ pub struct Sky {
     /// ×100, ×10 (real oldcanyon 0, 100, 40, 100, 50; watertest Rings 70 / 5 from 0.7 / 0.5;
     /// thelight 99, 100, 100 from 0.99, 1, 10).
     pub sun_moon: Option<[f64; 5]>,
+    /// Sky record 680 and 696 (tracks Sky_eMoonPhAng and Sky_eMoonPhTA, between the 588.. track
+    /// pointers' Sky_eFogAmount and Sky_eMoonPhES): the moon phase light's two angles in degrees.
+    /// The Sun & Moon tab's moon picture is lit from them (skyedit.rs). oldcanyon and duck 220 / -30,
+    /// watertest 218 / -28, thelight 349 / -71; real oldcanyon's lab sky holds the same 220 / -30.
+    pub moon_angles: Option<[f64; 2]>,
     /// The sun record's word at 268. Real thelight shows Starfield and Comets on with 0x08000040.
     /// Seven scenes carry that value (thelight, storm, statue, spacestation, skeletondream,
     /// pendulum, wetdune2); the rest have 4 or 0, and duck, oldcanyon, watertest, torusballet
@@ -997,6 +1002,7 @@ impl Default for Sky {
             sun_record: None,
             cloud_motion: None,
             sun_moon: None,
+            moon_angles: None,
             sun_word: None,
             diffuse_floor: 0.0,
             exact_fill: false,

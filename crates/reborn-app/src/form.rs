@@ -242,6 +242,25 @@ impl Form {
         }
     }
 
+    /// As `overlay_shaded` with a black mask over the picture: `mask(x, y)` is the black's alpha
+    /// (0..255) at picture pixel (x, y), drawn at `opacity` / 255 (the moon phase shadow).
+    pub fn overlay_masked(&mut self, elem: &str, image: &str, mask: impl Fn(usize, usize) -> u32, opacity: u32, disc: Option<f32>) {
+        if let Some(i) = self.ui.images.get(image) {
+            let (cx, cy) = (i.w as f32 / 2.0, i.h as f32 / 2.0);
+            let px = i.px.iter().enumerate().map(|(j, p)| {
+                let (x, y) = (j % i.w, j / i.w);
+                let inside = disc.is_none_or(|r| {
+                    let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
+                    dx * dx + dy * dy <= r * r
+                });
+                let a = mask(x, y).min(255) * opacity.min(255) / 255;
+                let f = |c: u8| ((c as u32 * (255 - a) + 127) / 255) as u8;
+                [f(p[0]), f(p[1]), f(p[2]), if inside { p[3] } else { 0 }]
+            }).collect();
+            self.overlays.push((elem.to_string(), Image { w: i.w, h: i.h, px }));
+        }
+    }
+
     /// As `overlay_own`, only the left `frac` of the picture (a slider's filled part).
     pub fn overlay_part(&mut self, elem: &str, image: &str, frac: f32) {
         if let Some(i) = self.ui.images.get(image) {
