@@ -216,8 +216,70 @@ fn plot(px: &mut [[u8; 4]], w: usize, h: usize, x: i32, y: i32, c: [u8; 4], a: f
     d[3] = (oa * 255.0).round() as u8;
 }
 
+/// Whether lines are drawn with Bryce's own rasteriser (see `line`). REBORN_WIRE_OLDRASTER: ours.
+pub fn bryce_raster() -> bool {
+    std::env::var_os("REBORN_WIRE_OLDRASTER").is_none()
+}
+
 fn line(px: &mut [[u8; 4]], w: usize, h: usize, pen: Pen, a: (f32, f32), b: (f32, f32), c: [u8; 4]) {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    if pen.aa && bryce_raster() && pen.dash == 0 {
+        // Bryce's own anti-aliased line (0x5e1490: x-major 0x5e1020, y-major 0x5e0b60), in 16.16
+        // fixed point (scale at 0x6379a0): ends ordered along the major axis; the first pixel,
+        // floor(x0), gets the stroke split between rows floor(y0) / +1 by y0's fraction, times the
+        // gap ceil(x0) - x0; then one pixel per unit step with y advanced by the slope, split as
+        // (255 - f) / 2 and f / 2 of 256 (f the fraction's top byte); then the last pixel weighted
+        // by x1 - floor(x1). So the ends of a polyline's segments share their pixel instead of each
+        // drawing it. Every pixel is blended straight into the image: d += (c - d) * a / 256.
+        // REBORN_WIRE_OLDRASTER: our earlier Wu line (full end pixels, coverage times the pen alpha).
+        let steep = dy.abs() >= dx.abs();
+        if dx == 0.0 && dy == 0.0 {
+            return;
+        }
+        let (mut a, mut b) = if steep { ((a.1, a.0), (b.1, b.0)) } else { (a, b) };
+        if a.0 > b.0 {
+            std::mem::swap(&mut a, &mut b);
+        }
+        if b.0 - a.0 > 8192.0 {
+            return;
+        }
+        const S: f32 = 65536.0;
+        let slope = (((b.1 - a.1) / (b.0 - a.0)) * S) as i64;
+        let x0 = (a.0 * S) as i64;
+        let x1 = (b.0 * S) as i64;
+        let mut yy = (a.1 * S) as i64;
+        let fl = |v: i64| v & !0xffff;
+        let mut col = x0 >> 16;
+        let mut put = |col: i64, row: i64, al: i64| {
+            if al > 0 {
+                let (x, y) = if steep { (row as i32, col as i32) } else { (col as i32, row as i32) };
+                plot(px, w, h, x, y, c, al as f32 / 256.0 * (pen.alpha / 0.5), false);
+            }
+        };
+        let gap = fl(x0 + 0xffff) - x0;
+        if gap > 0 {
+            let fy = yy - fl(yy);
+            put(col, yy >> 16, ((0x10000 - fy) >> 2) * (gap >> 2) >> 21);
+            put(col, (yy >> 16) + 1, (fy >> 2) * (gap >> 2) >> 21);
+        }
+        col += 1;
+        yy += slope;
+        let n = (fl(x1) - fl(x0 + 0xffff)) >> 16;
+        for _ in 0..n.max(0) {
+            let f8 = (yy - fl(yy)) >> 8;
+            put(col, yy >> 16, (0xff - f8) >> 1);
+            put(col, (yy >> 16) + 1, f8 >> 1);
+            col += 1;
+            yy += slope;
+        }
+        let gap = x1 - fl(x1);
+        if gap >= 0 {
+            let fy = yy - fl(yy);
+            put(col, yy >> 16, ((0x10000 - fy) >> 2) * (gap >> 2) >> 21);
+            put(col, (yy >> 16) + 1, (fy >> 2) * (gap >> 2) >> 21);
+        }
+        return;
+    }
     if pen.aa {
         // Wu line: each step along the major axis splits the stroke between the two pixels it straddles
         // (real wireframe, calypso purple grid: rows 721/722 at 0.21 + 0.35 of the family colour, a
@@ -962,9 +1024,48 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
     // except calypso (1.80), whose stacked dish parts do darken each other; one layer per family
     // colour 1.76. REBORN_WIRE_BLEND=over: every stroke blended (the old look); =max: one layer.
     let blend = std::env::var("REBORN_WIRE_BLEND").unwrap_or_default();
-    let layered = style.paper && blend != "over";
+    // With Bryce's rasteriser (`bryce_raster`) every stroke is blended straight into the image, as its
+    // line routine does (0x5e1020: d += (c - d) * a / 256); REBORN_WIRE_BLEND=layers keeps the layers.
+    let layered = style.paper && if bryce_raster() { blend == "layers" } else { blend != "over" };
     // Every object stroke in world space, so the ground shadows can go down first.
     let mut strokes: Vec<(Vec3, Vec3, [u8; 4], usize)> = Vec::new();
+    // Bryce fades every object line toward (202, 202, 202) with its depth (view flag +0x1df, on by
+    // default at 0x5d2280): the scene's box (0x56dc40) gives the nearest and farthest camera depths
+    // of its eight corners (0x5d36fc-0x5d3906, the camera matrix +0x210), +0x1f4 = 0.5 (+0x1e8) /
+    // max(far - near, 1), and each segment's colour moves toward +0x1d4 (0xcacaca, 0x5d222e) by
+    // t / 256, t = clamp(trunc(((z0 + z1) / 2 - near) * +0x1f4 * 256), 0, 256) (0x5d327d-0x5d339c),
+    // z the ends' camera depths after the ground cut and before the near clip.
+    // REBORN_WIRE_NOFADE: no fade.
+    let fade: Option<(f32, f32)> = (std::env::var_os("REBORN_WIRE_NOFADE").is_none() && style.paper).then(|| {
+        let (mut bl, mut bh) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+        for o in scene.objects.iter().chain(scene.wire_only.iter()) {
+            let Some((a, b)) = local_bounds(&o.shape) else { continue };
+            let (m, t): (Mat3, Vec3) = match &o.xform {
+                Some(x) => (x.to_local.inverse(), x.origin),
+                None => (Mat3::IDENTITY, Vec3::ZERO),
+            };
+            for k in 0..8 {
+                let c = Vec3::new(if k & 1 == 0 { a.x } else { b.x }, if k & 2 == 0 { a.y } else { b.y }, if k & 4 == 0 { a.z } else { b.z });
+                let wc = m * c + t;
+                bl = bl.min(wc);
+                bh = bh.max(wc);
+            }
+        }
+        // One world-aligned box for the scene, then its eight corners in camera space.
+        let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+        if bl.x <= bh.x {
+            for k in 0..8 {
+                let c = Vec3::new(if k & 1 == 0 { bl.x } else { bh.x }, if k & 2 == 0 { bl.y } else { bh.y }, if k & 4 == 0 { bl.z } else { bh.z });
+                let z = (c - pr.pos).dot(pr.fwd);
+                lo = lo.min(z);
+                hi = hi.max(z);
+            }
+        }
+        if std::env::var_os("REBORN_WIRE_FADEDUMP").is_some() {
+            eprintln!("fade near {lo} far {hi}");
+        }
+        (lo, 0.5 / (hi - lo).max(1.0))
+    }).filter(|f| f.0 < f32::MAX);
     // For each stroke, whether it is on the near side of a selected object (see below).
     let mut front: Vec<bool> = Vec::new();
     // Hidden objects (Scene::wire_only) after the others, never selected or flagged.
@@ -1090,6 +1191,18 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                     front.push(true);
                 }
             }
+            let col = match fade {
+                Some((near, k)) => {
+                    let zm = ((wa - pr.pos).dot(pr.fwd) + (wb - pr.pos).dot(pr.fwd)) * 0.5;
+                    let t = (((zm - near) * k * 256.0) as i32).clamp(0, 256);
+                    let mut c = col;
+                    for ch in 0..3 {
+                        c[ch] = (c[ch] as i32 + ((202 - c[ch] as i32) * t >> 8)) as u8;
+                    }
+                    c
+                }
+                None => col,
+            };
             strokes.push((wa, wb, col, i));
         }
     }

@@ -111,16 +111,22 @@ outside the repo).
   * the duck horizon fills row 552 alone.
   REBORN_WIRE_SOLID gives the old solid lines on flat grey; REBORN_WIRE_HALFPX centres pixels at
   k + 0.5.
-* **Overlaps.** Strokes of one object don't darken each other. Each object is drawn into its own
-  layer that keeps every pixel's strongest coverage, and the layer is then blended over the
-  others, so dense single objects (lighttut's lighthouse, oldcanyon's terrain band, the beach
-  ball) stay at the half-opacity tone while separate objects stacked on each other (calypso's
-  dish parts) still darken. This is what read before as line opacity varying by scene. Blurred
-  diff, every stroke blended → per-object layers: oldcanyon 14.20 → 7.81, thelight 24.3 → 19.8,
-  lighttut 0.78 → 0.51, arrangingobjectscompleted 1.25 → 1.16, duck 0.238 → 0.214, statue
-  0.221 → 0.174, calypso 1.671 → 1.678. One layer for the whole view scores about the same
-  except calypso (1.80); one layer per family colour gives calypso 1.76. REBORN_WIRE_BLEND=over
-  for the old look, =max for one layer.
+* **Rasteriser.** Bryce's own anti-aliased line (0x5e1490; x-major 0x5e1020, y-major 0x5e0b60), in
+  16.16 fixed point: coverage halved ((255 − f) / 2 and f / 2 of 256 between the two rows), the
+  first and last pixels weighted by the fractional span (ceil(x0) − x0, x1 − floor(x1)) so the
+  shared end of two segments is covered once, and every pixel blended straight into the image,
+  d += (c − d) · a / 256, with no per-object layer. (The per-object layers ours used before were
+  making up for full end pixels darkening every polyline vertex.) REBORN_WIRE_OLDRASTER: the old
+  line and layers; REBORN_WIRE_BLEND=layers: the new line with layers.
+* **Depth fade.** Every object line moves toward (202, 202, 202) with depth (view flag +0x1df, set
+  to 1 at 0x5d21b1 / 0x5d2280 and never cleared, so the Depth Cue button does not touch it). Near
+  and far are the camera depths of the eight corners of the scene's world box (0x56dc40,
+  0x5d36fc–0x5d3906); t = clamp(trunc(((z0 + z1) / 2 − near) · 0.5 / max(far − near, 1) · 256),
+  0, 256) and the colour moves by t / 256 (0x5d327d–0x5d339c). Ours: oldcanyon near −81.6, far
+  947.1; gdb on real: −81.7, 947.7. REBORN_WIRE_NOFADE: none.
+* **Result of both** (blurred difference, before → after): oldcanyon 0.845 → 0.200, thelight
+  3.132 → 1.092, calypso 4.446 → 1.832, duck 0.992 → 0.611, statue 0.859 → 0.748, lighttut
+  1.470 → 1.479, arrangingobjectscompleted 2.351 → 2.357.
 * **Paper.** The document is transparent. The workspace paper shows through it, tiled from the
   document's own top-left corner: real oldcanyon inside the frame is the workspace tiling shifted
   by (8, −26), and now matches pixel for pixel. Only the 128 frame's edges are drawn.
