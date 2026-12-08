@@ -453,10 +453,12 @@ the Create palette (785, 295), then the light's E button (709, 575): `real/ll/s2
   * Height legend and bracket in the "bracket area" (594, 6, 28, 257) (`REBORN_TEDIT_NOLEGEND`):
     * A black-framed 12 px ramp at x 596..607, grey 255·((263.5 − y)/256)^0.6.
     * The bracket images at x 609 over the full range: top at y 6, centre at 128, bottom ending at 262, middle pieces between.
-  * 3D preview: z-buffered grey triangles over the art, with no background and a shadow plate below that multiplies the art by 0.8 (`tedit::preview_iso`). All fitted, not read from the exe:
-    * View: perspective, yaw −0.741, pitch 0.579, 158 px per unit, centre (149.1, 337.75), heights × 0.583. Silhouette IoU 0.936.
-    * Grey from height through the capture's per-tenth means (31 .. 224).
-    * The capture's slope lighting is left out because it scored worse per pixel.
+  * 3D preview: Bryce's own voxel renderer, ported (`tedit::preview_vox`, notes in docs/re-notes/terrain-preview.md; `REBORN_TEDIT_ISOPREVIEW` keeps the earlier fitted triangles):
+    * The terrain is a 256-unit plate turned 42° and tilted 30°, projected into a 256×192 target at (21, 242). The plate's 16.16 corners and map coordinates come from a gdb dump of 0x5f58a0 and are the same for every terrain.
+    * Spans step 1/896 of the plate's height, bottom first. Each column samples a 512×512 16-bit height map bilinearly and rises k·H >> 17 px (k = 42566) above a per-column y-buffer.
+    * Shading: 255 − clamp(16·(h − h_left), −64, 192), with a cast-shadow scan to the left. Colour is a near-grey ramp, 4 + 251·(H/255)^0.635 (fitted to the dumped table).
+    * Two shadow passes first darken the art under the plate (moved down 15, then right 5 and down 10) by b − ⌈50b/256⌉.
+    * Result on oldcanyon: 78% of the preview's pixels are exact, mean error 1.21. Lab area error 1.37 (was 3.17).
   * Default brush: Size, Hard and Flow open on states 2, 9 and 5, exact image matches (`REBORN_TEDIT_OLDBRUSH`).
   * Level marker: a 3×3 red square centred at the top of "level control" (`REBORN_TEDIT_OLDLEVEL`). What Bryce's level does is not established.
   * Time controls: timecontrols.dat at y 415 (green guide rows 444..447) with the scrubber and the guide (`REBORN_TEDIT_NOGUIDE`). The clock is at 413 + 45, as in the lab. The key stays the grey one in the art.

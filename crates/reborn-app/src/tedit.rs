@@ -197,7 +197,7 @@ impl TerrainEd {
             }
         }
         if full {
-            self.view3d = if old_preview() { preview3d(&self.field, VIEW3D.2 as usize, VIEW3D.3 as usize) } else { preview_iso(&self.field) };
+            self.view3d = if old_preview() { preview3d(&self.field, VIEW3D.2 as usize, VIEW3D.3 as usize) } else if iso_preview() { preview_iso(&self.field) } else { preview_vox(&self.field, &vox_palette()) };
             if self.banded {
                 // Height bands every tenth of the range.
                 let img = &mut self.view3d;
@@ -496,6 +496,9 @@ impl TerrainEd {
         }
         if old_preview() {
             blit(px, w, h, &self.view3d, ox + VIEW3D.0, oy + VIEW3D.1);
+        } else if !iso_preview() {
+            vox_shadow(px, w, h, ox + VOX_AT.0, oy + VOX_AT.1);
+            blit(px, w, h, &self.view3d, ox + VOX_AT.0, oy + VOX_AT.1);
         } else {
             blit(px, w, h, &self.view3d, ox + ISO_AREA.0, oy + ISO_AREA.1);
         }
@@ -858,6 +861,203 @@ fn preview_iso(f: &HeightField) -> Image {
         }
     }
     img
+}
+
+/// REBORN_TEDIT_ISOPREVIEW: the earlier fitted triangle preview (preview_iso) instead of the
+/// exe's voxel renderer below.
+fn iso_preview() -> bool {
+    std::env::var_os("REBORN_TEDIT_ISOPREVIEW").is_some()
+}
+
+/// The resting 3D preview's plate in its 256 x 192 target, as 16.16 screen points with map
+/// coordinates (fractions of the map), from a gdb dump of 0x5f58a0's vertices on real oldcanyon
+/// (docs/re-notes/terrain-preview.md). They follow from 0x509ec0 and 0x50a400: a 256-unit square
+/// turned by -[obj+0x420] = -(7.01622 - 2 pi) about its normal, tilted by [obj+0x428] = pi/6, at
+/// 4 x 256 units, projected with 640 / z about (128, 96). The plate does not depend on the terrain.
+const VOX_QUAD: [(i32, i32, f64, f64); 4] = [
+    (7930493, 10661803, 0.005, 0.005),
+    (15852806, 6487061, 0.998046875, 0.005),
+    (8725221, 3080207, 0.998046875, 0.998046875),
+    (1043077, 6098960, 0.005, 0.998046875),
+];
+/// The preview target (0x639b24 x 0x639b2c) and its place in the editor.
+const VOX_W: usize = 256;
+const VOX_H: usize = 192;
+
+/// Bryce's polygon filler 0x5f58a0 for the convex plate: spans at 16.16 rows `y` from the lowest
+/// vertex up by `step` while y >= the top vertex, each span's ends on the quad's edges with map
+/// coordinates interpolated along them (the vertices' w is 1, so mapping is affine). Calls
+/// `span(x0, x1, y, u0, v0, u1, v1)`.
+fn vox_fill(quad: &[(i32, i32, f64, f64); 4], step: i32, w: f64, mut span: impl FnMut(i32, i32, i32, f64, f64, f64, f64)) {
+    let ymax = quad.iter().map(|q| q.1).max().unwrap();
+    let ymin = quad.iter().map(|q| q.1).min().unwrap();
+    let mut y = ymax;
+    while y >= ymin {
+        let mut hits: Vec<(f64, f64, f64)> = Vec::new();
+        for k in 0..4 {
+            let (a, b) = (quad[k], quad[(k + 1) % 4]);
+            let (lo, hi) = if a.1 < b.1 { (a, b) } else { (b, a) };
+            if y < lo.1 || y > hi.1 {
+                continue;
+            }
+            let t = if hi.1 == lo.1 { 0.0 } else { (y - lo.1) as f64 / (hi.1 - lo.1) as f64 };
+            hits.push((lo.0 as f64 + (hi.0 - lo.0) as f64 * t, (lo.2 + (hi.2 - lo.2) * t) * w, (lo.3 + (hi.3 - lo.3) * t) * w));
+        }
+        if let (Some(l), Some(r)) = (hits.iter().cloned().reduce(|p, q| if q.0 < p.0 { q } else { p }), hits.iter().cloned().reduce(|p, q| if q.0 > p.0 { q } else { p })) {
+            span(l.0.round() as i32, r.0.round() as i32, y, l.1, l.2, r.1, r.2);
+        }
+        y -= step;
+    }
+}
+
+/// Where the preview target's (0, 0) sits in the editor.
+const VOX_AT: (i32, i32) = (21, 242);
+
+/// The 16-bit map the preview samples (0x639b54): field height x 65535 on a 512 grid, rows as the
+/// field's (the real oldcanyon dump, 0..59082, matches the 2D view flipped, as ours is drawn).
+fn vox_map(f: &HeightField, n: usize) -> Vec<u16> {
+    (0..n * n).map(|i| (f.get((i % n) * (f.res - 1) / (n - 1), (i / n) * (f.res - 1) / (n - 1)).clamp(0.0, 1.0) * 65535.0) as u16).collect()
+}
+
+/// The preview's colour per height (0x639b44), as B, G, R, 0. The real table (gdb dump on
+/// oldcanyon) is a near-grey ramp from 8 to 255 with tints of at most 2 levels, as if sampled from
+/// a picture; 4 + 251 (i / 255)^0.635 fits it to 0.30 mean, 4 max.
+fn vox_palette() -> [[u8; 4]; 256] {
+    std::array::from_fn(|i| { let g = (4.0 + 251.0 * (i as f64 / 255.0).powf(0.635)).round() as u8; [g, g, g, 0] })
+}
+
+/// The resting 3D preview, ported from the exe (docs/re-notes/terrain-preview.md): a voxel
+/// renderer over a 512 x 512 16-bit copy of the height field. Returns the terrain layer (alpha 255
+/// where drawn); `vox_shadow` darkens the art under it first.
+///
+/// Span routine 0x5f52d0 (mode 1), per screen column x of each span:
+/// * h = bilinear (0xffff - map) >> 8 at the 16.16 map point (u, v), at least 1 (0x639b4c);
+///   H = 255 - h; the column rises to top = row - (k H >> 17), k = 42566 (0x634b8c: 65536 x 1.5
+///   x 0.5 x the plate normal's screen-plane length, 0x50a2c5);
+/// * a per-column y-buffer (0x637b10, 30000 = empty, first set to row + 1 up to 191) draws only
+///   above what is already drawn, bottom spans first;
+/// * light: s = 255 - clamp((h - h_left) << 4, -64, 192), h_left from the column to the left's
+///   latest H (0x638b18);
+/// * cast shadow: scanning columns x - 5 down to max(x - h, span start), the first with
+///   H_col - H - (x - col) = d > 0 scales s by 180, 165, 160, 155, 150, 145, 140, 135 (d = 1..8,
+///   table 0x5f5878) or 125 (d > 8), / 256;
+/// * colour: each byte of palette[H] (0x639b44) x s >> 8, x 255 >> 8.
+/// Spans step 1/896 of the plate's screen height (0x5f5a63: 512 x 1.75 rows per map).
+fn preview_vox(f: &HeightField, pal: &[[u8; 4]; 256]) -> Image {
+    let n = 512usize;
+    let map = vox_map(f, n);
+    let mut img = Image { w: VOX_W, h: VOX_H, px: vec![[0, 0, 0, 0]; VOX_W * VOX_H] };
+    let mut ybuf = vec![30000i32; VOX_W];
+    let mut prev = vec![0i32; VOX_W + 1]; // prev[x + 1] = 0x638b18[x]; prev[0] = 0x638b14
+    let k = 42566i32;
+    let (ymax, ymin) = (VOX_QUAD.iter().map(|q| q.1).max().unwrap(), VOX_QUAD.iter().map(|q| q.1).min().unwrap());
+    let step = ((ymax - ymin) as f64 / (n as f64 * 1.75)) as i32;
+    let top_lim = 192 + ((k * 255) >> 17); // 0x637b08
+    let hi = (n - 1) as i32;
+    vox_fill(&VOX_QUAD, step, n as f64, |x0, x1, y, u0, v0, u1, v1| {
+        let row = (y + 0x8000) >> 16;
+        let (xs, mut xe) = (x0 >> 16, (x1 + 0xffff) >> 16);
+        if row >= top_lim || row < 0 || xs >= VOX_W as i32 || xe < 0 {
+            return;
+        }
+        let cnt = xe - xs;
+        let du = ((u1 - u0) / cnt as f64 * 65536.0 * 0.99999999) as i32;
+        let dv = ((v1 - v0) / cnt as f64 * 65536.0 * 0.99999999) as i32;
+        let (mut uu, mut vv) = ((u0 * 65536.0) as i32, (v0 * 65536.0) as i32);
+        if xe >= VOX_W as i32 {
+            xe = VOX_W as i32 - 1;
+        }
+        let start = xs.max(0);
+        if xs >= xe {
+            return;
+        }
+        let mut x = xs;
+        loop {
+            if x >= 0 && ybuf[x as usize] > 0 {
+                let xi = x as usize;
+                let cl = |c: i32, m: i32| if c as u32 > m as u32 { if c < 0 { 0 } else { m } } else { c };
+                let (iu, iv) = (cl(uu >> 16, hi), cl(vv >> 16, hi));
+                let at = |u: i32, v: i32| (0xffff - map[v as usize * n + u as usize] as i32) >> 8;
+                let (u1_, v1_) = (if iu < hi { iu + 1 } else { iu }, if iv < hi { iv + 1 } else { iv });
+                let (fu, fv) = (uu & 0xffff, vv & 0xffff);
+                let a = at(iu, iv) + (((at(u1_, iv) - at(iu, iv)) * fu) >> 16);
+                let b = at(iu, v1_) + (((at(u1_, v1_) - at(iu, v1_)) * fu) >> 16);
+                let h = (a + (((b - a) * fv) >> 16)).max(1);
+                let hh = 255 - h;
+                let top = (row - ((k * hh) >> 17)).max(0);
+                if ybuf[xi] == 30000 {
+                    ybuf[xi] = (row + 1).min(VOX_H as i32 - 1);
+                }
+                if ybuf[xi] > top {
+                    let hl = 255 - prev[xi];
+                    let mut d = (h << 4) - (hl << 4);
+                    if (d + 0x40) as u32 > 0x100 {
+                        d = if d + 0x40 < 0 { -0x40 } else { 0xc0 };
+                    }
+                    let mut s = 255 - d;
+                    let lim = (x - h).max(start);
+                    let mut col = x - 5;
+                    while col > lim - 1 && x - 5 > lim {
+                        let dd = col - hh - x + prev[col as usize + 1];
+                        if dd > 0 {
+                            const T: [i32; 8] = [180, 165, 160, 155, 150, 145, 140, 135];
+                            s = (s * if dd <= 8 { T[dd as usize - 1] } else { 125 }) >> 8;
+                            break;
+                        }
+                        col -= 1;
+                    }
+                    let p = pal[hh as usize];
+                    let ch = |b: u8| -> u8 { let c = (b as i32 * s) >> 8; cl((c * 255) >> 8, 255) as u8 };
+                    let c = [ch(p[2]), ch(p[1]), ch(p[0]), 255];
+                    let mut r = ybuf[xi];
+                    while r >= top {
+                        if (r as usize) < VOX_H {
+                            img.px[r as usize * VOX_W + xi] = c;
+                        }
+                        r -= 1;
+                    }
+                    ybuf[xi] = top;
+                }
+                prev[xi + 1] = hh;
+            }
+            if x >= xe {
+                break;
+            }
+            x += 1;
+            uu += du;
+            vv += dv;
+        }
+    });
+    img
+}
+
+/// The plate's two shadow passes (0x50a356 .. 0x50a3aa, span routine 0x5f4a70 at whole rows):
+/// the plate moved down 15 rows, then right 5 and down 10, each darkening the art under it by
+/// b - ceil(50 b / 256) (alpha 0x634b90 = 50). `px` is the editor; (ox, oy) the target's place.
+fn vox_shadow(px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32) {
+    for (dx, dy) in [(0, 15), (5, 10)] {
+        let mut q = VOX_QUAD;
+        for v in q.iter_mut() {
+            v.0 += dx << 16;
+            v.1 += dy << 16;
+        }
+        vox_fill(&q, 0x10000, 1.0, |x0, x1, y, _, _, _, _| {
+            let row = (y + 0x8000) >> 16;
+            if row < 0 || row >= VOX_H as i32 {
+                return;
+            }
+            let xe = ((x1 + 0xffff) >> 16).min(VOX_W as i32 - 1);
+            for x in (x0 >> 16).max(0)..xe {
+                let (sx, sy) = (ox + x, oy + row);
+                if sx >= 0 && sy >= 0 && (sx as usize) < w && (sy as usize) < h {
+                    let p = &mut px[sy as usize * w + sx as usize];
+                    for c in 0..3 {
+                        p[c] = (p[c] as i32 + ((-(50 * p[c] as i32)) >> 8)) as u8;
+                    }
+                }
+            }
+        });
+    }
 }
 
 /// The 3D preview: the terrain alone, lit from the upper left, seen from the front and above.
