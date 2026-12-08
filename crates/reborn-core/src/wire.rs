@@ -711,15 +711,34 @@ fn outline_n(shape: &Shape, N: usize) -> Vec<(Vec3, Vec3)> {
             let (c, r) = (*center, *radius);
             let sn: usize = std::env::var("REBORN_WIRE_SPHN").ok().and_then(|v| v.parse().ok()).unwrap_or(N);
             let pt = |lat: f32, lon: f32| c + Vec3::new(lat.cos() * lon.cos(), lat.sin(), lat.cos() * lon.sin()) * r;
-            for k in 1..sn {
-                let lat = -FRAC_PI_2 + k as f32 * PI / sn as f32;
-                ring(&mut s, &|t| pt(lat, t), sn);
-            }
-            for k in 0..sn {
-                let lon = k as f32 * TAU / sn as f32;
-                for j in 0..sn {
-                    let (a, b) = (-FRAC_PI_2 + j as f32 * PI / sn as f32, -FRAC_PI_2 + (j + 1) as f32 * PI / sn as f32);
-                    s.push((pt(a, lon), pt(b, lon)));
+            // Real draw order (gdb, $TEMP/ui/real/sphprobe.sh on calypso: segments at 0x5d322b for
+            // each C3dSphere): rows from the top pole down; at each vertex first the edge up to the
+            // previous row, then the edge to the next longitude (the pole rows' edges have zero
+            // length and draw nothing). The set of edges is ours; only the order differs, which
+            // matters where the blended lines cross. REBORN_WIRE_SPHORDER0 keeps rings, then meridians.
+            if std::env::var_os("REBORN_WIRE_SPHORDER0").is_none() {
+                let lat = |j: usize| FRAC_PI_2 - j as f32 * PI / sn as f32;
+                let dir = if std::env::var_os("REBORN_WIRE_SPHLONNEG").is_some() { -1.0 } else { 1.0 };
+                let lon = |k: i64| dir * k as f32 * TAU / sn as f32;
+                for j in 1..=sn {
+                    for k in 0..sn as i64 {
+                        if j < sn {
+                            s.push((pt(lat(j), lon(k - 1)), pt(lat(j), lon(k))));
+                        }
+                        s.push((pt(lat(j), lon(k)), pt(lat(j - 1), lon(k))));
+                    }
+                }
+            } else {
+                for k in 1..sn {
+                    let lat = -FRAC_PI_2 + k as f32 * PI / sn as f32;
+                    ring(&mut s, &|t| pt(lat, t), sn);
+                }
+                for k in 0..sn {
+                    let lon = k as f32 * TAU / sn as f32;
+                    for j in 0..sn {
+                        let (a, b) = (-FRAC_PI_2 + j as f32 * PI / sn as f32, -FRAC_PI_2 + (j + 1) as f32 * PI / sn as f32);
+                        s.push((pt(a, lon), pt(b, lon)));
+                    }
                 }
             }
         }
@@ -1240,8 +1259,23 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
     }).filter(|f| f.0 < f32::MAX);
     // For each stroke, whether it is on the near side of a selected object (see below).
     let mut front: Vec<bool> = Vec::new();
-    // Hidden objects (Scene::wire_only) after the others, never selected or flagged.
-    for (i, o) in scene.objects.iter().chain(scene.wire_only.iter()).enumerate() {
+    // Hidden objects (Scene::wire_only) after the others, never selected or flagged. Drawn in the
+    // scene's record order (Scene::wire_order: real draws each group's box where the group sits in
+    // the list, before the objects after it) while that is a permutation of the current items;
+    // REBORN_WIRE_INDEXORDER: index order, as before.
+    let all: Vec<&crate::scene::Object> = scene.objects.iter().chain(scene.wire_only.iter()).collect();
+    let order: Vec<usize> = {
+        let o = &scene.wire_order;
+        let ok = o.len() == all.len() && std::env::var_os("REBORN_WIRE_INDEXORDER").is_none() && {
+            let mut seen = vec![false; all.len()];
+            o.iter().all(|&i| i < seen.len() && !std::mem::replace(&mut seen[i], true))
+        };
+        if std::env::var_os("REBORN_WIRE_ORDERDUMP").is_some() {
+            eprintln!("wire order ok {ok} len {} items {} order {:?}", o.len(), all.len(), o);
+        }
+        if ok { o.clone() } else { (0..all.len()).collect() }
+    };
+    for (i, o) in order.into_iter().map(|i| (i, all[i])) {
         let (m, t): (Mat3, Vec3) = match &o.xform {
             Some(x) => (x.to_local.inverse(), x.origin),
             None => (Mat3::IDENTITY, Vec3::ZERO),
@@ -1251,9 +1285,9 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         if style.hidden.contains(&i) || (scene.light_volumes.contains(&i) && std::env::var_os("REBORN_WIRE_LIGHTVOL").is_none()) {
             continue;
         }
-        // REBORN_WIRE_ONLY=<i>: draw object i alone (measuring tool; -1 draws none).
-        if let Some(k) = std::env::var("REBORN_WIRE_ONLY").ok().and_then(|v| v.parse::<i64>().ok()) {
-            if k != i as i64 {
+        // REBORN_WIRE_ONLY=<i>[,<j>..]: draw only these objects (measuring tool; -1 draws none).
+        if let Ok(v) = std::env::var("REBORN_WIRE_ONLY") {
+            if !v.split(',').filter_map(|x| x.trim().parse::<i64>().ok()).any(|k| k == i as i64) {
                 continue;
             }
         }
@@ -1559,6 +1593,11 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
     // against 4126 / 5808 / 4783 / 4199. REBORN_WIRE_ISECTMASK=<mask> tries another (0: solid).
     let isect_mask: u8 = std::env::var("REBORN_WIRE_ISECTMASK").ok().and_then(|v| v.parse().ok()).unwrap_or(4);
     let intersect = |i: usize| isect_mask >= 4 && i < nobj && scene.objects[i].csg.is_some_and(|(g, r)| g != 0 && r == crate::scene::Role::Intersect);
+    if std::env::var_os("REBORN_WIRE_ORDERDUMP").is_some() {
+        let mut seq: Vec<usize> = strokes.iter().map(|s| s.3).collect();
+        seq.dedup();
+        eprintln!("wire stroke order {seq:?}");
+    }
     let mut layer = Layer::new(w, h, layered);
     let mut at = 0usize;
     while at < strokes.len() {

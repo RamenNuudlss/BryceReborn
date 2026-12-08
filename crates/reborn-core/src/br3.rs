@@ -2385,6 +2385,9 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
     let mut centres: HashMap<u32, Vec3> = HashMap::new();
     // Runtime pointer of each imported object (same order as `objects`).
     let mut object_ptrs: Vec<u32> = Vec::new();
+    // Record pointers of the `wire_only` entries (hidden objects, then group boxes), for the
+    // wireframe's draw order (Scene::wire_order).
+    let mut wire_only_ptrs: Vec<u32> = Vec::new();
     // Spotlights: (index in lights, pointer, centre, world matrix, apex) for tracking links.
     let mut spot_frames: Vec<(usize, u32, Vec3, Mat3, f32)> = Vec::new();
     let mut lo = Vec3::splat(f32::MAX);
@@ -3018,6 +3021,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                 } && std::env::var_os("REBORN_SHOWHIDDEN").is_none();
                 if hidden {
                     *skipped.entry(format!("{c} (hidden)")).or_default() += 1;
+                    wire_only_ptrs.push(o.ptr);
                     wire_only.push(ob);
                     continue;
                 }
@@ -3725,6 +3729,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
     let mut group_ticks: Vec<bool> = Vec::new();
     let mut box_tops: Vec<u32> = Vec::new();
     let mut box_chains: Vec<Vec<u32>> = Vec::new();
+    let mut box_ptrs: Vec<u32> = Vec::new();
     if std::env::var_os("REBORN_WIRE_NOGROUPBOX").is_none() {
         let mut boxes = Vec::new();
         // Bryce's group box (0x54fb70): the union of its direct children's boxes taken in the
@@ -3804,12 +3809,42 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                 chain.reverse();
                 box_chains.push(chain);
                 group_ticks.push(group_has_ticks(o.ptr, &raw, &groups.parent, 0));
+                box_ptrs.push(o.ptr);
                 boxes.push(Object { csg: None, name: o.name.clone(), shape: Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) }, material: crate::material::Material::matte(Vec3::splat(0.5)), xform: Some(x), wire: family_colour(&o.data, le) });
             }
         }
         group_boxes = boxes.len();
         wire_only.extend(boxes);
+        wire_only_ptrs.extend(box_ptrs);
     }
+    // The wireframe draws the scene list in order and a group as its box, then its members
+    // (gdb, $TEMP/ui/real/tlprobe.sh on calypso: the 24 loose cylinders and cones, then for each
+    // dish group a pink hidden sphere, the group (36 segments), its two cone lights and its blue
+    // sphere, so the dish sphere covers its group box's top edge). Each item is keyed by the
+    // record positions on its path from its top-level ancestor down; a group's box takes the
+    // group's own path, so it sorts before the members. Ties keep index order.
+    let wire_order: Vec<usize> = {
+        let pos: HashMap<u32, usize> = raw.iter().enumerate().map(|(k, o)| (o.ptr, k)).collect();
+        let path = |p: u32| -> Vec<usize> {
+            let mut v = vec![pos.get(&p).copied().unwrap_or(usize::MAX)];
+            let mut q = p;
+            for _ in 0..64 {
+                let Some(&g) = groups.parent.get(&q) else { break };
+                v.push(pos.get(&g).copied().unwrap_or(usize::MAX));
+                q = g;
+            }
+            v.reverse();
+            v
+        };
+        let keys: Vec<Vec<usize>> = object_ptrs.iter().chain(wire_only_ptrs.iter()).map(|&p| path(p)).collect();
+        if keys.len() == objects.len() + wire_only.len() {
+            let mut idx: Vec<usize> = (0..keys.len()).collect();
+            idx.sort_by(|&a, &b| keys[a].cmp(&keys[b]).then(a.cmp(&b)));
+            idx
+        } else {
+            Vec::new()
+        }
+    };
     let mut tops: Vec<u32> = Vec::new();
     let object_groups: Vec<u32> = {
         object_ptrs
@@ -3856,7 +3891,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
         })
         .collect();
     let box_groups: Vec<u32> = box_tops.iter().map(|t| tops.iter().position(|x| x == t).map_or(0, |k| k as u32 + 1)).collect();
-    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub, wire_only, group_boxes, group_ticks, light_volumes, light_fit }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, in_director, other_camera, sky_chips, info, sky_widgets, object_groups, box_groups, object_chains, box_chains, group_names: raw.iter().filter(|o| o.class == "C3dGroupType").map(|o| (o.ptr, o.name.clone())).collect(), selected, selected_lights, locked, link_parent, key_times: KEY_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())), track_times: TRACK_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())) })
+    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub, wire_only, group_boxes, group_ticks, light_volumes, light_fit, wire_order }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, in_director, other_camera, sky_chips, info, sky_widgets, object_groups, box_groups, object_chains, box_chains, group_names: raw.iter().filter(|o| o.class == "C3dGroupType").map(|o| (o.ptr, o.name.clone())).collect(), selected, selected_lights, locked, link_parent, key_times: KEY_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())), track_times: TRACK_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())) })
 }
 
 /// Terrain record: 900-byte header then an N×N grid of 16-bit heights.

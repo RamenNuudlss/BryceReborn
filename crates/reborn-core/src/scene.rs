@@ -1234,6 +1234,9 @@ pub struct Scene {
     /// lights and square lights that render as solids (br3's light box points; Bryce's fit loop at
     /// 0x460eac counts every light object by its box function).
     pub light_fit: Vec<Vec3>,
+    /// Wireframe draw order over `objects` then `wire_only` (file record order, see br3). Used
+    /// only while it is a permutation of the current items; empty: index order.
+    pub wire_order: Vec<usize>,
 }
 
 thread_local! {

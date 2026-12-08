@@ -219,6 +219,21 @@ outside the repo).
   * the grey sphere under the teal one, segment for segment, in real's draw order;
   * depth fade near / far -3.9785 / 108.657;
   * no sub-pixel offset or scale.
+* **Draw order.** Real draws the scene list in order, and a group as its box followed by its
+  members (tlprobe.sh, per-object order at 0x5d3ca0). Calypso: the 24 loose cylinders and
+  cones, then for each dish group a pink hidden sphere, the group box (36 segments), its two
+  cone lights and its blue sphere. The blue dish sphere covers the white top edge of its box,
+  which we used to draw last, so it showed as a pale stripe on row 427. Each item is now keyed
+  by the record positions on its path from its top-level ancestor (`Scene::wire_order`, br3).
+  This order matches real item for item on thelight and lighttut; on calypso only the two
+  lights fall after the blue sphere. A sphere's own segments also follow real's order: rows
+  from the top pole down, at each vertex the ring edge from the previous vertex, then the
+  edge up. Blurred difference, before → after: calypso 0.330 → 0.290,
+  arrangingobjectscompleted 0.228 → 0.229, lighttut 0.129 → 0.132, thelight 0.269 → 0.274.
+  Total over the seven scenes: 1.449 → 1.426. The small lighttut and thelight losses come
+  from other remaining differences that the wrong order hid.
+  REBORN_WIRE_INDEXORDER and REBORN_WIRE_SPHORDER0 restore the old orders.
+  REBORN_WIRE_ORDERDUMP prints the order.
 * **Horizon.** Drawn by 0x5d4d60 (colour 0x7fff) only while "hide underground shadows" is on,
   with both end rows truncated to integers (0x5d4e88, 0x5d4eb9): real arrangingobjectscompleted's
   horizon at 499.97 sits on row 499. REBORN_WIRE_HORIZONF: fractional rows.
