@@ -743,6 +743,69 @@ fn outline_n(shape: &Shape, N: usize) -> Vec<(Vec3, Vec3)> {
                 }
                 return s;
             }
+            // Bryce's height field wire routine (C3dHeightField vtable +0x190, 0x554970): step =
+            // max(1, res / N) (unsigned, 0x554a04-0x554a1f); lines at 0, step, 2 step, ... with the
+            // index clamped to res-1 and the last line always res-1 (0x554ab5, 0x55564c-0x55565c);
+            // each line runs as segments [i, i+step] while i < res-step, then a closing segment to
+            // res-1 (0x5552e5). Each segment is clipped to the terrain's clipping band, the part
+            // outside cut off at the crossing by interpolation (0x55b630/0x55b570).
+            // REBORN_WIRE_TOLDLINES: the old grid (no last row or closing segment; lines dropped
+            // whole per REBORN_WIRE_TCLIP=off|any|both).
+            if std::env::var_os("REBORN_WIRE_TOLDLINES").is_none() && n >= 2 {
+                let last = n - 1;
+                let mut idx = Vec::new();
+                let mut k = 0usize;
+                loop {
+                    let e = k.min(last);
+                    idx.push(e);
+                    if e == last {
+                        break;
+                    }
+                    k += step;
+                    if k > n {
+                        break;
+                    }
+                }
+                let mut segs = Vec::new();
+                let mut i = 0usize;
+                while i + step < n {
+                    segs.push((i, i + step));
+                    i += step;
+                }
+                if i < last {
+                    segs.push((i, last));
+                }
+                let hv = |i: usize, j: usize| t.field.h[j * n + i];
+                let (lo, hi) = t.clip;
+                let mut cut = |a: (usize, usize), b: (usize, usize)| {
+                    let (ha, hb) = (hv(a.0, a.1), hv(b.0, b.1));
+                    let (pa, pb) = (at(a.0, a.1), at(b.0, b.1));
+                    let (mut t0, mut t1) = (0.0f32, 1.0f32);
+                    for (lim, above) in [(lo, true), (hi, false)] {
+                        // keep h >= lo, h <= hi
+                        let fa = if above { ha - lim } else { lim - ha };
+                        let fb = if above { hb - lim } else { lim - hb };
+                        if fa < 0.0 && fb < 0.0 {
+                            return;
+                        }
+                        if fa < 0.0 {
+                            t0 = t0.max(fa / (fa - fb));
+                        } else if fb < 0.0 {
+                            t1 = t1.min(fa / (fa - fb));
+                        }
+                    }
+                    if t0 < t1 {
+                        s.push((pa.lerp(pb, t0), pa.lerp(pb, t1)));
+                    }
+                };
+                for &j in &idx {
+                    for &(a, b) in &segs {
+                        cut((a, j), (b, j));
+                        cut((j, a), (j, b));
+                    }
+                }
+                return s;
+            }
             // Cells outside the clipping bracket are not drawn, as they are not rendered
             // (TerrainShape::clip). REBORN_WIRE_TCLIP=off|any|both: no clipping, or drop a line
             // when either / both of its ends are outside.

@@ -132,8 +132,13 @@ outside the repo).
 * **Horizon.** One blue line, (0, 126, 254) at half opacity, where level directions meet the
   image, drawn first. REBORN_WIRE_NOHORIZON hides it.
 * **Density.**
-  * Terrains: 32 grid lines a side. The real calypso terrain crosses screen rows 720–760 16, 14 and
-    13 times; 32 lines give 17, 14 and 13 (REBORN_WIRE_TLINES).
+  * Terrains: Bryce's height field wire routine (vtable +0x190, 0x554970) takes step =
+    max(1, res / N) and draws lines at 0, step, 2 step, ... plus always the last sample row and
+    column (res − 1); each line is segments of one step and a closing segment to res − 1, so N = 32
+    gives 33 lines a side. Segments are cut where they cross the terrain's clipping band, not
+    dropped whole. Blurred difference, old grid → this: arrangingobjectscompleted 2.346 → 2.317,
+    calypso 4.930 → 4.516, lighttut 1.456 → 1.440, oldcanyon 1.926 → 1.965 (REBORN_WIRE_TOLDLINES;
+    REBORN_WIRE_TLINES forces N).
   * Spheres, tori, cones and cylinders: 32 steps around (and 31 parallels on spheres). On the real
     beach ball the lines 32 adds over 16 land on real lines 89% of the time, those 64 adds 57%;
     on the cones 91% against 26% for 48 (REBORN_WIRE_SPHN, REBORN_WIRE_PRIMN, REBORN_WIRE_COARSE).
@@ -172,6 +177,10 @@ outside the repo).
   * duck 2.86 → 0.21
   * calypso 4.90 → 1.68
   * lighttut 1.62 → 0.51
+* **Zoom buttons.** One zoom-in click divides the camera's 2D zoom by 1.5 (zoom out multiplies):
+  real oldcanyon saved before and after one click stores 0.60150 then 0.40100. Ours used to
+  multiply by 1.25, which zoomed out. REBORN_ZOOMK=<k> for another step, REBORN_ZOOMBACK for the
+  old direction.
 * **Open.**
   * The near clip contradicts thelight. Real thelight draws spheres 4.4 units in front of a
     camera 80 units from the origin, which the quarter-distance clip removes (thelight 24.3
@@ -665,7 +674,9 @@ lines; real shows it sparse. Ruled out as the deciding quantity: the height fiel
 (256 in both calypso and arrangingobjectscompleted), the terrain's world size (oldcanyon's 144-unit
 terrains prefer 16), the top byte of flag word 0x10c (0x08 in both calypso and oldcanyon), and an
 adaptive right-triangle mesh (`REBORN_WIRE_TADAPT=<error>,<depth>`: 0.02,10 gives arranging 0.868
-but oldcanyon 9.349 and calypso 2.163). The default stays 32 until the rule is found.
+but oldcanyon 9.349 and calypso 2.163). Found in the code since: N is 32 for every unselected
+object and 16 for a selected one (see Wire resolution), with no per-scene or per-object count, so
+the remaining differences between scenes are not the line count.
 
 The blue square with a cross and the dotted lines at the top left of arrangingobjectscompleted
 are its camera seen in Director's View; ours draws them (see Director's View).
@@ -764,12 +775,15 @@ coincide with the real ones; the difference is the blurred mean over the documen
 | terrain | 45 / 45 / 22 | 2.28 | box 8 x 2 x 8 (was 8 x 3 x 8), one massif on a flat base |
 | stone | 48 / 47 / 5 | 1.76 | rests on the ground; its shape is random in both |
 
-- **Wire resolution.** Objects made in the session are drawn in 16 steps, objects loaded from a
-  file in 32 (blurred difference at 32 / 16: new cylinder 2.48 / 1.50, new cone 2.01 / 1.58, new
+- **Wire resolution.** Bryce's wire pass (0x5d3ca0) gives each object's wire routine the view's
+  count 32 (set at 0x5d21c2), or 16 (0x5d21c8) when the object is selected (flag bit 0, 0x571f10)
+  or is a selected group (vtable +0xa8); the camera always gets 32. Members of a selected group
+  keep their own bit clear, so they stay at 32. Ours now draws the selection at 16 and everything
+  else at 32 (REBORN_WIRE_HALFSESSION: the old rule below). The old observation: objects made in
+  the session (selected on creation) are drawn in 16 steps, objects loaded from a file in 32 (blurred difference at 32 / 16: new cylinder 2.48 / 1.50, new cone 2.01 / 1.58, new
   ellipsoid 4.42 / 2.28; loaded calypso 1.459 / 1.642, arrangingobjectscompleted 8.51 / 9.05
   whether its group is selected or not). A new terrain likewise gets 16 grid lines. This is
-  probably a stored per-object wire resolution, which would also explain the terrain density
-  puzzle above, but the record field is not found. `REBORN_WIRE_NOHALF`: 32 for all.
+  explained by the selection rule above. `REBORN_WIRE_NOHALF`: 32 for all.
 - **Names.** "Sphere 2" (ellipsoid, one sphere already in the scene), "Pyramid 1", "Cone 1",
   "Cylinder 1" in the real dialogs: the class name, capitalised, and a count. Cube and Torus
   follow the pattern but their dialogs were not captured (the click missed the chiclet).

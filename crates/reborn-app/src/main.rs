@@ -3027,11 +3027,18 @@ impl App {
                 false
             }
             "zoom in" | "zoom out" => {
-                let k = if name == "zoom in" { 1.25 } else { 0.8 };
+                // One zoom-in click scales the camera's 2D zoom by 2/3: real oldcanyon saved before and
+                // after a click stores 0.60150 then 0.40100 (doubles at 0x5688/0x5858/0x6284/0x628c of
+                // the saved file). REBORN_ZOOMK=<k> for another step (1.25 was the old one).
+                let zk: f32 = std::env::var("REBORN_ZOOMK").ok().and_then(|v| v.parse().ok()).unwrap_or(1.5);
+                let k = if name == "zoom in" { zk } else { 1.0 / zk };
                 if let Some(sc) = &mut self.scene_data {
                     match &mut sc.camera.ortho {
                         Some(e) => *e /= k,
-                        None => sc.camera.zoom = (sc.camera.zoom.0 * k, sc.camera.zoom.1 * k),
+                        // The 2D zoom scales the image plane's half extent (wire::Projector), so zooming in
+                        // divides it. REBORN_ZOOMBACK: multiplied, as before (which zoomed out).
+                        None if std::env::var_os("REBORN_ZOOMBACK").is_some() => sc.camera.zoom = (sc.camera.zoom.0 * k, sc.camera.zoom.1 * k),
+                        None => sc.camera.zoom = (sc.camera.zoom.0 / k, sc.camera.zoom.1 / k),
                     }
                 }
                 self.rendered = false;
@@ -4961,6 +4968,25 @@ impl App {
     /// The selection as the wireframe view takes it: with a whole file group selected, its
     /// bounding boxes too (numbered after the scene's objects), so they draw selected and carry
     /// the handles.
+    /// Objects drawn at 16 wire steps instead of 32. Bryce's per-object wire pass (0x5d3ca0) hands
+    /// the object's wire routine (vtable +0x190) the view's second count, 16 (view +4, set to 0x10
+    /// at 0x5d21c8), when the object is selected (flag word 0x878 bit 0, 0x571f10) or is a selected
+    /// group (vtable +0xa8, 0x56f9f0), and the first, 32 (0x20 at 0x5d21c2), otherwise; the camera
+    /// always gets 32 (class 'camr', 0x5d40bb). Members of a selected group keep their own bit clear
+    /// (real/ugrp2), so they stay at 32. REBORN_WIRE_HALFSESSION: the old rule, 16 for every object
+    /// made in this session.
+    fn wire_half(&self, merged_full: bool) -> Vec<usize> {
+        if std::env::var_os("REBORN_WIRE_HALFSESSION").is_some() {
+            return (0..self.scene_data.as_ref().map_or(0, |s| s.objects.len())).filter(|&i| !matches!(self.links.get(i), Some(Some(_))) && !(merged_full && self.merged.get(i) == Some(&true))).collect();
+        }
+        let sel = self.sel_all();
+        let whole = |g: u32| self.file_groups.iter().enumerate().all(|(i, f)| *f != g || sel.contains(&i));
+        sel.iter().copied().filter(|&i| match self.file_groups.get(i).copied() {
+            Some(g) if g != 0 => !whole(g),
+            _ => true,
+        }).collect()
+    }
+
     fn wire_sel(&self) -> Vec<usize> {
         let mut sel = self.sel_all();
         let Some(scene) = &self.scene_data else { return sel };
@@ -5487,7 +5513,7 @@ impl App {
         // Lesson #3's sphere; mean screen difference 0.76 at 16 steps, 0.63 at 32).
         // REBORN_WIRE_MERGEHALF: 16 like objects made in the session.
         let merged_full = std::env::var_os("REBORN_WIRE_MERGEHALF").is_none();
-        let mut st = reborn_core::wire::WireStyle { depth_cue: self.depth_cue, locked: flagged(1), hidden: flagged(0), origins: flagged(3), paper, sel_light: self.sel_light.filter(|_| self.selected.is_none()), half_res: (0..self.scene_data.as_ref().map_or(0, |s| s.objects.len())).filter(|&i| !matches!(self.links.get(i), Some(Some(_))) && !(merged_full && self.merged.get(i) == Some(&true))).collect(), ..Default::default() };
+        let mut st = reborn_core::wire::WireStyle { depth_cue: self.depth_cue, locked: flagged(1), hidden: flagged(0), origins: flagged(3), paper, sel_light: self.sel_light.filter(|_| self.selected.is_none()), half_res: self.wire_half(merged_full), ..Default::default() };
         st.rest = self.rest_boxes();
         st.dragging = matches!(self.obj_drag, Some((_, true)));
         if let Some((_, hover, true, (cx, cy))) = self.link_drag {
