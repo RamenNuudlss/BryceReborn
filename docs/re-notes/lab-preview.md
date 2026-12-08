@@ -48,11 +48,29 @@ Lab world values read from the dump (labp/labdump.bin; class names via vtname.py
   the lab, against coloured triples in the scene. Doubles: +0x198 0.5 (scene 0.7), +0x1a8 0.25
   (0.1), +0x208 0.1 (0.31), +0x238 0.4 (0.9). Mapping these slots to record fields (haze,
   ambient, fog) is still to do. A grey sky with a white haze colour fits the white horizon band.
+* Slot names, by pairing the scene sky's memory doubles with oldcanyon's sky record
+  (`skyf64.exe`; the memory-to-record offset is +0x58 near the start, +0x70 by 0x238 and -0x48
+  from 0x2c8): mem 0x168 = Sky_eSkyLevel (272; lab 36.13, scene 73.63), 0x198 = Sky_eCover (320;
+  lab 0.5, scene 0.7), 0x1a8 = Sky_eFrequency (336; lab 0.25, scene 0.1), 0x238 =
+  Sky_eHazeAmount (456; lab 0.4, scene 0.9), 0x300 = record 840 (lab 0, scene 35). 0x208 (lab
+  0.1, scene 0.31) pairs with the scene's Sky_eShadowInt value (416, 0.31). So the lab sky has
+  haze 0.4 with white colours: the source to port for the white horizon band.
 
 Placement fields do sit at a fixed offset: an object's record placement (0x11c m1, 0x164 t1,
 0x17c m2, 0x1c4 t2, `examples/recxf.rs`) is at memory +0x14c (+0x268, +0x2b0, +0x2c8, +0x310).
 The lab sphere reads m2 = 1.25 I, t2 = (0, 1.26, 0). The two C3dHeightFields reached from the
 lab world (0x1eb15e0, 0x230b218) carry exactly the placements of oldcanyon's records 78 and 86,
 so they are scene objects, not the lab's copy of the selection (record 116, the selected
-terrain, scale 128 x 15.18). The copy the lab renders for Current Selection is still to be
-found; the preview is left on its fitted view until then.
+terrain, scale 128 x 15.18).
+
+The copy is in the lab's object list block 0x22b5ac0 (vtable 0x621388), whose entries from +0x178
+are: C3dPlane, C3dHeightField 0x177afb0, C3dSunLight, C3dBaseCamera, C3dBaseSky (x2),
+C3dTexture (x2), C3dBaseMaterial, C3dSphere. The heightfield 0x177afb0 is not a scene object
+(only lab blocks reference it) and reads m2 = diag(5.9998, 1.5, 5.9998), no rotation,
+t2 = (0, 0.91, 0), m1 = the usual 0.002 grid scale. So the lab shows a selected terrain as a
+fixed 6 x 1.5 x 6 box standing at y 0.91 (the selection's own 128 x 15.18 proportions and
+rotation are dropped), under the same camera and sun as the sphere. matlab.rs uses this for
+terrain selections: preview error against labp/lab.png 33.51 -> 14.80 (`labexp.sh`); the peak,
+framing and right-edge cut-off line up. Still different: the white haze band at the horizon
+(ours shows the grey floor). REBORN_LAB_FITSEL keeps the fitted view. Other selection classes
+have not been dumped and keep the fitted view.
