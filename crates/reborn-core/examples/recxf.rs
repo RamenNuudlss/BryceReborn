@@ -15,7 +15,7 @@ fn main() {
         };
         let row = |k: usize, n: usize| (0..n).map(|j| format!("{:.5}", f(k + 8 * j))).collect::<Vec<_>>().join(" ");
         let w = |k: usize| u32::from_be_bytes([d[k], d[k + 1], d[k + 2], d[k + 3]]);
-        println!("{i} {} {} family {} colour {:06x} flags {:08x}", o.class, o.name, w(0x1dc), w(0x1e0), w(0x10c));
+        println!("{i} {} {} family {} colour {:06x} flags {:08x} bool {:08x}", o.class, o.name, w(0x1dc), w(0x1e0), w(0x10c), w(0x110));
         println!("  m1 [{}] [{}] [{}] t1 [{}]", row(0x11c, 3), row(0x134, 3), row(0x14c, 3), row(0x164, 3));
         println!("  m2 [{}] [{}] [{}] t2 [{}]", row(0x17c, 3), row(0x194, 3), row(0x1ac, 3), row(0x1c4, 3));
     }

@@ -281,7 +281,7 @@ fn line(px: &mut [[u8; 4]], w: usize, h: usize, pen: Pen, a: (f32, f32), b: (f32
         (a, b)
     };
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-    if pen.aa && bryce_raster() && pen.dash == 0 {
+    if pen.aa && bryce_raster() && (pen.dash == 0 || pen.dash >= 4) {
         // Bryce's own anti-aliased line (0x5e1490: x-major 0x5e1020, y-major 0x5e0b60), in 16.16
         // fixed point (scale at 0x6379a0): ends ordered along the major axis; the first pixel,
         // floor(x0), gets the stroke split between rows floor(y0) / +1 by y0's fraction, times the
@@ -323,10 +323,15 @@ fn line(px: &mut [[u8; 4]], w: usize, h: usize, pen: Pen, a: (f32, f32), b: (f32
         col += 1;
         yy += slope;
         let n = (fl(x1) - fl(x0 + 0xffff)) >> 16;
-        for _ in 0..n.max(0) {
-            let f8 = (yy - fl(yy)) >> 8;
-            put(col, yy >> 16, (0xff - f8) >> 1);
-            put(col, (yy >> 16) + 1, f8 >> 1);
+        // A dash mask (pen.dash >= 4, the line drawer's word +8) skips the body pixels whose count
+        // of pixels still to go has a mask bit set (0x5e1226 / its y-major twin); the end pixels
+        // are always drawn.
+        for left in (1..=n.max(0)).rev() {
+            if pen.dash < 4 || left & pen.dash as i64 == 0 {
+                let f8 = (yy - fl(yy)) >> 8;
+                put(col, yy >> 16, (0xff - f8) >> 1);
+                put(col, (yy >> 16) + 1, f8 >> 1);
+            }
             col += 1;
             yy += slope;
         }
@@ -1547,6 +1552,13 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
     // edges; its positive sphere stays solid). REBORN_WIRE_NEGSOLID: solid like the rest.
     let neg_dash = std::env::var_os("REBORN_WIRE_NEGSOLID").is_none();
     let negative = |i: usize| neg_dash && i < nobj && scene.objects[i].csg.is_some_and(|(g, r)| g != 0 && r == crate::scene::Role::Negative);
+    // Intersect members (word 0x110 bit 0x20) are dashed by the rasteriser's mask: real thelight's
+    // Sphere 2 (0x10000060) leaves its body pixels out wherever the count still to go has bit 2
+    // set, four on and four off from each segment's end. Mask 4 against none / 2 / 8 / 16 on that
+    // capture: blurred 0.269 against 0.423 / 0.330 / 0.364 / 0.419, pixels off by over 20 421
+    // against 4126 / 5808 / 4783 / 4199. REBORN_WIRE_ISECTMASK=<mask> tries another (0: solid).
+    let isect_mask: u8 = std::env::var("REBORN_WIRE_ISECTMASK").ok().and_then(|v| v.parse().ok()).unwrap_or(4);
+    let intersect = |i: usize| isect_mask >= 4 && i < nobj && scene.objects[i].csg.is_some_and(|(g, r)| g != 0 && r == crate::scene::Role::Intersect);
     let mut layer = Layer::new(w, h, layered);
     let mut at = 0usize;
     while at < strokes.len() {
@@ -1571,7 +1583,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                 }
                 layer.next(i, &mut px);
                 if let Some((sa, sb)) = pr.segment_z(*a, *b) {
-                    layer.line(&mut px, Pen { alpha: pen.alpha * c[3] as f32 / 255.0, dash: if i == CAMERA_STROKE { 1 } else if negative(i) { 2 } else { 0 }, ..pen }, sa, sb, [c[0], c[1], c[2], 255]);
+                    layer.line(&mut px, Pen { alpha: pen.alpha * c[3] as f32 / 255.0, dash: if i == CAMERA_STROKE { 1 } else if negative(i) { 2 } else if intersect(i) { isect_mask } else { 0 }, ..pen }, sa, sb, [c[0], c[1], c[2], 255]);
                 }
             }
         }
