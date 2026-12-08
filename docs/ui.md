@@ -118,6 +118,14 @@ outside the repo).
   d += (c − d) · a / 256, with no per-object layer. (The per-object layers ours used before were
   making up for full end pixels darkening every polyline vertex.) REBORN_WIRE_OLDRASTER: the old
   line and layers; REBORN_WIRE_BLEND=layers: the new line with layers.
+* **Line clip.** Before the rasteriser every line is clipped by 0x5e0860 (called from 0x5d33c0):
+  Cohen–Sutherland in single floats on x in [1, w − 2], y in [1, h − 2] (bounds from the bitmap's
+  size at +0x18 / +0x1c minus 2, and 1.0 at 0x62c854), the outside end moved in the order x < 1,
+  x > max, y > max, y < 1, at most eight rounds. A line on the view's outer rows or columns is
+  therefore not drawn: in real lighttut's Director's View the camera's far rectangle lies on the
+  view border and none of it shows. Blurred difference: arrangingobjectscompleted 1.82 → 1.68,
+  lighttut 1.48 → 1.29, oldcanyon 0.20 → 0.15, thelight 1.09 → 0.77, the rest unchanged.
+  REBORN_WIRE_NOCLIP2D: no clip.
 * **Depth fade.** Every object line moves toward (202, 202, 202) with depth (view flag +0x1df, set
   to 1 at 0x5d21b1 / 0x5d2280 and never cleared, so the Depth Cue button does not touch it). Near
   and far are the camera depths of the eight corners of the scene's world box (0x56dc40,

@@ -221,7 +221,65 @@ pub fn bryce_raster() -> bool {
     std::env::var_os("REBORN_WIRE_OLDRASTER").is_none()
 }
 
+/// Bryce's 2D line clip (0x5e0860, called from 0x5d33c0 before the rasteriser): Cohen-Sutherland
+/// on x in [1, w - 2], y in [1, h - 2] in single floats, outcodes 2 / 1 for x below / above and
+/// 4 / 8 for y, the end clipped in the order x < 1, x > max, y > max, y < 1, at most eight rounds.
+/// So a line lying on the view's first or last two rows or columns is not drawn: real lighttut's
+/// Director's View shows nothing of the camera's far rectangle, which falls on the view border.
+fn clip2d(mut a: (f32, f32), mut b: (f32, f32), w: usize, h: usize) -> Option<((f32, f32), (f32, f32))> {
+    let (xm, ym) = ((w as f32) - 2.0, (h as f32) - 2.0);
+    let code = |p: (f32, f32)| -> u8 {
+        let mut c = if p.0 > xm { 1 } else if p.0 < 1.0 { 2 } else { 0 };
+        c |= if p.1 > ym { 8 } else if p.1 < 1.0 { 4 } else { 0 };
+        c
+    };
+    let (mut ca, mut cb) = (code(a), code(b));
+    let mut n = 0;
+    while ca | cb != 0 {
+        n += 1;
+        if n > 8 || ca & cb != 0 {
+            return None;
+        }
+        if ca == 0 {
+            std::mem::swap(&mut a, &mut b);
+            std::mem::swap(&mut ca, &mut cb);
+        }
+        if ca & 2 != 0 {
+            if b.0 != a.0 {
+                a.1 += (1.0 - a.0) * (b.1 - a.1) / (b.0 - a.0);
+            }
+            a.0 = 1.0;
+        } else if ca & 1 != 0 {
+            if b.0 != a.0 {
+                a.1 += (xm - a.0) * (b.1 - a.1) / (b.0 - a.0);
+            }
+            a.0 = xm;
+        } else if ca & 8 != 0 {
+            if b.1 != a.1 {
+                a.0 += (ym - a.1) * (b.0 - a.0) / (b.1 - a.1);
+            }
+            a.1 = ym;
+        } else if ca & 4 != 0 {
+            if b.1 != a.1 {
+                a.0 += (1.0 - a.1) * (b.0 - a.0) / (b.1 - a.1);
+            }
+            a.1 = 1.0;
+        }
+        ca = code(a);
+    }
+    Some((a, b))
+}
+
 fn line(px: &mut [[u8; 4]], w: usize, h: usize, pen: Pen, a: (f32, f32), b: (f32, f32), c: [u8; 4]) {
+    // REBORN_WIRE_NOCLIP2D: no clip, every pixel inside the image is drawn.
+    let (a, b) = if pen.aa && bryce_raster() && std::env::var_os("REBORN_WIRE_NOCLIP2D").is_none() {
+        match clip2d(a, b, w, h) {
+            Some(s) => s,
+            None => return,
+        }
+    } else {
+        (a, b)
+    };
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     if pen.aa && bryce_raster() && pen.dash == 0 {
         // Bryce's own anti-aliased line (0x5e1490: x-major 0x5e1020, y-major 0x5e0b60), in 16.16
@@ -1105,7 +1163,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             }
         }
         if std::env::var_os("REBORN_WIRE_FADEDUMP").is_some() {
-            eprintln!("fade near {lo} far {hi} box {bl} {bh}");
+            eprintln!("fade near {lo} far {hi} box {bl} {bh} view hx {} hy {} pos {:?} fwd {:?}", pr.hx, pr.hy, pr.pos, pr.fwd);
         }
         (lo, 0.5 / (hi - lo).max(1.0))
     }).filter(|f| f.0 < f32::MAX);
