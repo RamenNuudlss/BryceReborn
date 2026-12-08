@@ -4166,6 +4166,8 @@ impl App {
             let at = sc.wire_only.len();
             sc.wire_only.extend(imp.scene.wire_only[imp.scene.wire_only.len() - nb..].iter().cloned());
             sc.group_boxes += sc.wire_only.len() - at;
+            let nt = imp.scene.group_ticks.len();
+            sc.group_ticks.extend(imp.scene.group_ticks[nt - nb.min(nt)..].iter().copied());
             self.box_groups.extend(imp.box_groups.iter().map(|&g| shift(g)));
             // Merged groups ungroup in one go (their pointers belong to the other file).
             self.box_chains.resize(self.box_groups.len(), Vec::new());
@@ -5193,6 +5195,9 @@ impl App {
                         if first + k < sc.wire_only.len() {
                             sc.wire_only.remove(first + k);
                             sc.group_boxes -= 1;
+                            if k < sc.group_ticks.len() {
+                                sc.group_ticks.remove(k);
+                            }
                         }
                         self.box_groups.remove(k);
                         self.box_chains.remove(k);

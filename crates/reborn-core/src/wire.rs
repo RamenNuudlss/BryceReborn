@@ -1344,7 +1344,19 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         // (32: full detail).
         let underground_cut = std::env::var_os("REBORN_WIRE_UNDERGROUND").is_none();
         let dragn = (style.dragging || style.link.is_some()).then(|| std::env::var("REBORN_WIRE_DRAGN").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(8));
-        let edges = if as_box.contains(&i) { outline(&Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) }) } else if let Some(n) = dragn.filter(|n| *n < 32) { outline_n(&o.shape, n) } else if style.half_res.contains(&i) && std::env::var_os("REBORN_WIRE_NOHALF").is_none() { outline_n(&o.shape, 16) } else { outline(&o.shape) };
+        let mut edges = if as_box.contains(&i) { outline(&Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) }) } else if let Some(n) = dragn.filter(|n| *n < 32) { outline_n(&o.shape, n) } else if style.half_res.contains(&i) && std::env::var_os("REBORN_WIRE_NOHALF").is_none() { outline_n(&o.shape, 16) } else { outline(&o.shape) };
+        // Corner triangles on a group's box (Bryce's group wire 0x54f1e0, when 0x54d210 holds; see
+        // br3 `group_has_ticks`): at each corner the points 0.15 (0x628f08) of the way along its
+        // three edges, joined. gdb on real arrangingobjectscompleted: 24 segments after the 12 edges,
+        // the points at 0.150 of each edge.
+        let first_box = scene.objects.len() + scene.wire_only.len().saturating_sub(scene.group_boxes);
+        if i >= first_box && scene.group_ticks.get(i - first_box).copied().unwrap_or(false) && !as_box.contains(&i) {
+            let c = |k: u8| Vec3::new(if k & 1 != 0 { 0.5 } else { -0.5 }, if k & 2 != 0 { 0.5 } else { -0.5 }, if k & 4 != 0 { 0.5 } else { -0.5 });
+            for k in 0..8u8 {
+                let p = [1u8, 2, 4].map(|b| c(k).lerp(c(k ^ b), 0.15));
+                edges.extend([(p[0], p[1]), (p[1], p[2]), (p[2], p[0])]);
+            }
+        }
         // The selection is drawn as two layers, the side facing away and the side facing the
         // camera, each keeping its strongest coverage and the near one blended over the far one, so
         // its lines only strengthen where front crosses back. Share of line pixels above half

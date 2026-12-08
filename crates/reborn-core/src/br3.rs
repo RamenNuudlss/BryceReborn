@@ -388,6 +388,25 @@ pub fn fold_group_placement(child: &mut [u8], parent: &[u8]) -> bool {
     true
 }
 
+/// Whether Bryce draws corner triangles on a group's box: the group wire (0x54f1e0) adds them when
+/// 0x54d210 counts a direct member whose flags (runtime +0x87c; record word 0x110) have bit 0x8
+/// set, bit 0x4 clear, and that passes its own check: a group recursively, any other object its
+/// vtable +0x174 (0x5b8fa0, true for primitives, terrains and meshes). Real
+/// arrangingobjectscompleted (segprobe.sh): the two groups holding Cone 1 and Cone 3 (0x110 =
+/// 0x10000048) have 36 segments, the others 12. REBORN_WIRE_NOTICKS: never.
+fn group_has_ticks(g: u32, raw: &[RawObject], parent: &HashMap<u32, u32>, depth: usize) -> bool {
+    if depth > 32 || std::env::var_os("REBORN_WIRE_NOTICKS").is_some() {
+        return false;
+    }
+    raw.iter().filter(|m| parent.get(&m.ptr) == Some(&g) && m.data.len() >= 0x114).any(|m| {
+        let le = record_endian(&m.data).unwrap_or(false);
+        let b: [u8; 4] = m.data[0x110..0x114].try_into().unwrap();
+        let f = if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) };
+        let ok = f & 0x4 == 0 && f & 0x38 != 0 && (m.class != "C3dGroupType" || group_has_ticks(m.ptr, raw, parent, depth + 1));
+        ok && f & 0x8 != 0
+    })
+}
+
 /// Whether a placed record was saved selected: bit 0 of word 0x10c in the record's byte order
 /// (real/famsave: the selected new sphere 0x08000041, the others 0x08000040; real/ugrp2: Cone 3
 /// 0x40 -> 0x41 when saved selected). None: not a placed record.
@@ -2053,7 +2072,25 @@ fn primitive_box_points(shape: &Shape) -> Option<Vec<Vec3>> {
     }
 }
 
-fn nested_box(lights: &[(u32, Vec<Vec3>)], g: u32, frames: &HashMap<u32, (Mat3, Vec3)>, objects: &[Object], ptrs: &[u32], parent: &HashMap<u32, u32>, depth: usize) -> Option<(Vec3, Vec3)> {
+/// A triangle mesh record's own box: six doubles at 0x294 (min x, y, z, max x, y, z) in the
+/// record's byte order. Real thelight's Group 7 (gdb, grpprobe.sh) is x −33.042..−28.958,
+/// y 38.785..41.415, z 55.5615..59.4385: exactly Mesh 1's saved box (−2, −1.6316, −1.7523) ..
+/// (2, 1.6316, 1.7523) placed and padded by 1%, where its vertices only reach ±1.79 / 1.60 / 1.68.
+/// REBORN_GROUPBOX_MESHVERTS: the vertex extent, as before.
+fn mesh_record_box(o: &RawObject) -> Option<(Vec3, Vec3)> {
+    if !o.class.starts_with("C3dTriMesh") || o.data.len() < 0x2c4 {
+        return None;
+    }
+    let le = record_le(&o.class, &o.data);
+    let v: Vec<f32> = (0..6).map(|k| {
+        let b: [u8; 8] = o.data[0x294 + 8 * k..0x29c + 8 * k].try_into().unwrap();
+        (if le { f64::from_le_bytes(b) } else { f64::from_be_bytes(b) }) as f32
+    }).collect();
+    let (a, b) = (Vec3::new(v[0], v[1], v[2]), Vec3::new(v[3], v[4], v[5]));
+    (a.is_finite() && b.is_finite() && a.cmplt(b).all() && (b - a).max_element() < 1e6).then_some((a, b))
+}
+
+fn nested_box(lights: &[(u32, Vec<Vec3>)], mesh_boxes: &HashMap<u32, (Vec3, Vec3)>, g: u32, frames: &HashMap<u32, (Mat3, Vec3)>, objects: &[Object], ptrs: &[u32], parent: &HashMap<u32, u32>, depth: usize) -> Option<(Vec3, Vec3)> {
     let &(gm, gt) = frames.get(&g)?;
     if depth > 32 {
         return None;
@@ -2085,6 +2122,10 @@ fn nested_box(lights: &[(u32, Vec<Vec3>)], g: u32, frames: &HashMap<u32, (Mat3, 
         if !matches!(ob.shape, Shape::Cube { .. } | Shape::Mesh(_)) {
             (a, b) = (Vec3::splat(-0.5), Vec3::splat(0.5));
         }
+        // A mesh counts by the box its record keeps (see `mesh_record_box`), not its vertices.
+        if let (Shape::Mesh(_), Some(&(ma, mb))) = (&ob.shape, mesh_boxes.get(&ptr)) {
+            (a, b) = (ma, mb);
+        }
         add(x.to_local.inverse(), x.origin, a, b);
     }
     for (p, pts) in lights {
@@ -2097,7 +2138,7 @@ fn nested_box(lights: &[(u32, Vec<Vec3>)], g: u32, frames: &HashMap<u32, (Mat3, 
     let mut kids: Vec<u32> = frames.keys().copied().filter(|c| parent.get(c) == Some(&g)).collect();
     kids.sort_unstable();
     for c in kids {
-        if let (Some((a, b)), Some(&(cm, ct))) = (nested_box(lights, c, frames, objects, ptrs, parent, depth + 1), frames.get(&c)) {
+        if let (Some((a, b)), Some(&(cm, ct))) = (nested_box(lights, mesh_boxes, c, frames, objects, ptrs, parent, depth + 1), frames.get(&c)) {
             add(cm, ct, a, b);
         }
     }
@@ -3680,6 +3721,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
     // lighttut: 0.918 of our box pixels lie within a pixel of a real-only line, 0.694 with every
     // member's tight outline bounds, REBORN_GROUPBOX_TIGHT). REBORN_WIRE_NOGROUPBOX: none.
     let mut group_boxes = 0;
+    let mut group_ticks: Vec<bool> = Vec::new();
     let mut box_tops: Vec<u32> = Vec::new();
     let mut box_chains: Vec<Vec<u32>> = Vec::new();
     if std::env::var_os("REBORN_WIRE_NOGROUPBOX").is_none() {
@@ -3691,6 +3733,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
         // 3's grown by 1.020 on each axis, Group 1's the cones' by 1.019-1.020.
         // REBORN_GROUPBOX_FLAT: every member at once, unpadded, as before.
         let nested = std::env::var_os("REBORN_GROUPBOX_FLAT").is_none();
+        let mesh_boxes: HashMap<u32, (Vec3, Vec3)> = if std::env::var_os("REBORN_GROUPBOX_MESHVERTS").is_some() { HashMap::new() } else { raw.iter().filter_map(|o| Some((o.ptr, mesh_record_box(o)?))).collect() };
         let gframes: HashMap<u32, (Mat3, Vec3)> = raw
             .iter()
             .filter(|o| o.class == "C3dGroupType" && o.data.len() >= 0x1e4 && !unlisted(o))
@@ -3710,7 +3753,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
             let inv = gm.inverse();
             let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
             if nested {
-                match nested_box(if std::env::var_os("REBORN_GROUPBOX_LIGHTVOL").is_some() { &[] } else { &cone_pts }, o.ptr, &gframes, &objects, &object_ptrs, &groups.parent, 0) {
+                match nested_box(if std::env::var_os("REBORN_GROUPBOX_LIGHTVOL").is_some() { &[] } else { &cone_pts }, &mesh_boxes, o.ptr, &gframes, &objects, &object_ptrs, &groups.parent, 0) {
                     Some((a, b)) => (lo, hi) = (a, b),
                     None => continue,
                 }
@@ -3759,6 +3802,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                 }
                 chain.reverse();
                 box_chains.push(chain);
+                group_ticks.push(group_has_ticks(o.ptr, &raw, &groups.parent, 0));
                 boxes.push(Object { csg: None, name: o.name.clone(), shape: Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) }, material: crate::material::Material::matte(Vec3::splat(0.5)), xform: Some(x), wire: family_colour(&o.data, le) });
             }
         }
@@ -3811,7 +3855,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
         })
         .collect();
     let box_groups: Vec<u32> = box_tops.iter().map(|t| tops.iter().position(|x| x == t).map_or(0, |k| k as u32 + 1)).collect();
-    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub, wire_only, group_boxes, light_volumes, light_fit }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, in_director, other_camera, sky_chips, info, sky_widgets, object_groups, box_groups, object_chains, box_chains, group_names: raw.iter().filter(|o| o.class == "C3dGroupType").map(|o| (o.ptr, o.name.clone())).collect(), selected, selected_lights, locked, link_parent, key_times: KEY_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())), track_times: TRACK_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())) })
+    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub, wire_only, group_boxes, group_ticks, light_volumes, light_fit }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, in_director, other_camera, sky_chips, info, sky_widgets, object_groups, box_groups, object_chains, box_chains, group_names: raw.iter().filter(|o| o.class == "C3dGroupType").map(|o| (o.ptr, o.name.clone())).collect(), selected, selected_lights, locked, link_parent, key_times: KEY_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())), track_times: TRACK_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())) })
 }
 
 /// Terrain record: 900-byte header then an N×N grid of 16-bit heights.

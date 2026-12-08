@@ -38,6 +38,7 @@ pub fn classic() -> Scene {
     Scene {
         wire_only: Vec::new(),
         group_boxes: 0,
+        group_ticks: Vec::new(),
         light_volumes: Vec::new(),
         light_fit: Vec::new(),
         screen_render: None,
@@ -98,6 +99,7 @@ pub fn checker() -> Scene {
     Scene {
         wire_only: Vec::new(),
         group_boxes: 0,
+        group_ticks: Vec::new(),
         light_volumes: Vec::new(),
         light_fit: Vec::new(),
         screen_render: None,

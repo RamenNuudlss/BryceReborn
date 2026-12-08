@@ -1225,6 +1225,8 @@ pub struct Scene {
     pub wire_only: Vec<Object>,
     /// How many of the last `wire_only` entries are group bounding boxes (drawn fainter, see wire).
     pub group_boxes: usize,
+    /// For each of those group boxes, whether Bryce adds its corner triangles (see wire).
+    pub group_ticks: Vec<bool>,
     /// Objects that are a light's lit volume (br3's beam objects): rendered, never drawn in the
     /// wireframe view, which shows the light itself.
     pub light_volumes: Vec<usize>,

@@ -1,4 +1,4 @@
-//! objflags <file.br3>: each placed object's class, name and flag words 0x10c / 0x110.
+//! objflags <file.br3>: each placed object's class, name and flag words 0x10c / 0x110 / 0x114 / 0x108.
 fn main() {
     let a = std::env::args().nth(1).unwrap();
     let c = reborn_core::br3::Composite::parse(std::fs::read(&a).unwrap()).unwrap();
@@ -11,6 +11,6 @@ fn main() {
             let b = [o.data[p], o.data[p + 1], o.data[p + 2], o.data[p + 3]];
             if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
         };
-        println!("{:<18} {:<20} {:08x} {:08x}", o.class, o.name, w(0x10c), w(0x110));
+        println!("{:<18} {:<20} {:08x} {:08x} {:08x} {:08x}", o.class, o.name, w(0x10c), w(0x110), w(0x114), w(0x108));
     }
 }

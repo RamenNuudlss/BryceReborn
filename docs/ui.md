@@ -148,6 +148,19 @@ outside the repo).
   strength fitted before the depth fade existed is gone). Blurred difference:
   arrangingobjectscompleted 1.37 → 0.52, thelight 0.77 → 0.64, calypso 0.70 → 0.65, lighttut
   1.22 → 1.17. REBORN_WIRE_GROUPALPHA=0.5: the old rule.
+* **Group box corners.** The group wire then adds a triangle across each corner of the box,
+  through the points 0.15 (0x628f08) of the way along the three edges meeting there (gdb on
+  arrangingobjectscompleted: 36 segments for the two groups holding Cone 1 and Cone 3, 12 for
+  the rest). It does so when 0x54d210 finds a direct member whose flags (+0x87c; the record's
+  word 0x110) have bit 0x8 set and bit 0x4 clear and that passes its own check (a group
+  recursively; other objects' vtable +0x174, 0x5b8fa0, returns true). Thelight's Group 7 holds
+  Mesh 1 (0x12000048) and has them too. Blurred difference: arrangingobjectscompleted
+  0.52 → 0.23, calypso 0.41 → 0.33. REBORN_WIRE_NOTICKS: none.
+* **A mesh in a group box** counts by the box its record keeps (six doubles at 0x294), not its
+  vertices. Real thelight's Group 7 is x −33.042..−28.958, y 38.785..41.415,
+  z 55.5615..59.4385: Mesh 1's saved box (−2, −1.6316, −1.7523)..(2, 1.6316, 1.7523), placed
+  and padded by 1%; its vertices reach only ±1.79 / 1.60 / 1.68. Ours now gives the same box.
+  Blurred difference, thelight 0.66 → 0.42. REBORN_GROUPBOX_MESHVERTS: the vertex extent.
 * **Locked objects.** When an object or a group above it has flag +0x878 bit 1 (vtable +0xb4 =
   0x575ec0), 0x5d3f02–0x5d3fa0 moves its colour 0.6 of the way (0x3f19999a) to 0xcacaca, per
   channel in floats of 1/255, truncated, and it is drawn at the usual strength; its shadow still
