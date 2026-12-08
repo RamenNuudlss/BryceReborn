@@ -26,3 +26,25 @@ Real Bryce, oldcanyon, terrain 5 selected, Materials Lab opened (Ctrl+M) under g
   its matrix; dump the C3dSunLight direction and the sky's colours.
 * In-memory objects do not match their .br3 records at a fixed offset (sky: 21 doubles agree
   at -72 bytes, 19 at +336), so the records cannot simply be re-read from memory.
+
+## Used by the Materials library preview
+
+The Materials library's big preview (objlib.rs `preview_scene`, Materials kind) now uses this
+world: a sphere of radius 1.25 centred at y 1.26, the camera at (3.25, 1.25, -3.25) looking
+level at the y axis with a 48° field, and the sky's sun direction (0.707, 0.707, 0) from
++0x348, with a white sun (the real preview's floor is neutral grey 151). Against the real
+library capture the preview error drops from 11.38 (fitted view) to 11.28, and the sphere's
+size, place and shadow line up. Still different: the real sky has a white band at the
+horizon and its shadow is lighter (51..63 vs our 32). REBORN_OBJLIB_OLDPREV restores the
+fitted view.
+
+Lab world values read from the dump (labp/labdump.bin; class names via vtname.py):
+
+* The lab's C3dSunLight (0x23333b0) has colour floats (1, 1, 1) at +0x1f0, the same as the
+  scene's own sun object: the white sun used above is read, not fitted.
+* The lab's C3dBaseSky (0x233f0a0), next to the scene's sky (0x16c7ab0, oldcanyon):
+  floats +0x170..0x178 are (0.8, 0.8, 0.8) in the lab and (0.294, 0.580, 0.922) in the scene
+  (the sky colour). +0x1e0..0x1ec, +0x228..0x230, +0x240..0x248 and +0x360..0x368 are all 1 in
+  the lab, against coloured triples in the scene. Doubles: +0x198 0.5 (scene 0.7), +0x1a8 0.25
+  (0.1), +0x208 0.1 (0.31), +0x238 0.4 (0.9). Mapping these slots to record fields (haze,
+  ambient, fog) is still to do. A grey sky with a white haze colour fits the white horizon band.
