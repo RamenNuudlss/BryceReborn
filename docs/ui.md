@@ -201,6 +201,19 @@ outside the repo).
   calypso −1 / 352.766 (equal). Light lines get the same fade and underground cut.
   REBORN_WIRE_NOFADE: no fade; REBORN_WIRE_FADETIGHT: the objects' outlines as the box;
   REBORN_WIRE_LIGHTNOFADE: lights unfaded.
+* **thelight's remaining difference** (blurred 0.423, 78 % of view pixels exact, 94 % within 2) lies
+  along the dense teal Sphere 2 and is not structural. Checked against real (sphprobe.sh on
+  thelight, examples/recxf):
+  * each sphere is 2080 segments with the same 33 latitudes (two zero-radius pole rings that
+    0x5e1490 draws as nothing, since it returns when the major-axis delta is 0) and the same 32
+    meridians from azimuth 0;
+  * Sphere 0001 (grey, family 0) and Sphere 2 (teal, family 12) coincide segment for segment, and
+    both are drawn in real's order: grey 0001, grey 0002, then teal;
+  * the depth fade's near / far is real's (-3.9785 / 108.657);
+  * there is no sub-pixel offset (the best shift is 0), and the mean colour on the line pixels is
+    within 2 levels.
+  What is left is per-pixel anti-alias weights, likely from projection precision (ours projects
+  in f32).
 * **Horizon.** Drawn by 0x5d4d60 (colour 0x7fff) only while "hide underground shadows" is on,
   with both end rows truncated to integers (0x5d4e88, 0x5d4eb9): real arrangingobjectscompleted's
   horizon at 499.97 sits on row 499. REBORN_WIRE_HORIZONF: fractional rows.
