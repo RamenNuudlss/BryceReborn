@@ -998,8 +998,27 @@ const CAMERA_BODY: usize = usize::MAX - 15;
 /// centred within 3 px of ours, with no depth. Edge 2.1 fits both sizes. REBORN_WIRE_CAMBODY=<edge
 /// length>.
 fn camera_body(cam: &Camera, w: usize, h: usize) -> Vec<(Vec3, Vec3)> {
-    let s = std::env::var("REBORN_WIRE_CAMBODY").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(2.1) * 0.5;
     let p = Projector::new(cam, w, h);
+    // The camera's own wire (0x52f7c0, vtable 0x627c30 +0x190), gdb at 0x5d322b on real
+    // arrangingobjectscompleted (eye (-10, 3, 10) looking along (0.707, 0, -0.707)): besides the view
+    // rays and far frame, a lens line from 1 to 2 units ahead of the eye, a square 1 unit ahead with
+    // corners 1 unit out along right and up, and its four corners joined to a point 1 unit behind
+    // the eye. From behind, those four edges read as a cross. REBORN_WIRE_OLDCAMBODY: the earlier
+    // fitted square (2.1 across, at the eye, with its diagonals).
+    if std::env::var_os("REBORN_WIRE_OLDCAMBODY").is_none() {
+        let at = |x: f32, y: f32| p.pos + p.fwd + p.right * x + p.up * y;
+        let q = [at(-1.0, -1.0), at(1.0, -1.0), at(1.0, 1.0), at(-1.0, 1.0)];
+        let apex = p.pos - p.fwd;
+        let mut out = vec![(p.pos + p.fwd, p.pos + p.fwd * 2.0)];
+        for k in 0..4 {
+            out.push((q[k], q[(k + 1) % 4]));
+        }
+        for k in 0..4 {
+            out.push((q[k], apex));
+        }
+        return out;
+    }
+    let s = std::env::var("REBORN_WIRE_CAMBODY").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(2.1) * 0.5;
     let at = |x: f32, y: f32| p.pos + (p.right * x + p.up * y) * s;
     let q = [at(-1.0, -1.0), at(1.0, -1.0), at(1.0, 1.0), at(-1.0, 1.0)];
     let mut out: Vec<(Vec3, Vec3)> = (0..4).map(|k| (q[k], q[(k + 1) % 4])).collect();
@@ -1239,16 +1258,19 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             }
             continue;
         }
-        // Group bounding boxes are fainter than object lines: on plain paper real arrangingobjectscompleted
-        // has (159, 182, 179) on 210 where full strength gives (133, 172, 166), and real lighttut 195 on
-        // 222 against 168, about half the object opacity. The colour's alpha carries the factor.
-        // REBORN_WIRE_GROUPALPHA=<factor>.
+        // Group bounding boxes are drawn like any line: the group's wire (vtable 0x628d30 +0x190 =
+        // 0x54f1e0) passes its local box to 0x5d4350, which adds its twelve edges through the
+        // ordinary line add (0x5d30a0) in the group's colour. The half strength fitted earlier on
+        // arrangingobjectscompleted and lighttut was standing in for the depth fade, not there
+        // then. Blurred difference, half -> full: arrangingobjectscompleted 1.37 -> 0.52, thelight
+        // 0.77 -> 0.64, calypso 0.70 -> 0.65, lighttut 1.22 -> 1.17. The colour's alpha carries the
+        // factor. REBORN_WIRE_GROUPALPHA=<factor> (0.5: the old rule).
         // A selected group's box is as strong as object lines (real/olib2: the Boolean Lesson #3
         // box's top edge at green 131 over paper 222, a sphere line's strength).
         // REBORN_WIRE_SELGROUPHALF: half like the rest.
         let sel_full = selected.contains(&i) && std::env::var_os("REBORN_WIRE_SELGROUPHALF").is_none();
         if i >= scene.objects.len() + scene.wire_only.len().saturating_sub(scene.group_boxes) && !sel_full {
-            let f = std::env::var("REBORN_WIRE_GROUPALPHA").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.5);
+            let f = std::env::var("REBORN_WIRE_GROUPALPHA").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0);
             col[3] = (255.0 * f.clamp(0.0, 1.0)) as u8;
         }
         // A locked object's lines are half as strong: real/lock2 against real/nolock, the same new

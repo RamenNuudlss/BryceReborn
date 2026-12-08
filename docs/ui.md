@@ -137,6 +137,17 @@ outside the repo).
   oldcanyon 0.15 → 0.08, statue 0.71 → 0.61, arrangingobjectscompleted 1.68 → 1.46, lighttut
   1.29 → 1.22, thelight 0.77 (unchanged). REBORN_WIRE_OLDSHADOW: the earlier fitted shadows (the
   object colour at 0.1); REBORN_WIRE_PLANENOFADE: planes unfaded.
+* **Camera.** Its wire (0x52f7c0, vtable 0x627c30 +0x190), gdb at 0x5d322b on real
+  arrangingobjectscompleted: the four view rays to a far frame 21.84 units ahead (cut at the
+  ground), a lens line from 1 to 2 units ahead of the eye, a square 1 unit ahead with corners 1
+  unit out along right and up, and its corners joined to a point 1 unit behind the eye (from
+  behind, a square with a cross). Blurred difference, arrangingobjectscompleted 1.46 → 1.37.
+  REBORN_WIRE_OLDCAMBODY: the earlier fitted square with diagonals.
+* **Group boxes.** Each group (vtable 0x628d30, wire 0x54f1e0) adds its box's twelve edges with
+  0x5d4350 through the ordinary line add in its own colour, so at full strength (the half
+  strength fitted before the depth fade existed is gone). Blurred difference:
+  arrangingobjectscompleted 1.37 → 0.52, thelight 0.77 → 0.64, calypso 0.70 → 0.65, lighttut
+  1.22 → 1.17. REBORN_WIRE_GROUPALPHA=0.5: the old rule.
 * **Depth fade.** Every object line moves toward (202, 202, 202) with depth (view flag +0x1df, set
   to 1 at 0x5d21b1 / 0x5d2280 and never cleared, so the Depth Cue button does not touch it). Near
   and far are the camera depths of the eight corners of the scene's world box (0x56dc40,
@@ -539,11 +550,9 @@ scene (blurred mean difference over the document, `wfscore.py`).
   not (the umbrella of arrangingobjectscompleted, lighttut's lighthouse). The box bounds the
   members in the group's own orientation, each member counted as its unit cube (a cube or mesh as
   its own extent): 0.918 of our box pixels in lighttut lie within a pixel of a real-only line,
-  0.694 with tight outline bounds (`REBORN_GROUPBOX_TIGHT`). The lines are half as strong as
-  object lines: on plain paper real arrangingobjectscompleted has (159, 182, 179) on 210 where
-  full strength gives (133, 172, 166); lighttut 195 on 222 against 168
-  (`REBORN_WIRE_GROUPALPHA=<factor>`). With boxes: lighttut 0.513 -> 0.511, arrangingobjects
-  1.157 -> 1.140, thelight 19.76 -> 19.71; at full strength all three get worse.
+  0.694 with tight outline bounds (`REBORN_GROUPBOX_TIGHT`). They were first drawn at half
+  strength, fitted before the depth fade existed; they are now at full strength (see Group boxes
+  under the wireframe rules above).
   `REBORN_WIRE_NOGROUPBOX` hides them.
 - **Light shapes.** A spotlight is a four-sided pyramid from the apex at the top centre of its
   box to a base two thirds of the way down, with its axis drawn on to the box's bottom; a radial
