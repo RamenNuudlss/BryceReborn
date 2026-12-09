@@ -463,8 +463,13 @@ impl MatLab {
         // selection slot (list 0x22b5ac0 +0x17c) holds the lab sphere 0x2332870 itself, m2 =
         // 1.25 I, t2 = (0, 1.26, 0), and the preview shows the ball's material on it under the
         // same camera, sky and floor. REBORN_LAB_FITSPHERE keeps the fitted view.
+        // A selected mesh shows the same lab sphere: duck with a new Create-palette stone selected
+        // (labstone/labdump.bin, sel.png shows the red stone): the slot holds the lab sphere
+        // 0x2332870, m2 = 1.25 I at (0, 1.26, 0). Our pyramids are meshes too, though real shows
+        // its upright disk for one (labpyr/). REBORN_LAB_FITMESH keeps the fitted view for meshes.
+        let mesh_sel = sel && matches!(self.sel_shape, Some(Shape::Mesh(_))) && std::env::var_os("REBORN_LAB_FITMESH").is_none();
         let lab_sphere = std::env::var_os("REBORN_LAB_FITSPHERE").is_none()
-            && ((sel && matches!(self.sel_shape, Some(Shape::Sphere { .. }))) || (!sel && !matches!(self.preview_shape, 1 | 2)));
+            && ((sel && matches!(self.sel_shape, Some(Shape::Sphere { .. }))) || mesh_sel || (!sel && !matches!(self.preview_shape, 1 | 2)));
         // A selected cylinder: the lab's own unit cylinder at the sphere's placement. Real Bryce,
         // duck with a new Create-palette cylinder selected (labcyl/labdump.bin): the selection
         // slot holds a cylinder (vtable 0x628940) with identity m1, m2 = 1.25 I, t2 = (0, 1.26,

@@ -168,3 +168,14 @@ A selected pyramid (duck, a new pyramid from the icon at (660, 285); labpyr/): t
 C3dCircle as for a cone (m2 rows (1.25, 0, 0), (0, 0, -1), (0, 1.25, 0) at (0, 1.26, 0); world
 box x ±1.25, y 0.01..2.51, z 0). Not ported: ours builds a pyramid as a generic mesh, so the lab
 cannot tell it from other meshes without a name test, and a real mesh selection is still unread.
+
+A selected mesh (duck, a new stone from the icon at (495, 285); labstone/; sel.png shows the red
+stone): the slot holds the lab's own sphere 0x2332870 (m2 = 1.25 I at (0, 1.26, 0), world box
+±1.25, y 0.01..2.51). matlab.rs: a Mesh selection takes the lab sphere (REBORN_LAB_FITMESH keeps
+the fitted view): preview 36.21 -> 10.74 (`labstonep.sh`). The rest is the material: real's new
+stone carries a textured (blue, marbled) material, ours a plain grey one; that is the Create
+palette's stone material. Read from the dump: material 0x22b3f58 has a C3dTexture 0x16a9458 named
+"Stormy19" on its colour channels, specular colour (0.9725, 0.9255, 0.7451), diffusion 0.9686,
+ambience 0.2118. One sample only: whether every new stone gets Stormy19 or a random preset is
+not known, so it is not ported. Our pyramids are meshes too, so they now show the sphere
+where real shows its upright disk.
