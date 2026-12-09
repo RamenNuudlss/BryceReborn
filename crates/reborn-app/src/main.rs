@@ -1891,7 +1891,9 @@ impl App {
                     "stretched pyramid" => Vec3::new(2.0, 4.0, 2.0),
                     _ => Vec3::splat(2.0),
                 };
-                (Shape::Mesh(std::sync::Arc::new(reborn_core::mesh::MeshShape::new(v, Vec::new(), Vec::new(), tris))), sc)
+                let mut m = reborn_core::mesh::MeshShape::new(v, Vec::new(), Vec::new(), tris);
+                m.primitive = Some("C3dPyramid");
+                (Shape::Mesh(std::sync::Arc::new(m)), sc)
             }
             _ => return false,
         };

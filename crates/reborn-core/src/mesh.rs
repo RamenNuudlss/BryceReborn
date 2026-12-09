@@ -28,6 +28,10 @@ pub struct MeshShape {
     pub normals: Vec<Vec3>,
     pub uvs: Vec<Vec2>,
     pub tris: Vec<Tri>,
+    /// The Bryce primitive class this mesh stands in for (Some("C3dPyramid") for a Create
+    /// palette pyramid), None for real meshes. The Materials Lab previews a C3dPyramid as real
+    /// Bryce does (matlab.rs).
+    pub primitive: Option<&'static str>,
     nodes: Vec<Node>,
     order: Vec<u32>,
 }
@@ -46,7 +50,7 @@ const LEAF: usize = 4;
 
 impl MeshShape {
     pub fn new(verts: Vec<Vec3>, normals: Vec<Vec3>, uvs: Vec<Vec2>, tris: Vec<Tri>) -> Self {
-        let mut m = MeshShape { verts, verts64: Vec::new(), rec_bounds: None, normals, uvs, tris, nodes: Vec::new(), order: Vec::new() };
+        let mut m = MeshShape { verts, verts64: Vec::new(), rec_bounds: None, normals, uvs, tris, primitive: None, nodes: Vec::new(), order: Vec::new() };
         m.order = (0..m.tris.len() as u32).collect();
         let cent: Vec<Vec3> = m.tris.iter().map(|t| (m.verts[t.v[0] as usize] + m.verts[t.v[1] as usize] + m.verts[t.v[2] as usize]) / 3.0).collect();
         if !m.tris.is_empty() {

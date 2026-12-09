@@ -467,7 +467,9 @@ impl MatLab {
         // (labstone/labdump.bin, sel.png shows the red stone): the slot holds the lab sphere
         // 0x2332870, m2 = 1.25 I at (0, 1.26, 0). Our pyramids are meshes too, though real shows
         // its upright disk for one (labpyr/). REBORN_LAB_FITMESH keeps the fitted view for meshes.
-        let mesh_sel = sel && matches!(self.sel_shape, Some(Shape::Mesh(_))) && std::env::var_os("REBORN_LAB_FITMESH").is_none();
+        // A pyramid (our mesh marked C3dPyramid) is shown like a cone, below.
+        let pyramid = matches!(&self.sel_shape, Some(Shape::Mesh(m)) if m.primitive == Some("C3dPyramid")) && std::env::var_os("REBORN_LAB_PYRMESH").is_none();
+        let mesh_sel = sel && !pyramid && matches!(self.sel_shape, Some(Shape::Mesh(_))) && std::env::var_os("REBORN_LAB_FITMESH").is_none();
         let lab_sphere = std::env::var_os("REBORN_LAB_FITSPHERE").is_none()
             && ((sel && matches!(self.sel_shape, Some(Shape::Sphere { .. }))) || mesh_sel || (!sel && !matches!(self.preview_shape, 1 | 2)));
         // A selected cylinder: the lab's own unit cylinder at the sphere's placement. Real Bryce,
@@ -486,7 +488,9 @@ impl MatLab {
         // radius 1.25 standing in the xy plane (the preview ellipse is 0.71 as wide as tall, the
         // lab camera's 45° view of a circle). The sun (1, 1, 0) lies in its plane, so it is lit by
         // ambient only and comes out dark. REBORN_LAB_FITCONE keeps the fitted view.
-        let lab_cone = sel && matches!(self.sel_shape, Some(Shape::Cone)) && std::env::var_os("REBORN_LAB_FITCONE").is_none();
+        // A selected pyramid: the same upright C3dCircle (labpyr/: m2 rows (1.25, 0, 0), (0, 0, -1),
+        // (0, 1.25, 0) at (0, 1.26, 0)). REBORN_LAB_PYRMESH shows it as a mesh (the lab sphere).
+        let lab_cone = sel && (matches!(self.sel_shape, Some(Shape::Cone)) || pyramid) && std::env::var_os("REBORN_LAB_FITCONE").is_none();
         // A selected torus: a torus standing in the xy plane. Duck with a new torus selected
         // (labtorus/): the slot holds a C3dTorusType, m2 rows (0.3125, 0, 0), (0, 0, -0.375),
         // (0, 0.3125, 0) at (0, 1.25, 0), and its world box is x ±1.25, y 0..2.5, z ±0.375
