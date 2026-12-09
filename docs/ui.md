@@ -225,8 +225,12 @@ outside the repo).
   cone lights and its blue sphere. The blue dish sphere covers the white top edge of its box,
   which we used to draw last, so it showed as a pale stripe on row 427. Each item is now keyed
   by the record positions on its path from its top-level ancestor (`Scene::wire_order`, br3).
-  This order matches real item for item on thelight and lighttut; on calypso only the two
-  lights fall after the blue sphere. A sphere's own segments also follow real's order: rows
+  This order matches real item for item on thelight and lighttut. On calypso the two lights
+  fell after the blue sphere, and the hidden sphere after its group's box: a C3dObjList member
+  list shares its owner's pointer and comes after the members, and the key took its position.
+  Keys now use each object's own (first) record (REBORN_WIRE_POSLAST: as before), and calypso
+  matches real item for item too (tlprobe2.sh, matched by t2). The blurred score does not move
+  (those strokes do not overlap). A sphere's own segments also follow real's order: rows
   from the top pole down, at each vertex the ring edge from the previous vertex, then the
   edge up. Blurred difference, before → after: calypso 0.330 → 0.290,
   arrangingobjectscompleted 0.228 → 0.229, lighttut 0.129 → 0.132, thelight 0.269 → 0.274.

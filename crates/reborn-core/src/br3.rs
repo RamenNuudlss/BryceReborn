@@ -3824,7 +3824,16 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
     // record positions on its path from its top-level ancestor down; a group's box takes the
     // group's own path, so it sorts before the members. Ties keep index order.
     let wire_order: Vec<usize> = {
-        let pos: HashMap<u32, usize> = raw.iter().enumerate().map(|(k, o)| (o.ptr, k)).collect();
+        // Each object's own record position. A C3dObjList (a group's or a parent's member list)
+        // shares its owner's ptr and comes after the members, so keep the first record per ptr:
+        // real calypso draws Sphere 1 (record 152), Group 6's box (158), Cone Light 6 (161), Cone
+        // Light 5 (168), Sphere 6 (171) in that order (real/tlcal2, t2 matched). REBORN_WIRE_POSLAST
+        // keeps the last record per ptr, as before.
+        let mut pos: HashMap<u32, usize> = HashMap::new();
+        let last = std::env::var_os("REBORN_WIRE_POSLAST").is_some();
+        for (k, o) in raw.iter().enumerate() {
+            if last { pos.insert(o.ptr, k); } else { pos.entry(o.ptr).or_insert(k); }
+        }
         let path = |p: u32| -> Vec<usize> {
             let mut v = vec![pos.get(&p).copied().unwrap_or(usize::MAX)];
             let mut q = p;
@@ -3837,6 +3846,11 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
             v
         };
         let keys: Vec<Vec<usize>> = object_ptrs.iter().chain(wire_only_ptrs.iter()).map(|&p| path(p)).collect();
+        if std::env::var_os("REBORN_WIRE_ORDERDUMP").is_some() {
+            for (k, (key, p)) in keys.iter().zip(object_ptrs.iter().chain(wire_only_ptrs.iter())).enumerate() {
+                eprintln!("wire key {k} {key:?} class {}", raw.get(*pos.get(p).unwrap_or(&0)).map_or("?", |o| o.class.as_str()));
+            }
+        }
         if keys.len() == objects.len() + wire_only.len() {
             let mut idx: Vec<usize> = (0..keys.len()).collect();
             idx.sort_by(|&a, &b| keys[a].cmp(&keys[b]).then(a.cmp(&b)));
