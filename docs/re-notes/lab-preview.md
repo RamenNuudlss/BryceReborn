@@ -102,3 +102,17 @@ The preview is the ball's material on the lab sphere in the lab world. matlab.rs
 sphere selections and for the plain sphere preview: error against labball/lab.png 48.81 -> 1.73
 (`labball.sh`). REBORN_LAB_FITSPHERE keeps the fitted view. Cubes, cylinders, cones, meshes and
 the cube / flat preview options have not been dumped and keep the fitted view.
+
+A selected group (lighttut, the lighthouse clicked at (885, 542); labgrp/): the selection slot
+holds a C3dHeightField 0x1779c68 with the same fixed placement, diag(6, 1.5, 6) at y 0.91: the
+group's first member, the terrain "light house base", is what the lab shows. Our preview has
+the same silhouette, but it is far too bright: error 49.72. The walls facing the camera are
+real 171..180, ours 243..254. The base's material is diffuse colour 0.953, diffusion 1,
+ambience 0.2 and white ambient. Ours equals what an up-facing normal gives,
+(0.953 · 1.1255 · 0.707 + 0.2) · 255 = 244. Real is close to the walls' own steep normals
+(cos 0.5 to the sun: 188). But Bryce's heightfield normals also go through the inverse matrix
+(terrain-boolean.md, 0x532d40), like ours. Across the preview, ours is a fairly steady 1.5-1.6
+times real (196/132, 241/149, 220/135, 178/111), which looks more like a colour or intensity
+factor than a normal. No part of the group has a ~0.6 grey material (Cone 1, Cylinder 1 and
+Torus 1 are red, Cylinder 2 is 0.976 white). Open: read the lab copy's material (the
+selection's material in the lab dump) before porting anything.
