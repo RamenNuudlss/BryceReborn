@@ -93,5 +93,12 @@ fixed 6 x 1.5 x 6 box standing at y 0.91 (the selection's own 128 x 15.18 propor
 rotation are dropped), under the same camera and sun as the sphere. matlab.rs uses this for
 terrain selections: preview error against labp/lab.png 33.51 -> 14.80 (`labexp.sh`); the peak,
 framing and right-edge cut-off line up. Still different: the white haze band at the horizon
-(ours shows the grey floor). REBORN_LAB_FITSEL keeps the fitted view. Other selection classes
-have not been dumped and keep the fitted view.
+(ours shows the grey floor). REBORN_LAB_FITSEL keeps the fitted view.
+
+A selected sphere (arrangingobjectscompleted, Beach Ball clicked at (855, 662), then Ctrl+M;
+`labprobe4.sh <dir> <x> <y>`, dump in labball/): the lab's selection slot (+0x17c) holds the lab
+sphere 0x2332870 itself, the same object as the +0x19c slot, still m2 = 1.25 I, t2 = (0, 1.26, 0).
+The preview is the ball's material on the lab sphere in the lab world. matlab.rs uses this for
+sphere selections and for the plain sphere preview: error against labball/lab.png 48.81 -> 1.73
+(`labball.sh`). REBORN_LAB_FITSPHERE keeps the fitted view. Cubes, cylinders, cones, meshes and
+the cube / flat preview options have not been dumped and keep the fitted view.

@@ -458,8 +458,19 @@ impl MatLab {
         // seen by the lab's dumped camera, (3.25, 1.25, -3.25) level toward the y axis, 48°
         // (docs/re-notes/lab-preview.md). REBORN_LAB_FITSEL keeps the earlier fitted view.
         let lab_terrain = sel && matches!(self.sel_shape, Some(Shape::Terrain(_))) && std::env::var_os("REBORN_LAB_FITSEL").is_none();
+        // A selected sphere, and the plain sphere preview: the lab's own sphere. Real Bryce,
+        // arrangingobjectscompleted with the Beach Ball selected (labball/labdump.bin): the lab's
+        // selection slot (list 0x22b5ac0 +0x17c) holds the lab sphere 0x2332870 itself, m2 =
+        // 1.25 I, t2 = (0, 1.26, 0), and the preview shows the ball's material on it under the
+        // same camera, sky and floor. REBORN_LAB_FITSPHERE keeps the fitted view.
+        let lab_sphere = std::env::var_os("REBORN_LAB_FITSPHERE").is_none()
+            && ((sel && matches!(self.sel_shape, Some(Shape::Sphere { .. }))) || (!sel && !matches!(self.preview_shape, 1 | 2)));
+        let lab_world = lab_terrain || lab_sphere;
+        let (shape, ps) = if lab_sphere { (Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, reborn_core::material::ParamShape::Sphere) } else { (shape, ps) };
         let m = if lab_terrain {
             Mat3::from_diagonal(Vec3::new(6.0, 1.5, 6.0))
+        } else if lab_sphere {
+            Mat3::from_diagonal(Vec3::splat(2.5))
         } else if sel && std::env::var_os("REBORN_LAB_UNITSEL").is_none() {
             // Its own proportions, the largest side 2 wide (real oldcanyon preview: the flat,
             // wide terrain with its grassy valley floor). REBORN_LAB_UNITSEL squashes it into
@@ -467,7 +478,7 @@ impl MatLab {
             Mat3::from_diagonal(self.sel_size / self.sel_size.max_element().max(1e-6) * 2.0)
         } else if self.preview_shape == 2 { Mat3::from_rotation_x(std::f32::consts::FRAC_PI_2) * Mat3::from_diagonal(Vec3::splat(2.0)) } else { Mat3::from_diagonal(Vec3::splat(2.0)) };
         // Standing on the floor: the selection's base at y 0, the unit shapes centred at y 1.
-        let centre = if lab_terrain { Vec3::new(0.0, 0.91, 0.0) } else if sel { Vec3::new(0.0, m.y_axis.y * 0.5, 0.0) } else { Vec3::new(0.0, 1.0, 0.0) };
+        let centre = if lab_terrain { Vec3::new(0.0, 0.91, 0.0) } else if lab_sphere { Vec3::new(0.0, 1.26, 0.0) } else if sel { Vec3::new(0.0, m.y_axis.y * 0.5, 0.0) } else { Vec3::new(0.0, 1.0, 0.0) };
         mat.place_textures(m, centre, Vec3::splat(-1.0), Vec3::splat(1.0), ps);
         sc.objects.push(Object { csg: None, name: "ball".into(), shape, material: mat, xform: Xform::from_world(m, centre), wire: None });
         // Preview sky: fitted to the real oldcanyon lab capture, a flat deep blue (29, 69, 203)
@@ -496,7 +507,7 @@ impl MatLab {
         // ~45 % height, terrain down to the bottom edge). Fitted on oldcanyon (height 0.33 of
         // the 2-wide box); taller selections step back in proportion. The unit shapes are seen
         // from above.
-        let (pos, at) = if lab_terrain {
+        let (pos, at) = if lab_world {
             (Vec3::new(3.25, 1.25, -3.25), Vec3::new(0.0, 1.25, 0.0))
         } else if sel {
             let h = m.y_axis.y;
@@ -505,8 +516,8 @@ impl MatLab {
         } else {
             (Vec3::new(0.0, 1.9, 3.4), Vec3::new(0.0, 1.0, 0.0))
         };
-        sc.camera = Camera::look(pos, at, if lab_terrain { 48.0 } else { 45.0 });
-        if lab_terrain {
+        sc.camera = Camera::look(pos, at, if lab_world { 48.0 } else { 45.0 });
+        if lab_world {
             // The lab's sun as dumped (sky +0x348, white): the library preview uses the same.
             sc.sky.sun_dir = Vec3::new(1.0, 1.0, 0.0).normalize();
             sc.sky.sun_color = Vec3::ONE;
