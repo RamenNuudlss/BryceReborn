@@ -129,8 +129,14 @@ its grid (G = +0xc08 inline, N = +0xc0c = 512, heights at [+0xc40]) equals our i
 house base to within 1 in 65536 (`examples/hfraw.rs`); m1 = (1/512, 1/65536, 1/512) and m2 =
 diag(6, 1.5, 6) as ours; the smooth byte +0xb68 is 1 (vertex normals on); and flipping or
 transposing our grid makes it worse (1.73, 1.61, 1.71, 1.74). Our wall pixels (20..23, 70) go
-150 151 156 156 where real goes 150 151 152 153. Next: read real's shading normal at one
-preview pixel.
+150 151 156 156 where real goes 150 151 152 153. Solved: real's shading normals (labprobe9.sh,
+breakpoint 0x553f37, out at esp+0xbc / hit point at esp+0xec, grid coordinates centred on 0) equal
+the terrain-normals.md formula on the real grid to four places (labgrp2/nrmcmp.py). Projecting
+the hit points through the lab camera shows the order: pixel corners on a four-pixel lattice
+first, cells split where they differ, quarter-pixel antialiasing samples last. The lab preview is
+drawn by the adaptive renderer (adaptive-renderer.md), not traced pixel by pixel: on the walls
+most pixels are interpolated from cell corners, hence the gentler detail. With
+`Scene::adaptive_render` the group preview error is 0.14 (and sphere, cone, pyramid 0.00).
 
 Statue, clicking its mesh at (700, 607) and at (702, 638) (labmesh/, labmesh2/): neither click
 selected anything visible. Both times the lab's selection slot held Path 1 (C3dPath 0x1ea7a78,

@@ -2323,6 +2323,28 @@ impl Scene {
         self.adaptive_walk_aspect(&RenderSettings { width: 80, height: 60, aa: 1, max_depth: 3 }, true, aspect).0
     }
 
+    /// A picture as Bryce's adaptive renderer draws it (0x5d6f10, docs/re-notes/adaptive-renderer.md):
+    /// 4 x 4 cells, each filled from its corners or split, then the antialiasing sweep (0x5d62b0) over
+    /// the pixels that differ from their neighbours by more than 20. Each pixel's sample is the one
+    /// `render_pixel` takes. The Materials Lab preview is drawn this way: gdb on its render
+    /// (labprobe9.sh, lighttut's lighthouse terrain in the lab) meets the terrain at pixel corners on a
+    /// four-pixel lattice first, cells split where they differ, and quarter-pixel samples last.
+    pub fn adaptive_render(&self, s: &RenderSettings) -> Vec<u8> {
+        let (w, h) = (s.width, s.height);
+        let (mut pix, _) = self.adaptive_walk(s, false);
+        if w >= 2 && h >= 2 && std::env::var_os("REBORN_ADAPTNOAA").is_none() {
+            let fixed: Vec<(usize, usize, [u8; 3])> = (0..h - 1)
+                .into_par_iter()
+                .flat_map_iter(|y| Self::aa_flagged(&pix, w, y, 20).into_iter().map(move |(x, old)| (x, y, old)).collect::<Vec<_>>())
+                .map(|(x, y, old)| (x, y, self.aa_pixel(s, x, y, old)))
+                .collect();
+            for (x, y, v) in fixed {
+                pix[(y * w + x) * 3..(y * w + x) * 3 + 3].copy_from_slice(&v);
+            }
+        }
+        pix
+    }
+
     fn adaptive_walk_aspect(&self, s: &RenderSettings, centre: bool, aspect: f64) -> (Vec<u8>, Option<[[f64; 3]; 3]>) {
         use crate::btexture::STALE;
         struct A<'a> {

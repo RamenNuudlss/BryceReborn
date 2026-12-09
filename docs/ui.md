@@ -271,6 +271,10 @@ outside the repo).
   torus 1.13 -> 0.23, pyramid 0.70 -> 0.15, no selection 0.99 -> 0.34, group 1.73 -> 1.23,
   oldcanyon terrain 2.96 -> 0.44. Curved faces had led real's by about half a pixel.
   REBORN_LAB_SAMPLE=centre: the centre.
+* **Lab preview drawn adaptively.** Bryce's adaptive renderer (4 x 4 cells filled from their
+  corners or split, then the antialiasing sweep) draws the preview (gdb, docs/re-notes/lab-preview.md).
+  Preview error: sphere, cone, pyramid 0.00, torus 0.02, no selection 0.03, cylinder 0.09, group
+  0.14, oldcanyon terrain 0.14, cube 0.28. REBORN_LAB_FULLRENDER: every pixel traced.
 * **Plane grid order.** Real draws a plane's nine lines along z, then the nine along x
   (tlprobe10.sh on statue); ours did them in pairs (REBORN_WIRE_PLANEPAIRS). Not measurable.
   Open: statue's grid lines in the top-right corner sit up to a pixel up and right in real

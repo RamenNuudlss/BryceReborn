@@ -587,7 +587,14 @@ impl MatLab {
         // REBORN_LAB_SAMPLE=centre: the centre.
         sc.sample_corner = std::env::var("REBORN_LAB_SAMPLE").map_or(true, |v| v != "centre");
         sc.jitter_grid = false;
-        let rgb = sc.render(&RenderSettings { width: 96, height: 96, aa: 1, max_depth: 4 });
+        let rs = RenderSettings { width: 96, height: 96, aa: 1, max_depth: 4 };
+        // Drawn by Bryce's adaptive renderer (Scene::adaptive_render): gdb on real's lab render
+        // (labprobe9.sh, labgrp3/) samples pixel corners on a four-pixel lattice, splits cells
+        // that differ and ends with quarter-pixel antialiasing samples. Preview error, every pixel
+        // traced -> adaptive: sphere 0.35 -> 0.00, cone 0.15 -> 0.00, pyramid 0.15 -> 0.00, torus
+        // 0.23 -> 0.02, no selection 0.34 -> 0.03, cylinder 0.49 -> 0.09, group 1.23 -> 0.14,
+        // oldcanyon terrain 0.44 -> 0.14, cube 0.35 -> 0.28. REBORN_LAB_FULLRENDER traces every pixel.
+        let rgb = if std::env::var_os("REBORN_LAB_FULLRENDER").is_none() { sc.adaptive_render(&rs) } else { sc.render(&rs) };
         self.preview = Some(Image { w: 96, h: 96, px: rgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect() });
     }
 
