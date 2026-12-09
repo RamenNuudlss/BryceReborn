@@ -121,3 +121,17 @@ default material, not the first member's. main.rs `open_matlab` does this when m
 object is selected: preview error 49.72 -> 1.52, whole screen 0.47 -> 0.12 (the material
 controls match too; `labgrp.sh`). Only checked with members whose materials differ.
 REBORN_LAB_GROUPFIRST keeps the first member's material.
+
+Statue, clicking its mesh at (700, 607) and at (702, 638) (labmesh/, labmesh2/): neither click
+selected anything visible. Both times the lab's selection slot held Path 1 (C3dPath 0x1ea7a78,
+m2 diag(0.168, 0.357, 0.770), t2 (0, 1.26, 0), the lab default material), and the preview is
+the empty lab world (a path renders nothing). The mesh is animated, and statue's capture shows
+objects at a stale place, so a lone mesh still needs a scene with a still, clickable one.
+
+Nothing selected (dockworld4, a click at (499, 600) that selected nothing; labcube/): Ctrl+M
+still opens the lab. The selection slot holds the lab's own sphere (identity m1, m2 1.25 at
+y 1.26) with the default material, and the controls read diffusion 100, ambience 19.7. Ours
+used to refuse ("select an object"); `open_matlab` now opens on `lab_floor()` with the sphere
+preview, and `close_matlab` applies nothing without a selection. Whole screen 25.57 -> 0.14,
+preview 1.30 (`labnone.sh`). REBORN_LAB_NEEDSEL refuses as before. What real does with edits
+made with nothing selected is not read.

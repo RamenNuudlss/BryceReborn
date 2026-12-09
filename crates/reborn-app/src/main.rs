@@ -4805,10 +4805,26 @@ impl App {
 
     /// Objects ▸ Edit Material…: open the Materials Lab on the selected object.
     fn open_matlab(&mut self) {
-        let (Some(sc), Some(i)) = (&self.scene_data, self.selected) else {
+        // Nothing selected: real Bryce still opens the lab (Ctrl+M), on its own sphere with its
+        // default material (dockworld4, a click that selected nothing; real/labcube/labdump.bin:
+        // the selection slot holds the lab sphere, identity m1, m2 1.25 at y 1.26, material 0.498
+        // grey, diffusion 1, ambience 0.1965; lab.png shows 100 / 19.7). close_matlab applies
+        // nothing without a selection. REBORN_LAB_NEEDSEL refuses as before.
+        let need_sel = std::env::var_os("REBORN_LAB_NEEDSEL").is_some();
+        let (Some(sc), sel) = (&self.scene_data, self.selected) else {
             eprintln!("bryce-reborn: select an object to edit its material");
             return;
         };
+        let Some(i) = sel.or_else(|| (!need_sel).then_some(usize::MAX)) else {
+            eprintln!("bryce-reborn: select an object to edit its material");
+            return;
+        };
+        if i == usize::MAX {
+            self.matlab = matlab::MatLab::open(&self.bryce, &matlab::MatLab::lab_floor());
+            if let Some(l) = self.matlab.as_mut() {
+                l.guide = self.ws.guide_time;
+            }
+        }
         if let Some(o) = sc.objects.get(i) {
             // Several objects selected (a group): real Bryce opens the lab on its own default
             // material, not the first member's (lighttut, the lighthouse group selected; the lab
