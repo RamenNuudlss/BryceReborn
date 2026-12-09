@@ -1433,9 +1433,22 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             // the real duck's purple grid; 10 cells over -20..20, the old guess, 0.19).
             // REBORN_WIRE_PLANE=<cells/2>,<half extent>: another grid (10,20 the old one).
             let (n, ext) = std::env::var("REBORN_WIRE_PLANE").ok().and_then(|v| { let mut i = v.split(','); Some((i.next()?.parse().ok()?, i.next()?.parse().ok()?)) }).unwrap_or((4, 5.0));
-            for k in -n..=n {
-                let f = k as f32 * ext / n as f32;
-                for (a, b) in [(Vec3::new(f, y, -ext), Vec3::new(f, y, ext)), (Vec3::new(-ext, y, f), Vec3::new(ext, y, f))] {
+            // Real statue (tlprobe10.sh, segments at 0x5d30a0): the nine lines along z (x = -10 ..
+            // 10 local), then the nine along x, each from its -10 end. REBORN_WIRE_PLANEPAIRS: the
+            // two directions interleaved, as before.
+            let lines: Vec<(Vec3, Vec3)> = if std::env::var_os("REBORN_WIRE_PLANEPAIRS").is_some() {
+                (-n..=n).flat_map(|k| {
+                    let f = k as f32 * ext / n as f32;
+                    [(Vec3::new(f, y, -ext), Vec3::new(f, y, ext)), (Vec3::new(-ext, y, f), Vec3::new(ext, y, f))]
+                }).collect()
+            } else {
+                let f = |k: i32| k as f32 * ext / n as f32;
+                (-n..=n).map(|k| (Vec3::new(f(k), y, -ext), Vec3::new(f(k), y, ext)))
+                    .chain((-n..=n).map(|k| (Vec3::new(-ext, y, f(k)), Vec3::new(ext, y, f(k)))))
+                    .collect()
+            };
+            {
+                for (a, b) in lines {
                     let c = if selected.contains(&i) { style.selected } else { fam.unwrap_or(style.ground) };
                     let (wa, wb) = (m * a + t, m * b + t);
                     base.push(c);

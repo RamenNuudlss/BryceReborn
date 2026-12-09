@@ -259,7 +259,13 @@ outside the repo).
   arrangingobjectscompleted now light the same pixels as real: pixels off by over 40 51 -> 0).
   Blurred 0.158 -> 0.161: the far frame's edge near the ground is a little darker or lighter than
   real's depending on the cut, and depth-fading it with the objects' fade overshoots (0.213).
-  REBORN_WIRE_CAMWU / REBORN_WIRE_CAMGROUND: the old dots / cut. A sphere's own segments also follow real's order: rows
+  REBORN_WIRE_CAMWU / REBORN_WIRE_CAMGROUND: the old dots / cut.
+* **Plane grid order.** Real draws a plane's nine lines along z, then the nine along x
+  (tlprobe10.sh on statue); ours did them in pairs (REBORN_WIRE_PLANEPAIRS). Not measurable.
+  Open: statue's grid lines in the top-right corner sit up to a pixel up and right in real
+  (the steep edge line +0.9 px in x), although its plane matrix (+0x388), segments and camera
+  (position and rows) all match ours; the rasteriser probe (rasprobe.sh, 0x5e1490) ran at
+  another camera time, so its ends could not be compared. A sphere's own segments also follow real's order: rows
   from the top pole down, at each vertex the ring edge from the previous vertex, then the
   edge up. Blurred difference, before → after: calypso 0.330 → 0.290,
   arrangingobjectscompleted 0.228 → 0.229, lighttut 0.129 → 0.132, thelight 0.269 → 0.274.
