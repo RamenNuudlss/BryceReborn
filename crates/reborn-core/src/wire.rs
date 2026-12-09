@@ -1176,7 +1176,33 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                 // both ends' rows to integers before drawing (0x5d4e88, 0x5d4eb9): real
                 // arrangingobjectscompleted's horizon at 499.97 is on row 499. REBORN_WIRE_HORIZONF:
                 // fractional rows.
-                let (ya, yb) = if std::env::var_os("REBORN_WIRE_HORIZONF").is_some() { (y_at(0.0), y_at(w as f32)) } else { (y_at(0.0).trunc(), y_at(w as f32).trunc()) };
+                let (mut ya, mut yb) = if std::env::var_os("REBORN_WIRE_HORIZONF").is_some() { (y_at(0.0), y_at(w as f32)) } else { (y_at(0.0).trunc(), y_at(w as f32).trunc()) };
+                // Its ends in full (0x5d4e22 .. 0x5d4eb9): with (m1, m4, m7) column 1 of the view
+                // matrix (+0x148), F the focal length in pixels and (cx, cy) half the document, the
+                // left end is cy + (F m7 - cx m1) / m4 stored as a float (0x5d4e6a) and the right end
+                // cy + (F m7 + cx m1) / m4 kept in the FPU, each plus the vertical pan and truncated.
+                // For a level camera m1 and m7 are rounding residues, and they are our imported up's
+                // x and z (br3 takes the record's m.y_axis; real thelight: m1 4.58784e-17, m7
+                // -1.0694e-16 in both): its horizon steps from row 144 on the left to 143 on the
+                // right. Only level cameras (up and view direction level to rounding) take this; a
+                // turned camera's up is not that column. REBORN_WIRE_HORIZONOLD: both ends from the projection.
+                let exact = scene.camera.up.filter(|u| u.y > 0.5 && u.x.abs() < 1e-9 && u.z.abs() < 1e-9 && pr.fwd.y.abs() < 1e-6 && std::env::var_os("REBORN_WIRE_HORIZONOLD").is_none() && std::env::var_os("REBORN_WIRE_HORIZONF").is_none());
+                if let Some(u) = exact {
+                    let (cx, cy) = ((w / 2) as f64, (h / 2) as f64);
+                    let f = h as f64 / (2.0 * pr.hy as f64);
+                    let pan = (pr.pan.1 * 0.5 * h as f32) as f64;
+                    let (m1, m4, m7) = (u.x as f64, u.y as f64, u.z as f64);
+                    let dl = (f * m7 - cx * m1) / m4;
+                    let dr = (f * m7 + cx * m1) / m4;
+                    let l = ((cy + dl) as f32) as f64 + pan;
+                    let base = cy + pan;
+                    let r = base.floor() + (base - base.floor() + dr).floor();
+                    let (nl, nr) = (l.trunc() as f32, r as f32);
+                    if std::env::var_os("REBORN_WIRE_HORIZONDUMP").is_some() {
+                        eprintln!("horizon old {ya} {yb} exact {nl} {nr} (y0 {} yw {} dl {dl:e} dr {dr:e})", y_at(0.0), y_at(w as f32));
+                    }
+                    (ya, yb) = (nl, nr);
+                }
                 line(&mut px, w, h, pen, (0.0, ya), (w as f32, yb), [0, 126, 254, 255]);
             }
         }

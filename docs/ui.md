@@ -237,7 +237,11 @@ outside the repo).
   world-aligned around the cone (hdlprobe4.sh: corners projected at 0x5d44f2..0x5d45db for the
   box drawn by 0x5ef749): the bounds of apex, axis end and the radius-1 circle at y -1 in the
   record frame. Ported in `wire::light_box` (REBORN_LIGHTBOX_OWN: the turned box); statue
-  0.369 -> 0.283, its one handle at (837, 685) against real's (836, 685). A sphere's own segments also follow real's order: rows
+  0.369 -> 0.283, its one handle at (837, 685) against real's (836, 685).
+* **Horizon rounding.** Real's horizon routine (0x5d4d60) works out each end from column 1 of
+  the view matrix: the left end is stored as a float, the right one kept in the FPU, both truncated.
+  For a level camera the residues decide the row (thelight: 144 on the left, 143 on the right).
+  Ported for level cameras (REBORN_WIRE_HORIZONOLD: the old ends); thelight 0.274 -> 0.264. A sphere's own segments also follow real's order: rows
   from the top pole down, at each vertex the ring edge from the previous vertex, then the
   edge up. Blurred difference, before → after: calypso 0.330 → 0.290,
   arrangingobjectscompleted 0.228 → 0.229, lighttut 0.129 → 0.132, thelight 0.269 → 0.274.
