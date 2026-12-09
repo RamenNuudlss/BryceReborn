@@ -579,6 +579,14 @@ impl MatLab {
                 }
             }
         }
+        // The preview's one sample per pixel goes through the pixel's corner, as a document with
+        // sample word 1 does (render.rs). Against nine real captures (cube, sphere, cylinder, cone,
+        // torus, pyramid, no selection, group, oldcanyon terrain) the preview error with the centre
+        // was 0.67 1.39 1.39 0.70 1.13 0.70 0.99 1.73 2.96, with the corner 0.35 0.35 0.49 0.15
+        // 0.23 0.15 0.34 1.23 0.44: every curved face had led real's by about half a pixel.
+        // REBORN_LAB_SAMPLE=centre: the centre.
+        sc.sample_corner = std::env::var("REBORN_LAB_SAMPLE").map_or(true, |v| v != "centre");
+        sc.jitter_grid = false;
         let rgb = sc.render(&RenderSettings { width: 96, height: 96, aa: 1, max_depth: 4 });
         self.preview = Some(Image { w: 96, h: 96, px: rgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect() });
     }

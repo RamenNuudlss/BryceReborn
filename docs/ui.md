@@ -266,6 +266,11 @@ outside the repo).
   0.70, pyramid 1.15 -> 0.70, torus 1.43 -> 1.13, sphere 1.73 -> 1.39, no selection 1.30 -> 0.99;
   cylinder 1.18 -> 1.39, oldcanyon 2.85 -> 2.96 and group 1.52 -> 1.73, those now a level brighter
   than real on the object. REBORN_LAB_BLENDPREVIEW: the blend.
+* **Lab preview samples the pixel corner.** One ray per pixel through its corner, not its centre:
+  preview error cube 0.67 -> 0.35, sphere 1.39 -> 0.35, cylinder 1.39 -> 0.49, cone 0.70 -> 0.15,
+  torus 1.13 -> 0.23, pyramid 0.70 -> 0.15, no selection 0.99 -> 0.34, group 1.73 -> 1.23,
+  oldcanyon terrain 2.96 -> 0.44. Curved faces had led real's by about half a pixel.
+  REBORN_LAB_SAMPLE=centre: the centre.
 * **Plane grid order.** Real draws a plane's nine lines along z, then the nine along x
   (tlprobe10.sh on statue); ours did them in pairs (REBORN_WIRE_PLANEPAIRS). Not measurable.
   Open: statue's grid lines in the top-right corner sit up to a pixel up and right in real
