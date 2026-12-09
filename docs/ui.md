@@ -230,7 +230,14 @@ outside the repo).
   list shares its owner's pointer and comes after the members, and the key took its position.
   Keys now use each object's own (first) record (REBORN_WIRE_POSLAST: as before), and calypso
   matches real item for item too (tlprobe2.sh, matched by t2). The blurred score does not move
-  (those strokes do not overlap). A sphere's own segments also follow real's order: rows
+  (those strokes do not overlap).
+* **Statue's lights.** Real's two cone lights (tlprobe3/4.sh: world matrix at +0x388, segments at
+  0x5d30a0) sit exactly where ours do: Spotlight 1 at (6.614, 6.890, -2.200), apex (7.469, 7.360,
+  -2.420), same 13 segments (`lightpos` example). The remaining difference there is Spotlight 1's
+  selection handles (it is saved selected): real shows one corner at (836, 685), ours that corner
+  at (841, 678) and a second at (588, 703). A world-aligned box puts the handle at (853, 509), so
+  real keeps the light's own box; the light is just below the camera, and real's handle culling
+  near the view plane is not read yet. A sphere's own segments also follow real's order: rows
   from the top pole down, at each vertex the ring edge from the previous vertex, then the
   edge up. Blurred difference, before → after: calypso 0.330 → 0.290,
   arrangingobjectscompleted 0.228 → 0.229, lighttut 0.129 → 0.132, thelight 0.269 → 0.274.
