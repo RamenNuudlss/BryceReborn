@@ -3,7 +3,7 @@
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let imp = reborn_core::br3::import(std::fs::read(&a[1]).unwrap()).unwrap();
-    println!("selected {:?} selected_lights {:?} objects {}", imp.selected, imp.selected_lights, imp.scene.objects.len());
+    println!("selected {:?} selected_lights {:?} objects {} wire_only {} volumes {:?} slots {:?}", imp.selected, imp.selected_lights, imp.scene.objects.len(), imp.scene.wire_only.len(), imp.scene.light_volumes, imp.scene.light_slots);
     { let c = &imp.scene.camera; println!("camera pos {:?} target {:?} up {:?} fov {}", c.position, c.target, c.up, c.fov_deg); }
     for (i, l) in imp.scene.lights.iter().enumerate() {
         let (m, t) = reborn_core::wire::light_frame(l);

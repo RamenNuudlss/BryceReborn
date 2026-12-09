@@ -241,7 +241,11 @@ outside the repo).
 * **Horizon rounding.** Real's horizon routine (0x5d4d60) works out each end from column 1 of
   the view matrix: the left end is stored as a float, the right one kept in the FPU, both truncated.
   For a level camera the residues decide the row (thelight: 144 on the left, 143 on the right).
-  Ported for level cameras (REBORN_WIRE_HORIZONOLD: the old ends); thelight 0.274 -> 0.264. A sphere's own segments also follow real's order: rows
+  Ported for level cameras (REBORN_WIRE_HORIZONOLD: the old ends); thelight 0.274 -> 0.264.
+* **Lights in the draw order.** Real draws each light where its record sits in the scene's list,
+  so later objects cover its lines (calypso: each dish's rings go over its two cone lights' white
+  strokes). Ours draws a light at its lit-volume item (`Scene::light_slots`, matched by the light
+  record's pointer); REBORN_WIRE_LIGHTSLAST draws every light last as before. Calypso 0.290 -> 0.283. A sphere's own segments also follow real's order: rows
   from the top pole down, at each vertex the ring edge from the previous vertex, then the
   edge up. Blurred difference, before → after: calypso 0.330 → 0.290,
   arrangingobjectscompleted 0.228 → 0.229, lighttut 0.129 → 0.132, thelight 0.269 → 0.274.

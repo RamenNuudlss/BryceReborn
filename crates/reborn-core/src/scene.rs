@@ -1237,6 +1237,9 @@ pub struct Scene {
     /// Wireframe draw order over `objects` then `wire_only` (file record order, see br3). Used
     /// only while it is a permutation of the current items; empty: index order.
     pub wire_order: Vec<usize>,
+    /// (light, item): a light drawn in the wireframe where its lit-volume item (one of
+    /// `light_volumes`) comes in the draw order, as real Bryce draws lights among the objects.
+    pub light_slots: Vec<(usize, usize)>,
 }
 
 thread_local! {

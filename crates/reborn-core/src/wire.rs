@@ -1074,6 +1074,8 @@ fn outline_n(shape: &Shape, N: usize) -> Vec<(Vec3, Vec3)> {
 
 /// Stroke index of the camera drawn in Director's View, and of its body.
 const CAMERA_STROKE: usize = usize::MAX - 16;
+/// Stroke ids of lights drawn among the objects (`LIGHT_STROKE + light index`): no ground shadow.
+const LIGHT_STROKE: usize = usize::MAX - (1 << 20);
 const CAMERA_BODY: usize = usize::MAX - 15;
 
 /// The camera's body: a flat square about the camera's position, across its view, with an X
@@ -1317,7 +1319,64 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         }
         if ok { o.clone() } else { (0..all.len()).collect() }
     };
+    // A light's lines, in world space with their colours: its outline (`light_outline`) in its
+    // family colour (the selection colour when selected), cut at the ground and depth-faded like
+    // an object's, since lights are items of the scene's list too. REBORN_WIRE_LIGHTNOFADE: neither.
+    let light_strokes = |k: usize, l: &crate::scene::Light| -> Vec<(Vec3, Vec3, [u8; 4])> {
+        let (m, t) = light_frame(l);
+        let col = if style.sel_light == Some(k) { style.selected } else { l.wire.map(|c| [c[0], c[1], c[2], 255]).unwrap_or([252, 239, 7, 255]) };
+        let lfade = std::env::var_os("REBORN_WIRE_LIGHTNOFADE").is_none();
+        let mut out = Vec::new();
+        for (a, b) in light_outline(l) {
+            let (mut wa, mut wb) = (m * a + t, m * b + t);
+            let mut c = col;
+            if lfade {
+                if style.hide_underground && std::env::var_os("REBORN_WIRE_UNDERGROUND").is_none() {
+                    const Y0: f32 = -0.01;
+                    if wa.y < Y0 && wb.y < Y0 {
+                        continue;
+                    }
+                    if wa.y < Y0 {
+                        wa = wa.lerp(wb, (Y0 - wa.y) / (wb.y - wa.y));
+                    } else if wb.y < Y0 {
+                        wb = wb.lerp(wa, (Y0 - wb.y) / (wa.y - wb.y));
+                    }
+                }
+                if let Some((near, k)) = fade {
+                    let zm = ((wa - pr.pos).dot(pr.fwd) + (wb - pr.pos).dot(pr.fwd)) * 0.5;
+                    let f = (((zm - near) * k * 256.0) as i32).clamp(0, 256);
+                    for ch in 0..3 {
+                        c[ch] = (c[ch] as i32 + ((202 - c[ch] as i32) * f >> 8)) as u8;
+                    }
+                }
+            }
+            out.push((wa, wb, c));
+        }
+        out
+    };
+    // Real draws each light where its record comes in the scene's list (calypso, tlprobe2.sh: each
+    // dish's hidden sphere, its two cone lights, then the visible sphere), so the objects after it
+    // go over its lines: the dish rings cover the cone lights' white strokes. Here a light goes
+    // where its lit-volume item is in the order (Scene::light_slots). Only outline-drawn lights
+    // (not the star). REBORN_WIRE_LIGHTSLAST: every light after the objects, as before.
+    let star = !style.paper || std::env::var_os("REBORN_WIRE_LIGHTSTAR").is_some();
+    let slot_of: std::collections::HashMap<usize, usize> = if std::env::var_os("REBORN_WIRE_LIGHTSLAST").is_none() && !star {
+        scene.light_slots.iter().filter(|&&(k, v)| {
+            scene.light_volumes.contains(&v)
+                && scene.lights.get(k).is_some_and(|l| !(l.parallel.is_some() && !square_lights()) && !(l.wire_hidden && style.sel_light != Some(k)))
+        }).map(|&(k, v)| (v, k)).collect()
+    } else {
+        Default::default()
+    };
+    let slotted: Vec<usize> = slot_of.values().copied().collect();
     for (i, o) in order.into_iter().map(|i| (i, all[i])) {
+        if let Some(&k) = slot_of.get(&i) {
+            for (a, b, c) in light_strokes(k, &scene.lights[k]) {
+                strokes.push((a, b, c, LIGHT_STROKE + k));
+                base.push(c);
+            }
+            continue;
+        }
         let (m, t): (Mat3, Vec3) = match &o.xform {
             Some(x) => (x.to_local.inverse(), x.origin),
             None => (Mat3::IDENTITY, Vec3::ZERO),
@@ -1550,7 +1609,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         // drawn too. REBORN_WIRE_OLDSHADOW: the earlier fitted shadows (object colour at 0.1).
         let bryce_shadow = bryce_raster() && std::env::var_os("REBORN_WIRE_OLDSHADOW").is_none();
         for (si, (a, b, c, i)) in strokes.iter().enumerate() {
-            if bryce_shadow && *i != CAMERA_STROKE {
+            if bryce_shadow && *i != CAMERA_STROKE && !(LIGHT_STROKE..CAMERA_STROKE).contains(i) {
                 k = if *i == prev { k + 1 } else { 0 };
                 prev = *i;
                 if (per_tri(*i) && k % 3 == 0) || sel_over(*i) {
@@ -1778,7 +1837,6 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
     // family's yellow (252, 239, 7: the family chiclet of a new light), parallel lights too (with
     // REBORN_WIRE_OLDSQUARE they keep our six-armed star). REBORN_WIRE_LIGHTSTAR: the star for every
     // light, as before.
-    let star = !style.paper || std::env::var_os("REBORN_WIRE_LIGHTSTAR").is_some();
     for (k, l) in scene.lights.iter().enumerate() {
         if l.wire_hidden && style.paper && style.sel_light != Some(k) {
             continue;
@@ -1791,36 +1849,12 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             }
             continue;
         }
-        let (m, t) = light_frame(l);
-        let col = if style.sel_light == Some(k) { style.selected } else { l.wire.map(|c| [c[0], c[1], c[2], 255]).unwrap_or([252, 239, 7, 255]) };
+        if slotted.contains(&k) {
+            continue;
+        }
         let mut layer = Layer::new(w, h, layered);
         layer.next(k, &mut px);
-        // Lights are items of the scene's list like the objects, so their lines get the same depth
-        // fade (and underground cut) in the line-list add. REBORN_WIRE_LIGHTNOFADE: neither.
-        let lfade = std::env::var_os("REBORN_WIRE_LIGHTNOFADE").is_none();
-        for (a, b) in light_outline(l) {
-            let (mut wa, mut wb) = (m * a + t, m * b + t);
-            let mut c = col;
-            if lfade {
-                if style.hide_underground && std::env::var_os("REBORN_WIRE_UNDERGROUND").is_none() {
-                    const Y0: f32 = -0.01;
-                    if wa.y < Y0 && wb.y < Y0 {
-                        continue;
-                    }
-                    if wa.y < Y0 {
-                        wa = wa.lerp(wb, (Y0 - wa.y) / (wb.y - wa.y));
-                    } else if wb.y < Y0 {
-                        wb = wb.lerp(wa, (Y0 - wb.y) / (wa.y - wb.y));
-                    }
-                }
-                if let Some((near, k)) = fade {
-                    let zm = ((wa - pr.pos).dot(pr.fwd) + (wb - pr.pos).dot(pr.fwd)) * 0.5;
-                    let f = (((zm - near) * k * 256.0) as i32).clamp(0, 256);
-                    for ch in 0..3 {
-                        c[ch] = (c[ch] as i32 + ((202 - c[ch] as i32) * f >> 8)) as u8;
-                    }
-                }
-            }
+        for (wa, wb, c) in light_strokes(k, l) {
             if let Some((sa, sb)) = pr.segment(wa, wb) {
                 layer.line(&mut px, pen, sa, sb, c);
             }

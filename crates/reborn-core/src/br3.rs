@@ -2370,6 +2370,11 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
     let mut objects = Vec::new();
     let mut wire_only: Vec<Object> = Vec::new();
     let mut light_volumes: Vec<usize> = Vec::new();
+    let mut light_slots: Vec<(usize, usize)> = Vec::new();
+    // A light body's item by its light's pointer (the body is a copy of the light record).
+    let mut body_item: HashMap<u32, usize> = HashMap::new();
+    // Each light's record pointer, to find its body once every object is in.
+    let mut light_ptrs: Vec<u32> = Vec::new();
     // Lights' box points by record pointer (see `cone_light_points`, `sphere_light_points`,
     // `square_light_points`), for their groups' boxes. REBORN_LIGHTPTS_CONEONLY: cone lights only,
     // as before (other lights by their cube, solids by their corners).
@@ -3027,6 +3032,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                 }
                 // A light's body (see the 0x200 rule above) renders, but the wireframe shows the light.
                 if body_ptrs.contains(&o.ptr) && (o.class == "C3dCone" || o.class == "C3dSphere") {
+                    body_item.insert(o.ptr, objects.len());
                     light_volumes.push(objects.len());
                 }
                 object_ptrs.push(o.ptr);
@@ -3158,6 +3164,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                                 Some(Object { csg: None, name: o.name.clone(), shape, material: mat, xform: Some(x), wire: None })
                             });
                         let visible = if beam_obj.is_some() { None } else { visible };
+                        let beam_item = beam_obj.is_some().then_some(objects.len());
                         if let Some(ob) = beam_obj {
                             light_volumes.push(objects.len());
                             object_ptrs.push(o.ptr);
@@ -3180,6 +3187,10 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                             selected_lights.push(lights.len());
                         }
                         let no_shadow = flags & 0x800 != 0 && std::env::var_os("REBORN_LIGHT800SHADOW").is_none();
+                        if let Some(v) = beam_item {
+                            light_slots.push((lights.len(), v));
+                        }
+                        light_ptrs.push(o.ptr);
                         lights.push(crate::scene::Light { name: o.name.clone(), no_shadow, position, color, intensity, cone, parallel, softness, falloff, gel: None, visible, apex: apex_w, mat: light_mat, mat_frame: (mw, centre), wire: family_colour(&o.data, le),
                             // Every light is drawn: gdb at 0x5d322b on real statue (segprobe.sh) has both of
                             // its cone lights (words 0x110 0x1104) add their 13 segments in the visible pass.
@@ -3823,6 +3834,13 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
     // sphere, so the dish sphere covers its group box's top edge). Each item is keyed by the
     // record positions on its path from its top-level ancestor down; a group's box takes the
     // group's own path, so it sorts before the members. Ties keep index order.
+    for (k, p) in light_ptrs.iter().enumerate() {
+        if let Some(&v) = body_item.get(p) {
+            if !light_slots.iter().any(|&(l, _)| l == k) {
+                light_slots.push((k, v));
+            }
+        }
+    }
     let wire_order: Vec<usize> = {
         // Each object's own record position. A C3dObjList (a group's or a parent's member list)
         // shares its owner's ptr and comes after the members, so keep the first record per ptr:
@@ -3905,7 +3923,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
         })
         .collect();
     let box_groups: Vec<u32> = box_tops.iter().map(|t| tops.iter().position(|x| x == t).map_or(0, |k| k as u32 + 1)).collect();
-    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub, wire_only, group_boxes, group_ticks, light_volumes, light_fit, wire_order }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, in_director, other_camera, sky_chips, info, sky_widgets, object_groups, box_groups, object_chains, box_chains, group_names: raw.iter().filter(|o| o.class == "C3dGroupType").map(|o| (o.ptr, o.name.clone())).collect(), selected, selected_lights, locked, link_parent, key_times: KEY_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())), track_times: TRACK_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())) })
+    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub, wire_only, group_boxes, group_ticks, light_volumes, light_fit, wire_order, light_slots }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, in_director, other_camera, sky_chips, info, sky_widgets, object_groups, box_groups, object_chains, box_chains, group_names: raw.iter().filter(|o| o.class == "C3dGroupType").map(|o| (o.ptr, o.name.clone())).collect(), selected, selected_lights, locked, link_parent, key_times: KEY_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())), track_times: TRACK_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())) })
 }
 
 /// Terrain record: 900-byte header then an N×N grid of 16-bit heights.
