@@ -179,3 +179,14 @@ palette's stone material. Read from the dump: material 0x22b3f58 has a C3dTextur
 ambience 0.2118. One sample only: whether every new stone gets Stormy19 or a random preset is
 not known, so it is not ported. Our pyramids are meshes too, so they now show the sphere
 where real shows its upright disk.
+
+New stones' material: a second session with two stones (labstone3/, `labprobe5.sh` clicks the
+stone icon twice) gave the second stone "TurbulentMarble6". Both names are textures in
+Presets/Rocks&Stones.mat, and the number is the preset's position there: 19 = "Marble, Blue and
+White" (the blue marbled lab ball), 6 = "Pitted Granite" (grey, speckled). So a new stone takes
+a whole preset material from that library at random. main.rs `create` now does the same with
+objlib `mat_file_preset`, picking by the stone's seed; Bryce's own pick is not read, so the
+chosen preset differs (the labstone check: preview 10.74 grey -> 15.11 with another preset,
+screen 0.71 -> 0.55). The first stone of the second session looks like the first session's, so
+Bryce's sequence may restart each session (then the first new stone would always be preset 19);
+not confirmed. REBORN_STONE_GREY keeps the plain grey material.

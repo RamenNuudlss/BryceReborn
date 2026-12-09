@@ -1973,6 +1973,21 @@ impl App {
             // new object is the default grey (eight real captures, real/new_stone and stone2..8).
             wire: stone_at.map(|_| [126, 0, 57]),
         });
+        // A new stone wears a random material from Bryce's Rocks&Stones.mat library: two real stones
+        // in one session (real/labstone, labstone3 lab dumps) carried the textures "Stormy19" and
+        // "TurbulentMarble6", the textures of that file's presets 19 ("Marble, Blue and White") and
+        // 6 ("Pitted Granite"), whole materials (diffusion 0.9686, ambience 0.2118 for the first).
+        // Bryce's random pick is not read: ours takes the preset by the stone's seed.
+        // REBORN_STONE_GREY keeps the plain grey material.
+        if stone_at.is_some() && std::env::var_os("REBORN_STONE_GREY").is_none() {
+            let lib = self.bryce.join("Presets").join("Rocks&Stones.mat");
+            let seed = scene.objects.len() as usize * 7919 + 3;
+            if let Some((m, _)) = objlib::mat_file_preset(&lib, seed) {
+                if let Some(o) = scene.objects.last_mut() {
+                    o.material = m;
+                }
+            }
+        }
         self.selected = Some(scene.objects.len() - 1);
         self.also.clear();
         self.pad();
