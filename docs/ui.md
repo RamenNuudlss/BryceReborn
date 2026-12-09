@@ -249,7 +249,11 @@ outside the repo).
 * **Negative dashes.** A negative member's two-on, two-off dash is the line drawer's mask 2 on the
   pixels still to go, as for intersect members' mask 4 (arrangingobjectscompleted's umbrella:
   its negative cone over the positive one now matches pixel for pixel). 0.229 -> 0.197.
-  REBORN_WIRE_NEGWU: the old Wu-line dashes. A sphere's own segments also follow real's order: rows
+  REBORN_WIRE_NEGWU: the old Wu-line dashes.
+* **Moved origins.** An object whose origin is off its centre (record t1 at 0x164 not zero) gets
+  a line from its centre to the origin as the first segment of its wire (tlprobe7.sh: the Beach
+  Ball's 2081 segments start with local (0, 0, 0) .. t1). `Scene::origin_lines`;
+  REBORN_WIRE_NOORIGINLINE: none. arrangingobjectscompleted 0.197 -> 0.158. A sphere's own segments also follow real's order: rows
   from the top pole down, at each vertex the ring edge from the previous vertex, then the
   edge up. Blurred difference, before → after: calypso 0.330 → 0.290,
   arrangingobjectscompleted 0.228 → 0.229, lighttut 0.129 → 0.132, thelight 0.269 → 0.274.

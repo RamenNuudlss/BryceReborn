@@ -1240,6 +1240,9 @@ pub struct Scene {
     /// (light, item): a light drawn in the wireframe where its lit-volume item (one of
     /// `light_volumes`) comes in the draw order, as real Bryce draws lights among the objects.
     pub light_slots: Vec<(usize, usize)>,
+    /// (object, world pivot): objects whose origin is moved off their centre (record t1 at
+    /// 0x164 not zero), drawn in the wireframe with a line from the centre to the origin.
+    pub origin_lines: Vec<(usize, Vec3)>,
 }
 
 thread_local! {

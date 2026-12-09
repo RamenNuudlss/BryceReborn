@@ -1502,6 +1502,12 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                 edges.extend([(p[0], p[1]), (p[1], p[2]), (p[2], p[0])]);
             }
         }
+        // A moved origin's line, first, from the centre (Scene::origin_lines).
+        if let Some(&(_, p)) = scene.origin_lines.iter().find(|(k, _)| *k == i) {
+            if m.determinant().abs() > 1e-12 && !as_box.contains(&i) {
+                edges.insert(0, (Vec3::ZERO, m.inverse() * (p - t)));
+            }
+        }
         // The selection is drawn as two layers, the side facing away and the side facing the
         // camera, each keeping its strongest coverage and the near one blended over the far one, so
         // its lines only strengthen where front crosses back. Share of line pixels above half
@@ -1700,9 +1706,14 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
     let isect_mask: u8 = std::env::var("REBORN_WIRE_ISECTMASK").ok().and_then(|v| v.parse().ok()).unwrap_or(4);
     let intersect = |i: usize| isect_mask >= 4 && i < nobj && scene.objects[i].csg.is_some_and(|(g, r)| g != 0 && r == crate::scene::Role::Intersect);
     if std::env::var_os("REBORN_WIRE_ORDERDUMP").is_some() {
-        let mut seq: Vec<usize> = strokes.iter().map(|s| s.3).collect();
-        seq.dedup();
-        eprintln!("wire stroke order {seq:?}");
+        let mut seq: Vec<(usize, usize)> = Vec::new();
+        for s in &strokes {
+            match seq.last_mut() {
+                Some((i, n)) if *i == s.3 => *n += 1,
+                _ => seq.push((s.3, 1)),
+            }
+        }
+        eprintln!("wire stroke order {:?}", seq.iter().map(|&(i, n)| format!("{}:{n}", if i >= LIGHT_STROKE { format!("L{}", i.wrapping_sub(LIGHT_STROKE)) } else { i.to_string() })).collect::<Vec<_>>());
     }
     let mut layer = Layer::new(w, h, layered);
     let mut at = 0usize;

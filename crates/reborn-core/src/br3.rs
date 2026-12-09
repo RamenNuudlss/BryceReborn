@@ -2375,6 +2375,8 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
     let mut body_item: HashMap<u32, usize> = HashMap::new();
     // Each light's record pointer, to find its body once every object is in.
     let mut light_ptrs: Vec<u32> = Vec::new();
+    // Objects with a moved origin and that origin in the world (see Scene::origin_lines).
+    let mut origin_lines: Vec<(usize, Vec3)> = Vec::new();
     // Lights' box points by record pointer (see `cone_light_points`, `sphere_light_points`,
     // `square_light_points`), for their groups' boxes. REBORN_LIGHTPTS_CONEONLY: cone lights only,
     // as before (other lights by their cube, solids by their corners).
@@ -3034,6 +3036,22 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                 if body_ptrs.contains(&o.ptr) && (o.class == "C3dCone" || o.class == "C3dSphere") {
                     body_item.insert(o.ptr, objects.len());
                     light_volumes.push(objects.len());
+                }
+                // A moved origin (t1 at 0x164 not zero): real draws a line from the object's centre to
+                // its origin, the record's position t2 (0x1c4) in the parents' frame, as the first
+                // segment of its wire (arrangingobjectscompleted's Beach Ball, t1 (1.63, -1.54, 4.91):
+                // 2081 segments where Sphere 1 has 2080, the first local (0, 0, 0) .. t1; on screen
+                // from the ball's centre to (239.8, 280.0) of the view, t2's place).
+                // REBORN_WIRE_NOORIGINLINE: none.
+                if o.data.len() >= 0x1dc && std::env::var_os("REBORN_WIRE_NOORIGINLINE").is_none() {
+                    let r = Rec { d: &o.data, le: record_le(&o.class, &o.data) };
+                    let t1 = r.vec3(0x164);
+                    if t1.is_finite() && t1.length() > 1e-4 {
+                        let (_, p) = groups.to_world(o.ptr, Mat3::IDENTITY, r.vec3(0x1c4));
+                        if p.is_finite() {
+                            origin_lines.push((objects.len(), p));
+                        }
+                    }
                 }
                 object_ptrs.push(o.ptr);
                 objects.push(ob);
@@ -3923,7 +3941,7 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
         })
         .collect();
     let box_groups: Vec<u32> = box_tops.iter().map(|t| tops.iter().position(|x| x == t).map_or(0, |k| k as u32 + 1)).collect();
-    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub, wire_only, group_boxes, group_ticks, light_volumes, light_fit, wire_order, light_slots }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, in_director, other_camera, sky_chips, info, sky_widgets, object_groups, box_groups, object_chains, box_chains, group_names: raw.iter().filter(|o| o.class == "C3dGroupType").map(|o| (o.ptr, o.name.clone())).collect(), selected, selected_lights, locked, link_parent, key_times: KEY_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())), track_times: TRACK_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())) })
+    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub, wire_only, group_boxes, group_ticks, light_volumes, light_fit, wire_order, light_slots, origin_lines }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, in_director, other_camera, sky_chips, info, sky_widgets, object_groups, box_groups, object_chains, box_chains, group_names: raw.iter().filter(|o| o.class == "C3dGroupType").map(|o| (o.ptr, o.name.clone())).collect(), selected, selected_lights, locked, link_parent, key_times: KEY_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())), track_times: TRACK_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())) })
 }
 
 /// Terrain record: 900-byte header then an N×N grid of 16-bit heights.

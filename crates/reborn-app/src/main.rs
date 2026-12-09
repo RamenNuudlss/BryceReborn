@@ -5119,6 +5119,8 @@ impl App {
             sc.light_volumes.iter_mut().for_each(|v| if *v > i { *v -= 1 });
             sc.light_slots.retain(|&(_, v)| v != i);
             sc.light_slots.iter_mut().for_each(|(_, v)| if *v > i { *v -= 1 });
+            sc.origin_lines.retain(|&(v, _)| v != i);
+            sc.origin_lines.iter_mut().for_each(|(v, _)| if *v > i { *v -= 1 });
             self.groups.remove(i);
             if i < self.merged.len() {
                 self.merged.remove(i);
