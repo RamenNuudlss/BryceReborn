@@ -122,6 +122,16 @@ object is selected: preview error 49.72 -> 1.52, whole screen 0.47 -> 0.12 (the 
 controls match too; `labgrp.sh`). Only checked with members whose materials differ.
 REBORN_LAB_GROUPFIRST keeps the first member's material.
 
+Group preview, the residual (now 1.23, labgrp2/, `labprobe6/7/8.sh`): it is all on the terrain's
+walls, where ours shows twice real's fine detail (high-pass spread 2.29 against 1.13, the
+patterns correlate at 0.32). Ruled out, all read from the lab's copy 0x1779c68 (vtable 0x6290c0):
+its grid (G = +0xc08 inline, N = +0xc0c = 512, heights at [+0xc40]) equals our import of the light
+house base to within 1 in 65536 (`examples/hfraw.rs`); m1 = (1/512, 1/65536, 1/512) and m2 =
+diag(6, 1.5, 6) as ours; the smooth byte +0xb68 is 1 (vertex normals on); and flipping or
+transposing our grid makes it worse (1.73, 1.61, 1.71, 1.74). Our wall pixels (20..23, 70) go
+150 151 156 156 where real goes 150 151 152 153. Next: read real's shading normal at one
+preview pixel.
+
 Statue, clicking its mesh at (700, 607) and at (702, 638) (labmesh/, labmesh2/): neither click
 selected anything visible. Both times the lab's selection slot held Path 1 (C3dPath 0x1ea7a78,
 m2 diag(0.168, 0.357, 0.770), t2 (0, 1.26, 0), the lab default material), and the preview is
