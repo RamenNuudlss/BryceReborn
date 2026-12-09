@@ -470,15 +470,45 @@ impl MatLab {
         // slot holds a cylinder (vtable 0x628940) with identity m1, m2 = 1.25 I, t2 = (0, 1.26,
         // 0), not the selection's own size. REBORN_LAB_FITCYL keeps the fitted view.
         let lab_cyl = sel && matches!(self.sel_shape, Some(Shape::Cylinder)) && std::env::var_os("REBORN_LAB_FITCYL").is_none();
-        let lab_world = lab_terrain || lab_sphere || lab_cyl;
-        let (shape, ps) = if lab_sphere {
+        // A selected cube: likewise (duck, a new cube selected; labcube2/labdump.bin): a cube
+        // (vtable 0x628528), identity m1, m2 = 2.5 I on Bryce's ±0.5 cube, t2 = (0, 1.26, 0).
+        // REBORN_LAB_FITCUBE keeps the fitted view.
+        let lab_cube = sel && matches!(self.sel_shape, Some(Shape::Cube { .. })) && std::env::var_os("REBORN_LAB_FITCUBE").is_none();
+        let lab_cyl = lab_cyl || lab_cube;
+        // A selected cone: real Bryce shows no cone. Duck with a new cone selected (labcone/, the
+        // capture shows the red cone selected): the slot holds a C3dCircle (vtable 0x627eb0, a
+        // disk) with m2 rows (1.25, 0, 0), (0, 0, -1), (0, 1.25, 0) at (0, 1.26, 0): a disk of
+        // radius 1.25 standing in the xy plane (the preview ellipse is 0.71 as wide as tall, the
+        // lab camera's 45° view of a circle). The sun (1, 1, 0) lies in its plane, so it is lit by
+        // ambient only and comes out dark. REBORN_LAB_FITCONE keeps the fitted view.
+        let lab_cone = sel && matches!(self.sel_shape, Some(Shape::Cone)) && std::env::var_os("REBORN_LAB_FITCONE").is_none();
+        // A selected torus: a torus standing in the xy plane. Duck with a new torus selected
+        // (labtorus/): the slot holds a C3dTorusType, m2 rows (0.3125, 0, 0), (0, 0, -0.375),
+        // (0, 0.3125, 0) at (0, 1.25, 0), and its world box is x ±1.25, y 0..2.5, z ±0.375
+        // (object +0x898): outer radius 1.25 in the plane, tube half-thickness 0.375 across it.
+        // Ours: ring 1.5, tube 0.5 (br3.rs import scale), so the matrix is 2 m2.
+        // REBORN_LAB_FITTORUS keeps the fitted view.
+        let lab_torus = sel && matches!(self.sel_shape, Some(Shape::Torus { .. })) && std::env::var_os("REBORN_LAB_FITTORUS").is_none();
+        let lab_world = lab_terrain || lab_sphere || lab_cyl || lab_cone || lab_torus;
+        let (shape, ps) = if lab_torus {
+            (Shape::Torus { ring: 1.5, tube: 0.5 }, reborn_core::material::ParamShape::Cube)
+        } else if lab_cone {
+            (Shape::Disk, reborn_core::material::ParamShape::Plane)
+        } else if lab_sphere {
             (Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, reborn_core::material::ParamShape::Sphere)
+        } else if lab_cube {
+            (Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) }, reborn_core::material::ParamShape::Cube)
         } else if lab_cyl {
             (Shape::Cylinder, reborn_core::material::ParamShape::Cylinder)
         } else {
             (shape, ps)
         };
-        let m = if lab_terrain {
+        let m = if lab_torus {
+            Mat3::from_cols(Vec3::new(0.625, 0.0, 0.0), Vec3::new(0.0, 0.0, -0.75), Vec3::new(0.0, 0.625, 0.0))
+        } else if lab_cone {
+            // Our disk is radius 0.5 in local xz: x -> world x, z -> world y, both 2.5.
+            Mat3::from_cols(Vec3::new(2.5, 0.0, 0.0), Vec3::new(0.0, 0.0, -1.0), Vec3::new(0.0, 2.5, 0.0))
+        } else if lab_terrain {
             Mat3::from_diagonal(Vec3::new(6.0, 1.5, 6.0))
         } else if lab_sphere || lab_cyl {
             Mat3::from_diagonal(Vec3::splat(2.5))
@@ -489,7 +519,7 @@ impl MatLab {
             Mat3::from_diagonal(self.sel_size / self.sel_size.max_element().max(1e-6) * 2.0)
         } else if self.preview_shape == 2 { Mat3::from_rotation_x(std::f32::consts::FRAC_PI_2) * Mat3::from_diagonal(Vec3::splat(2.0)) } else { Mat3::from_diagonal(Vec3::splat(2.0)) };
         // Standing on the floor: the selection's base at y 0, the unit shapes centred at y 1.
-        let centre = if lab_terrain { Vec3::new(0.0, 0.91, 0.0) } else if lab_sphere || lab_cyl { Vec3::new(0.0, 1.26, 0.0) } else if sel { Vec3::new(0.0, m.y_axis.y * 0.5, 0.0) } else { Vec3::new(0.0, 1.0, 0.0) };
+        let centre = if lab_torus { Vec3::new(0.0, 1.25, 0.0) } else if lab_terrain { Vec3::new(0.0, 0.91, 0.0) } else if lab_sphere || lab_cyl || lab_cone { Vec3::new(0.0, 1.26, 0.0) } else if sel { Vec3::new(0.0, m.y_axis.y * 0.5, 0.0) } else { Vec3::new(0.0, 1.0, 0.0) };
         mat.place_textures(m, centre, Vec3::splat(-1.0), Vec3::splat(1.0), ps);
         sc.objects.push(Object { csg: None, name: "ball".into(), shape, material: mat, xform: Xform::from_world(m, centre), wire: None });
         // Preview sky: fitted to the real oldcanyon lab capture, a flat deep blue (29, 69, 203)

@@ -142,5 +142,29 @@ t2 = (0, 1.26, 0): the sphere's placement, not the selection's size. matlab.rs `
 does the same (our unit cylinder is ±0.5, so diag 2.5): preview 40.11 -> 8.21, screen
 0.40 -> 0.18 (`labcyl.sh`); the outline is within 1..2 px of real's, and the rest is
 shading. Only checked with a new (2 x 2 x 2) cylinder. REBORN_LAB_FITCYL keeps the fitted
-view. Cubes, cones and meshes are still unread; the Create palette route above works for
-cubes and cones too.
+view.
+
+A selected cube (duck, a new cube from the icon at (625, 285); labcube2/): a cube (vtable
+0x628528), identity m1, m2 = 2.5 I, t2 = (0, 1.26, 0), so 2.5 on a side on Bryce's ±0.5 cube.
+matlab.rs `lab_cube`: preview 50.47 -> 10.29, screen 0.48 -> 0.19 (`labcubep.sh`); the
+outline matches, and our lit face is a little darker. REBORN_LAB_FITCUBE keeps the fitted view.
+
+A selected cone (duck, a new cone from the icon at (679, 277); labcone/; sel.png shows the
+red cone selected): the slot holds a **C3dCircle** (vtable 0x627eb0), not a cone. Its m2 rows
+are (1.25, 0, 0), (0, 0, -1), (0, 1.25, 0) at (0, 1.26, 0): a disk of radius 1.25 standing
+in the xy plane (the preview ellipse is 0.71 as wide as tall). The sun (1, 1, 0) lies in its
+plane, so it is lit by ambient only and is dark. matlab.rs `lab_cone`: preview 39.70 ->
+2.45, screen 0.40 -> 0.14 (`labconep.sh`). REBORN_LAB_FITCONE keeps the fitted view. Not
+read: why a cone becomes a circle; meshes, pyramids and the other Create shapes.
+
+A selected torus (duck, a new torus from the icon at (570, 272); labtorus/): a C3dTorusType
+with m2 rows (0.3125, 0, 0), (0, 0, -0.375), (0, 0.3125, 0) at (0, 1.25, 0). Its world box
+(object +0x898) is x ±1.25, y 0..2.5, z ±0.375: it stands in the xy plane, outer radius 1.25,
+tube half-thickness 0.375 across the plane. matlab.rs `lab_torus` (ring 1.5, tube 0.5 in our
+import's units, matrix 2 m2): preview 37.96 -> 3.38, screen 0.39 -> 0.15 (`labtorusp.sh`).
+REBORN_LAB_FITTORUS keeps the fitted view.
+
+A selected pyramid (duck, a new pyramid from the icon at (660, 285); labpyr/): the same upright
+C3dCircle as for a cone (m2 rows (1.25, 0, 0), (0, 0, -1), (0, 1.25, 0) at (0, 1.26, 0); world
+box x ±1.25, y 0.01..2.51, z 0). Not ported: ours builds a pyramid as a generic mesh, so the lab
+cannot tell it from other meshes without a name test, and a real mesh selection is still unread.
