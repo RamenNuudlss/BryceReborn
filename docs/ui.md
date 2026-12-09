@@ -233,11 +233,11 @@ outside the repo).
   (those strokes do not overlap).
 * **Statue's lights.** Real's two cone lights (tlprobe3/4.sh: world matrix at +0x388, segments at
   0x5d30a0) sit exactly where ours do: Spotlight 1 at (6.614, 6.890, -2.200), apex (7.469, 7.360,
-  -2.420), same 13 segments (`lightpos` example). The remaining difference there is Spotlight 1's
-  selection handles (it is saved selected): real shows one corner at (836, 685), ours that corner
-  at (841, 678) and a second at (588, 703). A world-aligned box puts the handle at (853, 509), so
-  real keeps the light's own box; the light is just below the camera, and real's handle culling
-  near the view plane is not read yet. A sphere's own segments also follow real's order: rows
+  -2.420), same 13 segments (`lightpos` example). Its selection box (it is saved selected) is
+  world-aligned around the cone (hdlprobe4.sh: corners projected at 0x5d44f2..0x5d45db for the
+  box drawn by 0x5ef749): the bounds of apex, axis end and the radius-1 circle at y -1 in the
+  record frame. Ported in `wire::light_box` (REBORN_LIGHTBOX_OWN: the turned box); statue
+  0.369 -> 0.283, its one handle at (837, 685) against real's (836, 685). A sphere's own segments also follow real's order: rows
   from the top pole down, at each vertex the ring edge from the previous vertex, then the
   edge up. Blurred difference, before → after: calypso 0.330 → 0.290,
   arrangingobjectscompleted 0.228 → 0.229, lighttut 0.129 → 0.132, thelight 0.269 → 0.274.

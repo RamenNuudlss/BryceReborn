@@ -539,6 +539,22 @@ fn light_outline(l: &crate::scene::Light) -> Vec<(Vec3, Vec3)> {
 
 /// The eight world corners of a light's box (bit 0 = +x, bit 1 = +y, bit 2 = +z).
 pub fn light_box(l: &crate::scene::Light) -> [Vec3; 8] {
+    // A cone light's selection box is world-aligned around its cone (real statue, Spotlight 1
+    // selected, gdb at 0x5d44f2..0x5d45db (box corners projected for 0x5ef749): x 4.906 .. 7.472,
+    // y 5.538 .. 7.359, z -2.955 .. -1.005, the bounds of the apex (0, 1, 0), the axis end
+    // (0, -2, 0) and the full circle of radius 1 at y -1 in the record frame, not the hexagon
+    // drawn). Unturned, that is the 2 x 3 x 2 box of a new spotlight (duck). REBORN_LIGHTBOX_OWN:
+    // the light's own turned box for cone lights too.
+    if l.cone.is_some() && !(square_lights() && l.kind == LightKind::SquareSpot) && std::env::var_os("REBORN_LIGHTBOX_OWN").is_none() {
+        let (mw, c) = light_record(l);
+        let (ax, ay, az) = (mw.x_axis, mw.y_axis, mw.z_axis);
+        let ends = [c + ay, c - ay * 2.0];
+        let centre = c - ay;
+        let r = Vec3::new(Vec3::new(ax.x, az.x, 0.0).length(), Vec3::new(ax.y, az.y, 0.0).length(), Vec3::new(ax.z, az.z, 0.0).length());
+        let lo = ends[0].min(ends[1]).min(centre - r);
+        let hi = ends[0].max(ends[1]).max(centre + r);
+        return std::array::from_fn(|k| Vec3::new(if k & 1 == 0 { lo.x } else { hi.x }, if k & 2 == 0 { lo.y } else { hi.y }, if k & 4 == 0 { lo.z } else { hi.z }));
+    }
     let (m, t) = light_frame(l);
     std::array::from_fn(|c| m * Vec3::new(if c & 1 == 0 { -0.5 } else { 0.5 }, if c & 2 == 0 { -0.5 } else { 0.5 }, if c & 4 == 0 { -0.5 } else { 0.5 }) + t)
 }

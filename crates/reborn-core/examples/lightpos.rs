@@ -8,6 +8,7 @@ fn main() {
         let (m, t) = reborn_core::wire::light_frame(l);
         println!("light {i} {} pos {:.3?}", l.name, l.position);
         println!("  frame cols {:.3?} {:.3?} {:.3?} t {:.3?}", m.x_axis, m.y_axis, m.z_axis, t);
+        println!("  box {:.3?}", reborn_core::wire::light_box(l));
         println!("  apex {:.3?} axis end {:.3?}", m * reborn_core::glam::Vec3::new(0.0, 0.5, 0.0) + t, m * reborn_core::glam::Vec3::new(0.0, -0.5, 0.0) + t);
     }
 }
