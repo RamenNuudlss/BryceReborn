@@ -602,12 +602,20 @@ impl Object {
                 if t > t_max {
                     return None;
                 }
-                let n = if tv.x == t {
+                // A ray through an edge meets two faces at the same distance. Real's Materials Lab cube
+                // preview (real/labcube2) looks straight down a vertical edge from the cube's diagonal,
+                // so x and z tie exactly, and the centre column shows the -z face (antialiased toward
+                // the +x face: 125 between 50 and 151). The later axis wins.
+                // REBORN_CUBETIE_X: x first, as before.
+                let x_first = std::env::var_os("REBORN_CUBETIE_X").is_some();
+                let n = if x_first && tv.x == t {
                     Vec3::new(-ray.d.x.signum(), 0.0, 0.0)
+                } else if tv.z == t {
+                    Vec3::new(0.0, 0.0, -ray.d.z.signum())
                 } else if tv.y == t {
                     Vec3::new(0.0, -ray.d.y.signum(), 0.0)
                 } else {
-                    Vec3::new(0.0, 0.0, -ray.d.z.signum())
+                    Vec3::new(-ray.d.x.signum(), 0.0, 0.0)
                 };
                 Some((t, n))
             }
