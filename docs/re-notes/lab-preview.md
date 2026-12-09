@@ -204,3 +204,11 @@ first stone, and the first stone's preset differs between sessions (16 here, 18 
 "Stormy19" is the 19th preset, the suffix is the 1-based position), so real's pick is not
 reproducible. Ours keeps the seeded pick, limited to the first count - 1 presets
 (REBORN_STONE_ALLPRESETS: all of them).
+
+New objects' material: the cube's and cylinder's remaining error was shading. Real's lit cube
+face equals its floor (151, both at 45° to the sun), ours was 129 (shadow side 43 vs 50). Our
+Create palette gave new objects matte 0.5. Real's lab dumps of new objects (labcyl, labcube2)
+show the selection's material as 0.498 grey, diffusion 1, ambience 0.1965, white colours: the
+lab floor's values. main.rs `create` now uses `MatLab::lab_floor()` (REBORN_NEWMAT_MATTE keeps
+matte 0.5). Previews: cube 10.29 -> 1.47, cylinder 8.21 -> 1.18, cone 2.45 -> 1.15, torus 3.38 ->
+1.43, pyramid 2.45 -> 1.15; whole screen 0.11 each.

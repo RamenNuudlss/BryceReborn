@@ -1956,7 +1956,11 @@ impl App {
         scene.objects.push(Object {
             csg: None, name: format!("{label} {n}"),
             shape,
-            material: reborn_core::material::Material::matte(Vec3::splat(0.5)),
+            // Bryce's default material: the lab dumps of new Create-palette objects (real/labcyl,
+            // labcube2: the selection's material 0.498 grey, diffusion 1, ambience 0.1965, white
+            // colours) carry the same values as the lab floor (matlab::MatLab::lab_floor).
+            // REBORN_NEWMAT_MATTE keeps the earlier matte 0.5.
+            material: if std::env::var_os("REBORN_NEWMAT_MATTE").is_some() { reborn_core::material::Material::matte(Vec3::splat(0.5)) } else { matlab::MatLab::lab_floor() },
             xform: Xform::from_world(
                 if name.starts_with("2d V") || name == "2d pict" {
                     Mat3::from_rotation_x(std::f32::consts::FRAC_PI_2) * Mat3::from_diagonal(scale)
