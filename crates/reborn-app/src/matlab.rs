@@ -630,8 +630,15 @@ impl MatLab {
             std::env::var_os("REBORN_LAB_BITMAPTEXT").is_none() && ftext(px, r, s, &font, size, argb, flags)
         };
         reborn_core::ui::blit_k(px, w, h, &self.background, ox, oy, reborn_core::ui::OPAQUE, false);
+        // The preview shows the render's own bytes: our render of the cube preview gives 50 and 151
+        // on its two faces, as real's capture (real/labcube2) does, but blending it at alpha 255
+        // moved each a level toward the art below (49, 150). REBORN_LAB_BLENDPREVIEW blends again.
         if let Some(p) = &self.preview {
-            blit(px, w, h, p, ox + PREVIEW.0, oy + PREVIEW.1);
+            if std::env::var_os("REBORN_LAB_BLENDPREVIEW").is_some() {
+                blit(px, w, h, p, ox + PREVIEW.0, oy + PREVIEW.1);
+            } else {
+                reborn_core::ui::blit_k(px, w, h, p, ox + PREVIEW.0, oy + PREVIEW.1, reborn_core::ui::OPAQUE, false);
+            }
         }
         // Scale sliders over the slot columns ("scale slider1..4", the 20×59 "blue scale bar" at
         // x 325 + 19k): in the real oldcanyon capture slot A's bar shows with its top at lab

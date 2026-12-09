@@ -260,6 +260,12 @@ outside the repo).
   Blurred 0.158 -> 0.161: the far frame's edge near the ground is a little darker or lighter than
   real's depending on the cut, and depth-fading it with the objects' fade overshoots (0.213).
   REBORN_WIRE_CAMWU / REBORN_WIRE_CAMGROUND: the old dots / cut.
+* **Lab preview copied, not blended.** The preview render is laid down as its own bytes: our cube
+  preview renders its faces at 50 and 151, real's capture (real/labcube2) shows 50 and 151, and the
+  alpha-255 blend we used put 49 and 150 on screen. Preview error cube 1.47 -> 0.67, cone 1.15 ->
+  0.70, pyramid 1.15 -> 0.70, torus 1.43 -> 1.13, sphere 1.73 -> 1.39, no selection 1.30 -> 0.99;
+  cylinder 1.18 -> 1.39, oldcanyon 2.85 -> 2.96 and group 1.52 -> 1.73, those now a level brighter
+  than real on the object. REBORN_LAB_BLENDPREVIEW: the blend.
 * **Plane grid order.** Real draws a plane's nine lines along z, then the nine along x
   (tlprobe10.sh on statue); ours did them in pairs (REBORN_WIRE_PLANEPAIRS). Not measurable.
   Open: statue's grid lines in the top-right corner sit up to a pixel up and right in real
