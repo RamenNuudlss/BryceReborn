@@ -475,9 +475,9 @@ impl ObjLib {
     }
 }
 
-/// The material of the `index`-th preset (0-based, file order) of a Bryce .mat library and how
+/// The material of preset `pick(count)` (0-based, file order) of a Bryce .mat library and how
 /// many presets it holds. Used for new stones (main.rs `create`).
-pub fn mat_file_preset(path: &std::path::Path, index: usize) -> Option<(reborn_core::material::Material, usize)> {
+pub fn mat_file_preset(path: &std::path::Path, pick: impl Fn(usize) -> usize) -> Option<(reborn_core::material::Material, usize)> {
     let bytes = std::fs::read(path).ok()?;
     let c = reborn_core::br3::Composite::parse(bytes.clone()).ok()?;
     let objs = c.objects();
@@ -489,7 +489,7 @@ pub fn mat_file_preset(path: &std::path::Path, index: usize) -> Option<(reborn_c
         last_desc = hi;
     }
     let n = ranges.len();
-    let (lo, hi) = *ranges.get(index % n.max(1))?;
+    let (lo, hi) = *ranges.get(pick(n))?;
     let id = objs.iter().filter(|o| o.class == "C3dBaseMaterial" && (lo..=hi).contains(&o.id)).map(|o| o.id).last()?;
     Some((reborn_core::br3::preset_material(bytes, id)?, n))
 }

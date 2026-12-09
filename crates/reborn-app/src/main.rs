@@ -1977,12 +1977,19 @@ impl App {
         // in one session (real/labstone, labstone3 lab dumps) carried the textures "Stormy19" and
         // "TurbulentMarble6", the textures of that file's presets 19 ("Marble, Blue and White") and
         // 6 ("Pitted Granite"), whole materials (diffusion 0.9686, ambience 0.2118 for the first).
-        // Bryce's random pick is not read: ours takes the preset by the stone's seed.
+        // Bryce's pick (0x41d1f0, called from the stone command 0x41a140 with library 2): an Axiom
+        // generator step (state words s, i, j; s ^= T[i & 31] ^ T[32 + (j & 31)]; i += 1; j += s),
+        // then index = trunc((count - 1) * s / 2^32) (gdb, real/matrng: count 33, s 2269790381 ->
+        // 16, 2670210983 -> 19), so the last preset is never chosen. The generator had already
+        // stepped 5 times before the first stone and the first picks differ between sessions
+        // (16 here, 19 in real/labstone), so it is not reproducible; ours hashes the stone's seed
+        // into the same range. REBORN_STONE_ALLPRESETS lets the last preset be chosen too.
         // REBORN_STONE_GREY keeps the plain grey material.
         if stone_at.is_some() && std::env::var_os("REBORN_STONE_GREY").is_none() {
             let lib = self.bryce.join("Presets").join("Rocks&Stones.mat");
             let seed = scene.objects.len() as usize * 7919 + 3;
-            if let Some((m, _)) = objlib::mat_file_preset(&lib, seed) {
+            let all = std::env::var_os("REBORN_STONE_ALLPRESETS").is_some();
+            if let Some((m, _)) = objlib::mat_file_preset(&lib, |n| seed % if all { n.max(1) } else { n.saturating_sub(1).max(1) }) {
                 if let Some(o) = scene.objects.last_mut() {
                     o.material = m;
                 }

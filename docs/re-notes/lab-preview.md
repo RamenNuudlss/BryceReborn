@@ -190,3 +190,15 @@ chosen preset differs (the labstone check: preview 10.74 grey -> 15.11 with anot
 screen 0.71 -> 0.55). The first stone of the second session looks like the first session's, so
 Bryce's sequence may restart each session (then the first new stone would always be preset 19);
 not confirmed. REBORN_STONE_GREY keeps the plain grey material.
+
+Bryce's stone material pick, read with gdb (real/matrng, `matrngprobe.sh`; the call chain came
+from a CreateFileA trace, `openprobe.sh`): the stone command 0x41a140 calls 0x41d1f0(2, &mat).
+That steps an Axiom generator (0x41d30b..0x41d343: state words s, i, j; s ^= T[i & 31],
+s ^= T[32 + (j & 31)], i += 1, j += s; T is 64 words from Axiom), scales by 2^-32 (the
+0x63c4e0 import returns 2.3283e-10), and takes index = trunc((count - 1) * s * 2^-32)
+(0x41d34c..0x41d36f, ftol 0x61fba0). Two stones: count 33, s 2269790381 -> 16, 2670210983 ->
+19. So the last of the 33 presets is never chosen. The generator had stepped 5 times before the
+first stone, and the first stone's preset differs between sessions (16 here, 18 in labstone:
+"Stormy19" is the 19th preset, the suffix is the 1-based position), so real's pick is not
+reproducible. Ours keeps the seeded pick, limited to the first count - 1 presets
+(REBORN_STONE_ALLPRESETS: all of them).
