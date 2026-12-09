@@ -4810,7 +4810,14 @@ impl App {
             return;
         };
         if let Some(o) = sc.objects.get(i) {
-            self.matlab = matlab::MatLab::open(&self.bryce, &o.material);
+            // Several objects selected (a group): real Bryce opens the lab on its own default
+            // material, not the first member's (lighttut, the lighthouse group selected; the lab
+            // copy's material in labgrp/labdump.bin is 0.498 grey, diffusion 1, ambience 0.1965,
+            // the lab default; the base's own is 0.953 white). Only checked with members whose
+            // materials differ. REBORN_LAB_GROUPFIRST keeps the first member's material.
+            let multi = self.sel_all().len() > 1 && std::env::var_os("REBORN_LAB_GROUPFIRST").is_none();
+            let mat = if multi { matlab::MatLab::lab_floor() } else { o.material.clone() };
+            self.matlab = matlab::MatLab::open(&self.bryce, &mat);
             if let Some(l) = self.matlab.as_mut() {
                 l.guide = self.ws.guide_time;
             }

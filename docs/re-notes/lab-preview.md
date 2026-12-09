@@ -114,5 +114,10 @@ ambience 0.2 and white ambient. Ours equals what an up-facing normal gives,
 (terrain-boolean.md, 0x532d40), like ours. Across the preview, ours is a fairly steady 1.5-1.6
 times real (196/132, 241/149, 220/135, 178/111), which looks more like a colour or intensity
 factor than a normal. No part of the group has a ~0.6 grey material (Cone 1, Cylinder 1 and
-Torus 1 are red, Cylinder 2 is 0.976 white). Open: read the lab copy's material (the
-selection's material in the lab dump) before porting anything.
+Torus 1 are red, Cylinder 2 is 0.976 white). Read from the dump: the copy's material
+(0x22b3f58 at its +0x88c) is the lab default, 0.498 grey, diffusion 1, ambience 0.1965, white
+colours, the same values as the lab floor. So with a group selected, the lab opens on its
+default material, not the first member's. main.rs `open_matlab` does this when more than one
+object is selected: preview error 49.72 -> 1.52, whole screen 0.47 -> 0.12 (the material
+controls match too; `labgrp.sh`). Only checked with members whose materials differ.
+REBORN_LAB_GROUPFIRST keeps the first member's material.
