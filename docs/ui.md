@@ -253,7 +253,13 @@ outside the repo).
 * **Moved origins.** An object whose origin is off its centre (record t1 at 0x164 not zero) gets
   a line from its centre to the origin as the first segment of its wire (tlprobe7.sh: the Beach
   Ball's 2081 segments start with local (0, 0, 0) .. t1). `Scene::origin_lines`;
-  REBORN_WIRE_NOORIGINLINE: none. arrangingobjectscompleted 0.197 -> 0.158. A sphere's own segments also follow real's order: rows
+  REBORN_WIRE_NOORIGINLINE: none. arrangingobjectscompleted 0.197 -> 0.158.
+* **Camera dots.** The camera's dotted rays are the line drawer's mask 1, counted from each line's
+  far end, and the rays are cut at y -0.01 like every line of the list (both rays below the eye in
+  arrangingobjectscompleted now light the same pixels as real: pixels off by over 40 51 -> 0).
+  Blurred 0.158 -> 0.161: the far frame's edge near the ground is a little darker or lighter than
+  real's depending on the cut, and depth-fading it with the objects' fade overshoots (0.213).
+  REBORN_WIRE_CAMWU / REBORN_WIRE_CAMGROUND: the old dots / cut. A sphere's own segments also follow real's order: rows
   from the top pole down, at each vertex the ring edge from the previous vertex, then the
   edge up. Blurred difference, before → after: calypso 0.330 → 0.290,
   arrangingobjectscompleted 0.228 → 0.229, lighttut 0.129 → 0.132, thelight 0.269 → 0.274.

@@ -285,7 +285,13 @@ fn line(px: &mut [[u8; 4]], w: usize, h: usize, pen: Pen, a: (f32, f32), b: (f32
     // segment's far end: real arrangingobjectscompleted's umbrella, whose negative Cone 2 lies
     // over the positive Cone 1, matches pixel for pixel this way (745 pixels off by over 40
     // before, none after). REBORN_WIRE_NEGWU: their dashes from the Wu line's start, as before.
-    let mask_ok = pen.dash == 0 || pen.dash >= 4 || (pen.dash == 2 && std::env::var_os("REBORN_WIRE_NEGWU").is_none());
+    // The camera's dotted rays (dash 1) likewise: real arrangingobjectscompleted's camera rays light
+    // the other pixel of each pair from ours before (mask 1 on the pixels still to go).
+    // REBORN_WIRE_CAMWU: the camera's dots from the Wu line's start, as before.
+    let mask_ok = pen.dash == 0
+        || pen.dash >= 4
+        || (pen.dash == 2 && std::env::var_os("REBORN_WIRE_NEGWU").is_none())
+        || (pen.dash == 1 && std::env::var_os("REBORN_WIRE_CAMWU").is_none());
     if pen.aa && bryce_raster() && mask_ok {
         // Bryce's own anti-aliased line (0x5e1490: x-major 0x5e1020, y-major 0x5e0b60), in 16.16
         // fixed point (scale at 0x6379a0): ends ordered along the major axis; the first pixel,
@@ -1567,7 +1573,11 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         }
     }
     if let Some(cam) = style.camera_obj.as_ref().filter(|_| std::env::var_os("REBORN_WIRE_NOCAMOBJ").is_none()) {
-        for (a, b) in camera_strokes(cam, w, h, style.shadow_y) {
+        // Real's camera rays go through the line-list add like any line, cut at y -0.01 (0x62c6e0)
+        // when underground lines are hidden; that end decides the dots' phase (mask 1 counted from
+        // it). REBORN_WIRE_CAMGROUND: cut at the shadow ground as before.
+        let cam_cut = if style.hide_underground && std::env::var_os("REBORN_WIRE_CAMGROUND").is_none() { -0.01 } else { style.shadow_y };
+        for (a, b) in camera_strokes(cam, w, h, cam_cut) {
             strokes.push((a, b, style.object, CAMERA_STROKE));
             base.push(style.object);
         }
