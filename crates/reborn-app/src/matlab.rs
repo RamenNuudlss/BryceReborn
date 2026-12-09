@@ -465,11 +465,22 @@ impl MatLab {
         // same camera, sky and floor. REBORN_LAB_FITSPHERE keeps the fitted view.
         let lab_sphere = std::env::var_os("REBORN_LAB_FITSPHERE").is_none()
             && ((sel && matches!(self.sel_shape, Some(Shape::Sphere { .. }))) || (!sel && !matches!(self.preview_shape, 1 | 2)));
-        let lab_world = lab_terrain || lab_sphere;
-        let (shape, ps) = if lab_sphere { (Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, reborn_core::material::ParamShape::Sphere) } else { (shape, ps) };
+        // A selected cylinder: the lab's own unit cylinder at the sphere's placement. Real Bryce,
+        // duck with a new Create-palette cylinder selected (labcyl/labdump.bin): the selection
+        // slot holds a cylinder (vtable 0x628940) with identity m1, m2 = 1.25 I, t2 = (0, 1.26,
+        // 0), not the selection's own size. REBORN_LAB_FITCYL keeps the fitted view.
+        let lab_cyl = sel && matches!(self.sel_shape, Some(Shape::Cylinder)) && std::env::var_os("REBORN_LAB_FITCYL").is_none();
+        let lab_world = lab_terrain || lab_sphere || lab_cyl;
+        let (shape, ps) = if lab_sphere {
+            (Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, reborn_core::material::ParamShape::Sphere)
+        } else if lab_cyl {
+            (Shape::Cylinder, reborn_core::material::ParamShape::Cylinder)
+        } else {
+            (shape, ps)
+        };
         let m = if lab_terrain {
             Mat3::from_diagonal(Vec3::new(6.0, 1.5, 6.0))
-        } else if lab_sphere {
+        } else if lab_sphere || lab_cyl {
             Mat3::from_diagonal(Vec3::splat(2.5))
         } else if sel && std::env::var_os("REBORN_LAB_UNITSEL").is_none() {
             // Its own proportions, the largest side 2 wide (real oldcanyon preview: the flat,
@@ -478,7 +489,7 @@ impl MatLab {
             Mat3::from_diagonal(self.sel_size / self.sel_size.max_element().max(1e-6) * 2.0)
         } else if self.preview_shape == 2 { Mat3::from_rotation_x(std::f32::consts::FRAC_PI_2) * Mat3::from_diagonal(Vec3::splat(2.0)) } else { Mat3::from_diagonal(Vec3::splat(2.0)) };
         // Standing on the floor: the selection's base at y 0, the unit shapes centred at y 1.
-        let centre = if lab_terrain { Vec3::new(0.0, 0.91, 0.0) } else if lab_sphere { Vec3::new(0.0, 1.26, 0.0) } else if sel { Vec3::new(0.0, m.y_axis.y * 0.5, 0.0) } else { Vec3::new(0.0, 1.0, 0.0) };
+        let centre = if lab_terrain { Vec3::new(0.0, 0.91, 0.0) } else if lab_sphere || lab_cyl { Vec3::new(0.0, 1.26, 0.0) } else if sel { Vec3::new(0.0, m.y_axis.y * 0.5, 0.0) } else { Vec3::new(0.0, 1.0, 0.0) };
         mat.place_textures(m, centre, Vec3::splat(-1.0), Vec3::splat(1.0), ps);
         sc.objects.push(Object { csg: None, name: "ball".into(), shape, material: mat, xform: Xform::from_world(m, centre), wire: None });
         // Preview sky: fitted to the real oldcanyon lab capture, a flat deep blue (29, 69, 203)

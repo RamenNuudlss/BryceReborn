@@ -135,3 +135,12 @@ used to refuse ("select an object"); `open_matlab` now opens on `lab_floor()` wi
 preview, and `close_matlab` applies nothing without a selection. Whole screen 25.57 -> 0.14,
 preview 1.30 (`labnone.sh`). REBORN_LAB_NEEDSEL refuses as before. What real does with edits
 made with nothing selected is not read.
+
+A selected cylinder (duck, a new cylinder from the Create palette icon at (591, 282), then
+Ctrl+M; labcyl/): the slot holds a cylinder (vtable 0x628940), identity m1, m2 = 1.25 I,
+t2 = (0, 1.26, 0): the sphere's placement, not the selection's size. matlab.rs `lab_cyl`
+does the same (our unit cylinder is ±0.5, so diag 2.5): preview 40.11 -> 8.21, screen
+0.40 -> 0.18 (`labcyl.sh`); the outline is within 1..2 px of real's, and the rest is
+shading. Only checked with a new (2 x 2 x 2) cylinder. REBORN_LAB_FITCYL keeps the fitted
+view. Cubes, cones and meshes are still unread; the Create palette route above works for
+cubes and cones too.
