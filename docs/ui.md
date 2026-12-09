@@ -245,7 +245,11 @@ outside the repo).
 * **Lights in the draw order.** Real draws each light where its record sits in the scene's list,
   so later objects cover its lines (calypso: each dish's rings go over its two cone lights' white
   strokes). Ours draws a light at its lit-volume item (`Scene::light_slots`, matched by the light
-  record's pointer); REBORN_WIRE_LIGHTSLAST draws every light last as before. Calypso 0.290 -> 0.283. A sphere's own segments also follow real's order: rows
+  record's pointer); REBORN_WIRE_LIGHTSLAST draws every light last as before. Calypso 0.290 -> 0.283.
+* **Negative dashes.** A negative member's two-on, two-off dash is the line drawer's mask 2 on the
+  pixels still to go, as for intersect members' mask 4 (arrangingobjectscompleted's umbrella:
+  its negative cone over the positive one now matches pixel for pixel). 0.229 -> 0.197.
+  REBORN_WIRE_NEGWU: the old Wu-line dashes. A sphere's own segments also follow real's order: rows
   from the top pole down, at each vertex the ring edge from the previous vertex, then the
   edge up. Blurred difference, before → after: calypso 0.330 → 0.290,
   arrangingobjectscompleted 0.228 → 0.229, lighttut 0.129 → 0.132, thelight 0.269 → 0.274.

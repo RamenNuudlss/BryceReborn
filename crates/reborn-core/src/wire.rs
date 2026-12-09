@@ -281,7 +281,12 @@ fn line(px: &mut [[u8; 4]], w: usize, h: usize, pen: Pen, a: (f32, f32), b: (f32
         (a, b)
     };
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-    if pen.aa && bryce_raster() && (pen.dash == 0 || pen.dash >= 4) {
+    // Negative members' dash (2) is the same line-drawer mask (see below), counted from the
+    // segment's far end: real arrangingobjectscompleted's umbrella, whose negative Cone 2 lies
+    // over the positive Cone 1, matches pixel for pixel this way (745 pixels off by over 40
+    // before, none after). REBORN_WIRE_NEGWU: their dashes from the Wu line's start, as before.
+    let mask_ok = pen.dash == 0 || pen.dash >= 4 || (pen.dash == 2 && std::env::var_os("REBORN_WIRE_NEGWU").is_none());
+    if pen.aa && bryce_raster() && mask_ok {
         // Bryce's own anti-aliased line (0x5e1490: x-major 0x5e1020, y-major 0x5e0b60), in 16.16
         // fixed point (scale at 0x6379a0): ends ordered along the major axis; the first pixel,
         // floor(x0), gets the stroke split between rows floor(y0) / +1 by y0's fraction, times the
@@ -327,7 +332,7 @@ fn line(px: &mut [[u8; 4]], w: usize, h: usize, pen: Pen, a: (f32, f32), b: (f32
         // of pixels still to go has a mask bit set (0x5e1226 / its y-major twin); the end pixels
         // are always drawn.
         for left in (1..=n.max(0)).rev() {
-            if pen.dash < 4 || left & pen.dash as i64 == 0 {
+            if pen.dash == 0 || left & pen.dash as i64 == 0 {
                 let f8 = (yy - fl(yy)) >> 8;
                 put(col, yy >> 16, (0xff - f8) >> 1);
                 put(col, (yy >> 16) + 1, f8 >> 1);
