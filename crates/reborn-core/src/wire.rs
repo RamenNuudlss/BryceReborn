@@ -1987,12 +1987,30 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         // none.
         let sel_box = selection_box_with(scene, selected, as_box, &style.rest).or_else(|| style.sel_light.and_then(|k| scene.lights.get(k)).map(light_box));
         if let Some(c) = sel_box {
+            // Real draws the box's twelve edges (0x5d4350, adds at 0x5d44ed..0x5d45d6) through the
+            // line-list add like any line, main pass only, in 0xb09090 (view +0x1cc at the add, gdb
+            // on real statue) depth-faded toward 0xcacaca. REBORN_WIRE_OLDSELBOX: (102, 32, 32) at
+            // 0.1, the earlier fit on duck.
+            let old_box = std::env::var_os("REBORN_WIRE_OLDSELBOX").is_some();
             let bp = Pen { aa: pen.aa, alpha: 0.1, max: false, dash: 0 };
             for a in 0..8usize {
                 for bit in [1usize, 2, 4] {
                     if a & bit == 0 {
-                        if let Some((sa, sb)) = pr.segment(c[a], c[a | bit]) {
-                            line(&mut px, w, h, bp, sa, sb, [102, 32, 32, 255]);
+                        let (wa, wb) = (c[a], c[a | bit]);
+                        if let Some((sa, sb)) = pr.segment(wa, wb) {
+                            if old_box {
+                                line(&mut px, w, h, bp, sa, sb, [102, 32, 32, 255]);
+                            } else {
+                                let mut col = [0xb0, 0x90, 0x90, 255];
+                                if let Some((near, k)) = fade {
+                                    let zm = ((wa - pr.pos).dot(pr.fwd) + (wb - pr.pos).dot(pr.fwd)) * 0.5;
+                                    let t = (((zm - near) * k * 256.0) as i32).clamp(0, 256);
+                                    for ch in 0..3 {
+                                        col[ch] = (col[ch] as i32 + ((202 - col[ch] as i32) * t >> 8)) as u8;
+                                    }
+                                }
+                                line(&mut px, w, h, pen, sa, sb, col);
+                            }
                         }
                     }
                 }

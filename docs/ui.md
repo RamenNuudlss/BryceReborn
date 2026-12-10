@@ -273,6 +273,11 @@ outside the repo).
   whole frame (it looks 47 degrees down); ours is now -3.2560 .. 21.2995. The colour fields
   match real's (line 0x555555, shadow 0xb2b2b2, target 0xcacaca). Statue 0.098 -> 0.069,
   others unchanged. REBORN_WIRE_FADEHEADING / REBORN_WIRE_FADENOLIGHTS: the old box.
+* **The selection box is drawn like any line.** Real draws its twelve edges (0x5d4350; adds
+  0x5d44ed..0x5d45d6) through the line-list add, main pass only, in 0xb09090 (view +0x1cc
+  at the add, gdb on real statue) depth-faded toward 0xcacaca. Statue's pinkish lines at the
+  bottom are selected Spotlight 1's box, from the corner handle at (837, 684). Statue 0.069
+  -> 0.060. REBORN_WIRE_OLDSELBOX: the earlier fit, (102, 32, 32) at 0.1.
 * **Strokes blend into the paper itself.** The document's wireframe is drawn on its own paper
   (tiled from its corner) instead of a transparent layer, and each stroke pixel takes Bryce's
   integer blend (0x5e1230..: pair + (((colour - pixel) * weight) >> 8) on 0x00RRGGBB words in
