@@ -1947,3 +1947,9 @@ the preview fit.
   `redraw_modern` uses to pick the interface pixel it draws there. Before, at fractional scales
   (e.g. 1.37) about a third of window columns clicked the neighbouring interface pixel; whole
   scales were already exact. REBORN_CLICK_FLOOR: the old corner mapping.
+
+- Wireframe horizon, rolled camera looking level: real's horizon ends are the document centre plus
+  the vertical pan, plus or minus half the width times the slope, truncated (0x5d4d60), not the projected
+  horizon. Real oldcanyon passes the rasteriser rows 95 to 100 (rasall.sh: (238, 99.958) - (1, 95.021));
+  the projection gave 96.13 to 100.93. oldcanyon wireframe: 360 pixels off by more than 3 (up to 85)
+  -> none (max 2); the other six scenes unchanged. REBORN_WIRE_HORIZONROLL: from the projection.

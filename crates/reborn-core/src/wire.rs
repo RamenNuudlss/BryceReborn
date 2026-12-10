@@ -1361,6 +1361,20 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                         eprintln!("horizon old {ya} {yb} exact {nl} {nr} (y0 {} yw {} dl {dl:e} dr {dr:e})", y_at(0.0), y_at(w as f32));
                     }
                     (ya, yb) = (nl, nr);
+                } else if pr.fwd.y.abs() < 1e-6 && std::env::var_os("REBORN_WIRE_HORIZONROLL").is_none() && std::env::var_os("REBORN_WIRE_HORIZONOLD").is_none() && std::env::var_os("REBORN_WIRE_HORIZONF").is_none() {
+                    // A rolled camera looking level: the same ends, with m7 = 0 (the view direction is
+                    // level) and m1 / m4 the horizon's slope. They sit about the document centre plus the
+                    // vertical pan, not on the projected horizon: real oldcanyon (camera up (-0.0115,
+                    // 0.9998, 0.0164), pan 0.092) passes 0x5e1490 the horizon clipped from rows 95 to
+                    // 100 ((238, 99.958) - (1, 95.021), rasall.sh), where the projection gives 96.13 to
+                    // 100.93 (our left end on row 96). REBORN_WIRE_HORIZONROLL: from the projection.
+                    let (cx, cy) = ((w / 2) as f64, (h / 2) as f64);
+                    let pan = (pr.pan.1 * 0.5 * h as f32) as f64;
+                    let dr = cx * slope as f64;
+                    let l = ((cy - dr) as f32) as f64 + pan;
+                    let base = cy + pan;
+                    let r = base.floor() + (base - base.floor() + dr).floor();
+                    (ya, yb) = (l.trunc() as f32, r as f32);
                 }
                 line(&mut px, w, h, pen, (0.0, ya), (w as f32, yb), [0, 126, 254, 255]);
             }
