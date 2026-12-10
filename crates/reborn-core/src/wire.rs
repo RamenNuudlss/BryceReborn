@@ -1800,14 +1800,16 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             strokes.push((a, b, cfade(a, b, cam_col), CAMERA_STROKE));
             base.push(style.object);
         }
-        // The lens line (the body's first segment) is dark grey, 0x1f1f1f at the rasteriser (gdb at
-        // 0x5e1490 on real lighttut, whose view looks down it: a 0.06 px line in 0x1f1f1f taking the
-        // centre pixel from 222 to 137, where ours was the body's blue). REBORN_WIRE_BLUELENS: blue.
-        let grey_lens = std::env::var_os("REBORN_WIRE_BLUELENS").is_none() && std::env::var_os("REBORN_WIRE_OLDCAMBODY").is_none();
+        // The lens line (the body's first segment) is black, depth-faded like any line: gdb at the
+        // rasteriser (0x5e1490) shows it in 0x1f1f1f on real lighttut, whose view looks down it (the
+        // centre pixel 222 -> 137), and 0x565656 on arrangingobjectscompleted, where its depth gives
+        // t 110 and 202 x 110 / 256 = 86. Its shadow is the body's (below). REBORN_WIRE_BLUELENS:
+        // the body's blue.
+        let black_lens = std::env::var_os("REBORN_WIRE_BLUELENS").is_none() && std::env::var_os("REBORN_WIRE_OLDCAMBODY").is_none();
         for (n, (a, b)) in camera_body(cam, w, h).into_iter().enumerate() {
-            let c = if n == 0 && grey_lens { [0x1f, 0x1f, 0x1f, 255] } else { [90, 96, 222, 255] };
+            let c = if n == 0 && black_lens { cfade(a, b, [0, 0, 0, 255]) } else { [90, 96, 222, 255] };
             strokes.push((a, b, c, CAMERA_BODY));
-            base.push(c);
+            base.push([90, 96, 222, 255]);
         }
     }
     front.resize(strokes.len(), false);
@@ -1903,7 +1905,11 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                     }
                     o
                 };
-                if let Some((near, kk)) = fade {
+                // The camera body's shadow is not faded: real arrangingobjectscompleted's body and
+                // lens shadows reach the rasteriser as 0xb2b3ce .. 0xb3b4ce (rasarr.sh), the body
+                // blue's shadow colour 0xb3b4ce itself. REBORN_WIRE_CAMBODYSHFADE: faded.
+                let body_sh_flat = *i == CAMERA_BODY && std::env::var_os("REBORN_WIRE_CAMBODYSHFADE").is_none();
+                if let Some((near, kk)) = fade.filter(|_| !body_sh_flat) {
                     let zm = ((fa - pr.pos).dot(pr.fwd) + (fb - pr.pos).dot(pr.fwd)) * 0.5;
                     let t = (((zm - near) * kk * 256.0) as i32).clamp(0, 256);
                     for ch in 0..3 {

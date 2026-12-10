@@ -289,7 +289,11 @@ outside the repo).
 - Camera lens line in dark grey: real lighttut looks straight down it; gdb at the rasteriser
   (0x5e1490, rascen2.sh) shows the 0.06 px lens line drawn in 0x1f1f1f, taking the centre pixel
   from 222 to 137; ours drew it in the body's blue. lighttut now has no pixel more than 3 levels
-  off. REBORN_WIRE_BLUELENS: blue.
+  off. In arrangingobjectscompleted the same lens line is 0x565656 (rasarr.sh): the lens is
+  black, depth-faded like any line (t 110 there). The camera body's and lens's ground shadows
+  are the body blue's shadow colour 0xb3b4ce unfaded (0xb2b3ce .. 0xb3b4ce at the rasteriser).
+  Arranging 0.015 -> 0.009. REBORN_WIRE_BLUELENS: the lens in body blue;
+  REBORN_WIRE_CAMBODYSHFADE: body shadows faded.
 * **Lights drop ground shadows.** Real statue's faint yellow cone at the top left of its
   camera view is Spotlight 2's outline flattened to y 0: the light itself (at its gdb-read
   position, tlstatue3) is above the view, and its apex on the ground lands on the cone's tip.
