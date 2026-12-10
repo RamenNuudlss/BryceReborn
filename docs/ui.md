@@ -254,6 +254,15 @@ outside the repo).
   a line from its centre to the origin as the first segment of its wire (tlprobe7.sh: the Beach
   Ball's 2081 segments start with local (0, 0, 0) .. t1). `Scene::origin_lines`;
   REBORN_WIRE_NOORIGINLINE: none. arrangingobjectscompleted 0.197 -> 0.158.
+* **Not built: the camera's motion path.** Most of statue's remaining wireframe difference
+  (0.134) is a faint ribbon real draws for the animated camera (gdb on the line adds,
+  real/ltstat): two rails 0.30 apart (0x57bbfe, 0x57bc83, 40 segments each) from the camera's
+  first-frame position (-8.48, 4.57, -3.61) to its last (6.43, 10.65, -2.42), rungs at every
+  other point of the first half (0x57bd14) and one per point of the second (0x57bdfa). The
+  41 points are not even in time (ours at t = 1 s is real's point 1, not 4): spacing rises
+  from 0.33 to 0.69 and falls to 0.15, as for even steps of the spline parameter without
+  the ease timing. Colour about (209, 209, 203) over the paper. `lighttrack` prints the
+  camera and lights over time for comparison.
 * **Strokes blend into the paper itself.** The document's wireframe is drawn on its own paper
   (tiled from its corner) instead of a transparent layer, and each stroke pixel takes Bryce's
   integer blend (0x5e1230..: pair + (((colour - pixel) * weight) >> 8) on 0x00RRGGBB words in
