@@ -280,6 +280,12 @@ outside the repo).
   -0.004029), axes unchanged; Spotlight 2 likewise (-8.486602, 4.946289, -3.506540). Their frames
   now move with the camera when it is swapped in (Import::camera_lights); their saved positions
   stay. Statue 0.026 -> 0.013. REBORN_LASTFRAME_LIGHTSTAY: frames stay.
+- Camera ray colours: gdb at the fade (0x5d328b, rayz.sh) on real arrangingobjectscompleted
+  gives each ray's depths exactly as ours; what differs is the colour before the fade. The rays
+  are 0x444444 (drawn 0x66, 0x6a, 0x76, 0x75 at t 66, 74, 97, 94), their ground shadows 0xa1a3d2
+  at full line weight, dotted (0xaaacd0 .. 0xafb1cf at t 62 .. 96), every channel exact.
+  Arranging 0.034 -> 0.015, lighttut 0.009 -> 0.002, oldcanyon 0.012 -> 0.009.
+  REBORN_WIRE_CAMOBJCOL / REBORN_WIRE_CAMSHADOWOLD: the earlier colours.
 * **Lights drop ground shadows.** Real statue's faint yellow cone at the top left of its
   camera view is Spotlight 2's outline flattened to y 0: the light itself (at its gdb-read
   position, tlstatue3) is above the view, and its apex on the ground lands on the cone's tip.

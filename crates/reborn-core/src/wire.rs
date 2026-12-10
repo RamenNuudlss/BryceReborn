@@ -1791,8 +1791,13 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             }
             None => c,
         };
+        // Their colour before the fade is 0x444444: gdb at the fade (0x5d328b, rayz.sh) on real
+        // arrangingobjectscompleted gives the four rays' depths as ours (eye 15.7903, ends -6.1407,
+        // -2.8821, 7.2454, 5.9008: t 66, 74, 97, 94) and 0x44 + (0xca - 0x44) t / 256 is the 0x66,
+        // 0x6a, 0x76, 0x75 they are drawn in. REBORN_WIRE_CAMOBJCOL: the object colour, as before.
+        let cam_col = if std::env::var_os("REBORN_WIRE_CAMOBJCOL").is_some() { style.object } else { [0x44, 0x44, 0x44, 255] };
         for (a, b) in camera_strokes(cam, w, h, cam_cut) {
-            strokes.push((a, b, cfade(a, b, style.object), CAMERA_STROKE));
+            strokes.push((a, b, cfade(a, b, cam_col), CAMERA_STROKE));
             base.push(style.object);
         }
         for (a, b) in camera_body(cam, w, h) {
@@ -1866,8 +1871,13 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             }
         }
         let (strokes, base) = (&sh_strokes, &sh_base);
+        // The camera's rays cast their shadow like any line: 0xa1a3d2 depth-faded at the flattened
+        // ends' depths (gdb at the fade, 0x5d328b, real arrangingobjectscompleted: depths 3.897,
+        // 5.527, 11.309, 10.637, t 62, 70, 96, 93, drawn in 0xaaacd0, 0xacadcf, 0xb0b1cf, 0xafb1cf,
+        // each channel exact), dotted. REBORN_WIRE_CAMSHADOWOLD: (60, 60, 180) at 0.15, as before.
+        let cam_sh_new = std::env::var_os("REBORN_WIRE_CAMSHADOWOLD").is_none();
         for (si, (a, b, c, i)) in strokes.iter().enumerate() {
-            if bryce_shadow && *i != CAMERA_STROKE && (light_shadows || !(LIGHT_STROKE..CAMERA_STROKE).contains(i)) {
+            if bryce_shadow && (*i != CAMERA_STROKE || cam_sh_new) && (light_shadows || !(LIGHT_STROKE..CAMERA_STROKE).contains(i)) {
                 k = if *i == prev { k + 1 } else { 0 };
                 prev = *i;
                 if (per_tri(*i) && k % 3 == 0) || sel_over(*i) {
@@ -1876,7 +1886,9 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                 layer.next(*i, &mut px);
                 let (fa, fb) = (Vec3::new(a.x, g, a.z), Vec3::new(b.x, g, b.z));
                 let c0 = if (LIGHT_STROKE..CAMERA_STROKE).contains(i) { light_base(i - LIGHT_STROKE) } else { base[si] };
-                let mut sc = if selected.contains(i) && *i < nobj {
+                let mut sc = if *i == CAMERA_STROKE {
+                    [0xa1, 0xa3, 0xd2, 255]
+                } else if selected.contains(i) && *i < nobj {
                     [0xb0, 0x90, 0x90, c0[3]]
                 } else {
                     let mut o = c0;
@@ -1894,7 +1906,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                     }
                 }
                 if let Some((sa, sb)) = pr.segment_z(fa, fb) {
-                    layer.line(&mut px, Pen { alpha: pen.alpha * sc[3] as f32 / 255.0, ..pen }, sa, sb, [sc[0], sc[1], sc[2], 255]);
+                    layer.line(&mut px, Pen { alpha: pen.alpha * sc[3] as f32 / 255.0, dash: if *i == CAMERA_STROKE { 1 } else { 0 }, ..pen }, sa, sb, [sc[0], sc[1], sc[2], 255]);
                 }
                 continue;
             }
