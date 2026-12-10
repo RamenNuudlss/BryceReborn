@@ -1800,9 +1800,14 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             strokes.push((a, b, cfade(a, b, cam_col), CAMERA_STROKE));
             base.push(style.object);
         }
-        for (a, b) in camera_body(cam, w, h) {
-            strokes.push((a, b, [90, 96, 222, 255], CAMERA_BODY));
-            base.push([90, 96, 222, 255]);
+        // The lens line (the body's first segment) is dark grey, 0x1f1f1f at the rasteriser (gdb at
+        // 0x5e1490 on real lighttut, whose view looks down it: a 0.06 px line in 0x1f1f1f taking the
+        // centre pixel from 222 to 137, where ours was the body's blue). REBORN_WIRE_BLUELENS: blue.
+        let grey_lens = std::env::var_os("REBORN_WIRE_BLUELENS").is_none() && std::env::var_os("REBORN_WIRE_OLDCAMBODY").is_none();
+        for (n, (a, b)) in camera_body(cam, w, h).into_iter().enumerate() {
+            let c = if n == 0 && grey_lens { [0x1f, 0x1f, 0x1f, 255] } else { [90, 96, 222, 255] };
+            strokes.push((a, b, c, CAMERA_BODY));
+            base.push(c);
         }
     }
     front.resize(strokes.len(), false);

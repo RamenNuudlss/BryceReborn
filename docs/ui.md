@@ -286,6 +286,10 @@ outside the repo).
   at full line weight, dotted (0xaaacd0 .. 0xafb1cf at t 62 .. 96), every channel exact.
   Arranging 0.034 -> 0.015, lighttut 0.009 -> 0.002, oldcanyon 0.012 -> 0.009.
   REBORN_WIRE_CAMOBJCOL / REBORN_WIRE_CAMSHADOWOLD: the earlier colours.
+- Camera lens line in dark grey: real lighttut looks straight down it; gdb at the rasteriser
+  (0x5e1490, rascen2.sh) shows the 0.06 px lens line drawn in 0x1f1f1f, taking the centre pixel
+  from 222 to 137; ours drew it in the body's blue. lighttut now has no pixel more than 3 levels
+  off. REBORN_WIRE_BLUELENS: blue.
 * **Lights drop ground shadows.** Real statue's faint yellow cone at the top left of its
   camera view is Spotlight 2's outline flattened to y 0: the light itself (at its gdb-read
   position, tlstatue3) is above the view, and its apex on the ground lands on the cone's tip.
