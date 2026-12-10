@@ -5,6 +5,9 @@ use crate::scene::{Camera, LightKind, Scene, Shape};
 use glam::{Mat3, Vec3};
 
 pub struct WireStyle {
+    /// The document's paper, w x h, drawn on instead of a transparent buffer (paper style only):
+    /// strokes blend into it as Bryce's do. None: a transparent buffer for the caller to composite.
+    pub paper_bg: Option<std::sync::Arc<Vec<[u8; 4]>>>,
     pub background: [u8; 4],
     pub object: [u8; 4],
     pub ground: [u8; 4],
@@ -59,7 +62,7 @@ pub struct WireStyle {
 impl Default for WireStyle {
     fn default() -> Self {
         // Colours sampled from the original's wireframe view.
-        WireStyle { background: [222, 222, 222, 255], object: [90, 90, 90, 255], ground: [210, 120, 210, 255], selected: [220, 30, 30, 255], depth_cue: false, locked: Vec::new(), hidden: Vec::new(), origins: Vec::new(), near: 0.01, near_rel: 0.0, paper: false, sel_light: None, half_res: Vec::new(), hide_underground: true, link: None, dragging: false, rest: Vec::new(), shadow_alpha: 0.0, shadow_y: 0.0, camera_obj: None, motion: Vec::new() }
+        WireStyle { paper_bg: None, background: [222, 222, 222, 255], object: [90, 90, 90, 255], ground: [210, 120, 210, 255], selected: [220, 30, 30, 255], depth_cue: false, locked: Vec::new(), hidden: Vec::new(), origins: Vec::new(), near: 0.01, near_rel: 0.0, paper: false, sel_light: None, half_res: Vec::new(), hide_underground: true, link: None, dragging: false, rest: Vec::new(), shadow_alpha: 0.0, shadow_y: 0.0, camera_obj: None, motion: Vec::new() }
     }
 }
 
@@ -181,6 +184,9 @@ struct Pen {
 }
 
 thread_local! {
+    /// Set while drawing over the document's own paper (`WireStyle::paper_bg`): opaque pixels take
+    /// Bryce's integer blend.
+    static ON_PAPER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// REBORN_WIRE_DEPTHDUMP measuring aid: per-pixel camera depth of the last stroke plotted, and the
     /// current segment's screen ends and depths.
     static DEPTH: std::cell::RefCell<(Vec<f32>, [f32; 6])> = const { std::cell::RefCell::new((Vec::new(), [0.0; 6])) };
@@ -202,6 +208,25 @@ fn plot(px: &mut [[u8; 4]], w: usize, h: usize, x: i32, y: i32, c: [u8; 4], a: f
         }
     });
     let d = &mut px[y as usize * w + x as usize];
+    // Over the paper itself Bryce blends each pixel in integers, d += ((c - d) * a) >> 8 with a
+    // the stroke's weight of 256 (0x5e1020 / 0x5e0b60, see `line`): the shift floors, so every
+    // darkening step loses its fraction. Blending into a transparent layer rounded instead left
+    // dense wire 1 to 3 levels lighter than real wherever lines cross (calypso: 26883 pixels +1,
+    // 7839 +2 against 247 -1).
+    if !max && d[3] == 255 && ON_PAPER.with(|o| o.get()) {
+        let ai = (a * 256.0) as i32;
+        if std::env::var_os("REBORN_WIRE_CHANBLEND").is_some() {
+            for k in 0..3 {
+                let v = d[k] as i32;
+                d[k] = (v + (((c[k] as i32 - v) * ai) >> 8)).clamp(0, 255) as u8;
+            }
+        } else {
+            let pack = |p: [u8; 4]| (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32;
+            let r = bryce_blend(pack(*d), pack(c), ai);
+            *d = [(r >> 16) as u8, (r >> 8) as u8, r as u8, 255];
+        }
+        return;
+    }
     let da = d[3] as f32 / 255.0;
     if max {
         if a > da {
@@ -214,6 +239,26 @@ fn plot(px: &mut [[u8; 4]], w: usize, h: usize, x: i32, y: i32, c: [u8; 4], a: f
         d[k] = ((c[k] as f32 * a + d[k] as f32 * da * (1.0 - a)) / oa).round().clamp(0.0, 255.0) as u8;
     }
     d[3] = (oa * 255.0).round() as u8;
+}
+
+/// One pixel of Bryce's line blend (0x5e1230.. in the x-major body, the same at its end pixels
+/// and in the y-major twin): 0x00RRGGBB words, two channels at a time in 0xff00ff pairs (R with B,
+/// then G with the empty top byte): pair + (((colour pair - pixel pair) * weight) >> 8) in 32-bit
+/// signed arithmetic, R and B kept from the first, G from the second. A negative low channel
+/// borrows from the high one, so R can come out one lower than a channel-by-channel blend. Weight
+/// 0 leaves the pixel, 256 writes the colour. REBORN_WIRE_CHANBLEND: per channel.
+fn bryce_blend(d: u32, c: u32, a: i32) -> u32 {
+    if a <= 0 {
+        return d;
+    }
+    if a == 256 {
+        return c;
+    }
+    let (lo_d, lo_c) = ((d & 0xff00ff) as i32, (c & 0xff00ff) as i32);
+    let lo = (lo_c.wrapping_sub(lo_d).wrapping_mul(a) >> 8).wrapping_add(lo_d) as u32;
+    let (hi_d, hi_c) = (((d >> 8) & 0xff00ff) as i32, ((c >> 8) & 0xff00ff) as i32);
+    let hi = (hi_c.wrapping_sub(hi_d).wrapping_mul(a) >> 8).wrapping_add(hi_d) as u32;
+    (lo & 0xff00ff) | ((hi << 8) & !0xff00ff)
 }
 
 /// Whether lines are drawn with Bryce's own rasteriser (see `line`). REBORN_WIRE_OLDRASTER: ours.
@@ -1203,7 +1248,13 @@ pub fn draw(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected: &[us
 /// As `draw`, with the objects in `as_box` shown as their bounding box (Objects ▸ Show Object As Box).
 /// `paths` are motion paths (Objects ▸ Create Path), drawn as polylines with a dot at each key.
 pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected: &[usize], as_box: &[usize], paths: &[Vec<Vec3>]) -> Vec<[u8; 4]> {
-    let mut px = vec![if style.paper { [0, 0, 0, 0] } else { style.background }; w * h];
+    // REBORN_WIRE_LAYERPAPER: draw into a transparent buffer as before, composited by the caller.
+    let on_paper = style.paper && std::env::var_os("REBORN_WIRE_LAYERPAPER").is_none() && style.paper_bg.as_ref().is_some_and(|b| b.len() == w * h);
+    let mut px = match &style.paper_bg {
+        Some(b) if on_paper => b.as_ref().clone(),
+        _ => vec![if style.paper { [0, 0, 0, 0] } else { style.background }; w * h],
+    };
+    ON_PAPER.with(|o| o.set(on_paper));
     let pen = Pen { aa: style.paper, alpha: 0.5, max: false, dash: 0 };
     let dump = std::env::var("REBORN_WIRE_DEPTHDUMP").ok();
     DEPTH.with(|d| d.borrow_mut().0 = if dump.is_some() { vec![0.0; w * h] } else { Vec::new() });
@@ -1937,5 +1988,6 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         }
         layer.next(usize::MAX, &mut px);
     }
+    ON_PAPER.with(|o| o.set(false));
     px
 }

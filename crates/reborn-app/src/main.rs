@@ -717,7 +717,14 @@ impl Workspace {
                     }
                 }
             }
-            blit(&mut px, sw, sh, doc, x, y);
+            // An opaque document (a render, or the wireframe drawn on its paper) is copied: blending it
+            // at alpha 255 gives d + (s - d) * 255 / 256 and took a level off the paper (real
+            // oldcanyon's paper 222 showed as 221). REBORN_DOC_BLEND: blend as before.
+            if doc.px.iter().all(|c| c[3] == 255) && std::env::var_os("REBORN_DOC_BLEND").is_none() {
+                reborn_core::ui::blit_k(&mut px, sw, sh, doc, x, y, reborn_core::ui::OPAQUE, false);
+            } else {
+                blit(&mut px, sw, sh, doc, x, y);
+            }
             for (name, cx, cy, fam) in &self.chiclets {
                 if let Some(i) = self.docwin.as_ref().and_then(|d| d.images.get(&format!("{name} chiclet"))) {
                     blit(&mut px, sw, sh, i, *cx, *cy);
@@ -1570,6 +1577,14 @@ impl App {
             rgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect()
         } else {
             let paths = self.path_lines();
+            // Drawn on the document's own paper (tiled from its corner, as the workspace shows it),
+            // so each stroke blends into the paper in Bryce's integers (see reborn-core::wire `plot`).
+            let mut style = self.wire_style();
+            if style.paper && std::env::var_os("REBORN_DOC_WSPAPER").is_none() {
+                if let Some(t) = self.ws.docwin.as_ref().and_then(|d| d.images.get("paper")).filter(|t| t.w > 0 && t.h > 0) {
+                    style.paper_bg = Some(std::sync::Arc::new((0..w * h).map(|k| { let c = t.px[(k / w % t.h) * t.w + k % w % t.w]; [c[0], c[1], c[2], 255] }).collect()));
+                }
+            }
             match self.flyaround {
                 // Flyaround: the wireframe seen from a camera circling the scene.
                 Some((_, a)) => {
@@ -1579,9 +1594,9 @@ impl App {
                     let r = Mat3::from_rotation_y(a);
                     c.position = centre + r * (c.position - centre);
                     c.up = c.up.map(|u| r * u);
-                    reborn_core::wire::draw_with(&sc, w, h, &self.wire_style(), &self.wire_sel(), &self.as_box, &paths)
+                    reborn_core::wire::draw_with(&sc, w, h, &style, &self.wire_sel(), &self.as_box, &paths)
                 }
-                None => reborn_core::wire::draw_with(scene, w, h, &self.wire_style(), &self.wire_sel(), &self.as_box, &paths),
+                None => reborn_core::wire::draw_with(scene, w, h, &style, &self.wire_sel(), &self.as_box, &paths),
             }
         };
         self.ws.doc = Some(Image { w, h, px });

@@ -254,6 +254,16 @@ outside the repo).
   a line from its centre to the origin as the first segment of its wire (tlprobe7.sh: the Beach
   Ball's 2081 segments start with local (0, 0, 0) .. t1). `Scene::origin_lines`;
   REBORN_WIRE_NOORIGINLINE: none. arrangingobjectscompleted 0.197 -> 0.158.
+* **Strokes blend into the paper itself.** The document's wireframe is drawn on its own paper
+  (tiled from its corner) instead of a transparent layer, and each stroke pixel takes Bryce's
+  integer blend (0x5e1230..: pair + (((colour - pixel) * weight) >> 8) on 0x00RRGGBB words in
+  0xff00ff pairs; weight 0 skips, 256 copies). The transparent layer rounded every blend and
+  was composited again later, leaving crossings 1 to 3 levels light (calypso: 26883 pixels +1,
+  7839 +2 against 247 -1). The opaque document is then copied, not blended at alpha 255 (which
+  took a level off the paper). Blurred view differences: arranging 0.161 -> 0.040, calypso
+  0.283 -> 0.015, duck 0.050 -> 0.004, lighttut 0.132 -> 0.009, oldcanyon 0.066 -> 0.012,
+  statue 0.178 -> 0.134, thelight 0.264 -> 0.035. REBORN_WIRE_LAYERPAPER: the transparent
+  layer; REBORN_WIRE_CHANBLEND: channel by channel; REBORN_DOC_BLEND: blend the document.
 * **The camera in its own view.** Every view draws the document camera unless the camera is
   hidden; the camera view too. Its frame is four corners 25 units out along the rays through the
   view's corners, pan and zoom included, so in camera view the rays and frame lie on the view's
