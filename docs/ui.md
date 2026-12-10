@@ -687,6 +687,10 @@ the Create palette (785, 295), then the light's E button (709, 575): `real/ll/s2
   message 4 (0x50f270):
   * The object count is the object list's length less one (the camera). The list includes
     the sun and groups but not the view cameras.
+  * A visible light counts once: the cone or sphere body our importer adds for its render is
+    not in Bryce's list (gdb at 0x42acff on calypso, real/listcal: 47 entries, six spotlights
+    and six cones). Calypso 52 objects / 527233 polygons -> 46 / 527041, as real.
+    REBORN_INFO_BODIES counts the bodies; REBORN_INFODUMP prints what is counted.
   * The polygon count is the sum of each object's vtable +0x180, skipping cameras and
     groups:
     * spheres and tori: 256

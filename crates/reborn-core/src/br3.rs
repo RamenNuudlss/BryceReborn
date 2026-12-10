@@ -3497,6 +3497,13 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
         let (mut n, mut polys) = (0u32, 0u64);
         // The sun sits outside the saved object lists but in Bryce's (oldcanyon: 10 terrains + sun = 11).
         for o in raw.iter().filter(|o| o.class == "C3dSunLight" || !unlisted(o)) {
+            // A visible light's body (the cone or sphere added above for the render) is not one of
+            // Bryce's objects: real calypso reads "46 objects" / "527041 polygons", its list (gdb at
+            // 0x42acff, listcal/) holding the six cone lights once; with their bodies we said 52 / 527233.
+            // REBORN_INFO_BODIES counts them.
+            if body_ptrs.contains(&o.ptr) && !o.class.ends_with("Light") && std::env::var_os("REBORN_INFO_BODIES").is_none() {
+                continue;
+            }
             let p: u64 = match o.class.as_str() {
                 "C3dSphere" | "C3dTorusType" | "C3dSphereLight" => 256,
                 "C3dCone" | "C3dCylinder" | "C3dConeLight" | "C3dCylinderLight" => 32,
@@ -3512,6 +3519,9 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
             };
             n += 1;
             polys += p;
+            if std::env::var_os("REBORN_INFODUMP").is_some() {
+                eprintln!("info {} {:?} {p}", o.class, o.name);
+            }
         }
         (n, polys)
     });
