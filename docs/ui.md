@@ -1953,3 +1953,8 @@ the preview fit.
   horizon. Real oldcanyon passes the rasteriser rows 95 to 100 (rasall.sh: (238, 99.958) - (1, 95.021));
   the projection gave 96.13 to 100.93. oldcanyon wireframe: 360 pixels off by more than 3 (up to 85)
   -> none (max 2); the other six scenes unchanged. REBORN_WIRE_HORIZONROLL: from the projection.
+
+- Wireframe horizon colour 0x007fff, as real passes it to its rasteriser (rasall.sh on thelight and
+  oldcanyon); the earlier (0, 126, 254) was fitted from screenshots before the rasteriser port. Pixels
+  differing at all: duck 1744 -> 1307, lighttut 857 -> 571, oldcanyon 105 -> 47, arranging 4236 -> 3817,
+  calypso 5040 -> 4664, thelight 12121 -> 12002. REBORN_WIRE_HORIZON7EFE: the old colour.

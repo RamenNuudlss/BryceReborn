@@ -1376,7 +1376,10 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                     let r = base.floor() + (base - base.floor() + dr).floor();
                     (ya, yb) = (l.trunc() as f32, r as f32);
                 }
-                line(&mut px, w, h, pen, (0.0, ya), (w as f32, yb), [0, 126, 254, 255]);
+                // Colour 0x007fff, as real passes it to the rasteriser (0x5e1490's ecx+4: real thelight
+                // and oldcanyon, rasall.sh). REBORN_WIRE_HORIZON7EFE: the earlier fit (0, 126, 254).
+                let hc = if std::env::var_os("REBORN_WIRE_HORIZON7EFE").is_some() { [0, 126, 254, 255] } else { [0, 127, 255, 255] };
+                line(&mut px, w, h, pen, (0.0, ya), (w as f32, yb), hc);
             }
         }
     }
