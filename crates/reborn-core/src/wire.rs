@@ -57,12 +57,14 @@ pub struct WireStyle {
     /// (real/sel_animatetutorcompleted: a grey curve like an object line, 3 x 3 pure blue squares
     /// at the keys).
     pub motion: Vec<(Vec<Vec3>, Vec<Vec3>)>,
+    /// Motion paths (C3dPath objects), drawn as ribbons like any object line (see `path_ribbon`).
+    pub paths: Vec<PathLine>,
 }
 
 impl Default for WireStyle {
     fn default() -> Self {
         // Colours sampled from the original's wireframe view.
-        WireStyle { paper_bg: None, background: [222, 222, 222, 255], object: [90, 90, 90, 255], ground: [210, 120, 210, 255], selected: [220, 30, 30, 255], depth_cue: false, locked: Vec::new(), hidden: Vec::new(), origins: Vec::new(), near: 0.01, near_rel: 0.0, paper: false, sel_light: None, half_res: Vec::new(), hide_underground: true, link: None, dragging: false, rest: Vec::new(), shadow_alpha: 0.0, shadow_y: 0.0, camera_obj: None, motion: Vec::new() }
+        WireStyle { paper_bg: None, background: [222, 222, 222, 255], object: [90, 90, 90, 255], ground: [210, 120, 210, 255], selected: [220, 30, 30, 255], depth_cue: false, locked: Vec::new(), hidden: Vec::new(), origins: Vec::new(), near: 0.01, near_rel: 0.0, paper: false, sel_light: None, half_res: Vec::new(), hide_underground: true, link: None, dragging: false, rest: Vec::new(), shadow_alpha: 0.0, shadow_y: 0.0, camera_obj: None, motion: Vec::new(), paths: Vec::new() }
     }
 }
 
@@ -1157,6 +1159,53 @@ const CAMERA_STROKE: usize = usize::MAX - 16;
 /// Stroke ids of lights drawn among the objects (`LIGHT_STROKE + light index`): no ground shadow.
 const LIGHT_STROKE: usize = usize::MAX - (1 << 20);
 const CAMERA_BODY: usize = usize::MAX - 15;
+const PATH_STROKE: usize = usize::MAX - 14;
+
+/// A motion path as the wireframe draws it: its points at even steps of the path parameter, its
+/// node count and its family colour.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PathLine {
+    pub points: Vec<Vec3>,
+    pub nodes: usize,
+    pub colour: Option<[u8; 3]>,
+}
+
+/// A path's ribbon, in real's order (gdb on the line adds of real statue, real/ltstat; the loop at
+/// 0x57b9xx-0x57be xx): for each step k two rails, k -> k + 1, at the points moved 0.15 (0x629fe0)
+/// to either side (0x57bbfe, 0x57bc83), a rung across at every other point (0x57bd14), and on the
+/// last node segment a rung at each point after its first (0x57bdfa), the end point's after the
+/// loop. Bryce takes the side from a frame along the path (0x57ee10); real statue's offsets are
+/// within about 15 degrees of the horizontal perpendicular to the path used here.
+pub fn path_ribbon(p: &PathLine) -> Vec<(Vec3, Vec3)> {
+    let pts = &p.points;
+    let n = pts.len();
+    let mut out = Vec::new();
+    if n < 2 {
+        return out;
+    }
+    let side = |k: usize| {
+        let t = if k + 1 < n { pts[k + 1] - pts[k] } else { pts[k] - pts[k - 1] };
+        let s = t.cross(Vec3::Y).normalize_or_zero();
+        (pts[k] - s * 0.15, pts[k] + s * 0.15)
+    };
+    let segs = p.nodes.saturating_sub(1).max(1);
+    let last_from = (n - 1) * (segs - 1) / segs;
+    for k in 0..n - 1 {
+        let (a0, b0) = side(k);
+        let (a1, b1) = side(k + 1);
+        if k > last_from {
+            out.push((b0, a0));
+        }
+        out.push((a0, a1));
+        out.push((b0, b1));
+        if k % 2 == 0 {
+            out.push((b0, a0));
+        }
+    }
+    let (a, b) = side(n - 1);
+    out.push((b, a));
+    out
+}
 
 /// The camera's body: a flat square about the camera's position, across its view, with an X
 /// corner to corner, in blue. Real/amb1 (duck's Motion Lab preview): a 20 px square with its
@@ -1671,6 +1720,22 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                 None => col,
             };
             strokes.push((wa, wb, col, i));
+        }
+    }
+    // Motion paths: ribbons in the path's family colour, depth-faded like object lines.
+    for pl in &style.paths {
+        let col = pl.colour.map_or(style.object, |c| [c[0], c[1], c[2], 255]);
+        for (wa, wb) in path_ribbon(pl) {
+            base.push(col);
+            let mut c = col;
+            if let Some((near, k)) = fade {
+                let zm = ((wa - pr.pos).dot(pr.fwd) + (wb - pr.pos).dot(pr.fwd)) * 0.5;
+                let t = (((zm - near) * k * 256.0) as i32).clamp(0, 256);
+                for ch in 0..3 {
+                    c[ch] = (c[ch] as i32 + ((202 - c[ch] as i32) * t >> 8)) as u8;
+                }
+            }
+            strokes.push((wa, wb, c, PATH_STROKE));
         }
     }
     if let Some(cam) = style.camera_obj.as_ref().filter(|_| std::env::var_os("REBORN_WIRE_NOCAMOBJ").is_none()) {

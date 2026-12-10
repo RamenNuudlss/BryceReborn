@@ -254,15 +254,18 @@ outside the repo).
   a line from its centre to the origin as the first segment of its wire (tlprobe7.sh: the Beach
   Ball's 2081 segments start with local (0, 0, 0) .. t1). `Scene::origin_lines`;
   REBORN_WIRE_NOORIGINLINE: none. arrangingobjectscompleted 0.197 -> 0.158.
-* **Not built: the camera's motion path.** Most of statue's remaining wireframe difference
-  (0.134) is a faint ribbon real draws for the animated camera (gdb on the line adds,
-  real/ltstat): two rails 0.30 apart (0x57bbfe, 0x57bc83, 40 segments each) from the camera's
-  first-frame position (-8.48, 4.57, -3.61) to its last (6.43, 10.65, -2.42), rungs at every
-  other point of the first half (0x57bd14) and one per point of the second (0x57bdfa). The
-  41 points are not even in time (ours at t = 1 s is real's point 1, not 4): spacing rises
-  from 0.33 to 0.69 and falls to 0.15, as for even steps of the spline parameter without
-  the ease timing. Colour about (209, 209, 203) over the paper. `lighttrack` prints the
-  camera and lights over time for comparison.
+* **Motion paths are drawn as ribbons.** Every C3dPath shows in the wireframe like an object
+  (real statue's camera path; gdb on the line adds, real/ltstat; shadow pass and main pass
+  both). The line goes through 41 points at even steps of the path parameter (node units;
+  ours match real's to 0.01 with `path_eval`), not even in time. Two rails 0.30 apart
+  (0x57bbfe, 0x57bc83), a rung at every other point (0x57bd14), and on the last node segment
+  a rung at every point after its first (0x57bdfa). Bryce takes the side from a frame along
+  the path (0x57ee10); the horizontal perpendicular used here is within about 15 degrees of
+  real's. Statue 0.134 -> 0.109. REBORN_WIRE_NOPATHS: none.
+* **Open: statue's Spotlight 2 cone.** Real draws a faint yellow cone near the top left of
+  statue's camera view. Real's Spotlight 2 world frame (tlstatue3) is at (-8.4884, 4.9549,
+  -3.5116), as ours, which projects above the view; its line adds do not go through
+  0x5d30a0. Not explained yet.
 * **Strokes blend into the paper itself.** The document's wireframe is drawn on its own paper
   (tiled from its corner) instead of a transparent layer, and each stroke pixel takes Bryce's
   integer blend (0x5e1230..: pair + (((colour - pixel) * weight) >> 8) on 0x00RRGGBB words in

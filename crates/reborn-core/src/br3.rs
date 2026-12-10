@@ -501,6 +501,10 @@ pub struct Import {
     /// 0x28010044 returns 0 and its frame is never drawn; oldcanyon's 0x20010040 returns 1 and its
     /// frame's shadow shows in camera view (real/camduck, camoc). REBORN_CAMSHOWN: never hidden.
     pub camera_hidden: bool,
+    /// Every C3dPath's line, sampled at 41 even steps of the path parameter (node units, 0 to
+    /// nodes - 1; see `path_eval`), with its node count and family colour. Real statue's camera
+    /// path (gdb, real/ltstat) is drawn through 41 such points as a ribbon (see wire::path_ribbon).
+    pub path_lines: Vec<crate::wire::PathLine>,
     /// The other view's camera: the director when opened in camera view, else the camera.
     pub other_camera: Option<Camera>,
     /// Sky & Fog palette colour chips: picker element name -> colours (0..1) filling it in equal
@@ -3997,7 +4001,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
         })
         .collect();
     let box_groups: Vec<u32> = box_tops.iter().map(|t| tops.iter().position(|x| x == t).map_or(0, |k| k as u32 + 1)).collect();
-    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub, wire_only, group_boxes, group_ticks, light_volumes, light_fit, wire_order, light_slots, origin_lines }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, in_director, camera_hidden: persp_flags.is_some_and(|f| f & 0x14 != 0) && std::env::var_os("REBORN_CAMSHOWN").is_none(), other_camera, sky_chips, info, sky_widgets, object_groups, box_groups, object_chains, box_chains, group_names: raw.iter().filter(|o| o.class == "C3dGroupType").map(|o| (o.ptr, o.name.clone())).collect(), selected, selected_lights, locked, link_parent, key_times: KEY_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())), track_times: TRACK_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())) })
+    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub, wire_only, group_boxes, group_ticks, light_volumes, light_fit, wire_order, light_slots, origin_lines }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, in_director, camera_hidden: persp_flags.is_some_and(|f| f & 0x14 != 0) && std::env::var_os("REBORN_CAMSHOWN").is_none(), path_lines: raw.iter().filter_map(|o| { let nodes = path_nodes.get(&o.ptr)?; Some(crate::wire::PathLine { points: (0..=40).map(|k| path_eval(nodes, (nodes.len() - 1) as f64 * k as f64 / 40.0)).collect(), nodes: nodes.len(), colour: family_colour(&o.data, record_le(&o.class, &o.data)) }) }).collect(), other_camera, sky_chips, info, sky_widgets, object_groups, box_groups, object_chains, box_chains, group_names: raw.iter().filter(|o| o.class == "C3dGroupType").map(|o| (o.ptr, o.name.clone())).collect(), selected, selected_lights, locked, link_parent, key_times: KEY_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())), track_times: TRACK_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())) })
 }
 
 /// Terrain record: 900-byte header then an N×N grid of 16-bit heights.
