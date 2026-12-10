@@ -1829,6 +1829,15 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
         }
         let d = &mut o.data;
         for t in &tracks {
+            // At the saved time the camera record's own field of view, pan and zoom are the live ones too.
+            // gdb on statue (workdata fprobe.sh / camfprobe.sh: the view's focal field +0x1e4 is written
+            // from 0x52e150 with camera +0xb30): the drawn view's field of view is 1.0461523482 rad
+            // (59.94012 degrees), the record's value; its Cam_eFOV track (keys 60, 35.9, 60 degrees at 0, 4.4,
+            // 10 s) gives 60 at the saved 10 s. Statue's grid lines sat up to 0.6 px off at the top right.
+            // REBORN_CAMSCALARTRACK evaluates these tracks as before.
+            if cam_saved && t.class.starts_with("Cam_e") && std::env::var_os("REBORN_CAMSCALARTRACK").is_none() {
+                continue;
+            }
             let Some((off, kind)) = track_target(&o.class, &t.class) else { continue };
             let lerp = match kind {
                 Kind::D => Lerp::F64(1),
@@ -2254,9 +2263,40 @@ pub fn preset_material(bytes: Vec<u8>, id: u32) -> Option<Material> {
 }
 
 pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
+    import_at_inner(bytes, at, true)
+}
+
+fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<Import, String> {
+    let keep = if allow_last && at.is_none() { Some(bytes.clone()) } else { None };
     let comp = Composite::parse(bytes)?;
     let anim = comp.anim_settings();
     let now = at.unwrap_or_else(|| anim.map_or(0.0, |a| a[2] as f64));
+    // A document saved at the end of its animation opens on its last frame: duration x fps frames
+    // numbered from 0, so the last is one frame before the end, and the tracks are evaluated there
+    // (the camera record holds the end's pose). gdb on statue (saved at 10 s = its duration, 15 fps;
+    // workdata projprobe.sh / camfprobe.sh): the opened view's camera is at (6.427417, 10.653380,
+    // -2.428382) with right axis (0.285327, 0, 0.958430) and field of view 59.94012 degrees, our tracks
+    // at 149/15 s to every printed digit, where the record and the tracks at 10 s give (6.429184, 10.651022,
+    // -2.424353) and (0.284663, 0, 0.958628). dockworld4, saved mid-animation (5.25 s of 10.57),
+    // opens with its record's camera. REBORN_LASTFRAME_OFF keeps the saved time.
+    let last_frame = (|| {
+        let a = anim?;
+        let (dur, fps, cur) = (a[0] as f64, a[1] as f64, a[2] as f64);
+        let frames = (dur * fps).round();
+        let last = (frames - 1.0) / fps;
+        (keep.is_some() && fps > 0.0 && frames >= 2.0 && cur > 0.0 && cur >= last + 1e-6 && std::env::var_os("REBORN_LASTFRAME_OFF").is_none()).then_some(last)
+    })();
+    // Only the camera: statue's spotlights, linked to the camera, stay where the saved time puts them
+    // (real Spotlight 1 at (6.6136, 6.8898, -2.2003), tlstatue3; with the last frame's camera they
+    // moved into view).
+    if let (Some(t), Some(b)) = (last_frame, keep) {
+        let cam = import_at_inner(b.clone(), Some(t), false).ok().map(|i| i.scene.camera);
+        let mut imp = import_at_inner(b, None, false)?;
+        if let Some(c) = cam {
+            imp.scene.camera = c;
+        }
+        return Ok(imp);
+    }
     EVAL_TIME.store(if std::env::var_os("REBORN_TIME0").is_some() { 0f64 } else { now }.to_bits(), std::sync::atomic::Ordering::Relaxed);
     EXPLICIT_TIME.store(at.is_some(), std::sync::atomic::Ordering::Relaxed);
     // Single-key Obj_e tracks right before each record (for saving edits back).

@@ -285,10 +285,18 @@ outside the repo).
   REBORN_DEFMAT_499: 0.499.
 * **Plane grid order.** Real draws a plane's nine lines along z, then the nine along x
   (tlprobe10.sh on statue); ours did them in pairs (REBORN_WIRE_PLANEPAIRS). Not measurable.
-  Open: statue's grid lines in the top-right corner sit up to a pixel up and right in real
-  (the steep edge line +0.9 px in x), although its plane matrix (+0x388), segments and camera
-  (position and rows) all match ours; the rasteriser probe (rasprobe.sh, 0x5e1490) ran at
-  another camera time, so its ends could not be compared. A sphere's own segments also follow real's order: rows
+  Statue's grid lines in the top-right corner sat up to a pixel off. Real's rasteriser input on
+  opening (rasprobe3.sh, gdb attached before the scene loads) and its view fields (projprobe.sh:
+  focal +0x1e4, centre +0x1fc / +0x200, zoom +0x388 / +0x38c; F written from 0x52e150 as
+  (w/h) x [+0xb40] x [+0xb38] x 0.5e-5 / tan(0.4 x fov)) showed two causes. The opened view's
+  field of view is the camera record's 59.94012 degrees, not its Cam_eFOV track's 60 at the saved
+  time (br3.rs: at the saved time the record's fov, pan and zoom are kept; REBORN_CAMSCALARTRACK
+  evaluates the tracks). And statue is saved at the end of its animation (10 s of 10, 15 fps):
+  real opens on the last frame, 149/15 s, where the camera's tracks put it (6.427417, 10.653380,
+  -2.428382), to every printed digit; the lights stay at the saved time (REBORN_LASTFRAME_OFF:
+  the saved time). dockworld4, saved mid-animation, opens with its record's camera. Every plane
+  line now matches real's rasteriser input to 0.001 px; blurred difference statue 0.283 -> 0.178,
+  the other scenes unchanged. A sphere's own segments also follow real's order: rows
   from the top pole down, at each vertex the ring edge from the previous vertex, then the
   edge up. Blurred difference, before → after: calypso 0.330 → 0.290,
   arrangingobjectscompleted 0.228 → 0.229, lighttut 0.129 → 0.132, thelight 0.269 → 0.274.

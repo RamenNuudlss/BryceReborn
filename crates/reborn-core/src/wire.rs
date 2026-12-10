@@ -280,6 +280,10 @@ fn line(px: &mut [[u8; 4]], w: usize, h: usize, pen: Pen, a: (f32, f32), b: (f32
     } else {
         (a, b)
     };
+    if std::env::var_os("REBORN_WIRE_LINEDUMP").is_some() {
+        // Measuring aid: each clipped line's ends, as real's 0x5e1490 arguments (rasprobe3.sh).
+        eprintln!("line {:.3} {:.3} {:.3} {:.3} c {:02x}{:02x}{:02x}", a.0, a.1, b.0, b.1, c[0], c[1], c[2]);
+    }
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     // Negative members' dash (2) is the same line-drawer mask (see below), counted from the
     // segment's far end: real arrangingobjectscompleted's umbrella, whose negative Cone 2 lies
