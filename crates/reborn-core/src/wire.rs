@@ -1159,7 +1159,20 @@ fn camera_body(cam: &Camera, w: usize, h: usize) -> Vec<(Vec3, Vec3)> {
 fn camera_strokes(cam: &Camera, w: usize, h: usize, ground: f32) -> Vec<(Vec3, Vec3)> {
     let len = std::env::var("REBORN_WIRE_CAMLEN").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(21.8);
     let p = Projector::new(cam, w, h);
-    let corner = |sx: f32, sy: f32| p.pos + (p.fwd + p.right * (sx * p.hx) + p.up * (sy * p.hy)) * len;
+    // Real's corners lie 25 units from the eye along the rays through the view's corners, pan
+    // and zoom included (gdb on the camera's line adds 0x5300d4..0x530955, real/camoc: the
+    // default camera's (+-9.726, +-7.294, 21.845), |25|; oldcanyon's four corners each 25.0 from
+    // the eye and on the view's corners (0, 1), (240, 1), (0.8, 180), (240.7, 180)). For an
+    // unpanned 48 degree camera that is duck's fitted 21.8 ahead. REBORN_WIRE_CAMOLD: the
+    // unpanned frame `len` ahead.
+    let old = std::env::var_os("REBORN_WIRE_CAMOLD").is_some() || std::env::var_os("REBORN_WIRE_CAMLEN").is_some();
+    let corner = |sx: f32, sy: f32| {
+        if old {
+            p.pos + (p.fwd + p.right * (sx * p.hx) + p.up * (sy * p.hy)) * len
+        } else {
+            p.pos + (p.fwd + p.right * ((sx + p.pan.0) * p.hx) + p.up * ((sy + p.pan.1) * p.hy)).normalize() * 25.0
+        }
+    };
     let c = [corner(-1.0, 1.0), corner(1.0, 1.0), corner(1.0, -1.0), corner(-1.0, -1.0)];
     let mut out = Vec::new();
     for k in 0..4 {

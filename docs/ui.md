@@ -254,6 +254,17 @@ outside the repo).
   a line from its centre to the origin as the first segment of its wire (tlprobe7.sh: the Beach
   Ball's 2081 segments start with local (0, 0, 0) .. t1). `Scene::origin_lines`;
   REBORN_WIRE_NOORIGINLINE: none. arrangingobjectscompleted 0.197 -> 0.158.
+* **The camera in its own view.** Every view draws the document camera unless the camera is
+  hidden; the camera view too. Its frame is four corners 25 units out along the rays through the
+  view's corners, pan and zoom included, so in camera view the rays and frame lie on the view's
+  edges and only the frame's dotted ground shadow shows (gdb on the camera's line adds
+  0x5300d4..0x530955, real/camoc: oldcanyon's corners each 25.0 from the eye and on the view's
+  corners; its shadow across the bottom of the view now lands on real's, oldcanyon 0.082 -> 0.066).
+  Duck, calypso, statue and thelight hide their camera: the draw loop's first test (0x5d3cba,
+  vtable +0xb0 = 0x575e70) skips an object whose flag word (+0x878, record 0x10c) has bit 0x4
+  or 0x10 (duck 0x28010044: never drawn, real/camduck; oldcanyon 0x20010060 is drawn).
+  REBORN_WIRE_CAMOLD: the earlier unpanned frame 21.8 ahead; REBORN_WIRE_NOSELFCAM: no camera in
+  camera view; REBORN_CAMSHOWN: ignore the hidden bits.
 * **Camera dots.** The camera's dotted rays are the line drawer's mask 1, counted from each line's
   far end, and the rays are cut at y -0.01 like every line of the list (both rays below the eye in
   arrangingobjectscompleted now light the same pixels as real: pixels off by over 40 51 -> 0).
