@@ -509,6 +509,11 @@ the Create palette (785, 295), then the light's E button (709, 575): `real/ll/s2
     * The guide follows the workspace rule: up to 100 px/s from the "guideline" rect's left, white ticks every 25 px.
     * The scrubber is 16 px before the current time at the element's y 29 (exact on the capture).
     * The key icon is always shown; what hides it is not known.
+    * The time palette's Keyframe Indicator (element "key", image "key") is lit while a key sits
+      at the current time, within half a frame: real's is dark in all five animated reference
+      scenes (multi-key tracks keyed at their saved time) and grey in arrangingobjectscompleted
+      and lighttut, whose tracks hold one key each; reopened in one session each keeps its own
+      (real/aklight, real/akold). Key area error 2.57 -> 0.00 in the five. REBORN_KEYIND_OFF: grey.
     * The clock is left-aligned in the smpte rect like the workspace readout.
     * `REBORN_LAB_NOGUIDE` and `REBORN_LAB_OLDCLOCK` restore the earlier drawing.
   * Scale sliders: the "blue scale bar" over slot A's column shows with its top at lab (325, 82), cut off at row 113 (exact fit). Real captures with WAVE60's scale patched to 0.1, 0.75 and 1.0 put it in the same place, so its driver is not known. It is drawn for every filled slot (`REBORN_LAB_NOSCALEBARS`).

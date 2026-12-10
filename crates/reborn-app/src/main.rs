@@ -743,7 +743,10 @@ impl Workspace {
             {
                 for (ei, e) in p.ui.elements.iter().enumerate() {
                     if let Some(&st) = self.states.get(&e.name) {
-                        if let Some(img) = p.ui.element_image(e, st) {
+                        // An indicator without a state list (the time palette's "key") shows the image of
+                        // its own name while set, and the palette's background otherwise.
+                        let img = if e.states.is_empty() && e.name == "key" { (st > 0).then(|| p.ui.images.get(&e.name)).flatten() } else { p.ui.element_image(e, st) };
+                        if let Some(img) = img {
                             let r = p.rect(ei);
                             reborn_core::ui::blit_k(&mut px, ws_w(), ws_h(), img, p.x + r.left, p.y + r.top, 256, e.blend().1);
                         }
@@ -1495,6 +1498,18 @@ impl App {
     /// The document: the render (as after opening a scene or pressing a render button) or the
     /// wireframe (after any edit).
     fn update_doc(&mut self) {
+        // The time palette's Keyframe Indicator ("key") is lit when a key sits at the current time
+        // (within half a frame). Real's is dark in all five animated reference scenes, each with
+        // multi-key tracks keyed at its saved time (calypso, duck, oldcanyon at 0 s, thelight at 0 s,
+        // statue at 10 s), and grey in the two whose tracks hold one key each (arrangingobjectscompleted,
+        // lighttut); reopened in one session (aklight/, akold/) each keeps its own. The selection's
+        // part is not known (nothing is selected in six of them). REBORN_KEYIND_OFF: always grey.
+        if std::env::var_os("REBORN_KEYIND_OFF").is_none() {
+            let half = 0.5 / self.anim[1].max(1.0) as f64;
+            let at = |t: f64| (t - self.time).abs() <= half;
+            let lit = self.key_times.values().any(|v| v.len() >= 2 && v.iter().any(|&t| at(t))) || self.keys.values().any(|v| v.iter().any(|k| at(k.0)));
+            self.ws.states.insert("key".into(), lit as usize);
+        }
         self.sync_sky_states();
         let Some(scene) = &self.scene_data else { return };
         let _ = scene;
