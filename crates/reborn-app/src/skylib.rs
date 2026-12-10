@@ -108,6 +108,46 @@ pub fn sky_preview(scene: &reborn_core::scene::Scene) -> Image {
 pub fn sky_preview_sized(scene: &reborn_core::scene::Scene, w: usize, h: usize) -> Image {
     use reborn_core::glam::{Mat3, Vec3};
     use reborn_core::scene::{Camera, Object, Shape, Xform};
+    // Real Bryce's own preview world (gdb, oldcanyon with the library open: skyprobe2.sh,
+    // skylib2/labdump.bin): the lab world's object list holds a plane (vtable 0x62a170) at y 0, a
+    // ball (0x62aec0) with m2 = 0.2 I at (0, 0.8, 0), a sun, the lab camera and the scene's own
+    // sky. The render context has the lab's eye (3.25, 1.25, -3.25) looking level along (-0.7071,
+    // 0, 0.7071), image-plane half sizes giving 48 degrees across the 130 pixels (32.8 down the
+    // 86), corner sampling with the antialiasing sweep (context byte +1 = 1).
+    // REBORN_SKYLIB_FITPREV keeps the fitted view below.
+    if std::env::var_os("REBORN_SKYLIB_FITPREV").is_none() && std::env::var_os("REBORN_SKYLIB_PREV").is_none() {
+        let mut sc = scene.clone();
+        sc.objects.clear();
+        sc.lights.clear();
+        // The world's plane does not show: both real previews have sky and haze below the horizon
+        // (with the lab floor, duck 0.00 -> 69.86). REBORN_SKYLIB_FLOOR adds it.
+        if std::env::var_os("REBORN_SKYLIB_FLOOR").is_some() {
+            sc.objects.push(Object { csg: None, name: "floor".into(), shape: Shape::Plane { y: 0.0 }, material: crate::matlab::MatLab::lab_floor(), xform: Xform::from_world(Mat3::IDENTITY, Vec3::ZERO), wire: None });
+        }
+        sc.objects.push(Object { csg: None, name: "ball".into(), shape: Shape::Sphere { center: Vec3::ZERO, radius: 1.0 }, material: crate::matlab::MatLab::lab_default(), xform: Xform::from_world(Mat3::from_diagonal(Vec3::splat(0.2)), Vec3::new(0.0, 0.8, 0.0)), wire: None });
+        let vfov = 2.0 * ((24.0f32).to_radians().tan() * h as f32 / w as f32).atan();
+        sc.camera = Camera::look(Vec3::new(3.25, 1.25, -3.25), Vec3::new(0.0, 1.25, 0.0), vfov.to_degrees());
+        // A sky with Link Sun to View (flag 0x200) keeps its sun in camera space, so here it follows
+        // the preview camera (br3.rs bakes it with the scene camera's frame at import). Real duck,
+        // whose sky is linked: real's preview camera is the same as oldcanyon's (skylib3/labdump.bin),
+        // yet its sky matches ours only with the sun turned with the camera (preview error 54.72 ->
+        // 0.00). REBORN_SKYLIB_WORLDSUN keeps the world sun.
+        if scene.sky.flags & 0x200 != 0 && std::env::var_os("REBORN_SKYLIB_WORLDSUN").is_none() {
+            let frame = |c: &Camera| {
+                let f = (c.target - c.position).normalize();
+                let r = c.up.unwrap_or(Vec3::Y).cross(f).normalize();
+                (r, f.cross(r), f)
+            };
+            let (r0, u0, f0) = frame(&scene.camera);
+            let v = Vec3::new(scene.sky.sun_dir.dot(r0), scene.sky.sun_dir.dot(u0), scene.sky.sun_dir.dot(f0));
+            let (r1, u1, f1) = frame(&sc.camera);
+            sc.sky.sun_dir = (r1 * v.x + u1 * v.y + f1 * v.z).normalize();
+        }
+        sc.sample_corner = true;
+        sc.jitter_grid = false;
+        let rgb = sc.render(&reborn_core::render::RenderSettings { width: w, height: h, aa: 1, max_depth: 2 });
+        return Image { w, h, px: rgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect() };
+    }
     let k: Vec<f32> = std::env::var("REBORN_SKYLIB_PREV").ok().map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_default();
     let g = |i: usize, d: f32| k.get(i).copied().unwrap_or(d);
     let (fov, dist, below, radius, camh, grey) = (g(0, 40.0), g(1, 10.0), g(2, 1.25), g(3, 0.55), g(4, 0.0), g(5, 0.7));
