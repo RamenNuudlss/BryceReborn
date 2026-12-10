@@ -2024,14 +2024,41 @@ impl App {
         // then index = trunc((count - 1) * s / 2^32) (gdb, real/matrng: count 33, s 2269790381 ->
         // 16, 2670210983 -> 19), so the last preset is never chosen. The generator had already
         // stepped 5 times before the first stone and the first picks differ between sessions
-        // (16 here, 19 in real/labstone), so it is not reproducible; ours hashes the stone's seed
-        // into the same range. REBORN_STONE_ALLPRESETS lets the last preset be chosen too.
-        // REBORN_STONE_GREY keeps the plain grey material.
+        // (16 here, 19 in real/labstone). The generator is seeded with timeGetTime() at start and
+        // each new stone takes four steps before the pick (real/matrng: seed 5822586, picks at
+        // steps 5 and 10 give 16 and 19), so ours runs the same generator (Axiom.dll's table, read
+        // at run time) from our own start time: the same rule, and with REBORN_RNG_SEED the same
+        // picks. REBORN_STONE_HASHPICK: our earlier pick by the stone's seed (also used when
+        // Axiom.dll cannot be read). REBORN_STONE_ALLPRESETS lets the last preset be chosen too
+        // (hash pick only). REBORN_STONE_GREY keeps the plain grey material.
         if stone_at.is_some() && std::env::var_os("REBORN_STONE_GREY").is_none() {
             let lib = self.bryce.join("Presets").join("Rocks&Stones.mat");
             let seed = scene.objects.len() as usize * 7919 + 3;
             let all = std::env::var_os("REBORN_STONE_ALLPRESETS").is_some();
-            if let Some((m, _)) = objlib::mat_file_preset(&lib, |n| seed % if all { n.max(1) } else { n.saturating_sub(1).max(1) }) {
+            let axiom = std::env::var_os("REBORN_STONE_HASHPICK").is_none() && AXIOM.with(|a| {
+                let mut a = a.borrow_mut();
+                if a.is_none() {
+                    *a = reborn_core::axiom_rng::AxiomRng::from_dll(&self.bryce.join("Axiom.dll"), *RNG_SEED.get_or_init(time_get_time));
+                }
+                if let Some(r) = a.as_mut() {
+                    for _ in 0..4 {
+                        r.step();
+                    }
+                }
+                a.is_some()
+            });
+            let pick = |n: usize| {
+                let k = if axiom {
+                    AXIOM.with(|a| a.borrow_mut().as_mut().map_or(0, |r| r.pick(n)))
+                } else {
+                    seed % if all { n.max(1) } else { n.saturating_sub(1).max(1) }
+                };
+                if std::env::var_os("REBORN_STONE_LOG").is_some() {
+                    eprintln!("stone preset {k} of {n}");
+                }
+                k
+            };
+            if let Some((m, _)) = objlib::mat_file_preset(&lib, pick) {
                 if let Some(o) = scene.objects.last_mut() {
                     o.material = m;
                 }
@@ -7331,11 +7358,35 @@ fn lab_fit_centre(scene: &reborn_core::scene::Scene, cam: &reborn_core::scene::C
     }
     c
 }
+/// Bryce seeds its session generator with timeGetTime() when it starts (0x509ae0); ours takes the
+/// same reading at start. REBORN_RNG_SEED fixes it (5822586 replays real/matrng's session).
+static RNG_SEED: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+
+thread_local! {
+    /// The session generator (Axiom's, see reborn_core::axiom_rng), made on first use.
+    static AXIOM: std::cell::RefCell<Option<reborn_core::axiom_rng::AxiomRng>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(windows)]
+fn time_get_time() -> u32 {
+    #[link(name = "winmm")]
+    unsafe extern "system" {
+        fn timeGetTime() -> u32;
+    }
+    unsafe { timeGetTime() }
+}
+
+#[cfg(not(windows))]
+fn time_get_time() -> u32 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u32)
+}
+
 fn main() {
     let bryce = std::env::var("REBORN_BRYCE").map(std::path::PathBuf::from).unwrap_or_else(|_| {
         eprintln!("bryce-reborn: set REBORN_BRYCE to your Bryce 3D folder (the one with Bryce 3D.exe and Data)");
         std::process::exit(2)
     });
+    RNG_SEED.get_or_init(|| std::env::var("REBORN_RNG_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or_else(time_get_time));
     let ws = Workspace::load(&bryce);
     // Interface style: REBORN_MODERN=1/0 wins over the saved preference.
     let modern_on = match std::env::var("REBORN_MODERN").ok().as_deref() {

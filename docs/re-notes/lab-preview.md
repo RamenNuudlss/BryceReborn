@@ -227,8 +227,16 @@ CMath::noise32() at 0x1009b860, the same 64 words matrng/rand.txt recorded at ru
 0x509ae0 overwrites the state with (timeGetTime(), 1, 1) (0x509aeb..0x509b03). Stepping
 matrng's recorded state (2398094896, 5, 4105178571) back four steps gives (5822586, 1, 1): a
 millisecond count, Windows' uptime when that code ran. So a new stone's preset depends on how
-long the machine has been up, and no fixed rule reproduces real's pick; ours stays seeded by the
-stone (repeatable), which is a deliberate difference.
+long the machine has been up.
+
+Ported (crates/reborn-core/src/axiom_rng.rs, main.rs `create`): stepping (5822586, 1, 1) with
+Axiom.dll's table gives the recorded state at step 4, the first stone's draw (16) at step 5 and
+the second stone's 2670210983 (19) at step 10, so every new stone takes four steps and then the
+pick. Ours reads the table from the user's Axiom.dll (VA 0x1009b860, .rdata) at run time, seeds
+with timeGetTime() at start as Bryce does, and runs the same steps: the same rule, and with
+REBORN_RNG_SEED=5822586 the same picks as that real session (16, 19; `axiomrng` example and
+REBORN_STONE_LOG). REBORN_STONE_HASHPICK: the earlier pick by the stone's seed (also the fallback
+when Axiom.dll cannot be read). Stone shapes do not draw from this generator yet.
 
 New objects' material: the cube's and cylinder's remaining error was shading. Real's lit cube
 face equals its floor (151, both at 45° to the sun), ours was 129 (shadow side 43 vs 50). Our
