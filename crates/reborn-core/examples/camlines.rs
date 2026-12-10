@@ -14,6 +14,11 @@ fn main() {
     for (p, q) in reborn_core::wire::camera_strokes(&cam, w, h, -0.01) {
         println!("frame {:.3?} {:.3?} screen {:?}", p, q, pr.segment(p, q));
     }
+    for l in &imp.scene.lights {
+        let b = reborn_core::wire::light_box(l);
+        let (m, c) = reborn_core::wire::light_record(l);
+        println!("light box {:.5?} {:.5?} rec x {:.6?} y {:.6?} z {:.6?} c {:.6?} pos {:.6?}", b[0], b[7], m.x_axis, m.y_axis, m.z_axis, c, l.position);
+    }
     for (p, q) in reborn_core::wire::camera_body(&cam, w, h) {
         println!("body {:.3?} {:.3?}", p, q);
     }

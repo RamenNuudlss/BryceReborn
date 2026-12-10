@@ -270,6 +270,13 @@ outside the repo).
   reaching the rasteriser as faded greys (0x66..0x76) like any line the list add (0x5d327d) takes;
   ours were the unfaded 0x5a. The camera body stays unfaded (fading it scored worse). Arranging
   0.040 -> 0.034, others unchanged. REBORN_WIRE_CAMNOFADE: unfaded.
+- Cone light box from six points: real statue's spotlight matrix (gdb, matrix stack at view
+  +0xc4 during its line adds, lmat.sh) has our axes but origin (6.614782, 6.892208, -2.205331);
+  with it, the bounds of apex, axis end and the four cross points (+-1, -1, 0), (0, -1, +-1) give
+  real's twelve box edges (boxw.sh) to 4e-6, where the full circle missed by 0.0027. Statue
+  0.027 -> 0.026. REBORN_LIGHTBOX_CIRCLE: the circle. Still open: our origin for this light
+  (6.616549, 6.889850, -2.201302) comes from its link to an animated parent and is 0.004 off
+  real's, which leaves the box's near corner 0.7 px out (lightbox_t, camlines examples).
 * **Lights drop ground shadows.** Real statue's faint yellow cone at the top left of its
   camera view is Spotlight 2's outline flattened to y 0: the light itself (at its gdb-read
   position, tlstatue3) is above the view, and its apex on the ground lands on the cone's tip.

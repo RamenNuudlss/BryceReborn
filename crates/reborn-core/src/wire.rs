@@ -604,17 +604,26 @@ pub fn light_box(l: &crate::scene::Light) -> [Vec3; 8] {
     // A cone light's selection box is world-aligned around its cone (real statue, Spotlight 1
     // selected, gdb at 0x5d44f2..0x5d45db (box corners projected for 0x5ef749): x 4.906 .. 7.472,
     // y 5.538 .. 7.359, z -2.955 .. -1.005, the bounds of the apex (0, 1, 0), the axis end
-    // (0, -2, 0) and the full circle of radius 1 at y -1 in the record frame, not the hexagon
-    // drawn). Unturned, that is the 2 x 3 x 2 box of a new spotlight (duck). REBORN_LIGHTBOX_OWN:
+    // (0, -2, 0) and the cross points at y -1 below, in the record frame, not the hexagon drawn).
+    // Unturned, that is the 2 x 3 x 2 box of a new spotlight (duck). REBORN_LIGHTBOX_OWN:
     // the light's own turned box for cone lights too.
     if l.cone.is_some() && !(square_lights() && l.kind == LightKind::SquareSpot) && std::env::var_os("REBORN_LIGHTBOX_OWN").is_none() {
         let (mw, c) = light_record(l);
         let (ax, ay, az) = (mw.x_axis, mw.y_axis, mw.z_axis);
         let ends = [c + ay, c - ay * 2.0];
         let centre = c - ay;
-        let r = Vec3::new(Vec3::new(ax.x, az.x, 0.0).length(), Vec3::new(ax.y, az.y, 0.0).length(), Vec3::new(ax.z, az.z, 0.0).length());
-        let lo = ends[0].min(ends[1]).min(centre - r);
-        let hi = ends[0].max(ends[1]).max(centre + r);
+        // Not the whole circle at y -1 but its four cross points (+-1, -1, 0), (0, -1, +-1): with
+        // the light's matrix as real holds it (gdb, matrix stack at view +0xc4 when its lines are
+        // added: origin (6.614782, 6.892208, -2.205331)), these six points give real statue's box
+        // edges (boxw.sh, adds 0x5d44f2..0x5d45db) to 4e-6, the circle misses by 0.0027.
+        // REBORN_LIGHTBOX_CIRCLE: the whole circle.
+        let (lo, hi) = if std::env::var_os("REBORN_LIGHTBOX_CIRCLE").is_some() {
+            let r = Vec3::new(Vec3::new(ax.x, az.x, 0.0).length(), Vec3::new(ax.y, az.y, 0.0).length(), Vec3::new(ax.z, az.z, 0.0).length());
+            (ends[0].min(ends[1]).min(centre - r), ends[0].max(ends[1]).max(centre + r))
+        } else {
+            let pts = [centre + ax, centre - ax, centre + az, centre - az];
+            (pts.iter().fold(ends[0].min(ends[1]), |a, p| a.min(*p)), pts.iter().fold(ends[0].max(ends[1]), |a, p| a.max(*p)))
+        };
         return std::array::from_fn(|k| Vec3::new(if k & 1 == 0 { lo.x } else { hi.x }, if k & 2 == 0 { lo.y } else { hi.y }, if k & 4 == 0 { lo.z } else { hi.z }));
     }
     let (m, t) = light_frame(l);
