@@ -400,8 +400,16 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
 * **Box and handles.** The selection's bounding box is drawn in faint lines ((102, 32, 32) at
   opacity 0.1: −12, −19, −19 on paper 222), with a black 3 × 3 square on each of its eight corners
   and a 77 grey one on each of the six face centres. A handle sits at floor + 1 of its projected
-  point. All 14 handles of the new ellipsoid land on the real pixels. One object uses its own box;
-  several use the world-aligned box around them (not checked against real).
+  point. All 14 handles of the new ellipsoid land on the real pixels. The box is world-aligned,
+  around each selected object's own (turned) box; a terrain's own box is its whole unit cube,
+  not the span of its heights. Real oldcanyon, a terrain picked at screen (640, 560)
+  (real/akoldsel s1): all six visible handles and the attribute icon column land on real's;
+  the terrain's turned box put the corners 35 px off and the icons 45 px high (view difference
+  0.667 -> 0.119). REBORN_SELBOX_OWN: the object's own box; REBORN_SELBOX_FIT: a terrain's
+  heights. The view fit keeps each object's own box (`object_own_box`).
+  Selecting does not change the Keyframe Indicator (real/akoldsel: s0 and s1 identical there),
+  and the status shows the selection's name (blank for oldcanyon's unnamed terrain) over its
+  polygons, "524288 polygons", as ours.
   REBORN_WIRE_NOHANDLES hides them.
 * **Chiclets.** The 17 × 15 "<name> chiclet" images of docwindow.dat, 13 apart, in the order
   attributes, family, link, target, material, then edit (seen on a light), ungroup (seen on the

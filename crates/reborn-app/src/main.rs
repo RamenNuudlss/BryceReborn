@@ -7237,7 +7237,7 @@ fn lab_fit_centre(scene: &reborn_core::scene::Scene, cam: &reborn_core::scene::C
                 add(b);
             }
             _ => {
-                if let Some(b) = reborn_core::wire::selection_box_with(scene, &[i], &[], &[]) {
+                if let Some(b) = reborn_core::wire::object_own_box(scene, i) {
                     b.iter().for_each(|p| add(*p));
                 }
             }

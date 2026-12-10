@@ -575,7 +575,7 @@ pub fn light_box(l: &crate::scene::Light) -> [Vec3; 8] {
 }
 
 /// The eight world corners of the selection's bounding box (bit 0 = +x, bit 1 = +y, bit 2 = +z): the
-/// object's own box for one object, the world-aligned box around several. None with nothing
+/// world-aligned box around the selected objects' own boxes. None with nothing
 /// selected or only infinite planes.
 pub fn selection_box(scene: &Scene, selected: &[usize], as_box: &[usize]) -> Option<[Vec3; 8]> {
     selection_box_with(scene, selected, as_box, &[])
@@ -585,6 +585,16 @@ pub fn selection_box(scene: &Scene, selected: &[usize], as_box: &[usize]) -> Opt
 /// their own: an object turned to face its track object keeps the box it had before (real/targ1:
 /// the new sphere's wire turns towards the duck, its handles stay where they were).
 pub fn selection_box_with(scene: &Scene, selected: &[usize], as_box: &[usize], rest: &[(usize, Mat3)]) -> Option<[Vec3; 8]> {
+    selection_box_inner(scene, selected, as_box, rest, true)
+}
+
+/// One object's own (turned) box around its outline, as the view fit takes it (real calypso's
+/// fit loop, see the app's `fit_view`), not the world-aligned selection box.
+pub fn object_own_box(scene: &Scene, i: usize) -> Option<[Vec3; 8]> {
+    selection_box_inner(scene, &[i], &[], &[], false)
+}
+
+fn selection_box_inner(scene: &Scene, selected: &[usize], as_box: &[usize], rest: &[(usize, Mat3)], bryce: bool) -> Option<[Vec3; 8]> {
     // A selected group (its bounding boxes are in the selection, numbered after the objects):
     // the handles sit on the outermost group's own box (real arrangingobjectscompleted, umbrella
     // group selected: the largest red box carries them).
@@ -628,7 +638,12 @@ pub fn selection_box_with(scene: &Scene, selected: &[usize], as_box: &[usize], r
         };
         let m = rest.iter().find(|r| r.0 == i).map_or(m, |r| r.1);
         let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
-        if as_box.contains(&i) {
+        // A terrain's box is its whole unit cube, not the span of its heights (real oldcanyon, a
+        // terrain picked at screen (640, 560), real/akoldsel: the top face handle at (117, 85) of
+        // the 240 x 180 view, where the heights' span puts it at (117, 88)). REBORN_SELBOX_FIT:
+        // the heights' span.
+        let unit = bryce && matches!(o.shape, Shape::Terrain(_)) && std::env::var_os("REBORN_SELBOX_FIT").is_none();
+        if as_box.contains(&i) || unit {
             (lo, hi) = (Vec3::splat(-0.5), Vec3::splat(0.5));
         } else {
             for (a, b) in outline(&o.shape) {
@@ -641,9 +656,14 @@ pub fn selection_box_with(scene: &Scene, selected: &[usize], as_box: &[usize], r
         }
         boxes.push(std::array::from_fn(|c| m * Vec3::new(if c & 1 == 0 { lo.x } else { hi.x }, if c & 2 == 0 { lo.y } else { hi.y }, if c & 4 == 0 { lo.z } else { hi.z }) + t));
     }
+    // One object's box is world-aligned too, around its turned box: the turned oldcanyon terrain
+    // above shows corner handles at (91, 92) and (91, 108) and side face handles at (11, 99) and
+    // (176, 102), where its own turned box puts them at (56, 90), (56, 109), (15, 107), (136, 101)
+    // (fitted camera, $TEMP/ui/selfit.py). REBORN_SELBOX_OWN: the object's own box.
+    let own = !bryce || std::env::var_os("REBORN_SELBOX_OWN").is_some();
     match boxes.len() {
         0 => None,
-        1 => Some(boxes[0]),
+        1 if own => Some(boxes[0]),
         _ => {
             let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
             for p in boxes.iter().flatten() {
