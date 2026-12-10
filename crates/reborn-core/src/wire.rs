@@ -1213,7 +1213,7 @@ pub fn path_ribbon(p: &PathLine) -> Vec<(Vec3, Vec3)> {
 /// opacity; real arrangingobjectscompleted (saved in Director's View): a 78 x 74 px square
 /// centred within 3 px of ours, with no depth. Edge 2.1 fits both sizes. REBORN_WIRE_CAMBODY=<edge
 /// length>.
-fn camera_body(cam: &Camera, w: usize, h: usize) -> Vec<(Vec3, Vec3)> {
+pub fn camera_body(cam: &Camera, w: usize, h: usize) -> Vec<(Vec3, Vec3)> {
     let p = Projector::new(cam, w, h);
     // The camera's own wire (0x52f7c0, vtable 0x627c30 +0x190), gdb at 0x5d322b on real
     // arrangingobjectscompleted (eye (-10, 3, 10) looking along (0.707, 0, -0.707)): besides the view
@@ -1250,7 +1250,7 @@ fn camera_body(cam: &Camera, w: usize, h: usize) -> Vec<(Vec3, Vec3)> {
 /// frame's top-left corner at (112, 60) of the 640 x 480 view, the lower right ray meeting the
 /// ground at (206, 363), the frame's right edge meeting it at (628, 325), and the shadow line
 /// from below the camera through both. REBORN_WIRE_CAMLEN=<distance>.
-fn camera_strokes(cam: &Camera, w: usize, h: usize, ground: f32) -> Vec<(Vec3, Vec3)> {
+pub fn camera_strokes(cam: &Camera, w: usize, h: usize, ground: f32) -> Vec<(Vec3, Vec3)> {
     let len = std::env::var("REBORN_WIRE_CAMLEN").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(21.8);
     let p = Projector::new(cam, w, h);
     // Real's corners lie 25 units from the eye along the rays through the view's corners, pan
@@ -1766,8 +1766,24 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         // when underground lines are hidden; that end decides the dots' phase (mask 1 counted from
         // it). REBORN_WIRE_CAMGROUND: cut at the shadow ground as before.
         let cam_cut = if style.hide_underground && std::env::var_os("REBORN_WIRE_CAMGROUND").is_none() { -0.01 } else { style.shadow_y };
+        // Depth-faded like every line the list add takes (0x5d327d: real arrangingobjectscompleted's
+        // camera rays come to the rasteriser as 0x66..0x76 greys, not the unfaded 0x5a).
+        // The body stays unfaded (fading it too takes arrangingobjectscompleted from 0.034 to
+        // 0.086). REBORN_WIRE_CAMNOFADE: unfaded, as before.
+        let cfade = |a: Vec3, b: Vec3, c: [u8; 4]| match fade.filter(|_| std::env::var_os("REBORN_WIRE_CAMNOFADE").is_none()) {
+            Some((near, k)) => {
+                let zm = ((a - pr.pos).dot(pr.fwd) + (b - pr.pos).dot(pr.fwd)) * 0.5;
+                let t = (((zm - near) * k * 256.0) as i32).clamp(0, 256);
+                let mut c = c;
+                for ch in 0..3 {
+                    c[ch] = (c[ch] as i32 + ((202 - c[ch] as i32) * t >> 8)) as u8;
+                }
+                c
+            }
+            None => c,
+        };
         for (a, b) in camera_strokes(cam, w, h, cam_cut) {
-            strokes.push((a, b, style.object, CAMERA_STROKE));
+            strokes.push((a, b, cfade(a, b, style.object), CAMERA_STROKE));
             base.push(style.object);
         }
         for (a, b) in camera_body(cam, w, h) {

@@ -266,6 +266,10 @@ outside the repo).
   its shadow was 5-7 levels too dark (gdb on real's y-major line 0x5e0b60: one blend of
   0xbbbbbb at weight 109 takes paper 222 to 207, real's screen value; a second gave our 198).
   Statue 0.060 -> 0.027. REBORN_PATHDUP: both copies.
+- Camera sight lines depth-faded: gdb on real arrangingobjectscompleted shows the camera's rays
+  reaching the rasteriser as faded greys (0x66..0x76) like any line the list add (0x5d327d) takes;
+  ours were the unfaded 0x5a. The camera body stays unfaded (fading it scored worse). Arranging
+  0.040 -> 0.034, others unchanged. REBORN_WIRE_CAMNOFADE: unfaded.
 * **Lights drop ground shadows.** Real statue's faint yellow cone at the top left of its
   camera view is Spotlight 2's outline flattened to y 0: the light itself (at its gdb-read
   position, tlstatue3) is above the view, and its apex on the ground lands on the cone's tip.
