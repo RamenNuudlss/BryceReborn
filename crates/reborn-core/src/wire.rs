@@ -1795,8 +1795,31 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         // add); a selected object's is 0xb09090 (0x5d40ae). Strokes already on the ground are
         // drawn too. REBORN_WIRE_OLDSHADOW: the earlier fitted shadows (object colour at 0.1).
         let bryce_shadow = bryce_raster() && std::env::var_os("REBORN_WIRE_OLDSHADOW").is_none();
+        // Lights drop shadows like objects: real statue's faint yellow cone at the top left of its
+        // camera view is Spotlight 2's outline at y 0 (its apex (-9.39, 5.17, -3.86) lands on the
+        // cone's tip at (62, 76) of the 480 x 360 view; the light itself is above the view). The
+        // colour is the light's before the depth fade. Lights drawn after the objects (not in
+        // the list order) shadow here too. REBORN_WIRE_LIGHTNOSHADOW: lights drop none.
+        let light_shadows = std::env::var_os("REBORN_WIRE_LIGHTNOSHADOW").is_none();
+        let light_base = |k: usize| -> [u8; 4] {
+            if style.sel_light == Some(k) { style.selected } else { scene.lights.get(k).and_then(|l| l.wire).map(|c| [c[0], c[1], c[2], 255]).unwrap_or([252, 239, 7, 255]) }
+        };
+        let mut sh_strokes = strokes.clone();
+        let mut sh_base = base.clone();
+        if bryce_shadow && light_shadows && style.paper {
+            for (k, l) in scene.lights.iter().enumerate() {
+                if slotted.contains(&k) || (l.wire_hidden && style.sel_light != Some(k)) || (l.parallel.is_some() && !square_lights()) {
+                    continue;
+                }
+                for (a, b, c) in light_strokes(k, l) {
+                    sh_strokes.push((a, b, c, LIGHT_STROKE + k));
+                    sh_base.push(c);
+                }
+            }
+        }
+        let (strokes, base) = (&sh_strokes, &sh_base);
         for (si, (a, b, c, i)) in strokes.iter().enumerate() {
-            if bryce_shadow && *i != CAMERA_STROKE && !(LIGHT_STROKE..CAMERA_STROKE).contains(i) {
+            if bryce_shadow && *i != CAMERA_STROKE && (light_shadows || !(LIGHT_STROKE..CAMERA_STROKE).contains(i)) {
                 k = if *i == prev { k + 1 } else { 0 };
                 prev = *i;
                 if (per_tri(*i) && k % 3 == 0) || sel_over(*i) {
@@ -1804,7 +1827,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                 }
                 layer.next(*i, &mut px);
                 let (fa, fb) = (Vec3::new(a.x, g, a.z), Vec3::new(b.x, g, b.z));
-                let c0 = base[si];
+                let c0 = if (LIGHT_STROKE..CAMERA_STROKE).contains(i) { light_base(i - LIGHT_STROKE) } else { base[si] };
                 let mut sc = if selected.contains(i) && *i < nobj {
                     [0xb0, 0x90, 0x90, c0[3]]
                 } else {

@@ -262,10 +262,11 @@ outside the repo).
   a rung at every point after its first (0x57bdfa). Bryce takes the side from a frame along
   the path (0x57ee10); the horizontal perpendicular used here is within about 15 degrees of
   real's. Statue 0.134 -> 0.109. REBORN_WIRE_NOPATHS: none.
-* **Open: statue's Spotlight 2 cone.** Real draws a faint yellow cone near the top left of
-  statue's camera view. Real's Spotlight 2 world frame (tlstatue3) is at (-8.4884, 4.9549,
-  -3.5116), as ours, which projects above the view; its line adds do not go through
-  0x5d30a0. Not explained yet.
+* **Lights drop ground shadows.** Real statue's faint yellow cone at the top left of its
+  camera view is Spotlight 2's outline flattened to y 0: the light itself (at its gdb-read
+  position, tlstatue3) is above the view, and its apex on the ground lands on the cone's tip.
+  Shadows use the light's colour before the depth fade, like an object's. Statue 0.109 ->
+  0.098, calypso 0.015 -> 0.009. REBORN_WIRE_LIGHTNOSHADOW: none.
 * **Strokes blend into the paper itself.** The document's wireframe is drawn on its own paper
   (tiled from its corner) instead of a transparent layer, and each stroke pixel takes Bryce's
   integer blend (0x5e1230..: pair + (((colour - pixel) * weight) >> 8) on 0x00RRGGBB words in
