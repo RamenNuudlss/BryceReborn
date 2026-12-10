@@ -425,12 +425,26 @@ impl MatLab {
     /// 0.499 grey, ambient / specular colours white, spec exp 0.8, transparency colour white),
     /// then values 0x1c apart from +0x254 (diffusion 1.0, ambience 0.1965, the rest 0).
     pub fn lab_floor() -> Material {
-        let mut m = Material::matte(Vec3::splat(0.499));
+        Self::lab_floor_coloured(0.499)
+    }
+
+    fn lab_floor_coloured(grey: f32) -> Material {
+        let mut m = Material::matte(Vec3::splat(grey));
         m.diffuse = 1.0;
         m.ambient = 0.1965;
         m.ambient_color = Some(Vec3::ONE);
         m.specular = 0.0;
         m
+    }
+
+    /// Bryce's default material, which new objects and a selected group open with: the floor's
+    /// values with a diffuse colour of 127/255 (0.49803924 as the float read from labgrp/labdump.bin,
+    /// material 0x22b3f58 +0x178; the floor's is 0.499). The group preview's terrain walls were a level
+    /// brighter than real at 0.499 (preview error 0.14 -> 0.00).
+    /// REBORN_DEFMAT_499 keeps the floor's 0.499.
+    pub fn lab_default() -> Material {
+        let c = if std::env::var_os("REBORN_DEFMAT_499").is_none() { 127.0 / 255.0 } else { 0.499 };
+        Self::lab_floor_coloured(c)
     }
 
     /// Bryce's preview: the material on a sphere over a grey floor under a blue sky.

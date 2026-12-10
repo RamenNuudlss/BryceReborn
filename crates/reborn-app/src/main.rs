@@ -1960,7 +1960,7 @@ impl App {
             // labcube2: the selection's material 0.498 grey, diffusion 1, ambience 0.1965, white
             // colours) carry the same values as the lab floor (matlab::MatLab::lab_floor).
             // REBORN_NEWMAT_MATTE keeps the earlier matte 0.5.
-            material: if std::env::var_os("REBORN_NEWMAT_MATTE").is_some() { reborn_core::material::Material::matte(Vec3::splat(0.5)) } else { matlab::MatLab::lab_floor() },
+            material: if std::env::var_os("REBORN_NEWMAT_MATTE").is_some() { reborn_core::material::Material::matte(Vec3::splat(0.5)) } else { matlab::MatLab::lab_default() },
             xform: Xform::from_world(
                 if name.starts_with("2d V") || name == "2d pict" {
                     Mat3::from_rotation_x(std::f32::consts::FRAC_PI_2) * Mat3::from_diagonal(scale)
@@ -4860,7 +4860,7 @@ impl App {
             // the lab default; the base's own is 0.953 white). Only checked with members whose
             // materials differ. REBORN_LAB_GROUPFIRST keeps the first member's material.
             let multi = self.sel_all().len() > 1 && std::env::var_os("REBORN_LAB_GROUPFIRST").is_none();
-            let mat = if multi { matlab::MatLab::lab_floor() } else { o.material.clone() };
+            let mat = if multi { matlab::MatLab::lab_default() } else { o.material.clone() };
             self.matlab = matlab::MatLab::open(&self.bryce, &mat);
             if let Some(l) = self.matlab.as_mut() {
                 l.guide = self.ws.guide_time;

@@ -279,6 +279,10 @@ outside the repo).
   (z, then y, then x). Real's lab cube preview looks down a vertical edge from the diagonal, an
   exact x / z tie, and shows the -z face there. Cube preview error 0.28 -> 0.01.
   REBORN_CUBETIE_X: x first.
+* **Default material grey.** New objects and a selected group open with diffuse colour 127/255
+  (0.49803924, read from real's lab dump), not the lab floor's 0.499: the group preview's terrain
+  was a level too bright. Preview error group 0.14 -> 0.00, cube 0.01 -> 0.00, cylinder 0.09 -> 0.00.
+  REBORN_DEFMAT_499: 0.499.
 * **Plane grid order.** Real draws a plane's nine lines along z, then the nine along x
   (tlprobe10.sh on statue); ours did them in pairs (REBORN_WIRE_PLANEPAIRS). Not measurable.
   Open: statue's grid lines in the top-right corner sit up to a pixel up and right in real
