@@ -221,6 +221,15 @@ first stone, and the first stone's preset differs between sessions (16 here, 18 
 reproducible. Ours keeps the seeded pick, limited to the first count - 1 presets
 (REBORN_STONE_ALLPRESETS: all of them).
 
+Where the generator's state comes from: CMath::gs() (Axiom.dll 0x10038bd0) returns the global
+CRndSeed at 0x100d3f90, which Axiom's static initialiser sets to (0, 1, 1); the table is
+CMath::noise32() at 0x1009b860, the same 64 words matrng/rand.txt recorded at run time. The exe's
+0x509ae0 overwrites the state with (timeGetTime(), 1, 1) (0x509aeb..0x509b03). Stepping
+matrng's recorded state (2398094896, 5, 4105178571) back four steps gives (5822586, 1, 1): a
+millisecond count, Windows' uptime when that code ran. So a new stone's preset depends on how
+long the machine has been up, and no fixed rule reproduces real's pick; ours stays seeded by the
+stone (repeatable), which is a deliberate difference.
+
 New objects' material: the cube's and cylinder's remaining error was shading. Real's lit cube
 face equals its floor (151, both at 45° to the sun), ours was 129 (shadow side 43 vs 50). Our
 Create palette gave new objects matte 0.5. Real's lab dumps of new objects (labcyl, labcube2)
