@@ -278,6 +278,12 @@ outside the repo).
   at the add, gdb on real statue) depth-faded toward 0xcacaca. Statue's pinkish lines at the
   bottom are selected Spotlight 1's box, from the corner handle at (837, 684). Statue 0.069
   -> 0.060. REBORN_WIRE_OLDSELBOX: the earlier fit, (102, 32, 32) at 0.1.
+* **Modern interface checked against classic.** REBORN_MODERN=1 (or F11) shows the same
+  workspace frame in a resizable window: duck's opening wireframe snapshot in modern mode
+  (800 x 598) equals the classic 1280 x 1024 screen's frame at (240, 232) in every pixel.
+  Clicks map back with the inverse of the drawing transform (to_ws: floor((x - dx) / k),
+  drawing samples floor((x + 0.5 - dx) / k)); at whole-number scales the two always agree,
+  at fractional ones they can differ by one interface pixel. Not yet driven live in a window.
 * **Strokes blend into the paper itself.** The document's wireframe is drawn on its own paper
   (tiled from its corner) instead of a transparent layer, and each stroke pixel takes Bryce's
   integer blend (0x5e1230..: pair + (((colour - pixel) * weight) >> 8) on 0x00RRGGBB words in
