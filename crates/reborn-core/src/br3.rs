@@ -551,6 +551,8 @@ pub struct Import {
     /// The scene object each object is linked to (its member list is owned by that object, as
     /// duck's Sphere 1 under Mesh 1), by scene index; None at the top level or under a group.
     pub link_parent: Vec<Option<usize>>,
+    /// Lights linked to a camera (indices into scene.lights), carried with it at the last frame.
+    pub camera_lights: Vec<usize>,
 }
 
 /// File locations of one object's placement: record M1/t1 (kept), M2 at 0x17c and t2 at 0x1c4,
@@ -2303,6 +2305,21 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
         let cam = import_at_inner(b.clone(), Some(t), false).ok().map(|i| i.scene.camera);
         let mut imp = import_at_inner(b, None, false)?;
         if let Some(c) = cam {
+            // Lights linked to the camera keep their saved place but their frame moves with the
+            // camera's step to the last frame, translation only: real statue's Spotlight 1 matrix
+            // (gdb, matrix stack during its line adds, lmat.sh) has origin (6.614782, 6.892208,
+            // -2.205331), the record's centre plus exactly the camera's (-0.001767, 0.002358,
+            // -0.004029), and the record's axes. REBORN_LASTFRAME_LIGHTSTAY: frames stay.
+            if std::env::var_os("REBORN_LASTFRAME_LIGHTSTAY").is_none() {
+                let d = c.position - imp.scene.camera.position;
+                for &k in &imp.camera_lights {
+                    if let Some(l) = imp.scene.lights.get_mut(k) {
+                        if l.mat_frame != (Mat3::IDENTITY, Vec3::ZERO) {
+                            l.mat_frame.1 += d;
+                        }
+                    }
+                }
+            }
             imp.scene.camera = c;
         }
         return Ok(imp);
@@ -3973,6 +3990,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
             })
             .collect()
     };
+    let camera_lights: Vec<usize> = light_ptrs.iter().enumerate().filter(|(_, p)| groups.parent.get(p).is_some_and(|q| cams.iter().any(|c| c.ptr == *q))).map(|(k, _)| k).collect();
     let link_parent: Vec<Option<usize>> = object_ptrs.iter().map(|ptr| groups.parent.get(ptr).and_then(|p| object_ptrs.iter().position(|q| q == p))).collect();
     // Groups saved selected: their members open selected (real/gsel).
     let sel_groups: Vec<u32> = if std::env::var_os("REBORN_NOGROUPSEL").is_some() { Vec::new() } else { raw.iter().filter(|o| o.class == "C3dGroupType" && group_selected_bit(&o.data) == Some(true)).map(|o| o.ptr).collect() };
@@ -4001,7 +4019,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
         })
         .collect();
     let box_groups: Vec<u32> = box_tops.iter().map(|t| tops.iter().position(|x| x == t).map_or(0, |k| k as u32 + 1)).collect();
-    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub, wire_only, group_boxes, group_ticks, light_volumes, light_fit, wire_order, light_slots, origin_lines }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, in_director, camera_hidden: persp_flags.is_some_and(|f| f & 0x14 != 0) && std::env::var_os("REBORN_CAMSHOWN").is_none(), path_lines: { let mut seen = std::collections::HashSet::new(); raw.iter().filter(|o| seen.insert(o.ptr) || std::env::var_os("REBORN_PATHDUP").is_some()).filter_map(|o| { let nodes = path_nodes.get(&o.ptr)?; Some(crate::wire::PathLine { points: (0..=40).map(|k| path_eval(nodes, (nodes.len() - 1) as f64 * k as f64 / 40.0)).collect(), nodes: nodes.len(), colour: family_colour(&o.data, record_le(&o.class, &o.data)) }) }).collect() }, other_camera, sky_chips, info, sky_widgets, object_groups, box_groups, object_chains, box_chains, group_names: raw.iter().filter(|o| o.class == "C3dGroupType").map(|o| (o.ptr, o.name.clone())).collect(), selected, selected_lights, locked, link_parent, key_times: KEY_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())), track_times: TRACK_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())) })
+    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub, wire_only, group_boxes, group_ticks, light_volumes, light_fit, wire_order, light_slots, origin_lines }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, in_director, camera_hidden: persp_flags.is_some_and(|f| f & 0x14 != 0) && std::env::var_os("REBORN_CAMSHOWN").is_none(), path_lines: { let mut seen = std::collections::HashSet::new(); raw.iter().filter(|o| seen.insert(o.ptr) || std::env::var_os("REBORN_PATHDUP").is_some()).filter_map(|o| { let nodes = path_nodes.get(&o.ptr)?; Some(crate::wire::PathLine { points: (0..=40).map(|k| path_eval(nodes, (nodes.len() - 1) as f64 * k as f64 / 40.0)).collect(), nodes: nodes.len(), colour: family_colour(&o.data, record_le(&o.class, &o.data)) }) }).collect() }, other_camera, sky_chips, info, sky_widgets, object_groups, box_groups, object_chains, box_chains, group_names: raw.iter().filter(|o| o.class == "C3dGroupType").map(|o| (o.ptr, o.name.clone())).collect(), selected, selected_lights, locked, link_parent, camera_lights, key_times: KEY_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())), track_times: TRACK_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())) })
 }
 
 /// Terrain record: 900-byte header then an N×N grid of 16-bit heights.
