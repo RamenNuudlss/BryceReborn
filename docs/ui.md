@@ -1702,16 +1702,20 @@ captures of duck (large layout) and oldcanyon (small layout):
 - **Grid:** grid0..28 are relative to "preset grid" (first cell at 25, 142). Each holds a
   preview shrunk to 63 x 42 with a triangle filter (2.0..2.9 mean error per cell). The scroll
   arrow ("scroll down" at "scroll item") covers grid29; 29 presets show per page.
-- **Big preview:** the current sky, rendered live: a level view of the horizon with a grey
-  ball 14 px below it. The view faces 315 degrees round from -z, fitted on duck (preview error
-  41 at 0 degrees, 3.7 at 315; oldcanyon 12.4).
+- **Big preview:** the current sky in real's own preview world (gdb, skyprobe2.sh / skyprobe3.sh
+  on oldcanyon and duck): the lab camera at (3.25, 1.25, -3.25) looking level along (-0.7071, 0,
+  0.7071), 48 degrees across the 130 pixels, a ball of radius 0.2 at (0, 0.8, 0) in the lab's
+  default material, no visible floor, pixel-corner samples with the antialiasing sweep. A sky
+  with Link Sun to View has its sun turned with this camera. Preview error duck 3.70 -> 0.00,
+  oldcanyon 12.37 -> 0.00. REBORN_SKYLIB_FITPREV: the fitted view (REBORN_SKYLIB_PREV tunes it);
+  REBORN_SKYLIB_WORLDSUN: the linked sun left in the world; REBORN_SKYLIB_FLOOR: the lab floor.
 - **Picking and OK:** clicking a cell frames it in 1 px pure red just outside its 63 x 42 and
   shows its preview and CPresetDescr name (real duck, grid5: "Psychedelic Sunset"). OK swaps
   the preset's sky and sun records into the scene file's records (same sizes only) and
   re-imports the sky. The preset's cloud textures are not carried over. After OK on duck the
   nano preview matches the real one to 0.01 mean per pixel.
 
-Diffs against the real window (mean per pixel): duck 1.14, oldcanyon 1.67; outside the
+Diffs against the real window (mean per pixel): duck 0.92, oldcanyon 0.92; outside the
 preview 0.98 on both; duck with grid5 picked 1.09 (the name in "preset name"'s own helvetica
 20, 1 px left of the element).
 
