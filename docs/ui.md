@@ -262,6 +262,10 @@ outside the repo).
   a rung at every point after its first (0x57bdfa). Bryce takes the side from a frame along
   the path (0x57ee10); the horizontal perpendicular used here is within about 15 degrees of
   real's. Statue 0.134 -> 0.109. REBORN_WIRE_NOPATHS: none.
+  Each path once: statue's C3dPath record comes twice in the file's list, and drawn twice
+  its shadow was 5-7 levels too dark (gdb on real's y-major line 0x5e0b60: one blend of
+  0xbbbbbb at weight 109 takes paper 222 to 207, real's screen value; a second gave our 198).
+  Statue 0.060 -> 0.027. REBORN_PATHDUP: both copies.
 * **Lights drop ground shadows.** Real statue's faint yellow cone at the top left of its
   camera view is Spotlight 2's outline flattened to y 0: the light itself (at its gdb-read
   position, tlstatue3) is above the view, and its apex on the ground lands on the cone's tip.
