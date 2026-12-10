@@ -1942,3 +1942,8 @@ Picture textures in material presets: see Materials OK above.
 
 REBORN_OBJLIB_OFF: the triangle does nothing. REBORN_OBJLIB_PREV=floor,height,fov overrides
 the preview fit.
+
+- Modern window clicks: `to_ws` maps a window pixel through its centre (x + 0.5), the same rule
+  `redraw_modern` uses to pick the interface pixel it draws there. Before, at fractional scales
+  (e.g. 1.37) about a third of window columns clicked the neighbouring interface pixel; whole
+  scales were already exact. REBORN_CLICK_FLOOR: the old corner mapping.

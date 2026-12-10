@@ -102,7 +102,12 @@ const CAMERA_CONTROLS: [&str; 4] = ["trackball control", "camera YZ control", "c
 
 fn to_ws(x: f64, y: f64) -> (i32, i32) {
     let (k, dx, dy) = *VIEW.lock().unwrap();
-    (((x - dx) / k).floor() as i32, ((y - dy) / k).floor() as i32 + native_menu::offset())
+    // A click hits the interface pixel drawn under it: redraw_modern samples window pixel x at
+    // its centre x + 0.5, so the click does too. Without it, at a scale like 1.37 about a third of
+    // the window columns clicked the neighbouring interface pixel (whole scales are unaffected).
+    // REBORN_CLICK_FLOOR: the window pixel's corner.
+    let c = if std::env::var_os("REBORN_CLICK_FLOOR").is_some() { 0.0 } else { 0.5 };
+    (((x + c - dx) / k).floor() as i32, ((y + c - dy) / k).floor() as i32 + native_menu::offset())
 }
 
 /// Device pixels per interface pixel (whole numbers only, so the art stays sharp).
