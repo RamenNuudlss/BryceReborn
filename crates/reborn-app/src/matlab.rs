@@ -45,7 +45,20 @@ pub enum Slot {
 impl Slot {
     fn same(&self, o: &Slot) -> bool {
         match (self, o) {
-            (Slot::Proc(a), Slot::Proc(b)) => std::sync::Arc::ptr_eq(&a.0, &b.0),
+            // Two records of one texture are one slot: real oldcanyon's Terrain 5 keeps its bump
+            // channel's "WAVE60" in a record of its own beside the colour channels' "WAVE60" (same
+            // name and placement), and real's lab shows a single tray A with Bump Height on A
+            // (real/labp). REBORN_LAB_SLOTPTR: one slot per record.
+            (Slot::Proc(a), Slot::Proc(b)) => {
+                std::sync::Arc::ptr_eq(&a.0, &b.0)
+                    || (std::env::var_os("REBORN_LAB_SLOTPTR").is_none()
+                        && !a.0.name.is_empty()
+                        && a.0.name == b.0.name
+                        && a.0.mapping.mode == b.0.mapping.mode
+                        && a.0.mapping.scale == b.0.mapping.scale
+                        && a.0.mapping.offset == b.0.mapping.offset
+                        && a.0.mapping.quat == b.0.mapping.quat)
+            }
             (Slot::Pict(a, _), Slot::Pict(b, _)) => std::sync::Arc::ptr_eq(a, b),
             _ => false,
         }

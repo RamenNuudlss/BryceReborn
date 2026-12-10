@@ -236,7 +236,16 @@ pick. Ours reads the table from the user's Axiom.dll (VA 0x1009b860, .rdata) at 
 with timeGetTime() at start as Bryce does, and runs the same steps: the same rule, and with
 REBORN_RNG_SEED=5822586 the same picks as that real session (16, 19; `axiomrng` example and
 REBORN_STONE_LOG). REBORN_STONE_HASHPICK: the earlier pick by the stone's seed (also the fallback
-when Axiom.dll cannot be read). Stone shapes do not draw from this generator yet.
+when Axiom.dll cannot be read). Stone shapes do not draw from this generator yet. With a seed whose first
+pick is labstone's preset 18 (REBORN_RNG_SEED=21937), the stone's lab preview matches real's
+exactly (labstonep.sh: preview 0.00, screen 0.18; the earlier seeded pick gave 13.64 / 0.56).
+
+One texture, two records: oldcanyon's Terrain 5 keeps its bump channel's "WAVE60" in a texture
+record of its own beside the colour channels' "WAVE60" (same name and placement; the bump
+block's selector picks its slot A). Real's lab shows one tray, A, with Bump Height on A; ours
+showed a second tray B. matlab.rs now treats records of the same name and placement as one slot:
+lab screen error 0.54 -> 0.11 (labexp.sh), the other lab captures unchanged.
+REBORN_LAB_SLOTPTR: one slot per record.
 
 New objects' material: the cube's and cylinder's remaining error was shading. Real's lit cube
 face equals its floor (151, both at 45° to the sun), ours was 129 (shadow side 43 vs 50). Our
