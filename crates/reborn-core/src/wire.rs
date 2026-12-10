@@ -1427,11 +1427,34 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                 Some(c) => Some((c.position, c.target - c.position)),
                 None => pr.ortho.is_none().then_some((pr.pos, pr.fwd)),
             };
+            // Turned by the camera's whole frame: real statue's camera looks 47 degrees down and its
+            // fade range (gdb on the view, +0x1ec / +0x1f0: near -3.2549, far 21.3006) needs the
+            // cube's pitch (and the lights below); for a level camera this is the heading turn.
+            // REBORN_WIRE_FADEHEADING: heading only, as before.
             if let Some((cp, cf)) = cam {
-                let f = Vec3::new(cf.x, 0.0, cf.z).normalize_or_zero();
-                let e = Vec3::new(f.x.abs() + f.z.abs(), 1.0, f.x.abs() + f.z.abs());
+                let e = if std::env::var_os("REBORN_WIRE_FADEHEADING").is_some() {
+                    let f = Vec3::new(cf.x, 0.0, cf.z).normalize_or_zero();
+                    Vec3::new(f.x.abs() + f.z.abs(), 1.0, f.x.abs() + f.z.abs())
+                } else {
+                    let f = cf.normalize_or_zero();
+                    let r = f.cross(Vec3::Y).normalize_or_zero();
+                    let (r, u) = if r.length_squared() > 0.5 { (r, r.cross(f)) } else { (Vec3::X, Vec3::Z) };
+                    r.abs() + u.abs() + f.abs()
+                };
                 add(cp - e);
                 add(cp + e);
+            }
+            // Each light (not the sun, already in) as its local -0.5..0.5 cube through its frame:
+            // with these, statue's range comes out at -3.2556 / 21.2991. REBORN_WIRE_FADENOLIGHTS:
+            // none.
+            if std::env::var_os("REBORN_WIRE_FADENOLIGHTS").is_none() {
+                for l in scene.lights.iter().filter(|l| l.parallel.is_none()) {
+                    let (m, t) = light_frame(l);
+                    for k in 0..8 {
+                        let c = Vec3::new(if k & 1 == 0 { -0.5 } else { 0.5 }, if k & 2 == 0 { -0.5 } else { 0.5 }, if k & 4 == 0 { -0.5 } else { 0.5 });
+                        add(m * c + t);
+                    }
+                }
             }
         }
         // One world-aligned box for the scene, then its eight corners in camera space.

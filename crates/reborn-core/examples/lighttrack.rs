@@ -7,7 +7,7 @@ fn main() {
     let steps: usize = a.get(3).and_then(|v| v.parse().ok()).unwrap_or(40);
     for (i, l) in reborn_core::br3::import(bytes.clone()).unwrap().path_lines.iter().enumerate() {
         for (k, p) in l.points.iter().enumerate() {
-            println!("path {i} {k} {:.3?}", p);
+            println!("path {i} {k} {:.3?} col {:?} nodes {}", p, l.colour, l.nodes);
         }
     }
     for s in 0..=steps {

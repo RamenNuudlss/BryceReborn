@@ -267,6 +267,12 @@ outside the repo).
   position, tlstatue3) is above the view, and its apex on the ground lands on the cone's tip.
   Shadows use the light's colour before the depth fade, like an object's. Statue 0.109 ->
   0.098, calypso 0.015 -> 0.009. REBORN_WIRE_LIGHTNOSHADOW: none.
+* **The depth fade's scene box takes in the lights and the camera's full turn.** gdb on
+  real statue's view (+0x1ec / +0x1f0) gives the fade range -3.2549 .. 21.3006, which needs
+  each light's -0.5..0.5 cube through its frame and the camera's unit cube turned by its
+  whole frame (it looks 47 degrees down); ours is now -3.2560 .. 21.2995. The colour fields
+  match real's (line 0x555555, shadow 0xb2b2b2, target 0xcacaca). Statue 0.098 -> 0.069,
+  others unchanged. REBORN_WIRE_FADEHEADING / REBORN_WIRE_FADENOLIGHTS: the old box.
 * **Strokes blend into the paper itself.** The document's wireframe is drawn on its own paper
   (tiled from its corner) instead of a transparent layer, and each stroke pixel takes Bryce's
   integer blend (0x5e1230..: pair + (((colour - pixel) * weight) >> 8) on 0x00RRGGBB words in
