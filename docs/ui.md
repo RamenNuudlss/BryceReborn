@@ -1727,6 +1727,12 @@ REBORN_SKYLIB_OFF: the triangle does nothing. REBORN_SKYLIB_CENTRE: the window i
 
 ## Objects preset library (objmatpresets.dat)
 
+* **Empty previews.** Both libraries draw the lab world (docs/re-notes/lab-preview.md) with
+  one sample per pixel through its corner: the Objects library without the ball (preview error
+  against real/olib/s1 7.58 -> 0.00), the Materials library with the ball in the default material,
+  127/255 grey (real/mlib 0.84 -> 0.04). REBORN_OBJLIB_FITVIEW: the old fitted Objects view;
+  REBORN_OBJLIB_CENTRE: pixel centres; REBORN_OBJLIB_BALL499: the floor's 0.499 grey.
+
 The triangle right of the Create title ("create plopup") opens the Objects library at the same
 place as the Sky&Fog one (duck: 395, 237). Code: crates/reborn-app/src/objlib.rs. Matched
 against a real duck capture:

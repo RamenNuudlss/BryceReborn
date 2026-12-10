@@ -135,7 +135,8 @@ pub fn empty_preview(kind: Kind) -> Image {
 }
 
 fn render96(sc: &reborn_core::scene::Scene) -> Image {
-    let rgb = sc.render(&reborn_core::render::RenderSettings { width: 96, height: 96, aa: 1, max_depth: 2 });
+    let rs = reborn_core::render::RenderSettings { width: 96, height: 96, aa: 1, max_depth: 2 };
+    let rgb = sc.render(&rs);
     Image { w: 96, h: 96, px: rgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect() }
 }
 
@@ -244,7 +245,7 @@ fn preview_scene(kind: Kind) -> reborn_core::scene::Scene {
                 // 8.11 to 0.84. A selection's material replaces it (selection_preview).
                 // REBORN_OBJLIB_FITBALL keeps the fitted 0.7 grey.
                 if std::env::var_os("REBORN_OBJLIB_FITBALL").is_none() {
-                    sc.objects[1].material = crate::matlab::MatLab::lab_floor();
+                    sc.objects[1].material = if std::env::var_os("REBORN_OBJLIB_BALL499").is_some() { crate::matlab::MatLab::lab_floor() } else { crate::matlab::MatLab::lab_default() };
                 }
             }
         } else {
@@ -252,9 +253,26 @@ fn preview_scene(kind: Kind) -> reborn_core::scene::Scene {
         sc.objects.push(Object { csg: None, name: "ball".into(), shape: Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, material: reborn_core::material::Material::matte(Vec3::splat(g(3, 0.7))), xform: Xform::from_world(m, Vec3::new(0.0, 1.0, 0.0)), wire: None });
         sc.camera = Camera::look(Vec3::new(0.0, g(4, 1.1), 3.4), Vec3::new(0.0, 1.0, 0.0), g(5, 50.0));
         }
+    } else if std::env::var_os("REBORN_OBJLIB_FITVIEW").is_none() && k.is_empty() {
+        // The Objects library's empty preview is the same lab world without the ball: lab camera,
+        // lab sky with its white haze band, lab floor. Against real/olib/s1 (duck) the preview
+        // error falls from 7.58 (fitted level view, flat sky) to 0.00 with the corner samples
+        // below. REBORN_OBJLIB_FITVIEW keeps the fitted view.
+        sc.camera = Camera::look(Vec3::new(3.25, 1.25, -3.25), Vec3::new(0.0, 1.25, 0.0), 48.0);
+        sc.sky.sun_dir = Vec3::new(1.0, 1.0, 0.0).normalize();
+        sc.sky.sun_color = Vec3::ONE;
+        crate::matlab::MatLab::lab_sky(&mut sc.sky);
+        sc.objects[0].material = crate::matlab::MatLab::lab_floor();
     } else {
         let h = g(1, 1.0);
         sc.camera = Camera::look(Vec3::new(0.0, h, 3.4), Vec3::new(0.0, h, 0.0), g(2, 65.0));
+    }
+    // Each pixel's one sample goes through its corner, as in the Materials Lab (matlab.rs), every
+    // pixel traced: Materials library 0.84 -> 0.04 (with the default grey 127/255 ball; the
+    // adaptive cells give 0.34), Objects 0.63 -> 0.00. REBORN_OBJLIB_CENTRE: pixel centres.
+    if std::env::var_os("REBORN_OBJLIB_CENTRE").is_none() {
+        sc.sample_corner = true;
+        sc.jitter_grid = false;
     }
     sc
 }
