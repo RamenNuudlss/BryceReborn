@@ -1981,3 +1981,15 @@ the preview fit.
   count). Real statue's "Spotlight 1" is 65 px of ink; ours at 14 px was 69, now 64. The line still
   sits about 0.6 px left of real's: unexplained (whole-pixel glyph pens were tried and are worse
   on every line). REBORN_INFO_NAME14: 14 px.
+
+- Centred text placement (draw_text, txel flag 0x80). Axiom draws a string into its own image
+  with the string's ink box at the image origin: gdb at COutlineFont::Draw 0x1008a1ff on real
+  statue (real/txpen.sh) gives the start pen as minus the ink box's left and top, e.g. "32
+  polygons" at 14 px (-0.369, 10.076) = -(0.02637, 0.71973) em x 14, the box being the union of
+  the glyph boxes (0x10087f00 over 0x10087540, control points included; OutlineFont::ink_box gives
+  the same numbers). That image lands on whole pixels: the ink box's left is rect left +
+  floor((rect width - ink width) / 2) + 1/2 and its top rect top + 1/2 in our pixel convention,
+  which fits all seven status lines of five scenes where centring the advance width (rounded) was
+  up to 1 px out, and explains the half-pixel spread between help strings of one size (each
+  string's own ink top). Status text error 5.6 -> 1.0 per scene; pixels off by more than 3 on
+  the whole screen about 40% fewer in every wf_ scene. REBORN_TEXT_OLDPLACE: as before.

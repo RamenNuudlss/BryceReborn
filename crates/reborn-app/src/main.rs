@@ -438,6 +438,20 @@ impl Workspace {
             Some(v) if v.starts_with("frac") => half + v[4..].parse::<f32>().unwrap_or(0.0),
             _ => half.round(),
         };
+        // Axiom draws the string into its own image with the string's ink box at the image's
+        // origin (gdb at 0x1008a1ff on real statue: pen = minus the ink box's left and top, e.g.
+        // "32 polygons" (-0.369, 10.076) at 14 px), and that image lands on whole pixels: real's
+        // ink left is rect left + floor((rect width - ink width) / 2) + 1/2 and its ink top rect
+        // top + 1/2 in our pixel convention, fitted to the seven status lines of five scenes
+        // (each within 0.1 px) where round-centring the advance width was up to 1 px out.
+        // REBORN_TEXT_OLDPLACE: advance-width centring and the ceil(0.75 size) baseline.
+        if flags & 0x80 != 0 && std::env::var_os("REBORN_TEXT_OLDPLACE").is_none() {
+            let (il, it, ir, _) = font.ink_box(s, size);
+            let left = (p.x + r.left) as f32 + ((r.width() as f32 - (ir - il)) / 2.0).floor() + 0.5;
+            let top = (p.y + r.top) as f32 + 0.5;
+            font.draw(px, ws_w(), ws_h(), left - il, top - it, s, size, st.argb);
+            return;
+        }
         let x = if flags & 0x80 != 0 { (p.x + r.left) as f32 + half } else { (p.x + r.left) as f32 };
         // REBORN_TEXT_DY=<px>: measuring offset on the baseline.
         let base = (p.y + r.top) as f32 + (0.75 * size).ceil() + std::env::var("REBORN_TEXT_DY").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);

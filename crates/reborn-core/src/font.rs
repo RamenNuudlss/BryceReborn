@@ -90,6 +90,31 @@ impl OutlineFont {
         (lo, hi)
     }
 
+    /// Ink box of a string in pixels from its pen start and baseline at `size` px per em:
+    /// (left, top, right, bottom), control points included, as Axiom's string box (0x10087f00
+    /// unions the glyph boxes of 0x10087540; real "32 polygons" at 14 px: left 0.02637 em, top
+    /// -0.71973, right 5.79639, bottom 0.21777 by gdb, the same as these).
+    pub fn ink_box(&self, s: &str, size: f32) -> (f32, f32, f32, f32) {
+        let (mut l, mut t, mut r, mut b, mut pen) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN, 0.0);
+        for c in s.chars() {
+            let g = self.glyph(c);
+            for cont in self.contours(g) {
+                for (p, _) in cont {
+                    l = l.min(pen + p[0] * size);
+                    r = r.max(pen + p[0] * size);
+                    t = t.min(p[1] * size);
+                    b = b.max(p[1] * size);
+                }
+            }
+            pen += self.adv.get(g).copied().unwrap_or(0.0) * size;
+        }
+        if l > r {
+            (0.0, 0.0, 0.0, 0.0)
+        } else {
+            (l, t, r, b)
+        }
+    }
+
     /// The glyph's contours as point lists with on-curve flags.
     fn contours(&self, g: usize) -> Vec<Vec<([f32; 2], bool)>> {
         let a = self.loca.get(g).copied().unwrap_or(0) as usize;
