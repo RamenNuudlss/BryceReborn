@@ -1963,3 +1963,9 @@ the preview fit.
   statue's wireframe draws Sphere 1 from its record (centre (-0.4971771, 2.9765034, -0.3669174),
   wstprobe.sh at 0x5d30a0); our position-track evaluation at fraction 0.998 gave (-0.5000, 2.9827,
   -0.3667). statue wireframe: 326 pixels off by more than 3 -> 38. REBORN_OBJTRACK: evaluate the tracks.
+
+- Classic / modern switch (F11), live-tested on Windows: create a sphere, orbit with the trackball,
+  switch both ways. The selection's attribute buttons (A, M, ...) are placed with the document, so a
+  layout change now also updates the document: before, they stayed at the old layout's position (a
+  stray column left of the classic workspace, and none in the modern window after switching back).
+  REBORN_RELAYOUT_NODOC: palettes only.

@@ -6386,6 +6386,12 @@ impl App {
         if (lay().sw, lay().sh) != want {
             set_layout(Some(want), None);
             self.ws.relayout();
+            // The selection's attribute buttons (A, M, ...) are placed with the document: after the
+            // switch from the modern window to the full screen they stayed where the window had them
+            // (live test, F11 with a sphere selected). REBORN_RELAYOUT_NODOC: palettes only.
+            if std::env::var_os("REBORN_RELAYOUT_NODOC").is_none() {
+                self.update_doc();
+            }
         }
         let frame = self.frame();
         let Some(surface) = &mut self.surface else { return };
@@ -6413,6 +6419,9 @@ impl App {
         if (lay().sw, lay().sh) != (lay().aw + 160, lay().ah + 118) {
             set_layout(None, None);
             self.ws.relayout();
+            if std::env::var_os("REBORN_RELAYOUT_NODOC").is_none() {
+                self.update_doc();
+            }
         }
         let (fw, fh) = (ws_w(), ws_h());
         let (ww, wh) = (size.width as usize, size.height as usize);
@@ -6481,6 +6490,9 @@ impl App {
             native_menu::OFFSET.store(0, std::sync::atomic::Ordering::Relaxed);
             set_layout(None, None);
             self.ws.relayout();
+            if std::env::var_os("REBORN_RELAYOUT_NODOC").is_none() {
+                self.update_doc();
+            }
             win.request_redraw();
         }
     }
