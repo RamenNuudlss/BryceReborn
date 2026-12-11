@@ -477,7 +477,11 @@ impl Workspace {
         // 0x10 or 0x40 ("refraction text" 0xb4 centred, "slider text" 0xa3 right-aligned in the
         // value boxes). REBORN_TEXT_OLDRASTER: the generic rasterizer and pen below;
         // REBORN_TEXT_CENTRE80: 0x80 alone centres.
-        if std::env::var_os("REBORN_TEXT_OLDRASTER").is_none() {
+        // Flag 0x8000_0000 (ours, not a txel bit): text that real does not draw through Axiom,
+        // the dialogs' edit fields: on Animation Setup only "Current" reaches COutlineFont::Draw
+        // (real/asetpen, breakpoint at Axiom 0x1008a1ff); their values do not. Those keep the
+        // generic rasterizer and pen below.
+        if std::env::var_os("REBORN_TEXT_OLDRASTER").is_none() && flags & 0x8000_0000 == 0 {
             let (il, it, ir, _) = f.ink_box(s, size);
             let iw = ir - il;
             let centre = flags & 0x80 != 0 && (flags & 0x50 != 0 || flags & 0x20 == 0 || std::env::var_os("REBORN_TEXT_CENTRE80").is_some());

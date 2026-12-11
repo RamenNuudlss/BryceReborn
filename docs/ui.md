@@ -2023,3 +2023,10 @@ the preview fit.
   flags for the text's source, none for alignment). The rule used, 0x80 centres only with 0x10 or
   0x40 or without 0x20, fits these captures only. REBORN_TEXT_CENTRE80: 0x80 alone centres;
   REBORN_TEXT_OLDRASTER: the generic rasterizer and the old pen.
+  Dialogs, checked against the old text code: Document Setup 2.08 -> 1.53 (its list's sizes now
+  end 3 px in, not 4, under the ink-box placement: column error 11.8 -> 5.0;
+  REBORN_FORM_ROWRIGHT4 keeps 4), Animation Setup 0.41 -> 0.34, materials and objects
+  libraries' category names 11.0 / 5.2 -> 0.02. The dialogs' edit-field values are not Axiom
+  text in real: with Animation Setup open (real/asetpen.sh, breakpoint on COutlineFont::Draw)
+  only "Current" reaches Draw, so the fields (ftext flag 0x8000_0000, ours) keep the generic
+  rasterizer. What real draws them with is not identified.

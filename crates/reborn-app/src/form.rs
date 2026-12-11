@@ -443,7 +443,7 @@ impl Form {
         let dy: i32 = std::env::var("REBORN_FORM_DY").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
         let field_al = |px: &mut [[u8; 4]], r: (i32, i32, i32, i32), s: &str, flags: u32, lx: i32| {
             let rr = [ox + r.0 + lx, oy + r.1 + dy, ox + r.2, oy + r.3 + dy];
-            if !ft(px, rr, s, "helvetica", 8.0, 0xff00_0000, flags) {
+            if !ft(px, rr, s, "helvetica", 8.0, 0xff00_0000, flags | 0x8000_0000) {
                 text(px, rr[0] + 2, rr[1] + 2, s, [0, 0, 0, 255]);
             }
         };
@@ -453,7 +453,7 @@ impl Form {
         let selected = |px: &mut [[u8; 4]], r: (i32, i32, i32, i32), t: &str, flags: u32, lx: i32| {
             let rr = [ox + r.0 + lx, oy + r.1 + dy, ox + r.2, oy + r.3 + dy];
             let mut probe = vec![[255u8, 255, 255, 255]; w * h];
-            ft(&mut probe, rr, t, "helvetica", 8.0, 0xff00_0000, flags);
+            ft(&mut probe, rr, t, "helvetica", 8.0, 0xff00_0000, flags | 0x8000_0000);
             let (mut x0, mut x1) = (i32::MAX, i32::MIN);
             for y in rr[1].max(0)..rr[3].min(h as i32) {
                 for x in rr[0].max(0)..rr[2].min(w as i32) {
@@ -470,7 +470,7 @@ impl Form {
                     }
                 }
             }
-            ft(px, rr, t, "helvetica", 8.0, 0xffff_ffff, flags);
+            ft(px, rr, t, "helvetica", 8.0, 0xffff_ffff, flags | 0x8000_0000);
         };
         for (i, (n, v)) in self.fields.iter().enumerate() {
             let Some(r) = self.rect(n) else { continue };
@@ -532,7 +532,12 @@ impl Form {
                     let argb = if on { white } else { st.argb };
                     // On-row text peaks at 236 on the real capture (not 255): ee grey.
                     // Glyphs y 198..206 / x 26..241 on the real "render res 0" row (20,195-248,210).
-                    let t = [rr[0] + 5, rr[1] + 2, rr[2] - 4, rr[3] + 2];
+                    // Right edge 3 px in: with ftext's ink-box placement (ink 3 px inside the
+                    // rect) the sizes column fits real/dset_duck/s1.png best there (mean error over
+                    // the column 11.8 -> 5.0; 4 px in fitted the old advance-width pen).
+                    // REBORN_FORM_ROWRIGHT4 keeps 4.
+                    let rin = if std::env::var_os("REBORN_FORM_ROWRIGHT4").is_some() { 4 } else { 3 };
+                    let t = [rr[0] + 5, rr[1] + 2, rr[2] - rin, rr[3] + 2];
                     ft(px, t, ixtx.map_or("", |x| x.0.as_str()), &st.font, st.size, argb, 0);
                     ft(px, t, l, &st.font, st.size, argb, 0x20);
                 }
