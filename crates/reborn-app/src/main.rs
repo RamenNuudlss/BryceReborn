@@ -469,6 +469,29 @@ impl Workspace {
     fn ftext(&self, px: &mut [[u8; 4]], r: [i32; 4], s: &str, font: &str, size: f32, argb: u32, flags: u32) -> bool {
         let Some(f) = self.fonts.get(font) else { return false };
         let w = f.width(s, size);
+        // Axiom's scan conversion (OutlineFont::draw_axiom), the string's ink box placed at whole
+        // pixels: its top on the rect's top, its left at the rect's left, centred in the rect, or
+        // its right 3 px in. On the oldcanyon Materials Lab (real/labp/lab.png) this takes the
+        // pixels more than 3 off from 3621 to 1753; value fields, tray name and mapping mode 0.1-0.5
+        // mean error from 4-16. Which txel flags centre is inferred from those captures: 0x80 with
+        // 0x10 or 0x40 ("refraction text" 0xb4 centred, "slider text" 0xa3 right-aligned in the
+        // value boxes). REBORN_TEXT_OLDRASTER: the generic rasterizer and pen below;
+        // REBORN_TEXT_CENTRE80: 0x80 alone centres.
+        if std::env::var_os("REBORN_TEXT_OLDRASTER").is_none() {
+            let (il, it, ir, _) = f.ink_box(s, size);
+            let iw = ir - il;
+            let centre = flags & 0x80 != 0 && (flags & 0x50 != 0 || flags & 0x20 == 0 || std::env::var_os("REBORN_TEXT_CENTRE80").is_some());
+            let x0 = if centre {
+                r[0] as f32 + ((r[2] - r[0]) as f32 - iw) / 2.0
+            } else if flags & 0x20 != 0 {
+                r[2] as f32 - 3.0 - iw
+            } else {
+                r[0] as f32
+            }
+            .floor();
+            f.draw_axiom(px, ws_w(), ws_h(), x0 - il, r[1] as f32 - it, s, size, argb, [i32::MIN, i32::MIN, i32::MAX, i32::MAX]);
+            return true;
+        }
         let x = if flags & 0x80 != 0 {
             r[0] as f32 + ((r[2] - r[0]) as f32 - w) / 2.0
         } else if flags & 0x20 != 0 {

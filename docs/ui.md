@@ -2012,3 +2012,14 @@ the preview fit.
   ends (13.14 px below its ink top), which is inside the next line's rect; clipping the string to
   its ink box was tried and is worse. REBORN_TEXT_OLDRASTER: the generic area rasterizer and the
   fitted readout pen.
+
+- Lab and dialog text (ftext) uses the same Axiom scan conversion. The string's ink box goes at
+  whole pixels: top on the rect's top; left, centred, or right edge 3 px in. Oldcanyon Materials
+  Lab (real/labp/lab.png): mean error 0.121 -> 0.042, pixels more than 3 off 3621 -> 1697. The
+  value boxes are right-aligned in real ("slider text", txel flags 0xa3), "Air" centred
+  ("refraction text", 0xb4); the tray name (0x23) and mapping mode (0x34) right-aligned. The
+  txel blocks are otherwise identical, and the lab clock (0xa3 too) is left-aligned, so the flags
+  alone do not decide it: the caller does (CTxElement::Render 0x1005c060 reads bits 0-18 of the
+  flags for the text's source, none for alignment). The rule used, 0x80 centres only with 0x10 or
+  0x40 or without 0x20, fits these captures only. REBORN_TEXT_CENTRE80: 0x80 alone centres;
+  REBORN_TEXT_OLDRASTER: the generic rasterizer and the old pen.
