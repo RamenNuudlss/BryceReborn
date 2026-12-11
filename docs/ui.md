@@ -2030,3 +2030,13 @@ the preview fit.
   text in real: with Animation Setup open (real/asetpen.sh, breakpoint on COutlineFont::Draw)
   only "Current" reaches Draw, so the fields (ftext flag 0x8000_0000, ours) keep the generic
   rasterizer. What real draws them with is not identified.
+
+- **View memory dots from the file.** The control palette's eight dots light ("view dot full") for
+  the memories a scene file stores (br3 `Composite::memory_views`): root object list slots 8..15
+  in files whose slot 7 is "director", the record's flag word 0x10c with 0x10000 and without the
+  live camera's 0x2000_0000. A slot's record keeps the name it was copied from, so position decides
+  (thelight: slot 0 "dot3", slot 11 the live camera "perspective"). Bryce 3D.exe registers the dots
+  from the "view %d dot" names with click handler 0x408110 (store with option, else recall from
+  the dot's user slot 2) at 0x4053c8. thelight: real lights dot 4, and ours now does; pixels more
+  than 3 off 138 -> 64. Tools: examples/memflags.rs, memviews.rs. Recalling a file's stored memory
+  with a click is not implemented (only dot 0 stores and recalls). REBORN_NOMEMDOTS: none lit.

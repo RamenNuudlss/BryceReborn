@@ -803,7 +803,10 @@ impl Workspace {
                     if let Some(&st) = self.states.get(&e.name) {
                         // An indicator without a state list (the time palette's "key") shows the image of
                         // its own name while set, and the palette's background otherwise.
-                        let img = if e.states.is_empty() && e.name == "key" { (st > 0).then(|| p.ui.images.get(&e.name)).flatten() } else { p.ui.element_image(e, st) };
+                        // A lit memory dot shows "view dot full", the first dot's state image (the
+                        // other dots have no state list).
+                        let memdot = e.states.is_empty() && e.name.starts_with("view ") && e.name.ends_with(" dot");
+                        let img = if memdot { (st > 0).then(|| p.ui.images.get("view dot full")).flatten() } else if e.states.is_empty() && e.name == "key" { (st > 0).then(|| p.ui.images.get(&e.name)).flatten() } else { p.ui.element_image(e, st) };
                         if let Some(img) = img {
                             let r = p.rect(ei);
                             reborn_core::ui::blit_k(&mut px, ws_w(), ws_h(), img, p.x + r.left, p.y + r.top, 256, e.blend().1);
@@ -1437,6 +1440,17 @@ impl App {
                 self.merged = Vec::new();
                 self.camera_tracks = imp.camera_tracks;
                 self.director = imp.in_director;
+                // View memories stored in the file light their dots (Composite::memory_views;
+                // dot 0 shows lit already in the palette art). REBORN_NOMEMDOTS: none lit.
+                let mem = self.source.as_ref().and_then(|(b, _)| reborn_core::br3::Composite::parse(b.clone()).ok()).ok_or(()).map(|c| c.memory_views()).unwrap_or_default();
+                for k in 1..8 {
+                    let on = mem[k] && std::env::var_os("REBORN_NOMEMDOTS").is_none();
+                    if on {
+                        self.ws.states.insert(format!("view {k} dot"), 1);
+                    } else {
+                        self.ws.states.remove(&format!("view {k} dot"));
+                    }
+                }
                 self.camera_hidden = imp.camera_hidden;
                 self.path_lines = imp.path_lines.clone();
                 self.other_cam = imp.other_camera.clone();

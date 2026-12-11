@@ -193,6 +193,33 @@ impl Composite {
         Some(std::array::from_fn(|i| f32::from_bits(w(0x3c + 4 * i))))
     }
 
+    /// Which of the control palette's eight view memories hold a stored view ("view k dot" lit).
+    /// The root object list points at the cameras, 16 bytes apart from 0x14: slot 0 the current
+    /// view, 1..6 the orthographic views, 7 "director", 8..15 the memories. A slot's record keeps
+    /// the name of the camera it was copied from, so position decides, not the name (thelight:
+    /// slot 0 is named "dot3" after a recall, slot 11 "perspective"). A memory holds a view when its
+    /// record's flag word (0x10c) has 0x10000 without 0x2000_0000, the live camera's bit (slot 0's
+    /// in other files; thelight keeps its live camera in slot 11, flagged 0x28010044, and real
+    /// leaves dot 3 unlit). thelight's slot 12 qualifies and real lights dot 4 (real/wf_thelight,
+    /// tlfov, tlzoom); no other wf_ scene lights a dot beyond the first, and none qualifies.
+    /// Other layouts (calypso, statue: no "director" in slot 7; kairock) give none.
+    pub fn memory_views(&self) -> [bool; 8] {
+        let mut out = [false; 8];
+        let objs = self.objects();
+        let Some(root) = objs.iter().find(|o| o.class == "C3dRootObjList") else { return out };
+        let slot = |k: usize| {
+            let o = 0x14 + 16 * k;
+            root.data.get(o..o + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]])).and_then(|p| objs.iter().find(|c| c.class == "C3dBaseCamera" && c.ptr == p))
+        };
+        if slot(7).map(|c| c.name.as_str()) != Some("director") {
+            return out;
+        }
+        for (k, v) in out.iter_mut().enumerate() {
+            *v = slot(8 + k).and_then(|c| c.data.get(0x10c..0x110)).is_some_and(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) & 0x2001_0000 == 0x10000);
+        }
+        out
+    }
+
     /// The document settings block (416 bytes) and whether it is little-endian. It starts with
     /// the document resolution (width, height) and has 0x23bf at word 14.
     pub fn doc_block(&self) -> Option<(&[u8], bool)> {
