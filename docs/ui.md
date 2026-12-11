@@ -1975,3 +1975,9 @@ the preview fit.
   horizontal at each point. gdb on real statue (real/wstpa): within 0.17 degrees of real's sides,
   against up to 17.8. statue: pixels off by more than 3 levels 38 -> 0, differing at all 1361 -> 579.
   REBORN_WIRE_PATHHORIZ: horizontal sides.
+
+- Status lines: one selected item's name is drawn at 13 px, not 14. 0x42ad85 formats "13%s"
+  (0x62f9b0) with the item's name when the selection count [+0x86c] is 1, else string 3 (the
+  count). Real statue's "Spotlight 1" is 65 px of ink; ours at 14 px was 69, now 64. The line still
+  sits about 0.6 px left of real's: unexplained (whole-pixel glyph pens were tried and are worse
+  on every line). REBORN_INFO_NAME14: 14 px.

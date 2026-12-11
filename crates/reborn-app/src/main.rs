@@ -1469,6 +1469,10 @@ impl App {
             return vec![format!("14{}", if track { "Track object" } else { "Link to Parent" }), format!("13{name}")];
         }
         let sel: Vec<usize> = self.sel_all().into_iter().filter(|&i| i < scene.objects.len()).collect();
+        // One selected item's name is drawn at 13 px: 0x42ad85 takes "13%s" (0x62f9b0) with the item's
+        // name when the selection count [+0x86c] is 1, else string 3 (the count). Real statue's
+        // "Spotlight 1" is 65 px of ink, ours at 14 px was 69. REBORN_INFO_NAME14: 14 px as before.
+        let nsz = if std::env::var_os("REBORN_INFO_NAME14").is_some() { 14 } else { 13 };
         // A selected light: its name over its polygon count, the light classes' vtable +0x180 (the
         // count the status loop at 0x42ad34 sums): spotlight 32 (0x539aa0), radial light 256
         // (0x59b070), square spotlight and parallel light 6 (0x58a430). Real statue opens with
@@ -1477,7 +1481,7 @@ impl App {
             if let Some(l) = self.sel_light.and_then(|k| scene.lights.get(k)).filter(|l| !l.name.is_empty()) {
                 use reborn_core::scene::LightKind as K;
                 let n = match l.kind { K::Radial => 256, K::Spot => 32, K::SquareSpot | K::Parallel => 6 };
-                return vec![format!("14{}", l.name), format!("14{n} polygons")];
+                return vec![format!("{nsz}{}", l.name), format!("14{n} polygons")];
             }
         }
         let (first, polys) = if sel.is_empty() {
@@ -1503,9 +1507,9 @@ impl App {
                 }
             }
             let first = match units.as_slice() {
-                [(0, i)] => format!("14{}", scene.objects[*i as usize].name),
-                [(2, p)] if self.group_names.contains_key(&(*p as u32)) => format!("14{}", self.group_names[&(*p as u32)]),
-                _ if sel.len() == 1 => format!("14{}", scene.objects[sel[0]].name),
+                [(0, i)] => format!("{nsz}{}", scene.objects[*i as usize].name),
+                [(2, p)] if self.group_names.contains_key(&(*p as u32)) => format!("{nsz}{}", self.group_names[&(*p as u32)]),
+                _ if sel.len() == 1 => format!("{nsz}{}", scene.objects[sel[0]].name),
                 u => format!("14{} objects", u.len()),
             };
             (first, sel.iter().map(|&i| shape_polys(&scene.objects[i].shape)).sum())
