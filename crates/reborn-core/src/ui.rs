@@ -379,7 +379,7 @@ impl UiFile {
     }
 
     /// Every shown element instance in the order Axiom draws them, placed for a root of w×h
-    /// (CElement::RenderAnalysis 0x1004B9B0): children sorted by eset priority (stable), those
+    /// (CElement::RenderAnalysis 0x1004B9B0): children sorted by eset priority (MSVCRT qsort), those
     /// below the parent's own priority first, then the parent, then the rest; an element that
     /// is not Visible (kind bit 0) or does not want Render (mask 0x10000) is left out with
     /// everything inside it. Then by image layer, list order within a layer
@@ -398,15 +398,37 @@ impl UiFile {
         if depth > 16 || e.kind & 1 == 0 || e.flags & 0x10000 == 0 {
             return;
         }
-        let mut kids: Vec<(i32, usize)> = self
-            .esets
-            .get(&e.name)
-            .into_iter()
-            .flatten()
-            .filter(|c| c.create)
-            .filter_map(|c| self.elements.iter().position(|x| x.name == c.name).map(|k| (c.priority, k)))
-            .collect();
-        kids.sort_by_key(|k| k.0);
+        let kids: Vec<(i32, usize)> = if std::env::var_os("REBORN_UI_STABLESORT").is_some() {
+            let mut kids: Vec<(i32, usize)> = self
+                .esets
+                .get(&e.name)
+                .into_iter()
+                .flatten()
+                .filter(|c| c.create)
+                .filter_map(|c| self.elements.iter().position(|x| x.name == c.name).map(|k| (c.priority, k)))
+                .collect();
+            kids.sort_by_key(|k| k.0);
+            kids
+        } else {
+            // Axiom keeps the children in an array of 32-byte entries sorted by qsort with the
+            // comparator 0x10092c90 (a.priority - b.priority), re-sorted when a priority changes
+            // (0x1002d330: dirty byte +0x14, array [+0x10], count [+0x28]). qsort is not stable:
+            // equal priorities come out in the order MSVCRT's quicksort leaves them (msvc_qsort).
+            // Fixes the Create palette's spotlight / square spotlight overlap (column 891 of the
+            // wireframe captures): pixels more than 3 off 12 fewer in each of the seven scenes, no
+            // other change (sorting the eset's entries without Create gives the same).
+            // REBORN_UI_STABLESORT: a stable sort, file order for equal priorities, as before.
+            let mut kids: Vec<(i32, usize)> = self
+                .esets
+                .get(&e.name)
+                .into_iter()
+                .flatten()
+                .filter(|c| c.create)
+                .filter_map(|c| self.elements.iter().position(|x| x.name == c.name).map(|k| (c.priority, k)))
+                .collect();
+            msvc_qsort(&mut kids, |a, b| a.0 - b.0);
+            kids
+        };
         // How much wider the parent is than it was designed (the stretched time guide).
         let grow = at.width() - e.rect.width();
         let child = |k: usize, out: &mut Vec<Placed>| {
@@ -779,4 +801,81 @@ pub fn load_menus(path: &std::path::Path) -> Result<Vec<Menu>, String> {
         .collect();
     menus.sort_by_key(|m| m.id);
     Ok(menus)
+}
+
+/// MSVCRT's qsort (the VC 4-6 CRT qsort.c that msvcrt.dll ships): quicksort on the middle element
+/// swapped to the front, sub-arrays of 8 or fewer by a selection sort that moves the largest
+/// (first found) to the end. Not stable; Axiom's child lists rely on its order for equal keys.
+pub fn msvc_qsort<T>(v: &mut [T], cmp: impl Fn(&T, &T) -> i32) {
+    fn shortsort<T>(v: &mut [T], lo: usize, mut hi: usize, cmp: &impl Fn(&T, &T) -> i32) {
+        while hi > lo {
+            let mut max = lo;
+            for p in lo + 1..=hi {
+                if cmp(&v[p], &v[max]) > 0 {
+                    max = p;
+                }
+            }
+            v.swap(max, hi);
+            hi -= 1;
+        }
+    }
+    if v.len() < 2 {
+        return;
+    }
+    let mut stack: Vec<(usize, usize)> = Vec::new();
+    let (mut lo, mut hi) = (0usize, v.len() - 1);
+    loop {
+        let size = hi - lo + 1;
+        if size <= 8 {
+            shortsort(v, lo, hi, &cmp);
+        } else {
+            let mid = lo + size / 2;
+            v.swap(mid, lo);
+            let (mut loguy, mut higuy) = (lo, hi + 1);
+            loop {
+                loop {
+                    loguy += 1;
+                    if !(loguy <= hi && cmp(&v[loguy], &v[lo]) <= 0) {
+                        break;
+                    }
+                }
+                loop {
+                    higuy -= 1;
+                    if !(higuy > lo && cmp(&v[higuy], &v[lo]) >= 0) {
+                        break;
+                    }
+                }
+                if higuy < loguy {
+                    break;
+                }
+                v.swap(loguy, higuy);
+            }
+            v.swap(lo, higuy);
+            // Recurse into the smaller part first, the larger one is pushed (as qsort.c).
+            if higuy as isize - 1 - lo as isize >= hi as isize - loguy as isize {
+                if lo + 1 < higuy {
+                    stack.push((lo, higuy - 1));
+                }
+                if loguy < hi {
+                    lo = loguy;
+                    continue;
+                }
+            } else {
+                if loguy < hi {
+                    stack.push((loguy, hi));
+                }
+                if lo + 1 < higuy {
+                    hi = higuy - 1;
+                    continue;
+                }
+            }
+        }
+        match stack.pop() {
+            Some((l, h)) => {
+                lo = l;
+                hi = h;
+            }
+            None => break,
+        }
+    }
 }

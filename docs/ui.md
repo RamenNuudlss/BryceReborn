@@ -2060,7 +2060,7 @@ Found by driving the full-screen app with the real mouse on duck.br3:
   the readout fell back through 0.00 to 1.03 instead of stopping at 3.00). REBORN_PLAY_ONCE:
   always once.
 
-## thelight's x = 891 column (open)
+## thelight's x = 891 column (solved)
 
 The 12 remaining off pixels in column 891 of the wireframe captures are in the Create palette, not
 the wireframe: "spotlight" (local 412-432) and "square spotlight" (431-456) overlap by one column.
@@ -2072,7 +2072,15 @@ the pair apart: both are layer 0, element priority 0, eset priority 0, imel flag
 sort would) fixes the column but adds 18 off pixels in every scene at overlaps where file order
 is right (stretched pyramid / cone and others), so the general order stands. RenderAnalysis
 (0x1004B9B0) walks an already sorted child array (32-byte entries, priority at +8); the code that
-builds it has not been read. Left as is.
+builds it has not been read.
+
+Solved: the array is sorted with MSVCRT's qsort (0x1002d330 and nine other call sites: element
+size 0x20, comparator 0x10092c90 = a.priority - b.priority; re-sorted when a priority changes,
+dirty byte +0x14). qsort is not stable, so equal priorities come out in the order its quicksort
+and 8-element selection sort leave them, which is neither file order nor reverse. ui.rs
+`msvc_qsort` ports the CRT's qsort.c. Pixels more than 3 off, wireframe captures (arranging,
+calypso, duck, lighttut, oldcanyon, statue, thelight): 46 52 68 44 76 417 64 -> 34 40 56 32 64 405
+52, the column fixed everywhere and nothing else moved. REBORN_UI_STABLESORT: the stable sort.
 
 ## Dialog edit fields are native EDIT controls (open)
 
