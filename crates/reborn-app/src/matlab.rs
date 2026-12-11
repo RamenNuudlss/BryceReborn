@@ -474,7 +474,22 @@ impl MatLab {
             2 => (Shape::Square, reborn_core::material::ParamShape::Plane),
             // Current Selection (the first item of the lab's "preview options" menu): the selected
             // object's own shape in the preview's unit box (real Bryce, oldcanyon: the terrain).
-            3 if self.sel_shape.is_some() => (self.sel_shape.clone().unwrap(), reborn_core::material::ParamShape::Cube),
+            // A terrain is parameterised as the scene import does (br3.rs: anything but a sphere,
+            // cube, cylinder, cone, plane or disc is Other). As Cube its bump took the cube rule
+            // (material.rs bumped_normal: negative faces bump the inward normal), flipping the tilt
+            // where the terrain's normal points mostly along -x, -y or -z. Real (real/labn, labt:
+            // oldcanyon terrain 5, lab point (1.94925, 0.78192, -0.35275)): texture bump vector
+            // (0.000567, -0.000690, -0.093345), ours the same; shading normal before the bump
+            // (0.4457, 0.1612, -0.8805), ours the same; after it (0.9279, 0.3522, -0.1221), ours was
+            // (0.256, 0.088, -0.963). REBORN_LAB_SELCUBE: Cube as before.
+            3 if self.sel_shape.is_some() => {
+                let ps = if matches!(self.sel_shape, Some(Shape::Terrain(_))) && std::env::var_os("REBORN_LAB_SELCUBE").is_none() {
+                    reborn_core::material::ParamShape::Other
+                } else {
+                    reborn_core::material::ParamShape::Cube
+                };
+                (self.sel_shape.clone().unwrap(), ps)
+            }
             _ => (Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, reborn_core::material::ParamShape::Sphere),
         };
         let sel = self.preview_shape == 3 && self.sel_shape.is_some();

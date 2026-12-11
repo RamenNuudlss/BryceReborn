@@ -2118,6 +2118,10 @@ outline font as before.
 - **Lab values on a rounding edge.** A new sphere's ambience 0.1965 showed 19.6; real shows 19.7
   (real/matgrid): the stored f32 widened to double, times 100, is 19.6500003. The text is now made
   that way. REBORN_LAB_F32TEXT: the f32 product, as before.
+- **Lab preview of a selected terrain, bump flipped.** The lab parameterised the selection as a
+  cube, so the terrain's bump took the cube's negative-face rule; now as the scene import does
+  (Other). oldcanyon's Materials Lab preview: pixels more than 3 off 54 -> 17
+  (docs/re-notes/lab-preview.md). REBORN_LAB_SELCUBE: as before.
 - Checked and matching real: Select All's "4 objects" on duck (real/selall), the Terrain
   Editor's Invert with its clipped white block preview (real/terinv), the Sky&Fog options menu and
   Environmental Attributes tabs, the native File / Edit / Objects / Help menus.

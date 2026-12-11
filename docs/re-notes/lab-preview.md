@@ -266,4 +266,14 @@ breakpoint records the normal before the bump. With WAVE60's bump ours turns to 
 -0.963), N.L 0.43 -> 0.24. The pixels (60, 49) and (23, 85) are the same: the bump moves each
 between dark and lit (0.21 <-> 0.51, 0.02 <-> 0.56). So the residual is in the bump's perturbed
 normal at a few points where WAVE60 changes quickly (a different noise cell or finite-difference
-step would do it), not in the geometry. Not yet measured: real's normal after the bump.
+step would do it), not in the geometry.
+
+Solved (same day): not the texture. real/labn (`labnorm.sh`: every ray context near that point
+at return, geometric ctx+0x150 and shading ctx+0x168) shows the bumped normal (0.9279, 0.3522,
+-0.1221), lit 0.751; real/labt (`labtex.sh`: the evaluator 0x5a8170 at that texture point) gives
+the bump vector (0.000567, -0.000690, -0.093345), ours (0.000606, -0.000689, -0.093221). Real
+tilts n by -g, ours by +g: the lab gave a selected terrain ParamShape::Cube, so its bump took
+the cube rule (negative faces bump the inward normal) wherever the terrain's normal points mostly
+along a negative axis. The scene import parameterises terrains as Other; matlab.rs now does the
+same for a selected terrain: preview pixels more than 3 off 54 -> 17, mean 0.135 -> 0.05, pixel
+(89, 65) exact; group preview unchanged (0.00). REBORN_LAB_SELCUBE: Cube as before.
