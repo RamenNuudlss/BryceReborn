@@ -2059,3 +2059,38 @@ Found by driving the full-screen app with the real mouse on duck.br3:
   Repeat starts over at the end, Pendulum turns back and forth (checked live: 3 s duration,
   the readout fell back through 0.00 to 1.03 instead of stopping at 3.00). REBORN_PLAY_ONCE:
   always once.
+
+## thelight's x = 891 column (open)
+
+The 12 remaining off pixels in column 891 of the wireframe captures are in the Create palette, not
+the wireframe: "spotlight" (local 412-432) and "square spotlight" (431-456) overlap by one column.
+Real shows spotlight's last column there (with its faint blue tint, examples/imgfind.rs on
+real/wf_*/s0.png: arranging, lighttut, oldcanyon, statue, thelight all match "spotlight normal"
+col 19); we draw square spotlight's first column over it, in file order. Nothing in the file sets
+the pair apart: both are layer 0, element priority 0, eset priority 0, imel flags 0x7800
+(examples/elfields.rs, esets.rs). Drawing equal-priority children in reverse (as an insert-before
+sort would) fixes the column but adds 18 off pixels in every scene at overlaps where file order
+is right (stretched pyramid / cone and others), so the general order stands. RenderAnalysis
+(0x1004B9B0) walks an already sorted child array (32-byte entries, priority at +8); the code that
+builds it has not been read. Left as is.
+
+## Dialog edit fields are native EDIT controls (open)
+
+The values in Animation Setup's fields (and the other setup dialogs' edit fields) are not drawn by
+Axiom. Bryce 3D.exe 0x50b1a5-0x50b228 makes each field a Windows `EDIT` child window
+(CreateWindowExA, class string at 0x634180, style 0x50010080 plus ES_CENTER / ES_RIGHT from the
+field's alignment), sends it WM_SETFONT with GetStockObject(12) = ANSI_VAR_FONT (MS Sans Serif)
+and subclasses it (0x50af10). Probes on real Bryce opening Animation Setup (real/asetpen.sh,
+asetgdi.sh, asetras.sh): COutlineFont::Draw only sees "Current"; Axiom's and the exe's
+CreateFontA / DrawTextA / ExtTextOutA see no field text (ExtTextOutA only fills, empty strings);
+every RasterizeGlyph call comes through the txel path. The text is drawn inside user32's EDIT code
+(ExtTextOutW), which the probes do not cover.
+
+So the reference captures show wine's rendering: wine 6.0's MS Sans Serif files are bitmap-only
+(ms_sans_serif.ttf has strikes, no outlines), yet the captured digits are grayscale
+anti-aliased (FontSmoothing=2 in the prefix), 6 px tall, with a footed "1" and crisp horizontals /
+grey verticals (light hinting). Of the fonts in the prefix and the WSL system, Liberation Serif at
+8 px is the closest shape (wine's Times New Roman stand-in); Axiom helvetica fits no size or
+offset (best mean error about 16 levels a pixel, examples/fieldfit.rs). On Windows the same
+controls draw MS Sans Serif's bitmap glyphs, crisp black. Neither is reproduced yet: the
+fields still use the old rasterizer (form.rs, flag 0x8000_0000).
