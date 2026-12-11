@@ -586,12 +586,27 @@ impl Workspace {
             // Small buttons nested in a tool (align's) win over the tool itself.
             let mut order: Vec<(usize, &reborn_core::ui::Element)> = p.ui.elements.iter().enumerate().skip(1).collect();
             order.sort_by_key(|(_, e)| !(e.name.starts_with("align ") && e.name != "align options"));
+            // The innermost element under the point wins: the time palette's "background blank"
+            // (the scrubber's guide, 500 x 38, with states) comes before the transport buttons it
+            // contains and took their clicks (live test: play did nothing, "clicked background
+            // blank"). REBORN_HIT_FIRST: the first element in file order, as before.
+            let first = std::env::var_os("REBORN_HIT_FIRST").is_some();
+            let mut best: Option<(i64, usize)> = None;
+            let mut take = |ei: usize, r: &reborn_core::ui::Rect| -> bool {
+                let area = (r.right - r.left) as i64 * (r.bottom - r.top) as i64;
+                if best.is_none_or(|(a, _)| area < a) {
+                    best = Some((area, ei));
+                }
+                first
+            };
             for (ei, e) in order {
                 // Placed by the element tree: the rectangle is already in palette coordinates.
                 if p.placed.get(ei).copied().flatten().is_some() {
                     let helped = p.ui.help.contains_key(&e.name) && std::env::var_os("REBORN_HOVER_STATESONLY").is_none();
                     if (helped || (e.kind & 0xf != 0xe && (!e.states.is_empty() || e.name.ends_with(" text")))) && p.rect(ei).contains(x - p.x, y - p.y) {
-                        return Some((pi, ei));
+                        if take(ei, &p.rect(ei)) {
+                            break;
+                        }
                     }
                     continue;
                 }
@@ -606,8 +621,18 @@ impl Workspace {
                 };
                 let helped = p.ui.help.contains_key(&e.name) && std::env::var_os("REBORN_HOVER_STATESONLY").is_none();
                 if (helped || (e.kind & 0xf != 0xe && (!e.states.is_empty() || e.name.ends_with(" text")))) && e.rect.contains(x - p.x - ox, y - p.y - oy) {
-                    return Some((pi, ei));
+                    // Align's buttons sort first and win outright.
+                    if ox != 0 || oy != 0 {
+                        best = Some((0, ei));
+                        break;
+                    }
+                    if take(ei, &e.rect) {
+                        break;
+                    }
                 }
+            }
+            if let Some((_, ei)) = best {
+                return Some((pi, ei));
             }
         }
         None
@@ -1192,7 +1217,9 @@ struct App {
     skyedit: Option<skyedit::SkyEdit>,
     skylib: Option<skylib::SkyLib>,
     objlib: Option<objlib::ObjLib>,
+    /// Animation Setup's Play mode: 0 once, 1 repeat, 2 pendulum (kept with the document).
     playing: Option<(std::time::Instant, f64)>,
+    play_mode: usize,
     /// Edit menu clipboards: objects, a material, a placement.
     clip: Vec<reborn_core::scene::Object>,
     clip_mat: Option<reborn_core::material::Material>,
@@ -2840,7 +2867,7 @@ impl App {
                 // Real Animation Setup on duck and oldcanyon opens with "Extend or Clip" set;
                 // REBORN_ASET_SCALE keeps the old "Scale" default.
                 let scale = std::env::var_os("REBORN_ASET_SCALE").is_some();
-                self.form = form::Form::open(&self.bryce, "edittime.dat", &f, &[("check once", true), ("check repeat", false), ("check pendulum", false), ("check time", !tf), ("check frames", tf), ("check scale", scale), ("check crop", !scale)], &[&modes, &["check time", "check frames"], &["check scale", "check crop"]]).map(|mut f| {
+                self.form = form::Form::open(&self.bryce, "edittime.dat", &f, &[("check once", self.play_mode == 0), ("check repeat", self.play_mode == 1), ("check pendulum", self.play_mode == 2), ("check time", !tf), ("check frames", tf), ("check scale", scale), ("check crop", !scale)], &[&modes, &["check time", "check frames"], &["check scale", "check crop"]]).map(|mut f| {
                     // "text mode" names the display mode; clicking it switches SMPTE / frames.
                     // Real capture (duck, oldcanyon): the label reads "Current" in its ixtx style.
                     let cur = if std::env::var_os("REBORN_FORM_OLD").is_some() { if tf { "Frames" } else { "SMPTE" } } else { "Current" };
@@ -4802,6 +4829,7 @@ impl App {
                 let t = |p: &str| f.get(&format!("text {p} hour")) * 3600.0 + f.get(&format!("text {p} minute")) * 60.0 + f.get(&format!("text {p} second")) + f.get(&format!("text {p} frame")) / fps;
                 self.anim = [t("dur").max(0.0), fps];
                 self.time_frames = f.check("check frames");
+                self.play_mode = ["check once", "check repeat", "check pendulum"].iter().position(|n| f.check(n)).unwrap_or(0);
                 eprintln!("bryce-reborn: animation {}s at {} fps", self.anim[0], fps);
                 // The fields hold whichever time the "Current" menu shows.
                 let mut v = self.aset_vals;
@@ -6442,16 +6470,14 @@ impl App {
         self.update_doc();
     }
 
-    fn redraw(&mut self) {
-        // The frame buffer is the window itself (the original fills the screen and centres its
-        // workspace); on a high-DPI display each interface pixel covers k×k device pixels.
-        let Some(window) = self.window.clone() else { return };
+    /// Classic interface: fit the frame (and so every palette's place) to the window. Done
+    /// before each mouse event as well as each redraw: at launch the full-screen window took mouse
+    /// moves and clicks before its first redraw, and they were hit-tested against the default
+    /// 1024 x 768 layout, so they missed (live test: play did nothing until something redrew).
+    /// REBORN_LAYOUT_ONDRAW: only on redraw, as before.
+    fn sync_layout(&mut self, window: &Window) -> (usize, usize, (usize, usize)) {
         let size = window.inner_size();
-        if modern() {
-            self.redraw_modern(&window);
-            return;
-        }
-        let k = pixel_scale(&window);
+        let k = pixel_scale(window);
         *VIEW.lock().unwrap() = (k as f64, 0.0, 0.0);
         native_menu::track_client(window.inner_position().map(|p| p.y).unwrap_or(0), k as i32);
         let off = native_menu::offset().max(0) as usize;
@@ -6466,6 +6492,19 @@ impl App {
                 self.update_doc();
             }
         }
+        (k, off, want)
+    }
+
+    fn redraw(&mut self) {
+        // The frame buffer is the window itself (the original fills the screen and centres its
+        // workspace); on a high-DPI display each interface pixel covers k×k device pixels.
+        let Some(window) = self.window.clone() else { return };
+        let size = window.inner_size();
+        if modern() {
+            self.redraw_modern(&window);
+            return;
+        }
+        let (k, off, want) = self.sync_layout(&window);
         let frame = self.frame();
         let Some(surface) = &mut self.surface else { return };
         let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else { return };
@@ -6647,7 +6686,13 @@ impl ApplicationHandler for App {
             return;
         }
         if let Some((start, t0)) = self.playing {
-            let t = t0 + start.elapsed().as_secs_f64();
+            let mut t = t0 + start.elapsed().as_secs_f64();
+            // Repeat starts over at the end, Pendulum turns back and forth; Once stops.
+            // REBORN_PLAY_ONCE: always once, as before.
+            let d = (self.anim[0] as f64).max(1e-6);
+            if t >= d && self.play_mode > 0 && std::env::var_os("REBORN_PLAY_ONCE").is_none() {
+                t = if self.play_mode == 1 { t % d } else { let u = t % (2.0 * d); if u > d { 2.0 * d - u } else { u } };
+            }
             if t >= self.anim[0] as f64 {
                 self.playing = None;
                 self.set_time(self.anim[0] as f64);
@@ -6724,6 +6769,11 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, ev: WindowEvent) {
+        if matches!(ev, WindowEvent::CursorMoved { .. } | WindowEvent::MouseInput { .. } | WindowEvent::Resized(_)) && !modern() && std::env::var_os("REBORN_LAYOUT_ONDRAW").is_none() {
+            if let Some(w) = self.window.clone() {
+                self.sync_layout(&w);
+            }
+        }
         match ev {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::RedrawRequested => self.redraw(),
@@ -7499,7 +7549,7 @@ fn main() {
     }
     // Headless check: REBORN_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("REBORN_SNAPSHOT") {
-        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, director: false, camera_hidden: false, path_lines: Vec::new(), other_cam: None, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), file_chains: Vec::new(), box_chains: Vec::new(), ungrouped: Vec::new(), motion_cache: Default::default(), group_names: Default::default(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, family_nums: Default::default(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, director: false, camera_hidden: false, path_lines: Vec::new(), other_cam: None, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, play_mode: 0, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), file_chains: Vec::new(), box_chains: Vec::new(), ungrouped: Vec::new(), motion_cache: Default::default(), group_names: Default::default(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, family_nums: Default::default(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
         app.render_doc();
         // REBORN_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
         if let Ok(script) = std::env::var("REBORN_SCRIPT") {
@@ -8020,7 +8070,7 @@ fn main() {
     }
     let el = EventLoop::new().expect("event loop");
     PROXY.set(std::sync::Mutex::new(el.create_proxy())).ok();
-    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, director: false, camera_hidden: false, path_lines: Vec::new(), other_cam: None, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), file_chains: Vec::new(), box_chains: Vec::new(), ungrouped: Vec::new(), motion_cache: Default::default(), group_names: Default::default(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, family_nums: Default::default(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, director: false, camera_hidden: false, path_lines: Vec::new(), other_cam: None, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, play_mode: 0, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), file_chains: Vec::new(), box_chains: Vec::new(), ungrouped: Vec::new(), motion_cache: Default::default(), group_names: Default::default(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, family_nums: Default::default(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
     el.run_app(&mut app).expect("run");
 }
 

@@ -2040,3 +2040,22 @@ the preview fit.
   the dot's user slot 2) at 0x4053c8. thelight: real lights dot 4, and ours now does; pixels more
   than 3 off 138 -> 64. Tools: examples/memflags.rs, memviews.rs. Recalling a file's stored memory
   with a click is not implemented (only dot 0 stores and recalls). REBORN_NOMEMDOTS: none lit.
+
+## Live mouse test fixes (2026-12-11)
+
+Found by driving the full-screen app with the real mouse on duck.br3:
+
+- **Transport buttons did nothing.** timepalette.dat's `background blank` (the scrubber's
+  guide, 0,0-500,38, with states) is listed before the start/prev/play/next/end buttons it
+  contains, and the hit test took the first element in file order, so every click on play
+  went to it (log: "clicked background blank"). The hit test now takes the smallest element
+  under the point. REBORN_HIT_FIRST: first in file order, as before.
+- **Clicks right after launch missed.** The classic frame was sized to the window only on
+  redraw; the full-screen window took mouse moves and clicks before its first redraw and
+  hit-tested them against the default 1024 x 768 layout. The layout is now synced before
+  every mouse event and on resize. REBORN_LAYOUT_ONDRAW: on redraw only.
+- **Animation Setup forgot Play.** Once / Repeat / Pendulum always reopened as Once, and
+  playback always stopped at the end. The choice is now kept, and playback follows it:
+  Repeat starts over at the end, Pendulum turns back and forth (checked live: 3 s duration,
+  the readout fell back through 0.00 to 1.03 instead of stopping at 3.00). REBORN_PLAY_ONCE:
+  always once.
