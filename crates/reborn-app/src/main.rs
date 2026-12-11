@@ -7254,7 +7254,11 @@ impl ApplicationHandler for App {
                     }
                     return;
                 }
-                if cy < 14 {
+                // The drawn bar stands in only where there is no native one (as for hover above):
+                // with the native bar hidden, a click at the top edge opened a drawn menu that then
+                // stayed on screen under the native one (live test: Objects clicked just after the
+                // bar hid). REBORN_DRAWN_MENU_CLICK: open it anyway, as before.
+                if cy < 14 && (!native_menu::active() || std::env::var_os("REBORN_DRAWN_MENU_CLICK").is_some()) {
                     let hit = menu_titles(&self.ws.menus).iter().position(|(a, b)| cx >= *a && cx < *b);
                     self.ws.open_menu = if hit == self.ws.open_menu { None } else { hit };
                     if let Some(w) = &self.window {

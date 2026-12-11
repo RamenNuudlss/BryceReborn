@@ -755,6 +755,10 @@ impl MatLab {
                 blit(px, w, h, &part, ox + x0 + skip.max(0), oy + y0);
             }
             let v = self.values[i];
+            // Shown from the stored fraction widened to double, then × 100: a new sphere's ambience
+            // 0.1965 (f32 0.19650000334) shows 19.7 on real Bryce (real/matgrid), where the f32
+            // product 19.6499996 rounded down to 19.6. REBORN_LAB_F32TEXT: the f32 product, as before.
+            let v = if std::env::var_os("REBORN_LAB_F32TEXT").is_some() { v as f64 } else { (v / 100.0) as f64 * 100.0 };
             let s = if (v - v.round()).abs() < 0.05 { format!("{}", v.round() as i32) } else { format!("{v:.1}") };
             // "slider text" (60, 3, 92, 18) in the row: helvetica 12, white, centred.
             let (l, t, r, b) = self.lab_el("slider text");
@@ -936,6 +940,24 @@ impl MatLab {
     }
 
     /// Put a texture into slot k (a new slot when k is past the end, up to four).
+    /// Grid columns that take a click: the filled slots, and the next empty one.
+    fn grid_cols(&self) -> usize {
+        let extra = self.slots.len() < 4 && std::env::var_os("REBORN_LAB_NOAUTOTEX").is_none();
+        self.slots.len() + extra as usize
+    }
+
+    /// A new texture in the next slot, for a grid click on an empty column. Real Bryce on a
+    /// fresh sphere (real/matgrid: Ctrl+M, then Diffuse / A) fills slot A with "CheckBlue", the
+    /// blue and white checker of Presets/Basic.brt, in World Space, and the preview shows it.
+    /// Taken from the user's Basic.brt by name; why real picks CheckBlue has not been read.
+    /// REBORN_LAB_NOAUTOTEX: empty columns ignore clicks, as before.
+    fn add_default_slot(&mut self) -> bool {
+        let Some(t) = default_texture(&self.bryce) else { return false };
+        let k = self.slots.len();
+        self.set_slot_tex(k, t);
+        self.slots.len() > k
+    }
+
     pub fn set_slot_tex(&mut self, k: usize, t: reborn_core::material::TexRef) {
         if k < self.slots.len() {
             self.slots[k] = Slot::Proc(t);
@@ -1131,11 +1153,16 @@ impl MatLab {
                 return LabResult::None;
             }
         }
-        // Grid columns A–D: assign a slot; clicking the driving column again clears it.
+        // Grid columns A–D: assign a slot; clicking the driving column again clears it. The
+        // first empty column also takes a click: it gets a new texture (add_default_slot).
+        let cols = self.grid_cols();
         for i in 0..6 {
-            for k in 0..self.slots.len() {
+            for k in 0..cols {
                 let (x0, y0) = (GRID_TOP.0 + GRID_COL_X[k], GRID_TOP.1 + COLOR_ROW_Y[i] + 3);
                 if inside((x0, y0, x0 + 14, y0 + 14)) && matches!(i, 0 | 1 | 5) {
+                    if k == self.slots.len() && !self.add_default_slot() {
+                        return LabResult::None;
+                    }
                     self.color_src[i] = if self.color_src[i] == Some(k) { None } else { Some(k) };
                     self.update_preview();
                     return LabResult::Redraw;
@@ -1143,9 +1170,12 @@ impl MatLab {
             }
         }
         for i in 0..7 {
-            for k in 0..self.slots.len() {
+            for k in 0..cols {
                 let (x0, y0) = (GRID_BOTTOM.0 + 144 + GRID_COL_X[k], GRID_BOTTOM.1 + VALUE_ROW_Y[i] + 2);
                 if inside((x0, y0, x0 + 14, y0 + 14)) && i != 3 {
+                    if k == self.slots.len() && !self.add_default_slot() {
+                        return LabResult::None;
+                    }
                     self.value_src[i] = if self.value_src[i] == Some(k) { None } else { Some(k) };
                     self.update_preview();
                     return LabResult::Redraw;
@@ -1303,4 +1333,15 @@ fn thumbnails(sl: &Slot) -> [Image; 3] {
         }
     }
     out
+}
+
+/// "CheckBlue" from the user's Presets/Basic.brt, as a lab texture (see MatLab::add_default_slot).
+fn default_texture(bryce: &std::path::Path) -> Option<reborn_core::material::TexRef> {
+    let data = std::fs::read(bryce.join("Presets").join("Basic.brt")).ok()?;
+    let c = reborn_core::br3::Composite::parse(data).ok()?;
+    let o = c.objects().into_iter().find(|o| o.class == "C3dTexture" && o.name == "CheckBlue" && o.data.len() >= 4)?;
+    let mut t = reborn_core::btexture::Texture::parse(&o.data, o.data[0] == 1)?;
+    t.name = o.name.clone();
+    let perm = reborn_core::bnoise::Perm::locate()?;
+    Some((std::sync::Arc::new(t), std::sync::Arc::new(perm), reborn_core::material::TexSpace::identity()))
 }

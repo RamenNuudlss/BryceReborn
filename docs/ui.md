@@ -2092,5 +2092,32 @@ anti-aliased (FontSmoothing=2 in the prefix), 6 px tall, with a footed "1" and c
 grey verticals (light hinting). Of the fonts in the prefix and the WSL system, Liberation Serif at
 8 px is the closest shape (wine's Times New Roman stand-in); Axiom helvetica fits no size or
 offset (best mean error about 16 levels a pixel, examples/fieldfit.rs). On Windows the same
-controls draw MS Sans Serif's bitmap glyphs, crisp black. Neither is reproduced yet: the
-fields still use the old rasterizer (form.rs, flag 0x8000_0000).
+controls draw MS Sans Serif's bitmap glyphs, crisp black.
+
+Chosen (by the user, 2026-12-11): the Windows look. form.rs draws the fields with MS Sans
+Serif's 13 px strike read at run time from the user's own %WINDIR%\Fonts\sserife.fon
+(crates/reborn-core/src/winfont.rs; REBORN_FIELD_FONT names another .fon): black, the cell's top on
+the control's top, centred with flag 0x80, right-aligned with 0x20, else left, no margins (the
+EDIT margins for a raster font are not measured); a selection fills the selected cells with the
+highlight colour, the text white. Against the wine captures this is worse (Animation Setup dialog
+0.34 -> 1.41 mean), since those show wine's substitute. REBORN_FIELD_OLDFONT (or no font file): the
+outline font as before.
+
+## Live mouse test, second pass (2026-12-11)
+
+- **A stuck drawn menu.** With the native bar hidden, a click on the top 14 rows opened our drawn
+  menu (the stand-in for a missing native bar), which then stayed on screen, Escape and all, under
+  the native one. Clicks now open drawn menus only when there is no native bar, as hover already
+  did. REBORN_DRAWN_MENU_CLICK: as before.
+- **Materials Lab grid on a material without textures.** Clicking Diffuse / A did nothing (the
+  grid only took clicks on existing slots). Real (real/matgrid: new sphere, Ctrl+M, Diffuse / A)
+  fills slot A with "CheckBlue", the blue and white checker of Presets/Basic.brt, World Space,
+  and the preview shows it. The first empty column now takes the click and gets CheckBlue from the
+  user's Basic.brt. Why real picks CheckBlue (it is not named in the exe) is not known.
+  REBORN_LAB_NOAUTOTEX: as before.
+- **Lab values on a rounding edge.** A new sphere's ambience 0.1965 showed 19.6; real shows 19.7
+  (real/matgrid): the stored f32 widened to double, times 100, is 19.6500003. The text is now made
+  that way. REBORN_LAB_F32TEXT: the f32 product, as before.
+- Checked and matching real: Select All's "4 objects" on duck (real/selall), the Terrain
+  Editor's Invert with its clipped white block preview (real/terinv), the Sky&Fog options menu and
+  Environmental Attributes tabs, the native File / Edit / Objects / Help menus.

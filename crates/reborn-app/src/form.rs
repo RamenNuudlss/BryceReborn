@@ -441,7 +441,29 @@ impl Form {
         }
         // Field text sits 1 px lower than ftext's baseline rule (real capture: dialog diff 2.2 -> 2.0).
         let dy: i32 = std::env::var("REBORN_FORM_DY").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+        // The fields are Windows EDIT controls drawn with ANSI_VAR_FONT (Bryce 3D.exe 0x50b1a5,
+        // docs/ui.md): on Windows that is MS Sans Serif's 13 px bitmap strike, black, the text
+        // cell's top on the control's top, centred / right-aligned / left by the field's flags,
+        // no margins. Read from the user's sserife.fon; REBORN_FIELD_OLDFONT (or no font file):
+        // the outline font as before.
+        let win = win_field_font();
+        let win_rect = |r: (i32, i32, i32, i32), lx: i32| [ox + r.0 + lx, oy + r.1, ox + r.2, oy + r.3];
+        let win_x = |f: &reborn_core::winfont::Strike, rr: [i32; 4], s: &str, flags: u32| {
+            let tw = f.width(s);
+            if flags & 0x80 != 0 {
+                rr[0] + (rr[2] - rr[0] - tw) / 2
+            } else if flags & 0x20 != 0 {
+                rr[2] - tw
+            } else {
+                rr[0]
+            }
+        };
         let field_al = |px: &mut [[u8; 4]], r: (i32, i32, i32, i32), s: &str, flags: u32, lx: i32| {
+            if let Some(f) = win {
+                let rr = win_rect(r, lx);
+                f.draw(px, w, h, win_x(f, rr, s, flags), rr[1], s, [0, 0, 0, 255], rr);
+                return;
+            }
             let rr = [ox + r.0 + lx, oy + r.1 + dy, ox + r.2, oy + r.3 + dy];
             if !ft(px, rr, s, "helvetica", 8.0, 0xff00_0000, flags | 0x8000_0000) {
                 text(px, rr[0] + 2, rr[1] + 2, s, [0, 0, 0, 255]);
@@ -451,6 +473,18 @@ impl Form {
         // Selected text: the Windows highlight (10, 36, 106) one pixel round the glyphs, the
         // text white (real capture: box 175..187 x 69..78 on "640").
         let selected = |px: &mut [[u8; 4]], r: (i32, i32, i32, i32), t: &str, flags: u32, lx: i32| {
+            if let Some(f) = win {
+                // The selection fills the selected characters' cells, the text in white.
+                let rr = win_rect(r, lx);
+                let x = win_x(f, rr, t, flags);
+                for y in rr[1].max(0)..(rr[1] + f.pix_height as i32).min(rr[3]).min(h as i32) {
+                    for xx in x.max(rr[0]).max(0)..(x + f.width(t)).min(rr[2]).min(w as i32) {
+                        px[y as usize * w + xx as usize] = [10, 36, 106, 255];
+                    }
+                }
+                f.draw(px, w, h, x, rr[1], t, [255, 255, 255, 255], rr);
+                return;
+            }
             let rr = [ox + r.0 + lx, oy + r.1 + dy, ox + r.2, oy + r.3 + dy];
             let mut probe = vec![[255u8, 255, 255, 255]; w * h];
             ft(&mut probe, rr, t, "helvetica", 8.0, 0xff00_0000, flags | 0x8000_0000);
@@ -700,4 +734,14 @@ impl Form {
         }
         LabResult::None
     }
+}
+
+/// MS Sans Serif for the edit fields (see Form::draw), loaded once; None with REBORN_FIELD_OLDFONT
+/// or when the font file is missing.
+fn win_field_font() -> Option<&'static reborn_core::winfont::Strike> {
+    static F: std::sync::OnceLock<Option<reborn_core::winfont::Strike>> = std::sync::OnceLock::new();
+    if std::env::var_os("REBORN_FIELD_OLDFONT").is_some() {
+        return None;
+    }
+    F.get_or_init(reborn_core::winfont::ms_sans_serif).as_ref()
 }

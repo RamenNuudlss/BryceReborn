@@ -22,6 +22,7 @@ pub mod skywidgets;
 pub mod stars;
 pub mod terrain;
 pub mod ui;
+pub mod winfont;
 pub mod wire;
 
 pub mod presets;
