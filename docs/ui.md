@@ -1958,3 +1958,8 @@ the preview fit.
   oldcanyon); the earlier (0, 126, 254) was fitted from screenshots before the rasteriser port. Pixels
   differing at all: duck 1744 -> 1307, lighttut 857 -> 571, oldcanyon 105 -> 47, arranging 4236 -> 3817,
   calypso 5040 -> 4664, thelight 12121 -> 12002. REBORN_WIRE_HORIZON7EFE: the old colour.
+
+- Animated objects at the saved time keep their record's placement, as the camera already did: real
+  statue's wireframe draws Sphere 1 from its record (centre (-0.4971771, 2.9765034, -0.3669174),
+  wstprobe.sh at 0x5d30a0); our position-track evaluation at fraction 0.998 gave (-0.5000, 2.9827,
+  -0.3667). statue wireframe: 326 pixels off by more than 3 -> 38. REBORN_OBJTRACK: evaluate the tracks.

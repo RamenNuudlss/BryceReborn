@@ -1812,10 +1812,14 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
         // an axis 0.2 degrees off and an origin 0.001 away. Its position track's Bezier value equals the
         // record's position to 1e-12 and the scale is the linear blend (below), so the record's pose is
         // kept as a whole. REBORN_TRACKERKEYS evaluates the tracks as before; REBORN_OBJREC=1 keeps every
-        // object's record.
+        // object's record. Every object keeps its record at the saved time, like the camera: real statue's
+        // wireframe draws Sphere 1 with the record's matrix (0.28, centre (-0.4971771, 2.9765034,
+        // -0.3669174)) on the line-add's matrix stack (0x5d30a0, wstprobe.sh), where its position track
+        // at fraction 0.998 gave (-0.5000, 2.9827, -0.3667), 0.25 px off (statue wireframe: 326 pixels off
+        // by more than 3 -> 38). REBORN_OBJTRACK: evaluate non-tracking objects' tracks as before.
         let obj_saved = o.class != "C3dBaseCamera"
             && !EXPLICIT_TIME.load(std::sync::atomic::Ordering::Relaxed)
-            && (std::env::var_os("REBORN_OBJREC").is_some() || (trackers.contains(&o.ptr) && std::env::var_os("REBORN_TRACKERKEYS").is_none()));
+            && (std::env::var_os("REBORN_OBJTRACK").is_none() || std::env::var_os("REBORN_OBJREC").is_some() || (trackers.contains(&o.ptr) && std::env::var_os("REBORN_TRACKERKEYS").is_none()));
         // Scale tracks run linearly between keys. gdb on storm's Render to Disk (workdata/diskmat.sh storm
         // 405 380): Cone 147's world matrix rows have lengths 0.0992170 and 0.396868 at 6.708333 s, between
         // keys (0.205, 0.82) at 5.694167 s and (0.0984, 0.3936) at 6.716167 s: the straight blend at fraction
