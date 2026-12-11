@@ -1993,3 +1993,22 @@ the preview fit.
   up to 1 px out, and explains the half-pixel spread between help strings of one size (each
   string's own ink top). Status text error 5.6 -> 1.0 per scene; pixels off by more than 3 on
   the whole screen about 40% fewer in every wf_ scene. REBORN_TEXT_OLDPLACE: as before.
+
+- Axiom's glyph scan conversion, ported (OutlineFont::draw_axiom), used for centred text and the
+  time readout. RasterizeGlyph 0x10089020, per glyph, each glyph blended on its own: points are
+  nudged 1/64 up when within 1/256 of a whole number (AddLine 0x10086e30, AddQuad 0x10087050;
+  0x1009d604-0c); each line or quadratic's crossings of the whole-number columns (y values) and
+  rows (x values), strictly inside the segment, are listed and sorted (0x10086330); pixel centres
+  are on whole numbers. ScanAGlyphH 0x100863f0 turns each row's crossing pairs into 8.8 spans:
+  left pixel mask frac + 0x80, the next frac - 0x80 (floored at 0), the inside 0, the right end
+  mirrored, all keeping the most ink, and for a span inside one pixel only the left value and the
+  right neighbour's. ScanAGlyphV 0x10086800 then does the columns but writes only the four end
+  pixels, the inner two keeping the least ink (written when larger, 0x100869a6 / 0x100869d9).
+  (MultAGlyphH/V take the place of both when RasterizeGlyph's last argument is set; not used here.)
+  Many status pixels now equal real's exactly; wf_ scenes, pixels more than 3 off on the whole
+  screen: about 750 -> 44-76 (statue 417, thelight 138, with their wireframe residuals). The time
+  readout's ink box goes at whole pixel (left - 1, top), where its fitted pen had put it to within
+  0.06 px. One row stays unexplained: real has no ink on the row where the top status line's 'j'
+  ends (13.14 px below its ink top), which is inside the next line's rect; clipping the string to
+  its ink box was tried and is worse. REBORN_TEXT_OLDRASTER: the generic area rasterizer and the
+  fitted readout pen.

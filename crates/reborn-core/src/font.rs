@@ -177,6 +177,207 @@ impl OutlineFont {
     }
 }
 
+impl OutlineFont {
+    /// Draw `s` the way Axiom's RasterizeGlyph 0x10089020 does, each glyph on its own and blended
+    /// with BlastColor's arithmetic. Coordinates have pixel centres on whole numbers; the pen
+    /// starts at (`x`, `baseline`). Per glyph (docs/re-notes/ui-blit.md section 6): every point
+    /// coordinate within 1/256 of a whole number moves 1/64 up (AddLine 0x10086e30 / AddQuad
+    /// 0x10087050, constants 0x1009d604-0x1009d60c); each segment's crossings of the whole-number
+    /// rows and columns (strictly inside the segment; quadratics solved, not flattened) are listed
+    /// per row and per column and sorted (0x10086330); ScanAGlyphH 0x100863f0 and ScanAGlyphV
+    /// 0x10086800 turn each row's and each column's crossing pairs into 8.8 fixed-point spans and
+    /// write 1-D box coverage into an 8-bit mask (255 = no ink), each pixel keeping the most ink.
+    pub fn draw_axiom(&self, dst: &mut [[u8; 4]], dw: usize, dh: usize, x: f32, baseline: f32, s: &str, size: f32, argb: u32, clip: [i32; 4]) {
+        let mut pen = x;
+        for c in s.chars() {
+            let g = self.glyph(c);
+            let conts: Vec<Vec<([f32; 2], bool)>> = self.contours(g).into_iter().map(|cont| cont.into_iter().map(|(p, on)| ([pen + p[0] * size, baseline + p[1] * size], on)).collect()).collect();
+            pen += self.adv.get(g).copied().unwrap_or(0.0) * size;
+            let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+            for cont in &conts {
+                for (p, _) in cont {
+                    for k in 0..2 {
+                        lo[k] = lo[k].min(p[k]);
+                        hi[k] = hi[k].max(p[k]);
+                    }
+                }
+            }
+            if lo[0] > hi[0] {
+                continue;
+            }
+            let (ox, oy) = (lo[0].floor() as i32 - 2, lo[1].floor() as i32 - 2);
+            let (w, h) = ((hi[0].ceil() as i32 - ox + 3) as usize, (hi[1].ceil() as i32 - oy + 3) as usize);
+            let nudge = |v: f32| if (v + 1.0 / 256.0).floor() != (v - 1.0 / 256.0).floor() { v + 1.0 / 64.0 } else { v };
+            let mut rows: Vec<Vec<f32>> = vec![Vec::new(); h];
+            let mut cols: Vec<Vec<f32>> = vec![Vec::new(); w];
+            for cont in &conts {
+                let pts: Vec<([f32; 2], bool)> = cont.iter().map(|&(p, on)| ([nudge(p[0] - ox as f32), nudge(p[1] - oy as f32)], on)).collect();
+                for seg in segments(&pts) {
+                    for k in 0..2 {
+                        let (list, n) = if k == 0 { (&mut cols, w) } else { (&mut rows, h) };
+                        let a: Vec<f32> = seg.iter().map(|p| p[k]).collect();
+                        let lo = a.iter().cloned().fold(f32::MAX, f32::min).ceil().max(0.0) as usize;
+                        let hi = (a.iter().cloned().fold(f32::MIN, f32::max).floor().max(-1.0) as i64).min(n as i64 - 1);
+                        for sv in lo as i64..=hi {
+                            for t in seg_roots(&a, sv as f32) {
+                                list[sv as usize].push(seg_at(&seg, 1 - k, t));
+                            }
+                        }
+                    }
+                }
+            }
+            let mut mask = vec![255u8; w * h];
+            // `at(pixel, value, keep_most_ink)`. ScanAGlyphV (vertical = true) writes the four end
+            // pixels only, the inner two of them keeping the least ink (0x100869a6, 0x100869d9:
+            // written when larger), and has no one-pixel case.
+            let span = |line: &mut Vec<f32>, vertical: bool, at: &mut dyn FnMut(i32, u8, bool)| {
+                line.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                for pr in line.chunks_exact(2) {
+                    let (x0, x1) = ((pr[0] * 256.0) as i32, (pr[1] * 256.0) as i32);
+                    let (f0, p0) = (x0 & 255, x0 >> 8);
+                    let (a0, b0) = ((f0 + 128).min(255) as u8, (f0 - 128).max(0) as u8);
+                    let g1 = 255 - (x1 & 255);
+                    let p1 = x1 >> 8;
+                    let (c1, d1) = ((g1 - 128).max(0) as u8, (g1 + 128).min(255) as u8);
+                    if vertical {
+                        at(p0, a0, true);
+                        at(p0 + 1, b0, false);
+                        at(p1, c1, false);
+                        at(p1 + 1, d1, true);
+                    } else if p1 == p0 {
+                        at(p0, a0, true);
+                        at(p0 + 1, d1, true);
+                    } else if p1 > p0 {
+                        at(p0, a0, true);
+                        at(p0 + 1, b0, true);
+                        for q in p0 + 2..p1 {
+                            at(q, 0, true);
+                        }
+                        at(p1, c1, true);
+                        at(p1 + 1, d1, true);
+                    }
+                }
+            };
+            let put = |v: &mut u8, m: u8, most: bool| *v = if most { (*v).min(m) } else { (*v).max(m) };
+            for (j, line) in rows.iter_mut().enumerate() {
+                span(line, false, &mut |i, m, most| {
+                    if i >= 0 && (i as usize) < w {
+                        put(&mut mask[j * w + i as usize], m, most);
+                    }
+                });
+            }
+            for (i, line) in cols.iter_mut().enumerate() {
+                span(line, true, &mut |j, m, most| {
+                    if j >= 0 && (j as usize) < h {
+                        put(&mut mask[j as usize * w + i], m, most);
+                    }
+                });
+            }
+            let (a, cr, cg, cb) = ((argb >> 24) as i64, (argb >> 16 & 255) as i32, (argb >> 8 & 255) as i32, (argb & 255) as i32);
+            for yy in 0..h {
+                for xx in 0..w {
+                    let m = mask[yy * w + xx] as i64;
+                    if m == 255 {
+                        continue;
+                    }
+                    let (px, py) = (ox + xx as i32, oy + yy as i32);
+                    if px < 0 || py < 0 || px as usize >= dw || py as usize >= dh || px < clip[0] || py < clip[1] || px >= clip[2] || py >= clip[3] {
+                        continue;
+                    }
+                    let wgt = ((65535 - 258 * m) * (a + 1)) >> 8;
+                    let d = &mut dst[py as usize * dw + px as usize];
+                    for (k, c) in [cr, cg, cb].into_iter().enumerate() {
+                        d[k] = (d[k] as i64 + (((c - d[k] as i32) as i64 * wgt) >> 16)) as u8;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A contour's segments, TrueType style: two points for a line, three for a quadratic.
+fn segments(pts: &[([f32; 2], bool)]) -> Vec<Vec<[f32; 2]>> {
+    let n = pts.len();
+    let mut out = Vec::new();
+    if n < 2 {
+        return out;
+    }
+    let s = pts.iter().position(|p| p.1);
+    let start = match s {
+        Some(i) => pts[i].0,
+        None => mid(pts[0].0, pts[1].0),
+    };
+    let first = s.unwrap_or(0);
+    let mut cur = start;
+    let mut ctrl: Option<[f32; 2]> = None;
+    for k in 1..=n {
+        let (p, on) = pts[(first + k) % n];
+        match (on, ctrl) {
+            (true, None) => {
+                out.push(vec![cur, p]);
+                cur = p;
+            }
+            (true, Some(c)) => {
+                out.push(vec![cur, c, p]);
+                cur = p;
+                ctrl = None;
+            }
+            (false, None) => ctrl = Some(p),
+            (false, Some(c)) => {
+                let m = mid(c, p);
+                out.push(vec![cur, c, m]);
+                cur = m;
+                ctrl = Some(p);
+            }
+        }
+    }
+    match ctrl {
+        Some(c) => out.push(vec![cur, c, start]),
+        None => out.push(vec![cur, start]),
+    }
+    out
+}
+
+/// Parameters strictly inside (0, 1) where a segment's coordinate (`a`: 2 or 3 values) is `v`.
+fn seg_roots(a: &[f32], v: f32) -> Vec<f32> {
+    let ok = |t: f32| t > 0.0 && t < 1.0;
+    if a.len() == 2 {
+        if a[1] == a[0] {
+            return Vec::new();
+        }
+        let t = (v - a[0]) / (a[1] - a[0]);
+        return if ok(t) { vec![t] } else { Vec::new() };
+    }
+    let (qa, qb, qc) = ((a[0] - 2.0 * a[1] + a[2]) as f64, (2.0 * (a[1] - a[0])) as f64, (a[0] - v) as f64);
+    let mut out = Vec::new();
+    if qa.abs() < 1e-9 {
+        if qb != 0.0 {
+            out.push((-qc / qb) as f32);
+        }
+    } else {
+        let d = qb * qb - 4.0 * qa * qc;
+        if d >= 0.0 {
+            let r = d.sqrt();
+            out.push(((-qb - r) / (2.0 * qa)) as f32);
+            if r > 0.0 {
+                out.push(((-qb + r) / (2.0 * qa)) as f32);
+            }
+        }
+    }
+    out.retain(|&t| ok(t));
+    out
+}
+
+/// Coordinate `k` of a segment at parameter `t`.
+fn seg_at(seg: &[[f32; 2]], k: usize, t: f32) -> f32 {
+    if seg.len() == 2 {
+        seg[0][k] + (seg[1][k] - seg[0][k]) * t
+    } else {
+        let u = 1.0 - t;
+        u * u * seg[0][k] + 2.0 * u * t * seg[1][k] + t * t * seg[2][k]
+    }
+}
+
 /// Exact-area coverage accumulation (signed area per cell, summed along each row).
 struct Raster {
     w: usize,

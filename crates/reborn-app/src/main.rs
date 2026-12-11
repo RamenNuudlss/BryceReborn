@@ -449,7 +449,12 @@ impl Workspace {
             let (il, it, ir, _) = font.ink_box(s, size);
             let left = (p.x + r.left) as f32 + ((r.width() as f32 - (ir - il)) / 2.0).floor() + 0.5;
             let top = (p.y + r.top) as f32 + 0.5;
-            font.draw(px, ws_w(), ws_h(), left - il, top - it, s, size, st.argb);
+            if std::env::var_os("REBORN_TEXT_OLDRASTER").is_some() {
+                font.draw(px, ws_w(), ws_h(), left - il, top - it, s, size, st.argb);
+            } else {
+                // Axiom's own scan conversion (pixel centres on whole numbers, so 1/2 less).
+                font.draw_axiom(px, ws_w(), ws_h(), left - 0.5 - il, top - 0.5 - it, s, size, st.argb, [i32::MIN, i32::MIN, i32::MAX, i32::MAX]);
+            }
             return;
         }
         let x = if flags & 0x80 != 0 { (p.x + r.left) as f32 + half } else { (p.x + r.left) as f32 };
@@ -843,6 +848,15 @@ impl Workspace {
                     (Some(ei), Some(st), Some(font)) if std::env::var_os("REBORN_UI_FLAT").is_none() => {
                         let r = p.rect(ei);
                         for (k, line) in self.status.iter().enumerate() {
+                            // Axiom's scan conversion with the string's ink box at whole pixel
+                            // (left - 1, top): where the fitted pen (0.875 px left, baseline 9 down)
+                            // put it to within 0.06 px. REBORN_TEXT_OLDRASTER: the fitted pen.
+                            if std::env::var_os("REBORN_TEXT_OLDRASTER").is_none() {
+                                let (il, it, _, _) = font.ink_box(line, st.size);
+                                let (ox, oy) = ((p.x + r.left - 1) as f32, (p.y + r.top) as f32 + k as f32 * st.size);
+                                font.draw_axiom(&mut px, ws_w(), ws_h(), ox - il, oy - it, line, st.size, st.argb, [i32::MIN, i32::MIN, i32::MAX, i32::MAX]);
+                                continue;
+                            }
                             let base = (p.y + r.top + 9) as f32 + k as f32 * st.size;
                             font.draw(&mut px, ws_w(), ws_h(), (p.x + r.left) as f32 - 0.875, base, line, st.size, st.argb);
                         }
