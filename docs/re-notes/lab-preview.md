@@ -254,3 +254,16 @@ show the selection's material as 0.498 grey, diffusion 1, ambience 0.1965, white
 lab floor's values. main.rs `create` now uses `MatLab::lab_floor()` (REBORN_NEWMAT_MATTE keeps
 matte 0.5). Previews: cube 10.29 -> 1.47, cylinder 8.21 -> 1.18, cone 2.45 -> 1.15, torus 3.38 ->
 1.43, pyramid 2.45 -> 1.15; whole screen 0.11 each.
+
+oldcanyon terrain preview, the residual (54 pixels more than 3 off, mean 0.135; 2026-12-11).
+Every existing render switch leaves it unchanged (21 shadow switches, the antialiasing threshold,
+no sweep, no depth step). real/labp2 (`labprobe10.sh`: labprobe9 with the cap raised to 30000
+hits, 29200 recorded): for the worst pixel (89, 65), real 187 against ours 60, real records a
+hit at grid (166.343, -5595.8, -30.102), where our ray meets the terrain at (166.3, -5592,
+-30.1), the same point, with shading normal (0.4457, 0.1612, -0.8805). Ours with the bump off
+(REBORN_BUMPMIN=100) is (0.447, 0.161, -0.880), so the hit and the smooth normal match and the
+breakpoint records the normal before the bump. With WAVE60's bump ours turns to (0.256, 0.088,
+-0.963), N.L 0.43 -> 0.24. The pixels (60, 49) and (23, 85) are the same: the bump moves each
+between dark and lit (0.21 <-> 0.51, 0.02 <-> 0.56). So the residual is in the bump's perturbed
+normal at a few points where WAVE60 changes quickly (a different noise cell or finite-difference
+step would do it), not in the geometry. Not yet measured: real's normal after the bump.
