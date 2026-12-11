@@ -1969,3 +1969,9 @@ the preview fit.
   layout change now also updates the document: before, they stayed at the old layout's position (a
   stray column left of the classic workspace, and none in the modern window after switching back).
   REBORN_RELAYOUT_NODOC: palettes only.
+
+- Motion-path ribbons: the 0.15 side offset is carried along the path (horizontal at the start,
+  then turned by the rotation between consecutive central-difference tangents), not taken
+  horizontal at each point. gdb on real statue (real/wstpa): within 0.17 degrees of real's sides,
+  against up to 17.8. statue: pixels off by more than 3 levels 38 -> 0, differing at all 1361 -> 579.
+  REBORN_WIRE_PATHHORIZ: horizontal sides.

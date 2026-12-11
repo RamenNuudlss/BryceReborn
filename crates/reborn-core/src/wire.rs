@@ -1192,11 +1192,27 @@ pub fn path_ribbon(p: &PathLine) -> Vec<(Vec3, Vec3)> {
     if n < 2 {
         return out;
     }
-    let side = |k: usize| {
-        let t = if k + 1 < n { pts[k + 1] - pts[k] } else { pts[k] - pts[k - 1] };
-        let s = t.cross(Vec3::Y).normalize_or_zero();
-        (pts[k] - s * 0.15, pts[k] + s * 0.15)
-    };
+    // The side is carried along the path: horizontal at the start, then turned at each point by
+    // the rotation between consecutive tangents, which are central differences. gdb on real statue
+    // (real/wstpa, the camera path's 41 points): within 0.17 degrees of real's sides everywhere,
+    // against up to 17.8 for the horizontal side across each step. REBORN_WIRE_PATHHORIZ: horizontal.
+    let horiz = std::env::var_os("REBORN_WIRE_PATHHORIZ").is_some();
+    let tan = |k: usize| (pts[(k + 1).min(n - 1)] - pts[k.saturating_sub(1)]).normalize_or_zero();
+    let mut sides = Vec::with_capacity(n);
+    let mut sd = tan(0).cross(Vec3::Y).normalize_or_zero();
+    for k in 0..n {
+        if horiz {
+            let t = if k + 1 < n { pts[k + 1] - pts[k] } else { pts[k] - pts[k - 1] };
+            sd = t.cross(Vec3::Y).normalize_or_zero();
+        } else if k > 0 {
+            let (t0, t1) = (tan(k - 1), tan(k));
+            if t0 != Vec3::ZERO && t1 != Vec3::ZERO {
+                sd = (glam::Quat::from_rotation_arc(t0, t1) * sd).normalize_or_zero();
+            }
+        }
+        sides.push(sd);
+    }
+    let side = |k: usize| (pts[k] - sides[k] * 0.15, pts[k] + sides[k] * 0.15);
     let segs = p.nodes.saturating_sub(1).max(1);
     let last_from = (n - 1) * (segs - 1) / segs;
     for k in 0..n - 1 {
