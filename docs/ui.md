@@ -642,9 +642,24 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
   attributes, family, link, target, material, then edit (seen on a light), ungroup (seen on the
   group) and land down / up (objects off the ground). The family one carries an 8 × 8 swatch of
   the family colour at (3, 3). The column starts 6 right and 1 below the box's rightmost corner
-  handle and stays inside the document, 3 px from its right edge and 2 from its bottom. Column
+  handle and stays inside the document, 3 px from its right edge, 2 from its bottom and 5 from
+  its top (real/selplain, duck's skull selected, one capture; REBORN_CHIC_TOP2: 2). Column
   mean difference from real 1.8. The anchor corner rests on one capture. REBORN_NOCHICLETS hides
   them.
+* **A selected mesh** (real duck, the skull picked at screen (660, 560), real/selplain; whole
+  screen 22,761 pixels more than 3 levels off before):
+  * The selection's red is 0xff0000 before the depth fade (gdb at the rasteriser 0x5e1490,
+    real/selras: 0xf52424 near to 0xf22f2f far). 22,761 -> 10,593. REBORN_WIRE_SELOLDRED:
+    (220, 30, 30).
+  * The box and handles sit on the box stored in the mesh's record, 2% larger than the
+    vertices' span here. 10,593 -> 1,312. REBORN_SELBOX_MESHVERTS: the vertices' span.
+  * With the column's top margin above: 1,312 -> 0.
+  * The same three on the other selection captures, whole screen: oldcanyon's terrain
+    (real/akoldsel) 2,549 -> 383, arrangingobjectscompleted's umbrella group (real/sel2)
+    17,434 -> 11.
+* **The kept render after an edit.** Real duck: render, Escape, select the skull, Delete,
+  Escape shows the picture with the skull again, Escape the wireframe without it (real/escedit);
+  ours at the three steps is 3, 4 and 3 pixels off. Loading a scene drops the kept picture.
 * **Clicks.** Attributes, material, edit, group / ungroup and land act; family, link and target do
   nothing yet.
 * **New ellipsoid.** Upright 1 × 2 × 1 with its base on the ground (box 143 px across its

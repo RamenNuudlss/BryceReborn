@@ -1683,6 +1683,9 @@ impl App {
                 // The camera's trackball mode comes with the file (duck 0x28010044: Free).
                 // REBORN_CAMCTL_OLD: Trackball whatever the file says, as before.
                 self.sun_link = None;
+                // The kept render belongs to the scene it was made from.
+                self.bitmap = None;
+                self.stale = false;
                 if let (Some(f), false) = (imp.camera_flags, reborn_core::envflag::flag("REBORN_CAMCTL_OLD")) {
                     self.cam_mode = if f & 0x8000 != 0 { 2 } else if f & 0x10000 != 0 { 3 } else if f & 0x4000 != 0 { 1 } else { 0 };
                 }
@@ -2182,7 +2185,11 @@ impl App {
         }
         let n = names.len() as i32;
         let x = (cx + 6).min(dx + dw - 20).max(dx + 3);
-        let y = (cy + 1).min(dy + dh - 2 - 15 - (n - 1) * 13).max(dy + 2);
+        // Kept 5 px under the document's top: real duck's skull selected (real/selplain) has its
+        // anchor corner 13 px above the view and the column's first chiclet at y 317, the
+        // document's top + 5 (one capture). REBORN_CHIC_TOP2: 2 px, as before.
+        let top = if reborn_core::envflag::flag("REBORN_CHIC_TOP2") { 2 } else { 5 };
+        let y = (cy + 1).min(dy + dh - 2 - 15 - (n - 1) * 13).max(dy + top);
         let fam = if light.is_some() { [252, 239, 7] } else { first.and_then(|o| o.wire).unwrap_or([85, 85, 85]) };
         names.into_iter().enumerate().map(|(k, nm)| (nm, x, y + k as i32 * 13, fam)).collect()
     }

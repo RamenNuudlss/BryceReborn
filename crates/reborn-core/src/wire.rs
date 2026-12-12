@@ -64,7 +64,12 @@ pub struct WireStyle {
 impl Default for WireStyle {
     fn default() -> Self {
         // Colours sampled from the original's wireframe view.
-        WireStyle { paper_bg: None, background: [222, 222, 222, 255], object: [90, 90, 90, 255], ground: [210, 120, 210, 255], selected: [220, 30, 30, 255], depth_cue: false, locked: Vec::new(), hidden: Vec::new(), origins: Vec::new(), near: 0.01, near_rel: 0.0, paper: false, sel_light: None, half_res: Vec::new(), hide_underground: true, link: None, dragging: false, rest: Vec::new(), shadow_alpha: 0.0, shadow_y: 0.0, camera_obj: None, motion: Vec::new(), paths: Vec::new() }
+        // The selection's red is 0xff0000 before the depth fade: gdb at the rasteriser 0x5e1490
+        // on real duck with the skull selected (real/selras) gives its lines 0xf52424 (near) to
+        // 0xf22f2f (far), 255 + (202 - 255) t / 256 and 202 t / 256 for t 46..60. With (220, 30,
+        // 30) the selected skull was 22,761 pixels off real's, 10,593 with this.
+        // REBORN_WIRE_SELOLDRED: (220, 30, 30).
+        WireStyle { paper_bg: None, background: [222, 222, 222, 255], object: [90, 90, 90, 255], ground: [210, 120, 210, 255], selected: if crate::envflag::flag("REBORN_WIRE_SELOLDRED") { [220, 30, 30, 255] } else { [255, 0, 0, 255] }, depth_cue: false, locked: Vec::new(), hidden: Vec::new(), origins: Vec::new(), near: 0.01, near_rel: 0.0, paper: false, sel_light: None, half_res: Vec::new(), hide_underground: true, link: None, dragging: false, rest: Vec::new(), shadow_alpha: 0.0, shadow_y: 0.0, camera_obj: None, motion: Vec::new(), paths: Vec::new() }
     }
 }
 
@@ -701,6 +706,17 @@ fn selection_box_inner(scene: &Scene, selected: &[usize], as_box: &[usize], rest
         let unit = bryce && matches!(o.shape, Shape::Terrain(_)) && !crate::envflag::flag("REBORN_SELBOX_FIT");
         if as_box.contains(&i) || unit {
             (lo, hi) = (Vec3::splat(-0.5), Vec3::splat(0.5));
+        } else if let Some(rb) = match &o.shape {
+            // A mesh's box is the one stored in its record, not the span of its vertices: real
+            // duck's skull (Mesh 2) picked at screen (660, 560), real/selplain, has its handles
+            // on the record's (-2, 1.107, -1.923)..(2, 4.893, 1.923) (corners at (656, 385),
+            // (656, 643), (1002, 690)), where the vertices' (-1.961, 1.144, -1.886)..(1.961,
+            // 4.856, 1.886) puts them at (656, 386), (656, 642), (995, 686): whole view 10,593
+            // pixels off -> 1,312. REBORN_SELBOX_MESHVERTS: the outline's span, as before.
+            Shape::Mesh(ms) if bryce && !crate::envflag::flag("REBORN_SELBOX_MESHVERTS") => ms.rec_bounds,
+            _ => None,
+        } {
+            (lo, hi) = rb;
         } else {
             for (a, b) in outline(&o.shape) {
                 lo = lo.min(a).min(b);
