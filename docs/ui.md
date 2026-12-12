@@ -120,6 +120,15 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
   499, 813 -> 94, 14, 17, 35, 36, 661; Director's View 6 -> 6; the seven wf_ scenes'
   blurred difference unchanged but arrangingobjectscompleted 0.009 -> 0.007.
   REBORN_WIRE_CAMBODYOLD: as before.
+* Rendering, against real duck (opened as shot.br3; real/crender from the camera view,
+  real/orender from the front view, the Render button at 310,628):
+  * A render from an orthographic view has no haze, like its preview; the 320 x 240 picture
+    differed from real's by 90 levels a channel on average with haze, 0.03 without (18 of
+    76,800 pixels more than 8 off). REBORN_ORTHO_HAZE: haze kept.
+  * While the render shows, the status text is the document's name over its size at 12 px
+    ("12%s", exe 0x22d7f0): "shot" / "640 x 480", in both views; the text area is then
+    pixel-exact. REBORN_INFO_NORENDER: the object and polygon counts as in wireframe.
+  * Whole screen after the render, pixels more than 3 levels off: camera view 5, front view 87.
 * The trackball and the three camera crosses follow Bryce 3D.exe's own arithmetic. Its control
   loop (0x407490, all four controls) polls the cursor, sends the document handler 0x415510 the
   move since the last poll and puts the cursor back on the press point (SetCursorPos), with the

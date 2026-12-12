@@ -1768,6 +1768,15 @@ impl App {
             let name = hover.and_then(|k| scene.objects.get(k)).map_or("** None **".to_string(), |o| o.name.clone());
             return vec![format!("14{}", if track { "Track object" } else { "Link to Parent" }), format!("13{name}")];
         }
+        // While the render is showing: the document's name over its size, at 12 px ("12%s",
+        // Bryce 3D.exe 0x22d7f0). Real duck opened as shot.br3 reads "5 objects" / "2324 polygons"
+        // in wireframe and "shot" / "640 x 480" once rendered, from the camera view and from the
+        // front view, where the picture itself is 320 x 240 (real/crender, real/orender).
+        // REBORN_INFO_NORENDER: the counts as before.
+        if self.rendered && !reborn_core::envflag::flag("REBORN_INFO_NORENDER") {
+            let title = self.scene.as_deref().and_then(|p| std::path::Path::new(p).file_stem().map(|s| s.to_string_lossy().into_owned())).unwrap_or_else(|| "Untitled".into());
+            return vec![format!("12{title}"), format!("12{} x {}", self.doc_res.0, self.doc_res.1)];
+        }
         let sel: Vec<usize> = self.sel_all().into_iter().filter(|&i| i < scene.objects.len()).collect();
         // One selected item's name is drawn at 13 px: 0x42ad85 takes "13%s" (0x62f9b0) with the item's
         // name when the selection count [+0x86c] is 1, else string 3 (the count). Real statue's
@@ -1817,8 +1826,6 @@ impl App {
         vec![first, format!("14{polys} polygons")]
     }
 
-    /// The document: the render (as after opening a scene or pressing a render button) or the
-    /// wireframe (after any edit).
     /// Link Sun to View (sky flag 0x200): the sun keeps its place in the camera's frame, so it
     /// turns with whatever camera the view is drawn from. gdb at the dome call 0x5e4667 in real
     /// duck (real/skyray): the front view's ray from (0, 1, -500) along (-0.007, 0.009, 1.000)
@@ -1867,6 +1874,8 @@ impl App {
         }
     }
 
+    /// The document: the render (as after opening a scene or pressing a render button) or the
+    /// wireframe (after any edit).
     fn update_doc(&mut self) {
         self.link_sun();
         // The time palette's Keyframe Indicator ("key") is lit when a key sits at the current time
@@ -6389,10 +6398,20 @@ impl App {
     /// The scene as rendered: hidden objects left out.
     fn visible_scene(&self) -> Option<std::borrow::Cow<'_, reborn_core::scene::Scene>> {
         let sc = self.scene_data.as_ref()?;
-        if !self.obj_flags.values().any(|f| f[0]) {
+        // A render from an orthographic view has no haze, like its preview (update_doc): real
+        // duck rendered from the front view (real/orender) shows the skull at full contrast on
+        // the flat deep blue, where ours had it washed out. REBORN_ORTHO_HAZE: haze kept.
+        let clear = self.view >= 1 && !reborn_core::envflag::flag("REBORN_ORTHO_HAZE");
+        if !self.obj_flags.values().any(|f| f[0]) && !clear {
             return Some(std::borrow::Cow::Borrowed(sc));
         }
         let mut c = sc.clone();
+        if clear {
+            c.sky.haze_density = 0.0;
+            if let Some(d) = &mut c.sky.bryce {
+                d.haze_amount = 0.0;
+            }
+        }
         c.objects = c.objects.into_iter().enumerate().filter(|(i, _)| !self.obj_flags.get(i).is_some_and(|f| f[0])).map(|(_, o)| o).collect();
         Some(std::borrow::Cow::Owned(c))
     }
