@@ -96,7 +96,12 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
   own rule): gdb at the light loop 0x5e28b9 (real/skylight.sh) has the sun's colour (1, 1, 1)
   in the top view and (0.1857, 0.1857, 0.2321) in the bottom view, both at 1.1255; without
   that the bottom view was 25 off (REBORN_SUNLINK_NONIGHT). The same rule applies when the
-  camera view's camera is turned. Those rays also show the real side views are drawn from a point 500 units
+  camera view's camera is turned: real duck with the trackball dragged and the scene saved
+  (real/sunorb, shot4.sh) keeps the sun record (0.743, 0.557, -0.371) while the camera's
+  forward goes from (0.707, 0, -0.707) to (-0.448, 0, -0.894) in place; ours after
+  orbit:125,0 (1.25 rad at 0.01 a pixel) has that same forward and its preview differs from
+  real's by 0.0 (252.7 with REBORN_SUNLINK_WORLD). Reopened in both, that saved scene is 3
+  pixels apart over the whole screen. Those rays also show the real side views are drawn from a point 500 units
   out, not with parallel rays. REBORN_SUNLINK_WORLD: the sun stays where the import put it.
 * Control palette in the orthographic views. Bryce 3D.exe 0x409456..0x4095a6 sets the state
   of six controls in a row (+0x1094..+0x10a8; 2 on one with three images, else 1): besides
