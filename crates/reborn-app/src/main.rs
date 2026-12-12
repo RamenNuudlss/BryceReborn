@@ -1488,6 +1488,13 @@ struct App {
     /// A selection rectangle dragged from empty space in the wireframe: its start and whether
     /// the cursor has moved (marquee_move, marquee_drop).
     marquee: Option<((i32, i32), bool)>,
+    /// Shift was down when the rectangle began: it toggles what it covers.
+    marquee_xor: bool,
+    /// The depth of the surface point an object drag began on (obj_press).
+    drag_depth: Option<f32>,
+    /// The status text as it stood when the button went down on the document: it stays
+    /// through an object drag (info_lines).
+    info_hold: Option<Vec<String>>,
     /// The last finished document render (width, height, pixels) and whether it is what the
     /// document shows now: Escape puts it back as it is (toggle_render).
     bitmap: Option<(usize, usize, Vec<[u8; 4]>)>,
@@ -1831,6 +1838,13 @@ impl App {
         if self.rendered && !reborn_core::envflag::flag("REBORN_INFO_NORENDER") {
             let title = self.scene.as_deref().and_then(|p| std::path::Path::new(p).file_stem().map(|s| s.to_string_lossy().into_owned())).unwrap_or_else(|| "Untitled".into());
             return vec![format!("12{title}"), format!("12{} x {}", self.doc_res.0, self.doc_res.1)];
+        }
+        // The status text is not brought up to date while an object is dragged: real duck's
+        // skull pressed while nothing is selected and dragged still reads "5 objects" /
+        // "2324 polygons" mid-drag, and "Mesh 2" / "1243 polygons" once let go (real/marq3 s9,
+        // s10). REBORN_INFO_DRAGLIVE: the selection's text at once, as before.
+        if let (Some(_), Some(h), false) = (self.obj_drag, &self.info_hold, reborn_core::envflag::flag("REBORN_INFO_DRAGLIVE")) {
+            return h.clone();
         }
         let sel: Vec<usize> = self.sel_all().into_iter().filter(|&i| i < scene.objects.len()).collect();
         // One selected item's name is drawn at 13 px: 0x42ad85 takes "13%s" (0x62f9b0) with the item's
@@ -2378,8 +2392,9 @@ impl App {
         }
         // A press on empty space starts a selection rectangle; the selection stays until the
         // button comes up (marquee_drop). REBORN_NOMARQUEE: it deselects at once, as before.
-        if hit.is_none() && !add && rect && !self.rendered && !reborn_core::envflag::flag("REBORN_NOMARQUEE") {
+        if hit.is_none() && rect && !self.rendered && !reborn_core::envflag::flag("REBORN_NOMARQUEE") && (!add || !reborn_core::envflag::flag("REBORN_MARQUEE_NOSHIFT")) {
             self.marquee = Some(((x, y), false));
+            self.marquee_xor = add;
             return;
         }
         let mut sel = if add { self.sel_all() } else { Vec::new() };
@@ -2437,6 +2452,22 @@ impl App {
                     sel.push(i);
                 }
             }
+        }
+        // With Shift the rectangle toggles what it covers: real duck with the skull selected,
+        // Shift-drag from (400, 330) to (1000, 720) over the skull's and the water plane's
+        // centres leaves "Water Plane 1" alone selected (real/marq3). A Shift-click on empty
+        // space keeps the selection. REBORN_MARQUEE_NOSHIFT: no rectangle with Shift, as before.
+        if self.marquee_xor {
+            let mut cur = self.sel_all();
+            for i in sel {
+                match cur.iter().position(|&k| k == i) {
+                    Some(k) => {
+                        cur.remove(k);
+                    }
+                    None => cur.push(i),
+                }
+            }
+            sel = cur;
         }
         self.set_selection(sel);
         self.rendered = false;
@@ -6670,6 +6701,14 @@ impl App {
     fn obj_press(&mut self, x: i32, y: i32) {
         if !self.rendered && !self.sel_all().is_empty() && !self.modifiers.shift_key() && !reborn_core::envflag::flag("REBORN_NOOBJDRAG") {
             self.obj_drag = Some(((x, y), false));
+            self.drag_depth = self.scene_data.as_ref().and_then(|scene| {
+                let (dx, dy, dw, dh) = doc_rect();
+                let cam = &scene.camera;
+                let r = cam.ray((x - dx) as f32 / dw as f32 * 2.0 - 1.0, 1.0 - (y - dy) as f32 / dh as f32 * 2.0, dw as f32 / dh as f32);
+                let fwd = (cam.target - cam.position).normalize_or_zero();
+                let sel = self.sel_all();
+                scene.intersect(&r).filter(|h| sel.contains(&h.obj)).map(|h| (r.d * h.t).dot(fwd)).filter(|d| *d > 1e-3)
+            });
         }
     }
 
@@ -6687,7 +6726,17 @@ impl App {
         if centre.1 == 0.0 || fwd == Vec3::ZERO {
             return;
         }
-        let depth = (centre.0 / centre.1 - cam.position).dot(fwd);
+        let mut depth = (centre.0 / centre.1 - cam.position).dot(fwd);
+        // The point that was pressed stays under the cursor: the plane the selection moves in
+        // goes through the surface point under the press. Real duck's skull dragged from
+        // (660, 560) by (100, -40) (real/marq3): all eight visible handles land on real's with
+        // that depth (18.39), where the selection's centre (14.47) left them 18 to 22 px short.
+        // REBORN_DRAG_CENTREDEPTH: the centre's depth, as before.
+        if !reborn_core::envflag::flag("REBORN_DRAG_CENTREDEPTH") {
+            if let Some(d) = self.drag_depth {
+                depth = d;
+            }
+        }
         let at = |px: i32, py: i32| {
             let (u, v) = ((px - dx) as f32 / dw as f32 * 2.0 - 1.0, 1.0 - (py - dy) as f32 / dh as f32 * 2.0);
             let r = cam.ray(u, v, dw as f32 / dh as f32);
@@ -8319,6 +8368,7 @@ impl ApplicationHandler for App {
                             if self.rendered && !reborn_core::envflag::flag("REBORN_RENDER_CLICKPICK") {
                                 return;
                             }
+                            self.info_hold = Some(self.ws.info.clone());
                             if self.modifiers.shift_key() || !self.on_selection(cx, cy) {
                                 self.pick_add(cx, cy, self.modifiers.shift_key(), true);
                             }
@@ -8655,7 +8705,7 @@ fn main() {
     }
     // Headless check: REBORN_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("REBORN_SNAPSHOT") {
-        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, director: false, camera_hidden: false, path_lines: Vec::new(), other_cam: None, hires: None, hires_rx: None, hires_gen: 0, hires_want: (0, 0), hires_due: None, cam_zone: 0, cam_raw: (0.0, 0.0), cam_raw_seen: false, abs_pointer: false, cam_prewarp: None, marquee: None, bitmap: None, stale: false, sun_link: None, cam_anchor: None, view_cams: Vec::new(), info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, play_mode: 0, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), file_chains: Vec::new(), box_chains: Vec::new(), ungrouped: Vec::new(), motion_cache: Default::default(), group_names: Default::default(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, family_nums: Default::default(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, director: false, camera_hidden: false, path_lines: Vec::new(), other_cam: None, hires: None, hires_rx: None, hires_gen: 0, hires_want: (0, 0), hires_due: None, cam_zone: 0, cam_raw: (0.0, 0.0), cam_raw_seen: false, abs_pointer: false, cam_prewarp: None, marquee: None, marquee_xor: false, drag_depth: None, info_hold: None, bitmap: None, stale: false, sun_link: None, cam_anchor: None, view_cams: Vec::new(), info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, play_mode: 0, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), file_chains: Vec::new(), box_chains: Vec::new(), ungrouped: Vec::new(), motion_cache: Default::default(), group_names: Default::default(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, family_nums: Default::default(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
         app.render_doc();
         // REBORN_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
         if let Ok(script) = std::env::var("REBORN_SCRIPT") {
@@ -9091,6 +9141,7 @@ fn main() {
                     // (x1, y1), still held; objdrop: let go.
                     "objdrag" => {
                         if let [x0, y0, x1, y1, ..] = nums[..] {
+                            app.info_hold = Some(app.ws.info.clone());
                             if !app.on_selection(x0, y0) {
                                 app.pick_add(x0, y0, false, false);
                             }
@@ -9178,10 +9229,10 @@ fn main() {
                     "esc" => app.toggle_render(),
                     // marquee:x0,y0,x1,y1 — press on the document at (x0, y0), drag to (x1, y1)
                     // and let go; marqueehold: the same without letting go.
-                    "marquee" | "marqueehold" if nums.len() == 4 => {
-                        app.pick_add(nums[0], nums[1], false, true);
+                    "marquee" | "marqueehold" | "shiftmarquee" if nums.len() == 4 => {
+                        app.pick_add(nums[0], nums[1], op == "shiftmarquee", true);
                         app.marquee_move(nums[2], nums[3]);
-                        if op == "marquee" {
+                        if op != "marqueehold" {
                             app.marquee_drop();
                         }
                     }
@@ -9204,7 +9255,7 @@ fn main() {
     }
     let el = EventLoop::new().expect("event loop");
     PROXY.set(std::sync::Mutex::new(el.create_proxy())).ok();
-    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, director: false, camera_hidden: false, path_lines: Vec::new(), other_cam: None, hires: None, hires_rx: None, hires_gen: 0, hires_want: (0, 0), hires_due: None, cam_zone: 0, cam_raw: (0.0, 0.0), cam_raw_seen: false, abs_pointer: false, cam_prewarp: None, marquee: None, bitmap: None, stale: false, sun_link: None, cam_anchor: None, view_cams: Vec::new(), info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, play_mode: 0, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), file_chains: Vec::new(), box_chains: Vec::new(), ungrouped: Vec::new(), motion_cache: Default::default(), group_names: Default::default(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, family_nums: Default::default(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, director: false, camera_hidden: false, path_lines: Vec::new(), other_cam: None, hires: None, hires_rx: None, hires_gen: 0, hires_want: (0, 0), hires_due: None, cam_zone: 0, cam_raw: (0.0, 0.0), cam_raw_seen: false, abs_pointer: false, cam_prewarp: None, marquee: None, marquee_xor: false, drag_depth: None, info_hold: None, bitmap: None, stale: false, sun_link: None, cam_anchor: None, view_cams: Vec::new(), info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, play_mode: 0, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), file_chains: Vec::new(), box_chains: Vec::new(), ungrouped: Vec::new(), motion_cache: Default::default(), group_names: Default::default(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, family_nums: Default::default(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
     el.run_app(&mut app).expect("run");
 }
 

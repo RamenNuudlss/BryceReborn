@@ -674,7 +674,10 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
   skull alone (its centre projects to (629, 493)), to (1000, 470), (470, 400) and (430, 780)
   nothing. A click without a drag selects nothing. Whole screen against real, pixels more than
   3 levels off: mid-drag 3, after each of the five 1 to 4. REBORN_NOMARQUEE: a press on
-  empty space deselects at once. Shift held during the drag was not captured.
+  empty space deselects at once.
+  * With Shift the rectangle toggles what it covers: the skull selected, Shift-drag from
+    (400, 330) to (1000, 720) leaves "Water Plane 1" alone selected (real/marq3 s5; ours 0
+    pixels off). REBORN_MARQUEE_NOSHIFT: no rectangle with Shift.
   * Objects of different families selected together show a (0, 1, 0) family swatch.
     REBORN_FAMILY_FIRST: the first object's colour.
   * Shift-click on a selected object takes it out of the selection (the skull, leaving
@@ -682,6 +685,17 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
   * A selected plane has a flat box on its grid square, with handles and the chiclet column
     (land down for the plane 0.64 up): ours had none, 3,236 pixels off -> 0.
     REBORN_SELBOX_NOPLANE: none.
+* **Dragging an object** (real/marq3: nothing selected, press on the skull at (660, 560), drag
+  by (100, -40), let go).
+  * The pressed point stays under the cursor: the selection moves in the plane through the
+    surface point under the press (depth 18.39 here), not through its centre (14.47, which
+    left the handles 18 to 22 px short). All eight visible handles land on real's.
+    REBORN_DRAG_CENTREDEPTH: the centre's depth.
+  * The status text stays as it was until the button comes up ("5 objects" / "2324 polygons"
+    mid-drag, then "Mesh 2" / "1243 polygons"). REBORN_INFO_DRAGLIVE: updated at once.
+  * Whole screen: mid-drag 34,077 pixels more than 3 levels off -> 9,060, let go 47,087 ->
+    11,535 (document mean difference 0.22 and 0.27 levels). What is left is the skull's lines
+    a fraction of a pixel apart; a drag depth 0.5% either way doubles it. Open.
 * **Status text, top line.** It stops where the bottom line's rect begins: real's "5 objects"
   and "2 objects" lack the lowest row of the j's tail (y 796). With it the duck captures above
   (deselected, rectangle mid-drag and done, skull selected) are 0 pixels off, from 3 each.
