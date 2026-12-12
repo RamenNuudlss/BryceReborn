@@ -736,10 +736,15 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
   and steps before it selects; after Select All, Tab gives Sphere 1; after a click on Mesh 2,
   Shift+Tab adds the Water Plane, not Mesh 1 (real/tab3). The status text keeps what it
   showed. Whole screen against real over 16 steps of four captures (real/tab, tab2, tab3,
-  keys s5): 0 or 1 pixel each, but Sphere 1 with the Water Plane (real/tab s6) 4,273: that
-  box's top stands 2 px higher in ours at its near corner (open; Sphere 1 alone is off the
-  view). The counter starting over with each document is assumed (every capture is a fresh
-  start). REBORN_NOTABSELECT: no Tab.
+  keys s5): 0 or 1 pixel each. The counter starting over with each document is assumed
+  (every capture is a fresh start). REBORN_NOTABSELECT: no Tab.
+* **A turned sphere or cone in a selection box** counts by the points Bryce's box function
+  merges for it (the sphere's 25 x 24 grid, 0x59c480; the cone's ring and apex, 0x538f20; the
+  same points the group boxes use), not by its cube's corners. Real duck's Sphere 1 with the
+  Water Plane (real/tab s6): the box's top corners at (404, 569), (585, 615), (917, 590),
+  ours with the cube's corners (404, 568), (585, 613), (917, 588); whole screen 4,273 pixels
+  off -> 1. One capture, with the disassembled box functions. REBORN_SELBOX_CUBEPTS: the
+  cube's corners.
 * **Chiclets of several objects** (real/tab2 s4, s5; tab s6; keys s6; marq s5).
   * Several meshes keep the edit chiclet (Mesh 2 with Mesh 1: A, family, link, target, M, E,
     G, land; ours had no E). REBORN_EDIT_SINGLE: one object only.

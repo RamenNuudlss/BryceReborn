@@ -733,6 +733,23 @@ fn selection_box_inner(scene: &Scene, selected: &[usize], as_box: &[usize], rest
         if lo.x > hi.x {
             continue;
         }
+        // A sphere or cone counts by the points Bryce's box function merges for it (0x59c480,
+        // 0x538f20; br3::primitive_box_points), not its cube's corners; they differ once it is
+        // turned. Real duck's Sphere 1 with the Water Plane (real/tab s6): the box's top
+        // corners at (404, 569), (585, 615), (917, 590), where the cube's corners put them at
+        // (404, 568), (585, 613), (917, 588). REBORN_SELBOX_CUBEPTS: the cube's corners.
+        if bryce && plane.is_none() && !as_box.contains(&i) && !crate::envflag::flag("REBORN_SELBOX_CUBEPTS") {
+            if let Some(pts) = crate::br3::primitive_box_points(&o.shape) {
+                let (mut a, mut b) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+                for q in pts {
+                    let w = m * q + t;
+                    a = a.min(w);
+                    b = b.max(w);
+                }
+                boxes.push(std::array::from_fn(|c| Vec3::new(if c & 1 == 0 { a.x } else { b.x }, if c & 2 == 0 { a.y } else { b.y }, if c & 4 == 0 { a.z } else { b.z })));
+                continue;
+            }
+        }
         boxes.push(std::array::from_fn(|c| m * Vec3::new(if c & 1 == 0 { lo.x } else { hi.x }, if c & 2 == 0 { lo.y } else { hi.y }, if c & 4 == 0 { lo.z } else { hi.z }) + t));
     }
     // One object's box is world-aligned too, around its turned box: the turned oldcanyon terrain

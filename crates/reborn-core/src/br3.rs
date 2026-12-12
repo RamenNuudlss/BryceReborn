@@ -2117,7 +2117,7 @@ pub fn square_light_points(mw: Mat3, centre: Vec3) -> Vec<Vec3> {
 /// fsub of -15 at 0x6280d8) and its apex (0, 1, 0), both in Bryce's two-unit frame. These differ from
 /// the cube's corners only in a turned group (calypso's Group 6). REBORN_GROUPBOX_CUBEPTS: the
 /// unit cube for every primitive, as before.
-fn primitive_box_points(shape: &Shape) -> Option<Vec<Vec3>> {
+pub(crate) fn primitive_box_points(shape: &Shape) -> Option<Vec<Vec3>> {
     if crate::envflag::flag("REBORN_GROUPBOX_CUBEPTS") {
         return None;
     }
