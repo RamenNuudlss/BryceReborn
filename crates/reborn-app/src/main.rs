@@ -1797,6 +1797,10 @@ impl App {
                     || h.fwd.as_vec3().dot(fwd) < 0.999_999
                     || c.up.is_some_and(|u| h.up.as_vec3().normalize_or_zero().dot(u.normalize_or_zero()) < 0.999_999)
                     || (h.fov.to_degrees() as f32 - c.fov_deg).abs() > 1e-3
+                    // The zoom and 2D pan tools change only the camera's own fields (user report:
+                    // after zooming the wireframe, the render still showed the unzoomed view).
+                    || (h.zoom.0 as f32 - c.zoom.0).abs() > 1e-5 || (h.zoom.1 as f32 - c.zoom.1).abs() > 1e-5
+                    || (h.pan.0 as f32 - c.pan.0).abs() > 1e-5 || (h.pan.1 as f32 - c.pan.1).abs() > 1e-5
                     || c.ortho.is_some();
                 if stale {
                     if reborn_core::envflag::flag("REBORN_CAMDEBUG") {
