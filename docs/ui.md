@@ -709,6 +709,44 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
   skull nudged half a unit down: 1,611 pixels off -> 0). The same cut takes oldcanyon's
   selected terrain (real/akoldsel) from 383 to 15 and leaves the umbrella group (real/sel2) at
   8. REBORN_SELBOX_UNDERGROUND: uncut.
+* **Selections off the view** (real duck, Tab through its objects, real/tab s1..s4; Mesh 1
+  and Sphere 1 lie off the left edge). Whole screen against real, status text aside:
+  Mesh 1 4,002 pixels more than 3 levels off -> 1, Sphere 1 3,552 -> 1, Water Plane 1,
+  Mesh 2 1.
+  * A box wholly outside the view puts the chiclet column 5 px in from the document's left
+    and top (ours kept it by the left edge at the box's height). REBORN_CHIC_OFFVIEW: as
+    before.
+  * A motion curve is cut at the ground like any line and a key under the ground is a 3 x 3
+    blue ring, not a solid square (Mesh 1's path lies 1.3 units under it: real shows two
+    rings and no curve, ours drew a dark line across the view).
+    REBORN_MOTION_UNDERGROUND: uncut and solid.
+  * A linked object that keeps its place on its parent has no motion curve or keys of its
+    own (Sphere 1, linked to Mesh 1, keyed at 0 and 10.08 s: real shows neither; ours drew
+    the curve its parent carries it along). REBORN_MOTION_WORLD: as before.
+* **Duplicate** leaves the status text empty (real/keys s7, Ctrl+D with everything
+  selected: 1,335 pixels off -> 291; real/tab3 s5, Mesh 2 and the Water Plane: 0). Open in
+  the first: a copy of a linked or moving object is neither in ours, so the copies show a
+  group chiclet (270 pixels) and no key rings (21).
+  REBORN_DUP_INFO: the copies' text.
+* **Tab** (ours had no Tab in the main window). Real keeps a counter over the objects, in
+  object order and around; Tab steps it and selects the object it lands on, Shift+Tab adds
+  that object to the selection. The counter is its own: a click or Select All does not move
+  it. Real duck (Mesh 1, Sphere 1, Water Plane 1, Mesh 2): from a fresh document Tab gives
+  Sphere 1, Water Plane, Mesh 2, Mesh 1, Sphere 1 (real/tab), so it starts on the first object
+  and steps before it selects; after Select All, Tab gives Sphere 1; after a click on Mesh 2,
+  Shift+Tab adds the Water Plane, not Mesh 1 (real/tab3). The status text keeps what it
+  showed. Whole screen against real over 16 steps of four captures (real/tab, tab2, tab3,
+  keys s5): 0 or 1 pixel each, but Sphere 1 with the Water Plane (real/tab s6) 4,273: that
+  box's top stands 2 px higher in ours at its near corner (open; Sphere 1 alone is off the
+  view). The counter starting over with each document is assumed (every capture is a fresh
+  start). REBORN_NOTABSELECT: no Tab.
+* **Chiclets of several objects** (real/tab2 s4, s5; tab s6; keys s6; marq s5).
+  * Several meshes keep the edit chiclet (Mesh 2 with Mesh 1: A, family, link, target, M, E,
+    G, land; ours had no E). REBORN_EDIT_SINGLE: one object only.
+  * No group chiclet while a selected object is linked to a parent: Sphere 1 (linked to
+    Mesh 1) with the Water Plane, with both meshes, and everything selected show none; Mesh 2
+    with the Water Plane and Mesh 2 with Mesh 1 (the parent) show it. Select All against
+    real: 270 pixels off -> 0. REBORN_GROUP_LINKED: shown.
 * **Status text, top line.** It stops where the bottom line's rect begins: real's "5 objects"
   and "2 objects" lack the lowest row of the j's tail (y 796). With it the duck captures above
   (deselected, rectangle mid-drag and done, skull selected) are 0 pixels off, from 3 each.

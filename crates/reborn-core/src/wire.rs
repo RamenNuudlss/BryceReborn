@@ -2195,16 +2195,38 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         }
     }
     for (curve, keys) in &style.motion {
+        // Under the ground the curve is cut like any line and a key is a ring like a handle:
+        // real duck's Mesh 1 selected (real/tab s4; its path lies 1.3 units under the ground)
+        // shows no curve between its keys and the keys hollow, where ours drew a dark line
+        // across the view. REBORN_MOTION_UNDERGROUND: uncut and solid, as before.
+        let cut = style.hide_underground && !crate::envflag::flag("REBORN_MOTION_UNDERGROUND");
         for seg in curve.windows(2) {
-            if let Some((a, b)) = pr.segment(seg[0], seg[1]) {
+            let (mut wa, mut wb) = (seg[0], seg[1]);
+            if cut {
+                const Y0: f32 = -0.01;
+                let (ya, yb) = (wa.y, wb.y);
+                if ya < Y0 && yb < Y0 {
+                    continue;
+                }
+                if ya < Y0 {
+                    wa = wa.lerp(wb, (Y0 - ya) / (yb - ya));
+                } else if yb < Y0 {
+                    wb = wb.lerp(wa, (Y0 - yb) / (ya - yb));
+                }
+            }
+            if let Some((a, b)) = pr.segment(wa, wb) {
                 line(&mut px, w, h, pen, a, b, [85, 85, 85, 255]);
             }
         }
         for k in keys {
             if let Some((x, y)) = pr.point(*k) {
                 let (x, y) = (x.floor() as i32 + 1, y.floor() as i32 + 1);
+                let ring = cut && k.y < -1e-4;
                 for yy in y - 1..=y + 1 {
                     for xx in x - 1..=x + 1 {
+                        if ring && xx == x && yy == y {
+                            continue;
+                        }
                         if xx >= 0 && yy >= 0 && (xx as usize) < w && (yy as usize) < h {
                             px[yy as usize * w + xx as usize] = [0, 0, 255, 255];
                         }
