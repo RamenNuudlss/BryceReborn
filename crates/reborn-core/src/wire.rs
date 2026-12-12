@@ -1839,10 +1839,23 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         // t 110 and 202 x 110 / 256 = 86. Its shadow is the body's (below). REBORN_WIRE_BLUELENS:
         // the body's blue.
         let black_lens = !crate::envflag::flag("REBORN_WIRE_BLUELENS") && !crate::envflag::flag("REBORN_WIRE_OLDCAMBODY");
+        // The body is 0x000bf4, depth-faded like any line: gdb at the rasteriser in real duck's
+        // left view (real/orthoras.sh; fade range 487.50..523.49, the camera 488.9 deep, t 5) has
+        // its lines in 0x040ff3, 0x0510f2, 0x0712f2, 0x020df3, 0x030ef3, the lens in 0x060606 and
+        // the rays in 0x49..0x6f greys. At the middle depths of a camera view that fade gives the
+        // (90, 96, 222) used unfaded before, which was too pale close to the near plane: the
+        // camera in the orthographic views (real/views). REBORN_WIRE_CAMBODYOLD: as before.
+        let body_old = crate::envflag::flag("REBORN_WIRE_CAMBODYOLD");
         for (n, (a, b)) in camera_body(cam, w, h).into_iter().enumerate() {
-            let c = if n == 0 && black_lens { cfade(a, b, [0, 0, 0, 255]) } else { [90, 96, 222, 255] };
+            let c = if n == 0 && black_lens {
+                cfade(a, b, [0, 0, 0, 255])
+            } else if body_old {
+                [90, 96, 222, 255]
+            } else {
+                cfade(a, b, [0, 11, 244, 255])
+            };
             strokes.push((a, b, c, CAMERA_BODY));
-            base.push([90, 96, 222, 255]);
+            base.push(if body_old { [90, 96, 222, 255] } else { c });
         }
     }
     front.resize(strokes.len(), false);

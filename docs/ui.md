@@ -107,6 +107,14 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
   (160..480, 384..520) more than 3 levels from real/views, each of the six views: 646 -> 0;
   whole screen, top, right, front, left, back, bottom: 836, 683, 693, 1197, 1159, 1473 ->
   176, 23, 33, 537, 499, 813 (what is left is wireframe). REBORN_CAMCTL_STATE1: as before.
+* The camera's wire body is 0x000bf4, depth-faded like any line (gdb at the rasteriser
+  0x5e1490 in real duck's left view, real/orthoras.sh: the camera 488.9 deep in a fade range
+  of 487.50..523.49 is drawn in 0x040ff3..0x0712f2, its lens in 0x060606). The (90, 96, 222)
+  used unfaded before is what that fade gives at middle depths. Pixels more than 3 levels
+  from real/views, whole screen, top, right, front, left, back, bottom: 176, 23, 33, 537,
+  499, 813 -> 94, 14, 17, 35, 36, 661; Director's View 6 -> 6; the seven wf_ scenes'
+  blurred difference unchanged but arrangingobjectscompleted 0.009 -> 0.007.
+  REBORN_WIRE_CAMBODYOLD: as before.
 * The trackball and the three camera crosses follow Bryce 3D.exe's own arithmetic. Its control
   loop (0x407490, all four controls) polls the cursor, sends the document handler 0x415510 the
   move since the last poll and puts the cursor back on the press point (SetCursorPos), with the
