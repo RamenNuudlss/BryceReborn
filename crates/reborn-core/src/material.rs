@@ -77,7 +77,7 @@ impl ParamShape {
         let azim = || p.x.atan2(p.z) / (2.0 * PI) + 0.5;
         match self {
             // gdb, earth: u = atan2(z, x)/2π (wrapped), v = 1 − acos(y)/π on the unit local sphere.
-            ParamShape::Sphere if std::env::var_os("REBORN_OLDSPHEREUV").is_none() => {
+            ParamShape::Sphere if !crate::envflag::flag("REBORN_OLDSPHEREUV") => {
                 ((p.z.atan2(p.x) / (2.0 * PI)).rem_euclid(1.0), 1.0 - (p.y / p.length().max(1e-12)).clamp(-1.0, 1.0).acos() / PI)
             }
             ParamShape::Sphere => (azim(), (p.y / p.length().max(1e-12)).clamp(-1.0, 1.0).acos() / PI),
@@ -87,11 +87,11 @@ impl ParamShape {
             // (0.1204, 0) from the azimuth of a point near the axis, and its ambience channel there gave 1
             // instead of Bryce's 0 (that node 0.0737 0.2365 0.1827 in Bryce, ours one ambient colour more).
             // REBORN_CYLCAPUV keeps the azimuth on the caps.
-            ParamShape::Cylinder if p.y.abs() >= 1.0 - 1e-5 && std::env::var_os("REBORN_CYLCAPUV").is_none() => (0.0, 0.0),
+            ParamShape::Cylinder if p.y.abs() >= 1.0 - 1e-5 && !crate::envflag::flag("REBORN_CYLCAPUV") => (0.0, 0.0),
             // The side's u is the cone's, atan2(z, x) / 2 pi wrapped (the same texture calls: Cylinder 14 at
             // (20.998562, 0.431144, 25.683636), normal (0, -0.450725, 0.892663), is looked up at (0.574417,
             // 0.039666); ours had (0.175583, 0.039665), 0.75 minus that). REBORN_OLDCYLUV keeps the old azimuth.
-            ParamShape::Cylinder if std::env::var_os("REBORN_OLDCYLUV").is_none() => ((p.z.atan2(p.x) / (2.0 * PI)).rem_euclid(1.0), (p.y + 1.0) * 0.5),
+            ParamShape::Cylinder if !crate::envflag::flag("REBORN_OLDCYLUV") => ((p.z.atan2(p.x) / (2.0 * PI)).rem_euclid(1.0), (p.y + 1.0) * 0.5),
             ParamShape::Cylinder => (azim(), (p.y + 1.0) * 0.5),
             // The cone's base cap has no surface parameters: (u, v) = (0, 0). gdb at the picture lookup
             // (workdata/pictprobe.sh arrangingobjectscompleted "1.5395 1.7465 1.1898 0.02"): on the
@@ -99,8 +99,8 @@ impl ParamShape {
             // (0, 0), on its side (1.95138, 0.05628); the cap is the picture's corner colour, red (disk-path
             // sample (0.1, 0, 0) in shadow), where ours carried the side's (u, 0) on and got white.
             // REBORN_CONECAPUV keeps that.
-            ParamShape::Cone if p.y <= -1.0 + 1e-5 && std::env::var_os("REBORN_OLDCONEUV").is_none() && std::env::var_os("REBORN_CONECAPUV").is_none() => (0.0, 0.0),
-            ParamShape::Cone if std::env::var_os("REBORN_OLDCONEUV").is_none() => ((p.z.atan2(p.x) / (2.0 * PI)).rem_euclid(1.0), (p.y + 1.0) * 0.5),
+            ParamShape::Cone if p.y <= -1.0 + 1e-5 && !crate::envflag::flag("REBORN_OLDCONEUV") && !crate::envflag::flag("REBORN_CONECAPUV") => (0.0, 0.0),
+            ParamShape::Cone if !crate::envflag::flag("REBORN_OLDCONEUV") => ((p.z.atan2(p.x) / (2.0 * PI)).rem_euclid(1.0), (p.y + 1.0) * 0.5),
             ParamShape::Cone => (azim(), (p.y + 1.0) * 0.5),
             ParamShape::Cube => {
                 let a = p.abs();
@@ -136,7 +136,7 @@ impl TexSpace {
         // ((1.33558, −0.75749, −1.07076)); with R(q), as before, (1.149, −1.219, −0.836).
         // docs/re-notes/volume-texture-point.md. REBORN_TEXROTOLD keeps R(q).
         let rot = glam::DMat3::from_cols(r[0].into(), r[1].into(), r[2].into());
-        let rot = if std::env::var_os("REBORN_TEXROTOLD").is_some() { rot } else { rot.transpose() };
+        let rot = if crate::envflag::flag("REBORN_TEXROTOLD") { rot } else { rot.transpose() };
         let f = glam::DVec3::from(map.freq());
         let off = glam::DVec3::from(map.offset);
         match map.mode {
@@ -164,7 +164,7 @@ impl TexSpace {
                     special: None,
                 }
             }
-            10 if std::env::var_os("REBORN_NOMODE10").is_none() => {
+            10 if !crate::envflag::flag("REBORN_NOMODE10") => {
                 // Object Front (0x560ce0, the same code as Object Top with z for y): where the local z
                 // is at most the threshold (the bounding box's far z; a sphere's middle), the local
                 // (x, y) is placed, then normalised to the local box's x and y and clamped; elsewhere
@@ -183,7 +183,7 @@ impl TexSpace {
                     special: None,
                 }
             }
-            2 | 3 if std::env::var_os("REBORN_NOPARAM").is_none() && (map.mode == 2 || std::env::var_os("REBORN_MODE3WORLD").is_none()) => {
+            2 | 3 if !crate::envflag::flag("REBORN_NOPARAM") && (map.mode == 2 || !crate::envflag::flag("REBORN_MODE3WORLD")) => {
                 // Mode 3, Parametric Scaled (0x55fba3..0x55fc5c): each frequency is first multiplied by the
                 // signed sum of the matching row of the object's world matrix times 0.5 (0x629648), then
                 // the mapping goes on as the parametric one. gdb at the picture lookup 0x5c789a
@@ -204,7 +204,7 @@ impl TexSpace {
                 // Bryce's cube is half its siblings' size (±0.25 of the record rows), and its
                 // parametric (u, v) is local + 0.5 on the ±0.5 memory cube (gdb, kairock): rescale the
                 // local point by the box so the face spans [-1, 1].
-                let k = if shape == ParamShape::Cube && std::env::var_os("REBORN_CUBEPARAM2").is_none() {
+                let k = if shape == ParamShape::Cube && !crate::envflag::flag("REBORN_CUBEPARAM2") {
                     glam::DVec3::new(2.0 / (hi.x - lo.x).max(1e-9) as f64, 2.0 / (hi.y - lo.y).max(1e-9) as f64, 2.0 / (hi.z - lo.z).max(1e-9) as f64)
                 } else {
                     glam::DVec3::splat(2.0)
@@ -224,7 +224,7 @@ impl TexSpace {
             // (80.095354, 469, 211.721210) and (50.884107, 345, 155.743747) = (0.23558, 1, 0.45143) through
             // the components' matrices, and u 0.75 = 0.23558, v 0.51 = 0.45143 for our local point (-0.92,
             // 0.7703, -0.3919): u = 0.3141, v = 0.8852. It was mapped as world space. REBORN_NOMODE6 keeps that.
-            6 if !map.picture && std::env::var_os("REBORN_NOMODE6").is_none() && std::env::var_os("REBORN_NOMODE78").is_none() => TexSpace {
+            6 if !map.picture && !crate::envflag::flag("REBORN_NOMODE6") && !crate::envflag::flag("REBORN_NOMODE78") => TexSpace {
                 a: glam::DMat3::from_diagonal(f) * rot,
                 b: off,
                 flat: false,
@@ -232,7 +232,7 @@ impl TexSpace {
                 top: None,
                 special: Some((6, glam::DMat3::from_diagonal(glam::DVec3::splat(2.0)) * m.as_dmat3().inverse(), t.as_dvec3())),
             },
-            7 | 8 if !map.picture && std::env::var_os("REBORN_NOMODE78").is_none() => TexSpace {
+            7 | 8 if !map.picture && !crate::envflag::flag("REBORN_NOMODE78") => TexSpace {
                 a: glam::DMat3::from_diagonal(f) * rot,
                 b: off,
                 flat: false,
@@ -242,7 +242,7 @@ impl TexSpace {
             },
             mode => {
                 // World space: scene units are 20.48 of the renderer's world units (empirical; unconfirmed).
-                let k: f64 = std::env::var("REBORN_TEXK").ok().and_then(|v| v.parse().ok()).unwrap_or(if std::env::var_os("REBORN_OLDFREQ").is_some() { 1.0 / 20.48 } else { 1.0 });
+                let k: f64 = std::env::var("REBORN_TEXK").ok().and_then(|v| v.parse().ok()).unwrap_or(if crate::envflag::flag("REBORN_OLDFREQ") { 1.0 / 20.48 } else { 1.0 });
                 // Picture textures: the point Bryce's picture evaluator 0x5c77f0 receives is
                 // (0.5·f·x, −0.5·f·y, 0.5·f·z) (gdb, arrangingobjectscompleted's blanket: (0.479, 1.283,
                 // 1.456) -> (0.56523, −1.51427, 0.85199) with f = (2.36, 2.36, 1.17)), so the half and a
@@ -303,7 +303,7 @@ impl TexSpace {
                 (th / (2.0 * PI), (PI - ph) / PI)
             } else {
                 let l = inv * (p.as_dvec3() - t) * std::env::var("REBORN_MODE8K").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(1.0);
-                if std::env::var_os("REBORN_MODE8DEBUG").is_some() {
+                if crate::envflag::flag("REBORN_MODE8DEBUG") {
                     eprintln!("mode8 local {l:.5}");
                 }
                 match crate::bnoise::Perm::shared() {
@@ -503,7 +503,7 @@ impl MixSrc {
             }
             MixSrc::Pict(pict, space) => {
                 let [u, v, _] = space.apply(p);
-                let c = if std::env::var_os("REBORN_OLDPICTSAMPLE").is_some() { pict.image.sample(u, v) } else { pict.image.sample_bryce(u, v) };
+                let c = if crate::envflag::flag("REBORN_OLDPICTSAMPLE") { pict.image.sample(u, v) } else { pict.image.sample_bryce(u, v) };
                 (c[3], Vec3::new(c[0], c[1], c[2]))
             }
         }
@@ -516,7 +516,7 @@ impl MixSrc {
                 Vec3::new(g[0] as f32, g[1] as f32, g[2] as f32)
             }
             MixSrc::Pict(pict, space) => {
-                if std::env::var_os("REBORN_NOPICTBUMP").is_some() {
+                if crate::envflag::flag("REBORN_NOPICTBUMP") {
                     return Vec3::ZERO;
                 }
                 let [u, v, _] = space.apply(p);
@@ -596,7 +596,7 @@ pub fn globals(n: Vec3, tp: [f64; 3]) -> crate::btexture::Globals {
     if let Some(v) = std::env::var("REBORN_GLOBALS").ok().map(|v| v.split(',').filter_map(|x| x.parse::<f64>().ok()).collect::<Vec<_>>()).filter(|v| v.len() == 3) {
         return crate::btexture::Globals { g358: v[0], g388: v[1], g500: v[2] };
     }
-    if std::env::var_os("REBORN_OLDGLOBALS").is_some() {
+    if crate::envflag::flag("REBORN_OLDGLOBALS") {
         return crate::btexture::Globals { g358: (1.0 - n.y.abs() as f64).clamp(0.0, 1.0), g500: 0.0, g388: n.y.abs() as f64 };
     }
     crate::btexture::Globals { g358: (1.0 - n.y.abs() as f64).clamp(0.0, 1.0), g500: tp[1], g388: (2.0 * n.x as f64).clamp(0.0, 1.0) }
@@ -634,7 +634,7 @@ impl Material {
             mx.place(m, t, lo, hi, shape);
         }
         if let Some(b) = &mut self.bump {
-            b.cube_local = (shape == ParamShape::Cube && std::env::var_os("REBORN_CUBESIGNEDN").is_none()).then(|| m.inverse());
+            b.cube_local = (shape == ParamShape::Cube && !crate::envflag::flag("REBORN_CUBESIGNEDN")).then(|| m.inverse());
         }
         if let Some(v) = &mut self.volume {
             for (tex, _, space) in v.density_tex.iter_mut().chain(v.color_tex.iter_mut()) {
@@ -717,7 +717,7 @@ impl Material {
         }
         if let Some((pict, space)) = &self.ambient_pict {
             let [u, v, _] = space.apply(p);
-            let c = if std::env::var_os("REBORN_OLDPICTSAMPLE").is_some() { pict.image.sample(u, v) } else { pict.image.sample_bryce(u, v) };
+            let c = if crate::envflag::flag("REBORN_OLDPICTSAMPLE") { pict.image.sample(u, v) } else { pict.image.sample_bryce(u, v) };
             return Some(Vec3::new(c[0], c[1], c[2]));
         }
         let (tex, perm, space) = self.ambient_tex.as_ref()?;
@@ -744,7 +744,7 @@ impl Material {
     pub fn trans_color_at(&self, p: Vec3, n: Vec3) -> Vec3 {
         if let Some((pict, space)) = &self.trans_col_pict {
             let [u, v, _] = space.apply(p);
-            let c = if std::env::var_os("REBORN_OLDPICTSAMPLE").is_some() { pict.image.sample(u, v) } else { pict.image.sample_bryce(u, v) };
+            let c = if crate::envflag::flag("REBORN_OLDPICTSAMPLE") { pict.image.sample(u, v) } else { pict.image.sample_bryce(u, v) };
             return Vec3::new(c[0], c[1], c[2]);
         }
         let Some((tex, perm, space)) = self.trans_col_tex.as_ref() else { return self.trans_color };
@@ -794,7 +794,7 @@ impl Material {
             // Bryce (0x5624e0): min(1, 1 − v + transparency), the material value being both the
             // channel constant (+0x10) and memory 0x2a8 (gdb, discogateway, randomspheres). It goes
             // with Bryce's lerp composition (REBORN_TRANSLERP), which is still experimental.
-            _ if std::env::var_os("REBORN_NOTRANSLERP").is_none() => (1.0 - v + self.transparency).min(1.0),
+            _ if !crate::envflag::flag("REBORN_NOTRANSLERP") => (1.0 - v + self.transparency).min(1.0),
             _ => v * self.transparency,
         })
     }
@@ -923,7 +923,7 @@ impl Material {
             let (_, ca) = a.eval(p, n);
             let (_, cb) = b.eval(p, n);
             let (wv, cw) = w.eval(p, n);
-            if std::env::var_os("REBORN_MIXDEBUG").is_some() {
+            if crate::envflag::flag("REBORN_MIXDEBUG") {
                 eprintln!("colourmix A {ca:.4} B {cb:.4} C value {wv:.5} colour {cw:.4} values A {:.5} B {:.5}", a.eval(p, n).0, b.eval(p, n).0);
             }
             return ca.lerp(cb, wv.clamp(0.0, 1.0));
@@ -933,7 +933,7 @@ impl Material {
             let (_, ca) = a.eval(p, n);
             let (_, cb) = b.eval(p, n);
             let q = if *top != 0.0 { p.y / *top } else { 0.0 };
-            if std::env::var_os("REBORN_MIXDEBUG").is_some() {
+            if crate::envflag::flag("REBORN_MIXDEBUG") {
                 eprintln!("altmix A {ca:.4} B {cb:.4} y {:.4} top {top:.4} q {q:.4}", p.y);
             }
             return ca.lerp(cb, (q * q).clamp(0.0, 1.0));
@@ -951,7 +951,7 @@ impl Material {
             }
             Texture::Picture { pict, space } => {
                 let [u, v, _] = space.apply(p);
-                let c = if std::env::var_os("REBORN_OLDPICTSAMPLE").is_some() { pict.image.sample(u, v) } else { pict.image.sample_bryce(u, v) };
+                let c = if crate::envflag::flag("REBORN_OLDPICTSAMPLE") { pict.image.sample(u, v) } else { pict.image.sample_bryce(u, v) };
                 Vec3::new(c[0], c[1], c[2])
             }
             Texture::Checker { a, b, scale } => {
@@ -1012,7 +1012,7 @@ impl Material {
             // U, V (0x5b12e7: U·g.x + V·g.y; docs/re-notes/mapping-modes-478.md): mode 4 leaves a procedural
             // texture's U = V = 0, so no bump at all; mode 7 has U = (−nz, 0, nx), V = (−nx, −1, −nz) of the
             // hit normal; mode 8 U = +x, V = +z. REBORN_FLATBUMPRAW uses the raw vector as before.
-            let g = if std::env::var_os("REBORN_FLATBUMPRAW").is_some() {
+            let g = if crate::envflag::flag("REBORN_FLATBUMPRAW") {
                 g
             } else if space.flat {
                 return n;
@@ -1038,7 +1038,7 @@ impl Material {
                     _ => g,
                 }
             };
-            if std::env::var_os("REBORN_BUMPDEBUG").is_some() {
+            if crate::envflag::flag("REBORN_BUMPDEBUG") {
                 eprintln!("bump vec {g:.6} tp {:?}", space.apply(p));
             }
             return (n - g * b.amount * sgn).normalize_or_zero();

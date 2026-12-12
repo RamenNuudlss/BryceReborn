@@ -188,7 +188,7 @@ fn moon_mask(h: i32, a: i32, b: i32, hard: i32) -> Vec<u32> {
 /// scale 0.2 (labthumbs::thumbnails_scaled). Real duck and oldcanyon: all four boxes match pixel
 /// for pixel. REBORN_SKYEDIT_NOPREVIEW: the art's grey boxes.
 fn cloud_previews(scene: Option<&std::path::Path>) -> Vec<(String, reborn_core::picture::Image)> {
-    if std::env::var_os("REBORN_SKYEDIT_NOPREVIEW").is_some() {
+    if reborn_core::envflag::flag("REBORN_SKYEDIT_NOPREVIEW") {
         return Vec::new();
     }
     let Some(c) = scene.and_then(|p| std::fs::read(p).ok()).and_then(|d| reborn_core::br3::Composite::parse(d).ok()) else { return Vec::new() };
@@ -205,7 +205,7 @@ fn cloud_previews(scene: Option<&std::path::Path>) -> Vec<(String, reborn_core::
 }
 
 pub fn enabled() -> bool {
-    std::env::var_os("REBORN_SKYEDIT_OLD").is_none()
+    !reborn_core::envflag::flag("REBORN_SKYEDIT_OLD")
 }
 
 impl SkyEdit {
@@ -288,7 +288,7 @@ impl SkyEdit {
             // dark disc with a thin crescent at the lower right. REBORN_SKYEDIT_MOONDARK keeps the
             // earlier picture darkened by the earthshine.
             let rect = form.elem_rect("moon phase control");
-            if on("phase check") && rect.is_some() && std::env::var_os("REBORN_SKYEDIT_MOONDARK").is_none() {
+            if on("phase check") && rect.is_some() && !reborn_core::envflag::flag("REBORN_SKYEDIT_MOONDARK") {
                 let (_, t, _, bt) = rect.unwrap();
                 let mask = moon_mask(bt - t, self.moon_ang[0], self.moon_ang[1], get("phase s text") as i32);
                 let n = (((bt - t) >> 1).max(9) * 2) as usize;
@@ -302,7 +302,7 @@ impl SkyEdit {
             // Real duck: the wind knob over the dial (its own alpha), the Speed and Turbulence
             // bars coloured to their value (50 and 20 of 100), and the arrow of the layer being
             // edited (Stratus) dark, the other left as the art's light one.
-            if std::env::var_os("REBORN_SKYEDIT_NOACTIVE").is_none() {
+            if !reborn_core::envflag::flag("REBORN_SKYEDIT_NOACTIVE") {
                 form.overlay_own("cloud dir active", "cloud dir active");
             }
             form.overlay_own("cloud dir scrubber", "cloud dir scrubber");

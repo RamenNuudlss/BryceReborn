@@ -95,7 +95,7 @@ pub struct ObjLib {
 pub const CELLS: usize = 29;
 
 pub fn enabled() -> bool {
-    std::env::var_os("REBORN_OBJLIB_OFF").is_none()
+    !reborn_core::envflag::flag("REBORN_OBJLIB_OFF")
 }
 
 /// The preset file names the .dat lists for `ext`, in its order: the ixtx string list whose
@@ -221,7 +221,7 @@ fn preview_scene(kind: Kind) -> reborn_core::scene::Scene {
     sc.sky.night = 0.0;
     sc.sky.sun_dir = Vec3::new(-0.5, 0.6, 0.6).normalize();
     if kind == Kind::Materials {
-        if std::env::var_os("REBORN_OBJLIB_OLDPREV").is_none() {
+        if !reborn_core::envflag::flag("REBORN_OBJLIB_OLDPREV") {
             // The lab preview world, read with gdb from real Bryce's Materials Lab
             // (docs/re-notes/lab-preview.md): a sphere of radius 1.25 centred at y 1.26, a camera
             // at (3.25, 1.25, -3.25) looking level at the y axis with a 48 degree field, and the
@@ -234,9 +234,9 @@ fn preview_scene(kind: Kind) -> reborn_core::scene::Scene {
             sc.sky.sun_color = Vec3::ONE;
             // The lab world's own sky as the exact Bryce dome (crate::matlab::MatLab::lab_sky):
             // the white haze band at the horizon. REBORN_OBJLIB_FLATSKY keeps the flat gradient.
-            if std::env::var_os("REBORN_OBJLIB_FLATSKY").is_none() {
+            if !reborn_core::envflag::flag("REBORN_OBJLIB_FLATSKY") {
                 crate::matlab::MatLab::lab_sky(&mut sc.sky);
-                if std::env::var_os("REBORN_LAB_OLDFLOOR").is_none() {
+                if !reborn_core::envflag::flag("REBORN_LAB_OLDFLOOR") {
                     sc.objects[0].material = crate::matlab::MatLab::lab_floor();
                 }
                 // The empty preview's ball has the lab's default material too (the one material
@@ -244,8 +244,8 @@ fn preview_scene(kind: Kind) -> reborn_core::scene::Scene {
                 // agrees within 3 (lit 143, rim 187, shade 55) and the preview error drops from
                 // 8.11 to 0.84. A selection's material replaces it (selection_preview).
                 // REBORN_OBJLIB_FITBALL keeps the fitted 0.7 grey.
-                if std::env::var_os("REBORN_OBJLIB_FITBALL").is_none() {
-                    sc.objects[1].material = if std::env::var_os("REBORN_OBJLIB_BALL499").is_some() { crate::matlab::MatLab::lab_floor() } else { crate::matlab::MatLab::lab_default() };
+                if !reborn_core::envflag::flag("REBORN_OBJLIB_FITBALL") {
+                    sc.objects[1].material = if reborn_core::envflag::flag("REBORN_OBJLIB_BALL499") { crate::matlab::MatLab::lab_floor() } else { crate::matlab::MatLab::lab_default() };
                 }
             }
         } else {
@@ -253,7 +253,7 @@ fn preview_scene(kind: Kind) -> reborn_core::scene::Scene {
         sc.objects.push(Object { csg: None, name: "ball".into(), shape: Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, material: reborn_core::material::Material::matte(Vec3::splat(g(3, 0.7))), xform: Xform::from_world(m, Vec3::new(0.0, 1.0, 0.0)), wire: None });
         sc.camera = Camera::look(Vec3::new(0.0, g(4, 1.1), 3.4), Vec3::new(0.0, 1.0, 0.0), g(5, 50.0));
         }
-    } else if std::env::var_os("REBORN_OBJLIB_FITVIEW").is_none() && k.is_empty() {
+    } else if !reborn_core::envflag::flag("REBORN_OBJLIB_FITVIEW") && k.is_empty() {
         // The Objects library's empty preview is the same lab world without the ball: lab camera,
         // lab sky with its white haze band, lab floor. Against real/olib/s1 (duck) the preview
         // error falls from 7.58 (fitted level view, flat sky) to 0.00 with the corner samples
@@ -270,7 +270,7 @@ fn preview_scene(kind: Kind) -> reborn_core::scene::Scene {
     // Each pixel's one sample goes through its corner, as in the Materials Lab (matlab.rs), every
     // pixel traced: Materials library 0.84 -> 0.04 (with the default grey 127/255 ball; the
     // adaptive cells give 0.34), Objects 0.63 -> 0.00. REBORN_OBJLIB_CENTRE: pixel centres.
-    if std::env::var_os("REBORN_OBJLIB_CENTRE").is_none() {
+    if !reborn_core::envflag::flag("REBORN_OBJLIB_CENTRE") {
         sc.sample_corner = true;
         sc.jitter_grid = false;
     }
@@ -324,7 +324,7 @@ impl ObjLib {
         let files = file_list(&dat, kind.ext());
         let mut l = ObjLib { kind, files, cat: 0, presets: Vec::new(), top: 0, sel: None, framed: true, current: None, bryce: bryce.to_path_buf() };
         l.read_category();
-        if std::env::var_os("REBORN_OBJLIB_DEBUG").is_some() {
+        if reborn_core::envflag::flag("REBORN_OBJLIB_DEBUG") {
             eprintln!("objlib files {:?} presets {}", l.files, l.presets.len());
         }
         Some(l)

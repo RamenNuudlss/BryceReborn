@@ -50,6 +50,16 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
   right; the area is tiled with docwindow.dat's "paper". The render is centred in a 1 px grey
   128 frame.
 * Opening a scene renders it, as the original does (REBORN_OPEN_WIREFRAME opens in wireframe).
+* Screen fit (not the original's behaviour, user report): the classic interface is drawn at the
+  largest whole multiple of its pixels that fits the screen (2x for the 800 x 617 workspace on
+  2560 x 1440). REBORN_PIXSCALE_DPI: the display scale factor, rounded, as before.
+* Responsiveness (user report: dragging lagged). REBORN_* switches are read once
+  (reborn-core::envflag): checking them per pixel made opening oldcanyon with its render take
+  2.9 s, now 0.6 s with identical pixels. During a drag only the newest cursor move is handled per
+  event-loop pass (REBORN_NOCOALESCE: all), the nano preview waits for the release
+  (REBORN_NANO_LIVEDRAG: every move), and a move keeps the motion-path cache
+  (REBORN_DRAG_NOPATHCACHE: rebuilt, a 400 ms stall in duck). A duck drag step: 400 ms -> 15 ms.
+  REBORN_PROFILE prints each frame's timings.
 * The time guide: line from 14 px into the guide to 34 px short of its end; always 0.01 s per
   pixel (Bryce 3D.exe +0x1d4, only the zoom handler 0x44fe70 changes it). It scrolls rather than
   fits (0x44e341): a current time past the visible span moves the start to time - span, one

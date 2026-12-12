@@ -36,7 +36,7 @@ pub const SIZE: usize = 44;
 
 /// The exe's method is used unless REBORN_OLDTHUMBS is set.
 pub fn enabled() -> bool {
-    std::env::var_os("REBORN_OLDTHUMBS").is_none()
+    !crate::envflag::flag("REBORN_OLDTHUMBS")
 }
 
 /// ftol (0x61fba0): truncation toward zero, as a 32-bit int.

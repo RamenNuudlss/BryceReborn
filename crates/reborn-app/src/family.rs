@@ -57,7 +57,7 @@ impl Family {
             (0..25).min_by_key(|&k| d(&COLOURS[k])).unwrap_or(0)
         });
         // REBORN_FAMILY_NOPICKER: the colour slot does nothing, as before.
-        let picker = if std::env::var_os("REBORN_FAMILY_NOPICKER").is_some() {
+        let picker = if reborn_core::envflag::flag("REBORN_FAMILY_NOPICKER") {
             None
         } else {
             UiFile::load(&bryce.join("Data").join("colorpicker.dat")).ok().and_then(|p| p.images.get("color picker image").map(|i| i.as_ref().clone()))

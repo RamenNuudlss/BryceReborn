@@ -106,13 +106,27 @@ fn to_ws(x: f64, y: f64) -> (i32, i32) {
     // its centre x + 0.5, so the click does too. Without it, at a scale like 1.37 about a third of
     // the window columns clicked the neighbouring interface pixel (whole scales are unaffected).
     // REBORN_CLICK_FLOOR: the window pixel's corner.
-    let c = if std::env::var_os("REBORN_CLICK_FLOOR").is_some() { 0.0 } else { 0.5 };
+    let c = if reborn_core::envflag::flag("REBORN_CLICK_FLOOR") { 0.0 } else { 0.5 };
     (((x + c - dx) / k).floor() as i32, ((y + c - dy) / k).floor() as i32 + native_menu::offset())
 }
 
 /// Device pixels per interface pixel (whole numbers only, so the art stays sharp).
+/// Window pixels per interface pixel in the classic interface: the largest whole multiple at
+/// which the workspace (the view area plus its 160 x 118 frame, and the 19 px the original
+/// leaves for the menu bar above and below) still fits the screen, so it fills a large
+/// monitor sharply instead of sitting 1:1 in the middle (user report: 800 x 617 on a
+/// 2560 x 1440 screen; now 2x). Not the original's behaviour, which drew 1:1 at the
+/// 1024 x 768 its era used. It also cuts the per-frame work by k squared. REBORN_PIXSCALE_DPI
+/// restores the earlier rule: the display scale factor, rounded.
 fn pixel_scale(win: &Window) -> usize {
-    (win.scale_factor().round() as usize).max(1)
+    if reborn_core::envflag::flag("REBORN_PIXSCALE_DPI") {
+        return (win.scale_factor().round() as usize).max(1);
+    }
+    let size = win.inner_size();
+    let l = lay();
+    let fit_w = size.width as usize / (l.aw + 160).max(1);
+    let fit_h = size.height as usize / (l.ah + 118 + 38).max(1);
+    fit_w.min(fit_h).max(1)
 }
 
 /// Screen size: every drawing buffer is this big.
@@ -154,7 +168,7 @@ impl Palette {
     /// Lay the element tree out for the current root size.
     fn place(&mut self) {
         self.placed = vec![None; self.ui.elements.len()];
-        if self.ui.esets.is_empty() || std::env::var_os("REBORN_UI_FLAT").is_some() {
+        if self.ui.esets.is_empty() || reborn_core::envflag::flag("REBORN_UI_FLAT") {
             return;
         }
         let (w, h) = self.dims();
@@ -201,7 +215,7 @@ fn fill(px: &mut [[u8; 4]], x0: i32, y0: i32, x1: i32, y1: i32, c: [u8; 4]) {
 /// See `Workspace::hover_weight`.
 fn hover_weight_at(ms: f32) -> u32 {
     let n = ((ms - 1043.0) / 51.3).floor();
-    if n < 1.0 || std::env::var_os("REBORN_HOVER_STILL").is_some() {
+    if n < 1.0 || reborn_core::envflag::flag("REBORN_HOVER_STILL") {
         return 140;
     }
     let n = n as u32;
@@ -227,7 +241,7 @@ fn hover_weight_at(ms: f32) -> u32 {
 /// in, all 70 frames come within 5 of 256 (892 to 900: at most 2 off).
 fn part_weight_at(ms: f32) -> u32 {
     let n = ((ms - 896.0) / 51.3).floor();
-    if n < 1.0 || std::env::var_os("REBORN_HOVER_STILL").is_some() {
+    if n < 1.0 || reborn_core::envflag::flag("REBORN_HOVER_STILL") {
         return 256;
     }
     let k = (n as u32 + 13) % 26;
@@ -370,10 +384,10 @@ impl Workspace {
             (p.x, p.y) = (l.ox + x, l.oy + y);
             // The control palette's root fills the workspace's height: its text container is
             // pinned to the bottom (the time readout sits 5 px above the workspace's bottom).
-            if i == 0 && std::env::var_os("REBORN_UI_FLAT").is_none() {
+            if i == 0 && !reborn_core::envflag::flag("REBORN_UI_FLAT") {
                 p.size = Some((140, (ah + 118) as usize));
             }
-            if i == 2 && std::env::var_os("REBORN_UI_FLAT").is_none() {
+            if i == 2 && !reborn_core::envflag::flag("REBORN_UI_FLAT") {
                 let h = p.ui.size().map_or(38, |s| s.1);
                 p.size = Some(((aw + 20).max(1) as usize, h));
             }
@@ -398,7 +412,7 @@ impl Workspace {
         use reborn_core::ui::Rect;
         let r = |l: i32, t: i32, w: i32, h: i32| Rect { top: t, left: l, bottom: t + h, right: l + w };
         let (gl, gt, len) = (tg.left + 14, tg.top + 9, (tg.width() - 48).max(1));
-        if std::env::var_os("REBORN_GUIDE_FIT").is_some() {
+        if reborn_core::envflag::flag("REBORN_GUIDE_FIT") {
             return self.time_guide_fit(dur, t, tg, gl, gt, len);
         }
         // Bryce 3D.exe keeps 0.01 s per pixel (float, +0x1d4, set at 0x44c5e2; only the zoom
@@ -504,7 +518,7 @@ impl Workspace {
         let Some(font) = self.fonts.get(&st.font) else { return };
         let w = font.width(s, size);
         let half = (r.width() as f32 - w) / 2.0;
-        if std::env::var_os("REBORN_TEXTDEBUG").is_some() {
+        if reborn_core::envflag::flag("REBORN_TEXTDEBUG") {
             eprintln!("text {s:?} size {size} w {w} rect {} {} ink {:?} half {half}", r.left, r.width(), font.ink(s, size));
         }
         // REBORN_TEXT_CENTRE=ceil | floor | frac<offset> (unrounded): measuring alternatives.
@@ -521,11 +535,11 @@ impl Workspace {
         // top + 1/2 in our pixel convention, fitted to the seven status lines of five scenes
         // (each within 0.1 px) where round-centring the advance width was up to 1 px out.
         // REBORN_TEXT_OLDPLACE: advance-width centring and the ceil(0.75 size) baseline.
-        if flags & 0x80 != 0 && std::env::var_os("REBORN_TEXT_OLDPLACE").is_none() {
+        if flags & 0x80 != 0 && !reborn_core::envflag::flag("REBORN_TEXT_OLDPLACE") {
             let (il, it, ir, _) = font.ink_box(s, size);
             let left = (p.x + r.left) as f32 + ((r.width() as f32 - (ir - il)) / 2.0).floor() + 0.5;
             let top = (p.y + r.top) as f32 + 0.5;
-            if std::env::var_os("REBORN_TEXT_OLDRASTER").is_some() {
+            if reborn_core::envflag::flag("REBORN_TEXT_OLDRASTER") {
                 font.draw(px, ws_w(), ws_h(), left - il, top - it, s, size, st.argb);
             } else {
                 // Axiom's own scan conversion (pixel centres on whole numbers, so 1/2 less).
@@ -557,10 +571,10 @@ impl Workspace {
         // the dialogs' edit fields: on Animation Setup only "Current" reaches COutlineFont::Draw
         // (real/asetpen, breakpoint at Axiom 0x1008a1ff); their values do not. Those keep the
         // generic rasterizer and pen below.
-        if std::env::var_os("REBORN_TEXT_OLDRASTER").is_none() && flags & 0x8000_0000 == 0 {
+        if !reborn_core::envflag::flag("REBORN_TEXT_OLDRASTER") && flags & 0x8000_0000 == 0 {
             let (il, it, ir, _) = f.ink_box(s, size);
             let iw = ir - il;
-            let centre = flags & 0x80 != 0 && (flags & 0x50 != 0 || flags & 0x20 == 0 || std::env::var_os("REBORN_TEXT_CENTRE80").is_some());
+            let centre = flags & 0x80 != 0 && (flags & 0x50 != 0 || flags & 0x20 == 0 || reborn_core::envflag::flag("REBORN_TEXT_CENTRE80"));
             let x0 = if centre {
                 r[0] as f32 + ((r[2] - r[0]) as f32 - iw) / 2.0
             } else if flags & 0x20 != 0 {
@@ -605,7 +619,7 @@ impl Workspace {
         // 0x4063c4 / 0x40646d: a line of two characters or fewer (just the size, "00") is
         // emptied, and an emptied bottom line (ebx = 0 at 0x4065a5) takes the lone-line path
         // at 0x4066c6. REBORN_HELP_OLDLONE: only a missing second line does, as before.
-        let old = std::env::var_os("REBORN_HELP_OLDLONE").is_some();
+        let old = reborn_core::envflag::flag("REBORN_HELP_OLDLONE");
         if !old && lines.get(1).is_some_and(|l| l.len() <= 2) {
             b = None;
         }
@@ -666,7 +680,7 @@ impl Workspace {
             // (the scrubber's guide, 500 x 38, with states) comes before the transport buttons it
             // contains and took their clicks (live test: play did nothing, "clicked background
             // blank"). REBORN_HIT_FIRST: the first element in file order, as before.
-            let first = std::env::var_os("REBORN_HIT_FIRST").is_some();
+            let first = reborn_core::envflag::flag("REBORN_HIT_FIRST");
             let mut best: Option<(i64, usize)> = None;
             let mut take = |ei: usize, r: &reborn_core::ui::Rect| -> bool {
                 let area = (r.right - r.left) as i64 * (r.bottom - r.top) as i64;
@@ -678,7 +692,7 @@ impl Workspace {
             for (ei, e) in order {
                 // Placed by the element tree: the rectangle is already in palette coordinates.
                 if p.placed.get(ei).copied().flatten().is_some() {
-                    let helped = p.ui.help.contains_key(&e.name) && std::env::var_os("REBORN_HOVER_STATESONLY").is_none();
+                    let helped = p.ui.help.contains_key(&e.name) && !reborn_core::envflag::flag("REBORN_HOVER_STATESONLY");
                     if (helped || (e.kind & 0xf != 0xe && (!e.states.is_empty() || e.name.ends_with(" text")))) && p.rect(ei).contains(x - p.x, y - p.y) {
                         if take(ei, &p.rect(ei)) {
                             break;
@@ -695,7 +709,7 @@ impl Workspace {
                 } else {
                     (0, 0)
                 };
-                let helped = p.ui.help.contains_key(&e.name) && std::env::var_os("REBORN_HOVER_STATESONLY").is_none();
+                let helped = p.ui.help.contains_key(&e.name) && !reborn_core::envflag::flag("REBORN_HOVER_STATESONLY");
                 if (helped || (e.kind & 0xf != 0xe && (!e.states.is_empty() || e.name.ends_with(" text")))) && e.rect.contains(x - p.x - ox, y - p.y - oy) {
                     // Align's buttons sort first and win outright.
                     if ox != 0 || oy != 0 {
@@ -776,7 +790,7 @@ impl Workspace {
         let (ax, ay) = (l.ox + 140, l.oy + 80);
         if helped(now) || (x >= ax && x < ax + l.aw as i32 && y >= ay && y < ay + l.ah as i32) {
             self.help_gone = None;
-        } else if helped(self.hover) && std::env::var_os("REBORN_HELP_NOBLANK").is_none() {
+        } else if helped(self.hover) && !reborn_core::envflag::flag("REBORN_HELP_NOBLANK") {
             self.help_gone = Some(self.info.clone());
         }
     }
@@ -872,7 +886,7 @@ impl Workspace {
             // An opaque document (a render, or the wireframe drawn on its paper) is copied: blending it
             // at alpha 255 gives d + (s - d) * 255 / 256 and took a level off the paper (real
             // oldcanyon's paper 222 showed as 221). REBORN_DOC_BLEND: blend as before.
-            if doc.px.iter().all(|c| c[3] == 255) && std::env::var_os("REBORN_DOC_BLEND").is_none() {
+            if doc.px.iter().all(|c| c[3] == 255) && !reborn_core::envflag::flag("REBORN_DOC_BLEND") {
                 reborn_core::ui::blit_k(&mut px, sw, sh, doc, x, y, reborn_core::ui::OPAQUE, false);
             } else {
                 blit(&mut px, sw, sh, doc, x, y);
@@ -890,7 +904,7 @@ impl Workspace {
         }
         // The status (time readout) is drawn below with the palettes, in Bryce's font.
         for (pi, p) in self.palettes.iter().enumerate() {
-            if std::env::var_os("REBORN_BLEND_LEGACY").is_some() {
+            if reborn_core::envflag::flag("REBORN_BLEND_LEGACY") {
                 let Some(base) = p.ui.compose() else { continue };
                 blit(&mut px, ws_w(), ws_h(), &base, p.x, p.y);
             } else {
@@ -969,20 +983,20 @@ impl Workspace {
                 // unrounded pen 1 px right scores the same 131, half a pixel either way worse),
                 // and the Create palette's object names from 9 to 3-7 (real/hov1) while its
                 // "Create" title ties (4.6 / 4.8). REBORN_HELP_NOSHIFT: help unshifted, as before.
-                let shift = if std::env::var_os("REBORN_INFO_NOSHIFT").is_some() || (help.is_some() && std::env::var_os("REBORN_HELP_NOSHIFT").is_some()) { 0 } else { 1 };
+                let shift = if reborn_core::envflag::flag("REBORN_INFO_NOSHIFT") || (help.is_some() && reborn_core::envflag::flag("REBORN_HELP_NOSHIFT")) { 0 } else { 1 };
                 let blank = help.is_none() && self.help_gone.as_ref() == Some(&self.info);
                 let none = Vec::new();
                 for (elem, txt, size, r) in self.help_lines(if blank { &none } else { help.as_ref().unwrap_or(&self.info) }) {
                     self.draw_text(&mut px, 0, elem, &txt, size, reborn_core::ui::Rect { left: r.left + shift, right: r.right + shift, ..r });
                 }
                 match (smpte, style, style.and_then(|st| self.fonts.get(&st.font))) {
-                    (Some(ei), Some(st), Some(font)) if std::env::var_os("REBORN_UI_FLAT").is_none() => {
+                    (Some(ei), Some(st), Some(font)) if !reborn_core::envflag::flag("REBORN_UI_FLAT") => {
                         let r = p.rect(ei);
                         for (k, line) in self.status.iter().enumerate() {
                             // Axiom's scan conversion with the string's ink box at whole pixel
                             // (left - 1, top): where the fitted pen (0.875 px left, baseline 9 down)
                             // put it to within 0.06 px. REBORN_TEXT_OLDRASTER: the fitted pen.
-                            if std::env::var_os("REBORN_TEXT_OLDRASTER").is_none() {
+                            if !reborn_core::envflag::flag("REBORN_TEXT_OLDRASTER") {
                                 let (il, it, _, _) = font.ink_box(line, st.size);
                                 let (ox, oy) = ((p.x + r.left - 1) as f32, (p.y + r.top) as f32 + k as f32 * st.size);
                                 font.draw_axiom(&mut px, ws_w(), ws_h(), ox - il, oy - it, line, st.size, st.argb, [i32::MIN, i32::MIN, i32::MAX, i32::MAX]);
@@ -1054,7 +1068,7 @@ impl Workspace {
                     // (their images to 0.43 levels) and the other seven as the background has
                     // them (0.0; real/hov7 s2). REBORN_TOOLS_ALLON draws every one.
                     for (ei, o) in p.ui.elements.iter().enumerate().filter(|(ei, o)| hidden(o) && o.states.is_empty() && p.rect(*ei).top < r.top) {
-                        let on = self.options_on.contains(&o.name) || std::env::var_os("REBORN_TOOLS_ALLON").is_some();
+                        let on = self.options_on.contains(&o.name) || reborn_core::envflag::flag("REBORN_TOOLS_ALLON");
                         let er = p.rect(ei);
                         if let (true, Some(img)) = (on, p.ui.images.get(&o.name)) {
                             put(&mut px, img, er.left, er.top, true);
@@ -1082,7 +1096,7 @@ impl Workspace {
                     let e = &p.ui.elements[he];
                     // Hilited state image when the element has one.
                     let hil = e.states.iter().position(|s| s.ends_with("hilited")).or_else(|| e.states.iter().position(|s| s.ends_with("selected")));
-                    if std::env::var_os("REBORN_HOVERDEBUG").is_some() {
+                    if reborn_core::envflag::flag("REBORN_HOVERDEBUG") {
                         eprintln!("hover {} states {:?} rest {:?} image {:?} imel {:?}", e.name, e.states, e.rest, e.image, e.imel);
                         for o in &p.ui.elements {
                             eprintln!("  elem {:?} kind {:x} states {:?} rest {:?} image {:?} imel {:?} layer {:?}", o.name, o.kind, o.states, o.rest, o.image, o.imel, o.layer);
@@ -1134,16 +1148,16 @@ impl Workspace {
                     let part = part.map(|k| {
                         let both = e.states.get(k).map(|n| n.replace(['+', '-'], ""));
                         match both.and_then(|b| e.states.iter().position(|n| *n == b)) {
-                            Some(i) if self.alt && std::env::var_os("REBORN_NOALTLOOK").is_none() => i,
+                            Some(i) if self.alt && !reborn_core::envflag::flag("REBORN_NOALTLOOK") => i,
                             _ => k,
                         }
                     });
-                    let whole = std::env::var_os("REBORN_EDIT_WHOLE").is_some();
+                    let whole = reborn_core::envflag::flag("REBORN_EDIT_WHOLE");
                     let hil = if parts > 1 && !whole { None } else { hil };
                     if let (true, false, Some(img)) = (parts > 1, whole, part.and_then(|k| p.ui.images.get(e.states.get(k)?))) {
                         let r = p.rect(he);
                         let ms = self.hover_ms.or(self.part_since.map(|t| t.1.elapsed().as_secs_f32() * 1000.0)).unwrap_or(0.0);
-                        let k = if self.pressed_part.is_some() || std::env::var_os("REBORN_PART_STILL").is_some() { 256 } else { part_weight_at(ms) };
+                        let k = if self.pressed_part.is_some() || reborn_core::envflag::flag("REBORN_PART_STILL") { 256 } else { part_weight_at(ms) };
                         reborn_core::ui::blit_k(&mut px, ws_w(), ws_h(), img, p.x + r.left, p.y + r.top, k, false);
                         // The tool's options triangle lies over it and stays as it is.
                         let opt = format!("{} options", e.name);
@@ -1158,7 +1172,7 @@ impl Workspace {
                     // sphere icon and the YZ camera control in real/prs1 (s3, s1).
                     // REBORN_NOPRESSLOOK: the hover look stays, as before.
                     let sel = e.states.iter().position(|s| s.ends_with("selected"));
-                    let down = self.pressed == Some((pi, he)) && parts <= 1 && std::env::var_os("REBORN_NOPRESSLOOK").is_none();
+                    let down = self.pressed == Some((pi, he)) && parts <= 1 && !reborn_core::envflag::flag("REBORN_NOPRESSLOOK");
                     if let (true, Some(img)) = (down, sel.and_then(|i| p.ui.element_image(e, i))) {
                         let r = p.rect(he);
                         reborn_core::ui::blit_k(&mut px, ws_w(), ws_h(), img, p.x + r.left, p.y + r.top, 256, e.blend().1);
@@ -1170,7 +1184,7 @@ impl Workspace {
                         // Under the cursor the hilited image pulses over the resting one (see
                         // `hover_weight`). REBORN_HOVER_K=<weight of 256>: a fixed weight;
                         // REBORN_HOVER_FULL: the whole image, as before.
-                        if std::env::var_os("REBORN_HOVER_FULL").is_some() {
+                        if reborn_core::envflag::flag("REBORN_HOVER_FULL") {
                             blit(&mut px, ws_w(), ws_h(), img, p.x + r.left, p.y + r.top);
                         } else {
                             let k: u32 = std::env::var("REBORN_HOVER_K").ok().and_then(|v| v.parse().ok()).unwrap_or(self.hover_weight());
@@ -1469,7 +1483,7 @@ static ATTR_AT: std::sync::Mutex<Option<(i32, i32)>> = std::sync::Mutex::new(Non
 /// duck scene, new ellipsoid: chiclet at (703, 504), dialog at (725, 516)), kept on the screen;
 /// from the menu it is centred. REBORN_ATTR_CENTRE: always centred.
 fn attr_xy() -> (i32, i32) {
-    let at = ATTR_AT.lock().ok().and_then(|g| *g).filter(|_| std::env::var_os("REBORN_ATTR_CENTRE").is_none());
+    let at = ATTR_AT.lock().ok().and_then(|g| *g).filter(|_| !reborn_core::envflag::flag("REBORN_ATTR_CENTRE"));
     match at {
         Some((x, y)) => ((x + 22).clamp(0, (ws_w() as i32 - attrs::W).max(0)), (y + 12).clamp(0, (ws_h() as i32 - attrs::H).max(0))),
         None => ((ws_w() as i32 - attrs::W) / 2, (ws_h() as i32 - attrs::H) / 2),
@@ -1500,7 +1514,7 @@ impl App {
                 // The original renders a scene as soon as it opens it (workdata/ui/open-*.png:
                 // the render-resolution image centred on the paper). REBORN_OPEN_WIREFRAME opens
                 // in wireframe instead.
-                self.rendered = self.scene_data.is_some() && std::env::var_os("REBORN_OPEN_WIREFRAME").is_none();
+                self.rendered = self.scene_data.is_some() && !reborn_core::envflag::flag("REBORN_OPEN_WIREFRAME");
                 if self.prefs.last_scene.as_deref() != Some(path.as_str()) && std::env::var("REBORN_SNAPSHOT").is_err() {
                     self.prefs.last_scene = Some(path.clone());
                     self.prefs.save();
@@ -1533,7 +1547,7 @@ impl App {
                 self.mat_edited.clear();
                 self.links = (0..imp.scene.objects.len()).map(Some).collect();
                 self.groups = vec![0; imp.scene.objects.len()];
-                self.file_groups = if std::env::var_os("REBORN_NOFILEGROUPS").is_some() { Vec::new() } else { imp.object_groups.clone() };
+                self.file_groups = if reborn_core::envflag::flag("REBORN_NOFILEGROUPS") { Vec::new() } else { imp.object_groups.clone() };
                 self.box_groups = imp.box_groups.clone();
                 self.file_chains = if self.file_groups.is_empty() { Vec::new() } else { imp.object_chains.clone() };
                 self.box_chains = imp.box_chains.clone();
@@ -1547,7 +1561,7 @@ impl App {
                 // dot 0 shows lit already in the palette art). REBORN_NOMEMDOTS: none lit.
                 let mem = self.source.as_ref().and_then(|(b, _)| reborn_core::br3::Composite::parse(b.clone()).ok()).ok_or(()).map(|c| c.memory_views()).unwrap_or_default();
                 for k in 1..8 {
-                    let on = mem[k] && std::env::var_os("REBORN_NOMEMDOTS").is_none();
+                    let on = mem[k] && !reborn_core::envflag::flag("REBORN_NOMEMDOTS");
                     if on {
                         self.ws.states.insert(format!("view {k} dot"), 1);
                     } else {
@@ -1562,7 +1576,7 @@ impl App {
                 self.link_parent = imp.link_parent.clone();
                 self.info_base = imp.info.map(|(n, p)| (n as i64 - imp.scene.objects.len() as i64, p as i64 - imp.scene.objects.iter().map(|o| shape_polys(&o.shape)).sum::<i64>()));
                 // Chip bytes as Bryce 3D.exe 0x449916.. makes them: _ftol(value * 255.0).
-                self.ws.chips = if std::env::var_os("REBORN_NOSKYCHIPS").is_some() {
+                self.ws.chips = if reborn_core::envflag::flag("REBORN_NOSKYCHIPS") {
                     Vec::new()
                 } else {
                     imp.sky_chips.iter().map(|(n, cs)| (n.to_string(), cs.iter().map(|c| c.map(|v| (v as f64 * 255.0).clamp(0.0, 255.0) as u8)).collect())).collect()
@@ -1603,7 +1617,7 @@ impl App {
                 // Locked objects as saved (br3::locked_bit): drawn at half strength in the wireframe
                 // and left out of Select All. REBORN_NOFILELOCK: none locked.
                 self.obj_flags.clear();
-                if std::env::var_os("REBORN_NOFILELOCK").is_none() {
+                if !reborn_core::envflag::flag("REBORN_NOFILELOCK") {
                     for &i in &imp.locked {
                         self.obj_flags.entry(i).or_default()[1] = true;
                     }
@@ -1612,12 +1626,12 @@ impl App {
                 // The selection the file was saved with (real opens animatetutorcompleted with
                 // Beach Ball selected). REBORN_NOFILESEL: nothing selected.
                 self.selected = None;
-                if std::env::var_os("REBORN_NOFILESEL").is_none() && !fsel.is_empty() {
+                if !reborn_core::envflag::flag("REBORN_NOFILESEL") && !fsel.is_empty() {
                     self.set_selection(fsel);
                 }
                 // A light saved selected opens selected when no object is (real statue: Spotlight 1,
                 // its chiclets and status line). REBORN_NOFILELIGHTSEL: not.
-                if std::env::var_os("REBORN_NOFILESEL").is_none() && std::env::var_os("REBORN_NOFILELIGHTSEL").is_none() && self.selected.is_none() {
+                if !reborn_core::envflag::flag("REBORN_NOFILESEL") && !reborn_core::envflag::flag("REBORN_NOFILELIGHTSEL") && self.selected.is_none() {
                     if let Some(k) = flight {
                         self.sel_light = Some(k);
                     }
@@ -1644,12 +1658,12 @@ impl App {
         // One selected item's name is drawn at 13 px: 0x42ad85 takes "13%s" (0x62f9b0) with the item's
         // name when the selection count [+0x86c] is 1, else string 3 (the count). Real statue's
         // "Spotlight 1" is 65 px of ink, ours at 14 px was 69. REBORN_INFO_NAME14: 14 px as before.
-        let nsz = if std::env::var_os("REBORN_INFO_NAME14").is_some() { 14 } else { 13 };
+        let nsz = if reborn_core::envflag::flag("REBORN_INFO_NAME14") { 14 } else { 13 };
         // A selected light: its name over its polygon count, the light classes' vtable +0x180 (the
         // count the status loop at 0x42ad34 sums): spotlight 32 (0x539aa0), radial light 256
         // (0x59b070), square spotlight and parallel light 6 (0x58a430). Real statue opens with
         // "Spotlight 1" / "32 polygons". REBORN_INFO_NOLIGHT: the scene's counts as before.
-        if sel.is_empty() && std::env::var_os("REBORN_INFO_NOLIGHT").is_none() {
+        if sel.is_empty() && !reborn_core::envflag::flag("REBORN_INFO_NOLIGHT") {
             if let Some(l) = self.sel_light.and_then(|k| scene.lights.get(k)).filter(|l| !l.name.is_empty()) {
                 use reborn_core::scene::LightKind as K;
                 let n = match l.kind { K::Radial => 256, K::Spot => 32, K::SquareSpot | K::Parallel => 6 };
@@ -1665,7 +1679,7 @@ impl App {
             let mut units: Vec<(u8, u64)> = Vec::new();
             for &i in &sel {
                 let fg = self.file_groups.get(i).copied().unwrap_or(0);
-                let u = if std::env::var_os("REBORN_INFO_PEROBJECT").is_some() {
+                let u = if reborn_core::envflag::flag("REBORN_INFO_PEROBJECT") {
                     (0, i as u64)
                 } else if fg != 0 {
                     self.file_chains.get(i).and_then(|c| c.first()).map_or((1, fg as u64), |&p| (2, p as u64))
@@ -1698,7 +1712,7 @@ impl App {
         // statue at 10 s), and grey in the two whose tracks hold one key each (arrangingobjectscompleted,
         // lighttut); reopened in one session (aklight/, akold/) each keeps its own. The selection's
         // part is not known (nothing is selected in six of them). REBORN_KEYIND_OFF: always grey.
-        if std::env::var_os("REBORN_KEYIND_OFF").is_none() {
+        if !reborn_core::envflag::flag("REBORN_KEYIND_OFF") {
             let half = 0.5 / self.anim[1].max(1.0) as f64;
             let at = |t: f64| (t - self.time).abs() <= half;
             let lit = self.key_times.values().any(|v| v.len() >= 2 && v.iter().any(|&t| at(t))) || self.keys.values().any(|v| v.iter().any(|k| at(k.0)));
@@ -1735,6 +1749,11 @@ impl App {
         }
         // Nano preview: Bryce keeps an 80×60 render of the camera view up to date.
         // Nano preview options: sky only, and textures off (plain grey materials).
+        // While an object or the camera is being dragged the old preview stays and is redone on
+        // the release (obj_drop / the drag end refresh): ray tracing it on every mouse move made
+        // dragging lag (user report). REBORN_NANO_LIVEDRAG: redo it on every move.
+        let dragging = matches!(self.obj_drag, Some((_, true))) || self.drag.is_some();
+        let nano_now = !dragging || self.ws.nano.is_none() || reborn_core::envflag::flag("REBORN_NANO_LIVEDRAG");
         let nscene;
         let nsrc = if self.nano_sky_only || !self.nano_textures {
             let mut c = scene.clone();
@@ -1750,8 +1769,10 @@ impl App {
         } else {
             scene
         };
-        let nrgb = nsrc.nano_preview(80.0 / 60.0);
-        self.ws.nano = Some(Image { w: 80, h: 60, px: nrgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect() });
+        if nano_now {
+            let nrgb = nsrc.nano_preview(80.0 / 60.0);
+            self.ws.nano = Some(Image { w: 80, h: 60, px: nrgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect() });
+        }
         // The wireframe fills the document; a render is the render resolution, centred.
         let (num, den) = RENDER_RES[self.render_res.min(RENDER_RES.len() - 1)];
         let (w, h) = if self.rendered { ((self.doc_res.0 * num / den).max(8), (self.doc_res.1 * num / den).max(8)) } else { self.doc_res };
@@ -1764,7 +1785,7 @@ impl App {
             // Drawn on the document's own paper (tiled from its corner, as the workspace shows it),
             // so each stroke blends into the paper in Bryce's integers (see reborn-core::wire `plot`).
             let mut style = self.wire_style();
-            if style.paper && std::env::var_os("REBORN_DOC_WSPAPER").is_none() {
+            if style.paper && !reborn_core::envflag::flag("REBORN_DOC_WSPAPER") {
                 if let Some(t) = self.ws.docwin.as_ref().and_then(|d| d.images.get("paper")).filter(|t| t.w > 0 && t.h > 0) {
                     style.paper_bg = Some(std::sync::Arc::new((0..w * h).map(|k| { let c = t.px[(k / w % t.h) * t.w + k % w % t.w]; [c[0], c[1], c[2], 255] }).collect()));
                 }
@@ -1799,7 +1820,7 @@ impl App {
         use reborn_core::scene::Shape;
         let Some(scene) = &self.scene_data else { return Vec::new() };
         let sel = self.sel_all();
-        if self.rendered || std::env::var_os("REBORN_NOCHICLETS").is_some() || matches!(self.link_drag, Some((_, _, true, _))) || matches!(self.obj_drag, Some((_, true))) {
+        if self.rendered || reborn_core::envflag::flag("REBORN_NOCHICLETS") || matches!(self.link_drag, Some((_, _, true, _))) || matches!(self.obj_drag, Some((_, true))) {
             return Vec::new();
         }
         // A selected light has the same column, with edit (its Light Lab) and the light family's yellow.
@@ -1822,7 +1843,7 @@ impl App {
         let (cx, cy) = (cx + dx, cy + dy);
         let mut names = vec!["attr", "family", "link", "target", "mat"];
         let first = sel.first().and_then(|&i| scene.objects.get(i));
-        if light.is_some() || (sel.len() == 1 && first.is_some_and(|o| matches!(o.shape, Shape::Terrain(_) | Shape::Torus { .. }) || (matches!(o.shape, Shape::Mesh(_)) && std::env::var_os("REBORN_NOMESHEDIT").is_none()))) {
+        if light.is_some() || (sel.len() == 1 && first.is_some_and(|o| matches!(o.shape, Shape::Terrain(_) | Shape::Torus { .. }) || (matches!(o.shape, Shape::Mesh(_)) && !reborn_core::envflag::flag("REBORN_NOMESHEDIT")))) {
             names.push("edit");
         }
         let g = sel.first().and_then(|&i| self.groups.get(i)).copied().unwrap_or(0);
@@ -1838,7 +1859,7 @@ impl App {
         // REBORN_LAND_EXACT: any depth.
         // Above the ground the same tolerance is assumed: real/olib2's Boolean Lesson #3 group box
         // stands 0.26 Bryce units up and has no land chiclet.
-        let land_tol = if std::env::var_os("REBORN_LAND_EXACT").is_some() { 1e-3 } else { 1.5 / 10.24 };
+        let land_tol = if reborn_core::envflag::flag("REBORN_LAND_EXACT") { 1e-3 } else { 1.5 / 10.24 };
         if low > land_tol {
             names.push("land down");
         } else if low < -land_tol {
@@ -1879,7 +1900,7 @@ impl App {
         match name {
             // Link and target are dragged onto another object (real/link1, targ1): the press
             // alone only changes the status text. REBORN_NOLINKDRAG: inert, as before.
-            "link" | "target" if std::env::var_os("REBORN_NOLINKDRAG").is_none() && !self.sel_all().is_empty() => {
+            "link" | "target" if !reborn_core::envflag::flag("REBORN_NOLINKDRAG") && !self.sel_all().is_empty() => {
                 self.link_drag = Some((name == "target", None, false, (0, 0)));
             }
             "attr" => {
@@ -1947,7 +1968,7 @@ impl App {
         // (760, 590), inside the umbrella group's box but 6 pixels off the pole and over the
         // terrain, selects the umbrella group. The nearest of the box and the surface under the
         // cursor wins. REBORN_NOBOXPICK: surfaces only.
-        if std::env::var_os("REBORN_NOBOXPICK").is_none() {
+        if !reborn_core::envflag::flag("REBORN_NOBOXPICK") {
             let mut best = surf.map_or(f32::MAX, |h| h.t);
             let first = scene.wire_only.len().saturating_sub(scene.group_boxes);
             for (b, &g) in scene.wire_only[first..].iter().zip(self.box_groups.iter()) {
@@ -2011,7 +2032,7 @@ impl App {
             // A new square spotlight or parallel light sits a quarter unit higher than the others: real
             // duck (fitprobe8.sh) has them at (0, 3.25, 0), radial and spotlights at (0, 3, 0).
             // REBORN_LIGHT_SAMEY: all at y 3, as before.
-            let y = if matches!(kind, reborn_core::scene::LightKind::SquareSpot | reborn_core::scene::LightKind::Parallel) && std::env::var_os("REBORN_LIGHT_SAMEY").is_none() { 3.25 } else { 3.0 };
+            let y = if matches!(kind, reborn_core::scene::LightKind::SquareSpot | reborn_core::scene::LightKind::Parallel) && !reborn_core::envflag::flag("REBORN_LIGHT_SAMEY") { 3.25 } else { 3.0 };
             self.sel_light = Some(scene.lights.len());
             scene.lights.push(reborn_core::scene::Light { name: String::new(), no_shadow: false, position: Vec3::new(0.0, y, 0.0), color: Vec3::ONE, intensity: if parallel.is_some() && !reborn_core::scene::parallel_columns() { 0.5 } else { 5.0 }, cone, parallel, softness: 0.0, falloff: if parallel.is_some() && reborn_core::scene::parallel_columns() { 3 } else { 1 }, gel: None, visible: None, apex: None, mat: None, mat_frame: (reborn_core::glam::Mat3::IDENTITY, Vec3::ZERO), wire: None, wire_hidden: false, kind, edge: [0.0; 2] });
             self.rendered = false;
@@ -2024,14 +2045,14 @@ impl App {
             // Upright, 1 x 2 x 1: real duck scene, the Create palette's ellipsoid selected right after the
             // click has a box 143 px across its diagonal (side 101) and 203 px tall, base on the ground.
             // REBORN_OLDELLIPSOID: lying along x, as before.
-            "ellipsoid" => (Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, if std::env::var_os("REBORN_OLDELLIPSOID").is_some() { Vec3::new(4.0, 2.0, 2.0) } else { Vec3::new(2.0, 4.0, 2.0) }),
+            "ellipsoid" => (Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, if reborn_core::envflag::flag("REBORN_OLDELLIPSOID") { Vec3::new(4.0, 2.0, 2.0) } else { Vec3::new(2.0, 4.0, 2.0) }),
             "squashed sphere" => (Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, Vec3::new(2.0, 1.0, 2.0)),
             // Bryce's cube spans ±0.25 of its record rows (see br3.rs): same world size as before.
             // A new cube is 2 x 2 x 2 resting on the ground like the other primitives (real duck scene:
             // its box sits on the grid; ours, a half-size cube scaled 4, hung one unit above it and
             // would have read Size 40.96). REBORN_OLDCUBE: as before.
-            "cube" if std::env::var_os("REBORN_OLDCUBE").is_none() => (Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) }, Vec3::splat(2.0)),
-            "brickoid" | "stretched cube" if std::env::var_os("REBORN_OLDCUBE").is_none() => (Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) }, Vec3::new(4.0, 2.0, 2.0)),
+            "cube" if !reborn_core::envflag::flag("REBORN_OLDCUBE") => (Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) }, Vec3::splat(2.0)),
+            "brickoid" | "stretched cube" if !reborn_core::envflag::flag("REBORN_OLDCUBE") => (Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) }, Vec3::new(4.0, 2.0, 2.0)),
             "cube" => (Shape::Cube { min: Vec3::splat(-0.25), max: Vec3::splat(0.25) }, Vec3::splat(4.0)),
             "brickoid" | "stretched cube" => (Shape::Cube { min: Vec3::splat(-0.25), max: Vec3::splat(0.25) }, Vec3::new(8.0, 4.0, 4.0)),
             "cylinder" => (Shape::Cylinder, Vec3::splat(2.0)),
@@ -2058,7 +2079,7 @@ impl App {
                 // a box 8 x 2 x 8 (duck scene: box corners (910, 602) / (910, 704) where our 3-high
                 // box had (910, 554) / (910, 702)). The relief itself is random in both; ours is the
                 // fractal faded to nothing toward the edges. REBORN_OLDTERRAIN: the old 8 x 3 x 8 slab.
-                let old = std::env::var_os("REBORN_OLDTERRAIN").is_some();
+                let old = reborn_core::envflag::flag("REBORN_OLDTERRAIN");
                 if !old {
                     let n = field.res;
                     let mut top = 1e-6f32;
@@ -2085,7 +2106,7 @@ impl App {
             }
             "stone" => {
                 let seed = self.scene_data.as_ref().map_or(1, |s| s.objects.len() as u64 * 7919 + 3);
-                if std::env::var_os("REBORN_OLDSTONE").is_some() {
+                if reborn_core::envflag::flag("REBORN_OLDSTONE") {
                     (Shape::Mesh(std::sync::Arc::new(reborn_core::mesh::stone(seed))), Vec3::splat(2.0))
                 } else {
                     let (m, size, at) = reborn_core::mesh::stone_placed(seed);
@@ -2144,7 +2165,7 @@ impl App {
         // sphere, is "Sphere 2" (real Object Attributes capture). REBORN_OLDNAMES: the palette name.
         // Likewise "Pyramid 1", "Cone 1" and "Cylinder 1" (real captures real/new_*); the variants of
         // each palette class and Cube and Torus follow the same pattern but are not captured.
-        let label = if std::env::var_os("REBORN_OLDNAMES").is_some() {
+        let label = if reborn_core::envflag::flag("REBORN_OLDNAMES") {
             name
         } else {
             match name {
@@ -2177,7 +2198,7 @@ impl App {
             // labcube2: the selection's material 0.498 grey, diffusion 1, ambience 0.1965, white
             // colours) carry the same values as the lab floor (matlab::MatLab::lab_floor).
             // REBORN_NEWMAT_MATTE keeps the earlier matte 0.5.
-            material: if std::env::var_os("REBORN_NEWMAT_MATTE").is_some() { reborn_core::material::Material::matte(Vec3::splat(0.5)) } else { matlab::MatLab::lab_default() },
+            material: if reborn_core::envflag::flag("REBORN_NEWMAT_MATTE") { reborn_core::material::Material::matte(Vec3::splat(0.5)) } else { matlab::MatLab::lab_default() },
             xform: Xform::from_world(
                 if name.starts_with("2d V") || name == "2d pict" {
                     Mat3::from_rotation_x(std::f32::consts::FRAC_PI_2) * Mat3::from_diagonal(scale)
@@ -2212,11 +2233,11 @@ impl App {
         // picks. REBORN_STONE_HASHPICK: our earlier pick by the stone's seed (also used when
         // Axiom.dll cannot be read). REBORN_STONE_ALLPRESETS lets the last preset be chosen too
         // (hash pick only). REBORN_STONE_GREY keeps the plain grey material.
-        if stone_at.is_some() && std::env::var_os("REBORN_STONE_GREY").is_none() {
+        if stone_at.is_some() && !reborn_core::envflag::flag("REBORN_STONE_GREY") {
             let lib = self.bryce.join("Presets").join("Rocks&Stones.mat");
             let seed = scene.objects.len() as usize * 7919 + 3;
-            let all = std::env::var_os("REBORN_STONE_ALLPRESETS").is_some();
-            let axiom = std::env::var_os("REBORN_STONE_HASHPICK").is_none() && AXIOM.with(|a| {
+            let all = reborn_core::envflag::flag("REBORN_STONE_ALLPRESETS");
+            let axiom = !reborn_core::envflag::flag("REBORN_STONE_HASHPICK") && AXIOM.with(|a| {
                 let mut a = a.borrow_mut();
                 if a.is_none() {
                     *a = reborn_core::axiom_rng::AxiomRng::from_dll(&self.bryce.join("Axiom.dll"), *RNG_SEED.get_or_init(time_get_time));
@@ -2234,7 +2255,7 @@ impl App {
                 } else {
                     seed % if all { n.max(1) } else { n.saturating_sub(1).max(1) }
                 };
-                if std::env::var_os("REBORN_STONE_LOG").is_some() {
+                if reborn_core::envflag::flag("REBORN_STONE_LOG") {
                     eprintln!("stone preset {k} of {n}");
                 }
                 k
@@ -2290,7 +2311,7 @@ impl App {
     fn sync_sky_states(&mut self) {
         let Some(scene) = &self.scene_data else { return };
         let sky = &scene.sky;
-        if std::env::var_os("REBORN_OLDSKYSTATES").is_some() {
+        if reborn_core::envflag::flag("REBORN_OLDSKYSTATES") {
             let st = &mut self.ws.states;
             for n in ["shadow intensity", "haze intensity", "cloud cover", "cloud height"] {
                 st.insert(n.to_string(), (sky.ui(n) / 5.0).round() as usize);
@@ -2425,7 +2446,7 @@ impl App {
     /// Bryce 3D.exe 0x409410: the camera controls are off in the orthographic views (its view
     /// indexes 2..7, ours 1..6) and in camera view when the camera tracks an object.
     fn camera_controls_off(&self) -> bool {
-        std::env::var_os("REBORN_CAMCTL_ALWAYS").is_none() && (self.view >= 1 || self.camera_tracks)
+        !reborn_core::envflag::flag("REBORN_CAMCTL_ALWAYS") && (self.view >= 1 || self.camera_tracks)
     }
 
     /// Camera tools on the control palette: trackball orbits, the cross controls move the camera.
@@ -2502,10 +2523,10 @@ impl App {
                 self.next_view();
             }
             let want = target == 7;
-            if want != self.director && std::env::var_os("REBORN_NODIRECTOR").is_none() {
+            if want != self.director && !reborn_core::envflag::flag("REBORN_NODIRECTOR") {
                 if let (Some(sc), Some(other)) = (self.scene_data.as_mut(), self.other_cam.take()) {
                     self.other_cam = Some(std::mem::replace(&mut sc.camera, other));
-                    if std::env::var_os("REBORN_CAMDEBUG").is_some() {
+                    if reborn_core::envflag::flag("REBORN_CAMDEBUG") {
                         let o = self.other_cam.as_ref().unwrap();
                         eprintln!("view camera {} {} {:?} {} / other {} {} {:?} {}", sc.camera.position, sc.camera.target, sc.camera.up, sc.camera.fov_deg, o.position, o.target, o.up, o.fov_deg);
                     }
@@ -2612,7 +2633,7 @@ impl App {
             reborn_core::br3write::remove_object(&mut w, b);
         }
         // Ungrouped file groups leave the file (REBORN_NOUNGROUPSAVE: kept).
-        if !fresh && std::env::var_os("REBORN_NOUNGROUPSAVE").is_none() {
+        if !fresh && !reborn_core::envflag::flag("REBORN_NOUNGROUPSAVE") {
             for &g in &self.ungrouped {
                 if !reborn_core::br3write::ungroup(&mut w, g) {
                     eprintln!("bryce-reborn: ungroup {g:#x}: group not found in the file");
@@ -2622,7 +2643,7 @@ impl App {
         // A wholly selected file group is saved as its own record's bit, its members' clear
         // (real/gsel). REBORN_NOGROUPSEL: members' bits, as before.
         let sel_groups = self.selected_file_groups();
-        if !fresh && std::env::var_os("REBORN_NOFILESEL").is_none() {
+        if !fresh && !reborn_core::envflag::flag("REBORN_NOFILESEL") {
             reborn_core::br3write::set_groups_selected(&mut w, &sel_groups);
         }
         let mut added: Vec<(usize, u32)> = Vec::new();
@@ -2686,7 +2707,7 @@ impl App {
                 let old = w.block(si.block).to_vec();
                 if let Some(le) = br3::record_endian(&old) {
                     let rec = br3::heightfield_record(&old, le, &t.field);
-                    if std::env::var_os("REBORN_HFDEBUG").is_some() {
+                    if reborn_core::envflag::flag("REBORN_HFDEBUG") {
                         eprintln!("terrain {} record {} -> {} bytes, size word {:02x?}", o.name, old.len(), rec.len(), &rec[0x2ec..0x2f0]);
                     }
                     w.put_block(si.block, &rec);
@@ -2728,7 +2749,7 @@ impl App {
         br3::save_materials(&mut out, &data, &srcs, &edits);
         // Family colours that differ from the record's go back with their family number: the one
         // chosen in the dialog, else the palette's, else the record's own (REBORN_NOFAMILYSAVE: none).
-        if std::env::var_os("REBORN_NOFAMILYSAVE").is_none() {
+        if !reborn_core::envflag::flag("REBORN_NOFAMILYSAVE") {
             let fams: Vec<(usize, u32, [u8; 3])> = (0..n)
                 .filter_map(|i| {
                     let (s, c) = (srcs[i].as_ref()?, scene.objects[i].wire?);
@@ -2744,13 +2765,13 @@ impl App {
                     Some((i, num, c))
                 })
                 .collect();
-            if std::env::var_os("REBORN_FAMDEBUG").is_some() {
+            if reborn_core::envflag::flag("REBORN_FAMDEBUG") {
                 eprintln!("families {fams:?}; wires {:?}", scene.objects.iter().enumerate().map(|(i, o)| (i, o.wire, srcs[i].is_some())).collect::<Vec<_>>());
             }
             br3::save_families(&mut out, &srcs, &fams);
         }
         // The selection goes into the file, as real Bryce saves it (REBORN_NOFILESEL: left as read).
-        if std::env::var_os("REBORN_NOFILESEL").is_none() {
+        if !reborn_core::envflag::flag("REBORN_NOFILESEL") {
             let sel = self.sel_all();
             for (i, s) in srcs.iter().enumerate() {
                 if let Some(s) = s {
@@ -2760,7 +2781,7 @@ impl App {
             }
         }
         // Locked as set in Object Attributes (REBORN_NOFILELOCK: left as read).
-        if std::env::var_os("REBORN_NOFILELOCK").is_none() {
+        if !reborn_core::envflag::flag("REBORN_NOFILELOCK") {
             for (i, s) in srcs.iter().enumerate() {
                 if let Some(s) = s {
                     br3::put_locked_bits(&mut out, s.record, s.le, self.obj_flags.get(&i).is_some_and(|f| f[1]));
@@ -2894,7 +2915,7 @@ impl App {
                 // duck (flag word 0x23bf) and animatecamera (0x63bf) both open with all three off,
                 // so it is not the document's 0x2000 / 0x4000 bit: shown on only after
                 // "Antialiased Render" (doc_aa 2). REBORN_FORM_OLD keeps one radio group.
-                let old = std::env::var_os("REBORN_FORM_OLD").is_some();
+                let old = reborn_core::envflag::flag("REBORN_FORM_OLD");
                 let aa_on = self.doc_aa == 2;
                 let aa_checks: Vec<(&str, bool)> = if old {
                     aa.iter().enumerate().map(|(k, n)| (*n, k as u32 == self.doc_aa)).collect()
@@ -2942,11 +2963,11 @@ impl App {
                 let tf = self.time_frames;
                 // Real Animation Setup on duck and oldcanyon opens with "Extend or Clip" set;
                 // REBORN_ASET_SCALE keeps the old "Scale" default.
-                let scale = std::env::var_os("REBORN_ASET_SCALE").is_some();
+                let scale = reborn_core::envflag::flag("REBORN_ASET_SCALE");
                 self.form = form::Form::open(&self.bryce, "edittime.dat", &f, &[("check once", self.play_mode == 0), ("check repeat", self.play_mode == 1), ("check pendulum", self.play_mode == 2), ("check time", !tf), ("check frames", tf), ("check scale", scale), ("check crop", !scale)], &[&modes, &["check time", "check frames"], &["check scale", "check crop"]]).map(|mut f| {
                     // "text mode" names the display mode; clicking it switches SMPTE / frames.
                     // Real capture (duck, oldcanyon): the label reads "Current" in its ixtx style.
-                    let cur = if std::env::var_os("REBORN_FORM_OLD").is_some() { if tf { "Frames" } else { "SMPTE" } } else { "Current" };
+                    let cur = if reborn_core::envflag::flag("REBORN_FORM_OLD") { if tf { "Frames" } else { "SMPTE" } } else { "Current" };
                     f.labels.push(("text mode".into(), cur.into()));
                     f.actions.push("text mode".into());
                     (cmd.to_string(), f)
@@ -2976,7 +2997,7 @@ impl App {
                 let kind = if cmd == "objlib" { objlib::Kind::Objects } else { objlib::Kind::Materials };
                 if let Some(mut l) = objlib::ObjLib::load(&self.bryce, kind) {
                     // With objects selected the preview shows them (real/oadd).
-                    if std::env::var_os("REBORN_OBJLIB_NOSELPREV").is_none() {
+                    if !reborn_core::envflag::flag("REBORN_OBJLIB_NOSELPREV") {
                         l.current = self.scene_data.as_ref().and_then(|sc| objlib::selection_preview(kind, sc, &self.sel_all()));
                     }
                     let fonts = &self.ws.fonts;
@@ -3191,7 +3212,7 @@ impl App {
             self.command_core("matlib");
             return true;
         }
-        if std::env::var_os("REBORN_POPUP_OLD").is_none() {
+        if !reborn_core::envflag::flag("REBORN_POPUP_OLD") {
             if let Some((items, ticks)) = self.option_menu(name) {
                 self.popup = Some((name.to_string(), items, x, y));
                 self.popup_ticks = ticks;
@@ -3306,7 +3327,7 @@ impl App {
             // pixel for pixel the same with and without a click on Depth Cue first, and the button looks
             // the same, so the click changes nothing on screen. Ours does the same; the fading toggle is
             // kept for the modern UI and REBORN_DEPTHCUE.
-            "depth cue control" if !self.prefs.modern_ui && std::env::var_os("REBORN_DEPTHCUE").is_none() => false,
+            "depth cue control" if !self.prefs.modern_ui && !reborn_core::envflag::flag("REBORN_DEPTHCUE") => false,
             "depth cue control" => {
                 self.depth_cue = !self.depth_cue;
                 if self.depth_cue {
@@ -3328,7 +3349,7 @@ impl App {
                         Some(e) => *e /= k,
                         // The 2D zoom scales the image plane's half extent (wire::Projector), so zooming in
                         // divides it. REBORN_ZOOMBACK: multiplied, as before (which zoomed out).
-                        None if std::env::var_os("REBORN_ZOOMBACK").is_some() => sc.camera.zoom = (sc.camera.zoom.0 * k, sc.camera.zoom.1 * k),
+                        None if reborn_core::envflag::flag("REBORN_ZOOMBACK") => sc.camera.zoom = (sc.camera.zoom.0 * k, sc.camera.zoom.1 * k),
                         None => sc.camera.zoom = (sc.camera.zoom.0 / k, sc.camera.zoom.1 / k),
                     }
                 }
@@ -3593,7 +3614,7 @@ impl App {
             }
             return;
         }
-        if !owner.is_empty() && std::env::var_os("REBORN_POPUP_OLD").is_none() && self.option_choose(owner, item) {
+        if !owner.is_empty() && !reborn_core::envflag::flag("REBORN_POPUP_OLD") && self.option_choose(owner, item) {
             self.sync_sky_states();
             self.rendered = false;
             self.refresh();
@@ -3893,7 +3914,7 @@ impl App {
             let name = sc.objects.get(i).map_or_else(|| format!("object {i}"), |o| o.name.clone());
             v.push(timeroom::Track { obj: i, name, keys, ease: self.ease.get(&i).copied().unwrap_or(0), camera: false, fixed: false, children: false, props: Vec::new() });
         }
-        if std::env::var_os("REBORN_TR_OLD").is_some() {
+        if reborn_core::envflag::flag("REBORN_TR_OLD") {
             return v;
         }
         // Real lists every object in scene order, then the camera (real/amb1 s4: Mesh 1, Water
@@ -3948,7 +3969,7 @@ impl App {
     /// wireframe drawn at the screen's 232 x 176 (real/amb1 s4: paper, horizon, the linked sphere
     /// as a box), rendering only on its render buttons. REBORN_TR_OLD renders every time.
     fn tr_wire(&mut self) {
-        if std::env::var_os("REBORN_TR_OLD").is_some() {
+        if reborn_core::envflag::flag("REBORN_TR_OLD") {
             return self.tr_preview(false);
         }
         let Some(scene) = &self.scene_data else { return };
@@ -3967,7 +3988,7 @@ impl App {
         // While "pan" or a preview drag moves it, the preview is drawn in draft, as a drag in the
         // workspace is (meshes every 9th triangle on duck: real/pk s20, drawn in full at s21 on
         // letting go). REBORN_TR_NODRAFT: always in full.
-        style.dragging |= self.timeroom.as_ref().is_some_and(|t| t.pdraft) && std::env::var_os("REBORN_TR_NODRAFT").is_none();
+        style.dragging |= self.timeroom.as_ref().is_some_and(|t| t.pdraft) && !reborn_core::envflag::flag("REBORN_TR_NODRAFT");
         // Real's preview is not the camera's view (real/amb1 s4, duck): it looks back at the
         // camera from beyond the scene, the camera drawn as in Director's View (its body, an X
         // on the lens face, and dotted lines opening toward the viewer). Fitted on that capture
@@ -3987,7 +4008,7 @@ impl App {
         // REBORN_TR_OLDVIEW (or REBORN_TR_VIEW): the fitted view.
         // Bryce counts the camera object, which in Director's View is the other camera.
         let fit_cam = if self.director { self.other_cam.as_ref().unwrap_or(&scene.camera) } else { &scene.camera };
-        let lab_cam = !pcam && std::env::var_os("REBORN_TR_OLDVIEW").is_none() && std::env::var_os("REBORN_TR_VIEW").is_none() && std::env::var_os("REBORN_TR_CAMVIEW").is_none();
+        let lab_cam = !pcam && !reborn_core::envflag::flag("REBORN_TR_OLDVIEW") && !reborn_core::envflag::flag("REBORN_TR_VIEW") && !reborn_core::envflag::flag("REBORN_TR_CAMVIEW");
         if lab_cam {
             let cam = sc.camera.clone();
             let eye = Vec3::new(10.0, 3.0, -10.0);
@@ -4003,7 +4024,7 @@ impl App {
             style.camera_obj = Some(cam);
         }
         let view = std::env::var("REBORN_TR_VIEW").ok().map(|v| v.split(',').filter_map(|x| x.parse::<f32>().ok()).collect::<Vec<_>>()).filter(|v| v.len() >= 4).unwrap_or_else(|| vec![30.0, 187.0, 0.0, 0.906]);
-        if let Some(v) = Some(view).filter(|_| !lab_cam && !pcam && std::env::var_os("REBORN_TR_CAMVIEW").is_none()) {
+        if let Some(v) = Some(view).filter(|_| !lab_cam && !pcam && !reborn_core::envflag::flag("REBORN_TR_CAMVIEW")) {
             let cam = sc.camera.clone();
             let fwd = (cam.target - cam.position).normalize();
             let up0 = cam.up.unwrap_or(Vec3::Y);
@@ -4115,7 +4136,7 @@ impl App {
                 if t.is_finite() {
                     self.set_time(t);
                     self.tr_wire();
-                } else if std::env::var_os("REBORN_TR_OLD").is_some() {
+                } else if reborn_core::envflag::flag("REBORN_TR_OLD") {
                     self.tr_wire();
                 }
             }
@@ -4400,7 +4421,7 @@ impl App {
     /// only the two cloud layers, watertest Link Sun and Cumulus though it has 0x10 too). Without a scene, or with REBORN_SKYMENU_OPTS, the session's
     /// own setting `own`.
     fn sky_flag(&self, bit: u32, own: bool) -> bool {
-        match self.scene_data.as_ref().filter(|_| std::env::var_os("REBORN_SKYMENU_OPTS").is_none()) {
+        match self.scene_data.as_ref().filter(|_| !reborn_core::envflag::flag("REBORN_SKYMENU_OPTS")) {
             Some(s) => s.sky.flags & bit != 0,
             None => own,
         }
@@ -4409,7 +4430,7 @@ impl App {
     /// Flip a Sky & Fog menu toggle (see `sky_flag`); returns the new state.
     fn toggle_sky_flag(&mut self, bit: u32, own: bool) -> bool {
         let on = !self.sky_flag(bit, own);
-        if let Some(s) = self.scene_data.as_mut().filter(|_| std::env::var_os("REBORN_SKYMENU_OPTS").is_none()) {
+        if let Some(s) = self.scene_data.as_mut().filter(|_| !reborn_core::envflag::flag("REBORN_SKYMENU_OPTS")) {
             s.sky.flags = (s.sky.flags & !bit) | if on { bit } else { 0 };
         }
         on
@@ -4430,7 +4451,7 @@ impl App {
         // A preset's own groups come in as file groups with their bounding boxes (real/olib2:
         // Boolean Lesson #3 lands inside a red group box that carries the handles). Their numbers
         // are moved above every group number in use. REBORN_OBJLIB_NOBOX: an in-app group, no box.
-        let boxes = group && std::env::var_os("REBORN_OBJLIB_NOBOX").is_none() && imp.scene.group_boxes > 0 && imp.object_groups.iter().any(|&g| g != 0);
+        let boxes = group && !reborn_core::envflag::flag("REBORN_OBJLIB_NOBOX") && imp.scene.group_boxes > 0 && imp.object_groups.iter().any(|&g| g != 0);
         let base = self.file_groups.iter().chain(self.box_groups.iter()).copied().max().unwrap_or(0) + 1;
         let shift = |g: u32| if g == 0 { 0 } else { base + g };
         if boxes {
@@ -4481,7 +4502,7 @@ impl App {
     /// preset picked, deletepreset.dat ("Are you sure you want to delete ?", Cancel / Delete).
     /// REBORN_LIBEDIT_OFF: the buttons do nothing, as before.
     fn lib_button(&mut self, lib: &str, a: &str) {
-        if std::env::var_os("REBORN_LIBEDIT_OFF").is_some() {
+        if reborn_core::envflag::flag("REBORN_LIBEDIT_OFF") {
             return;
         }
         let Some(sc) = self.scene_data.as_ref() else { return };
@@ -4655,7 +4676,7 @@ impl App {
     /// at the top palette's corner + (15, 5) (duck: 395, 237 with the palette at 380, 232;
     /// oldcanyon: 475, 297 with it at 460, 292). REBORN_SKYLIB_CENTRE centres it too.
     fn form_xy(&self, cmd: &str, w: i32, h: i32) -> (i32, i32) {
-        if (cmd == "skylib" || cmd == "objlib" || cmd == "matlib") && std::env::var_os("REBORN_SKYLIB_CENTRE").is_none() {
+        if (cmd == "skylib" || cmd == "objlib" || cmd == "matlib") && !reborn_core::envflag::flag("REBORN_SKYLIB_CENTRE") {
             if let Some(p) = self.ws.palettes.get(1) {
                 return (p.x + 15, p.y + 5);
             }
@@ -4673,7 +4694,7 @@ impl App {
             self.lib_button(&lib, &a);
             return;
         }
-        if cmd == "aset" && a == "text mode" && std::env::var_os("REBORN_FORM_OLD").is_none() {
+        if cmd == "aset" && a == "text mode" && !reborn_core::envflag::flag("REBORN_FORM_OLD") {
             // Real: a menu of Current Time / Working Range Low / High at the click, the shown
             // one ticked (aset_cur, aset_low captures).
             let (cx, cy) = self.ws_cursor();
@@ -4770,13 +4791,13 @@ impl App {
                 let lib = self.objlib.take();
                 let pick = lib.as_ref().and_then(|l| Some((l.files.get(l.cat)?.clone(), l.sel.and_then(|k| l.presets.get(k))?, l.kind)));
                 match pick {
-                    Some((file, p, objlib::Kind::Objects)) if std::env::var_os("REBORN_OBJLIB_NOADD").is_none() => match objlib::preset_scene(&self.bryce, &file, p) {
+                    Some((file, p, objlib::Kind::Objects)) if !reborn_core::envflag::flag("REBORN_OBJLIB_NOADD") => match objlib::preset_scene(&self.bryce, &file, p) {
                         Some(imp) => self.merge_import(imp, &format!("{file} / {}", p.name), true),
                         None => eprintln!("bryce-reborn: preset {:?} could not be read", p.name),
                     },
                     // A material preset goes on every selected object, placed as the Materials
                     // Lab places its material (real/mlib2: the duck's "Mesh 2" turns red).
-                    Some((file, p, objlib::Kind::Materials)) if std::env::var_os("REBORN_OBJLIB_NOADD").is_none() => match objlib::preset_material(&self.bryce, &file, p) {
+                    Some((file, p, objlib::Kind::Materials)) if !reborn_core::envflag::flag("REBORN_OBJLIB_NOADD") => match objlib::preset_material(&self.bryce, &file, p) {
                         Some(m) => {
                             let sel = self.sel_all();
                             if !sel.is_empty() {
@@ -4792,7 +4813,7 @@ impl App {
                                         // Front normalise by the box). REBORN_PRESET_UNITBOX: +-1, as before.
                                         use reborn_core::material::ParamShape as P;
                                         use reborn_core::scene::Shape as S;
-                                        let (lo, hi, ps) = if std::env::var_os("REBORN_PRESET_UNITBOX").is_some() {
+                                        let (lo, hi, ps) = if reborn_core::envflag::flag("REBORN_PRESET_UNITBOX") {
                                             (Vec3::splat(-1.0), Vec3::splat(1.0), P::Other)
                                         } else {
                                             let (lo, hi) = reborn_core::br3::texture_box(&o.shape);
@@ -4861,7 +4882,7 @@ impl App {
                 self.doc_res = (w as usize, h as usize);
                 set_layout(None, Some(self.doc_res));
                 self.ws.relayout();
-                if std::env::var_os("REBORN_FORM_OLD").is_some() {
+                if reborn_core::envflag::flag("REBORN_FORM_OLD") {
                     self.doc_aa = ["check aa", "check aa normal", "check aa fine"].iter().position(|n| f.check(n)).unwrap_or(1) as u32;
                 } else {
                     // The AntiAliasing check is "Antialiased Render" (doc_aa 2); off keeps the
@@ -5083,7 +5104,7 @@ impl App {
         // the selection slot holds the lab sphere, identity m1, m2 1.25 at y 1.26, material 0.498
         // grey, diffusion 1, ambience 0.1965; lab.png shows 100 / 19.7). close_matlab applies
         // nothing without a selection. REBORN_LAB_NEEDSEL refuses as before.
-        let need_sel = std::env::var_os("REBORN_LAB_NEEDSEL").is_some();
+        let need_sel = reborn_core::envflag::flag("REBORN_LAB_NEEDSEL");
         let (Some(sc), sel) = (&self.scene_data, self.selected) else {
             eprintln!("bryce-reborn: select an object to edit its material");
             return;
@@ -5104,13 +5125,13 @@ impl App {
             // copy's material in labgrp/labdump.bin is 0.498 grey, diffusion 1, ambience 0.1965,
             // the lab default; the base's own is 0.953 white). Only checked with members whose
             // materials differ. REBORN_LAB_GROUPFIRST keeps the first member's material.
-            let multi = self.sel_all().len() > 1 && std::env::var_os("REBORN_LAB_GROUPFIRST").is_none();
+            let multi = self.sel_all().len() > 1 && !reborn_core::envflag::flag("REBORN_LAB_GROUPFIRST");
             let mat = if multi { matlab::MatLab::lab_default() } else { o.material.clone() };
             self.matlab = matlab::MatLab::open(&self.bryce, &mat);
             if let Some(l) = self.matlab.as_mut() {
                 l.guide = self.ws.guide_time;
             }
-            if let Some(l) = self.matlab.as_mut().filter(|_| std::env::var_os("REBORN_LAB_SPHEREPREVIEW").is_none()) {
+            if let Some(l) = self.matlab.as_mut().filter(|_| !reborn_core::envflag::flag("REBORN_LAB_SPHEREPREVIEW")) {
                 l.sel_shape = Some(o.shape.clone());
                 if let Some(x) = &o.xform {
                     let w = x.to_local.inverse();
@@ -5245,7 +5266,7 @@ impl App {
     /// File groups selected whole: the outermost group of a selected object, when every object
     /// under it is selected. REBORN_NOGROUPSEL: none.
     fn selected_file_groups(&self) -> Vec<u32> {
-        if std::env::var_os("REBORN_NOGROUPSEL").is_some() {
+        if reborn_core::envflag::flag("REBORN_NOGROUPSEL") {
             return Vec::new();
         }
         let sel = self.sel_all();
@@ -5293,7 +5314,7 @@ impl App {
     /// (real/ugrp2), so they stay at 32. REBORN_WIRE_HALFSESSION: the old rule, 16 for every object
     /// made in this session.
     fn wire_half(&self, merged_full: bool) -> Vec<usize> {
-        if std::env::var_os("REBORN_WIRE_HALFSESSION").is_some() {
+        if reborn_core::envflag::flag("REBORN_WIRE_HALFSESSION") {
             return (0..self.scene_data.as_ref().map_or(0, |s| s.objects.len())).filter(|&i| !matches!(self.links.get(i), Some(Some(_))) && !(merged_full && self.merged.get(i) == Some(&true))).collect();
         }
         let sel = self.sel_all();
@@ -5310,7 +5331,7 @@ impl App {
         // Every file group whose members are all selected (real/ugrp2: after Ungroup, Group 3's
         // boxes stay in the selection colour beside Cone 3). REBORN_GROUPSEL_ONE: only when the
         // selection is one group.
-        let whole: Vec<u32> = if std::env::var_os("REBORN_GROUPSEL_ONE").is_some() {
+        let whole: Vec<u32> = if reborn_core::envflag::flag("REBORN_GROUPSEL_ONE") {
             let g = sel.first().and_then(|&i| self.file_groups.get(i)).copied().unwrap_or(0);
             if g != 0 && sel.iter().all(|i| self.file_groups.get(*i) == Some(&g)) { vec![g] } else { Vec::new() }
         } else {
@@ -5431,7 +5452,7 @@ impl App {
         // Ungrouping a file group removes only its outer level (real/ugrp2: Group 4 goes, Group 3
         // inside it stays a group and its box stays; Group 4's box goes). REBORN_UNGROUP_FLAT:
         // every level at once, as before.
-        let peel = !on && std::env::var_os("REBORN_UNGROUP_FLAT").is_none();
+        let peel = !on && !reborn_core::envflag::flag("REBORN_UNGROUP_FLAT");
         if peel {
             self.peel_file_groups(&sel);
         }
@@ -5832,11 +5853,11 @@ impl App {
         let flagged = |k: usize| self.obj_flags.iter().filter(|(_, f)| f[k]).map(|(i, _)| *i).collect::<Vec<_>>();
         // Bryce's wireframe look (anti-aliased half-opacity strokes over the workspace paper);
         // REBORN_WIRE_SOLID: the old solid lines on flat grey.
-        let paper = std::env::var_os("REBORN_WIRE_SOLID").is_none();
+        let paper = !reborn_core::envflag::flag("REBORN_WIRE_SOLID");
         // Objects merged from a file keep the file resolution, 32 steps (real/olib2: Boolean
         // Lesson #3's sphere; mean screen difference 0.76 at 16 steps, 0.63 at 32).
         // REBORN_WIRE_MERGEHALF: 16 like objects made in the session.
-        let merged_full = std::env::var_os("REBORN_WIRE_MERGEHALF").is_none();
+        let merged_full = !reborn_core::envflag::flag("REBORN_WIRE_MERGEHALF");
         let mut st = reborn_core::wire::WireStyle { depth_cue: self.depth_cue, locked: flagged(1), hidden: flagged(0), origins: flagged(3), paper, sel_light: self.sel_light.filter(|_| self.selected.is_none()), half_res: self.wire_half(merged_full), hide_underground: self.ws.options_on.contains("hide underground shadows"), ..Default::default() };
         st.rest = self.rest_boxes();
         st.dragging = matches!(self.obj_drag, Some((_, true)));
@@ -5866,17 +5887,17 @@ impl App {
         // `Import::camera_hidden`): its frame lies on the view's edges, so only its ground shadow
         // shows (real oldcanyon's dotted line across the bottom, real/camoc).  REBORN_WIRE_NOSELFCAM:
         // none.
-        if !self.director && !self.camera_hidden && self.view == 0 && std::env::var_os("REBORN_WIRE_NOSELFCAM").is_none() {
+        if !self.director && !self.camera_hidden && self.view == 0 && !reborn_core::envflag::flag("REBORN_WIRE_NOSELFCAM") {
             st.camera_obj = self.scene_data.as_ref().map(|s| s.camera.clone());
         }
         // Motion paths (C3dPath objects) are drawn as ribbons like any object (real statue's
         // camera path, real/ltstat). REBORN_WIRE_NOPATHS: none.
-        if std::env::var_os("REBORN_WIRE_NOPATHS").is_none() {
+        if !reborn_core::envflag::flag("REBORN_WIRE_NOPATHS") {
             st.paths = self.path_lines.clone();
         }
         // A selected object animated in the file shows its motion path, unless its Animation tab
         // hides paths (real/sel_animatetutorcompleted). REBORN_NOMOTIONPATH: none.
-        if std::env::var_os("REBORN_NOMOTIONPATH").is_none() {
+        if !reborn_core::envflag::flag("REBORN_NOMOTIONPATH") {
             for i in self.sel_all() {
                 if self.obj_la.get(&i).is_some_and(|la| la.traj == 0) || self.paths.contains_key(&i) {
                     continue;
@@ -6064,7 +6085,7 @@ impl App {
 
     /// A press in the document on an object: it can now be dragged.
     fn obj_press(&mut self, x: i32, y: i32) {
-        if !self.rendered && !self.sel_all().is_empty() && !self.modifiers.shift_key() && std::env::var_os("REBORN_NOOBJDRAG").is_none() {
+        if !self.rendered && !self.sel_all().is_empty() && !self.modifiers.shift_key() && !reborn_core::envflag::flag("REBORN_NOOBJDRAG") {
             self.obj_drag = Some(((x, y), false));
         }
     }
@@ -6091,7 +6112,15 @@ impl App {
         };
         let d = at(x, y) - at(lx, ly);
         if !moved {
+            // A move changes neither the file's tracks nor the keys the motion paths come from
+            // (motion_path), so their cache outlives this checkpoint: rebuilding one re-reads the
+            // scene ~70 times and stalled the drag's first step 400 ms in duck.
+            // REBORN_DRAG_NOPATHCACHE: rebuild it.
+            let keep = (!reborn_core::envflag::flag("REBORN_DRAG_NOPATHCACHE")).then(|| self.motion_cache.borrow().clone());
             self.checkpoint();
+            if let Some(c) = keep {
+                *self.motion_cache.borrow_mut() = c;
+            }
         }
         for i in sel {
             self.move_by(i, d);
@@ -6112,7 +6141,7 @@ impl App {
     }
 
     fn rest_boxes(&self) -> Vec<(usize, Mat3)> {
-        if std::env::var_os("REBORN_TRACKBOX").is_some() {
+        if reborn_core::envflag::flag("REBORN_TRACKBOX") {
             return Vec::new();
         }
         self.track_rest.iter().map(|(k, m)| (*k, *m)).collect()
@@ -6342,7 +6371,7 @@ impl App {
         if let Some(lab) = &self.matlab {
             // The lab takes the whole screen: the workspace is not drawn around or under it (real
             // Bryce, oldcanyon: black outside the lab's 640x476). REBORN_LAB_OVERWS keeps it.
-            if std::env::var_os("REBORN_LAB_OVERWS").is_none() {
+            if !reborn_core::envflag::flag("REBORN_LAB_OVERWS") {
                 px.fill([0, 0, 0, 255]);
             }
             lab.draw(&mut px, ws_w(), ws_h(), lab_x(), lab_y(), &|p, x, y, s, c| text(p, x, y, s, c), &|p, r, s, f, size, argb, flags| self.ws.ftext(p, r, s, f, size, argb, flags));
@@ -6358,7 +6387,7 @@ impl App {
         if let Some(ed) = &self.tedit {
             // Like the lab, the editor takes the whole screen (real oldcanyon capture: black
             // around it). REBORN_TEDIT_OVERWS keeps the workspace.
-            if std::env::var_os("REBORN_TEDIT_OVERWS").is_none() {
+            if !reborn_core::envflag::flag("REBORN_TEDIT_OVERWS") {
                 px.fill([0, 0, 0, 255]);
             }
             ed.draw(&mut px, ws_w(), ws_h(), lab_x(), lab_y(), &|p, x, y, s, c| text(p, x, y, s, c), &|p, r, s, f, size, argb, flags| self.ws.ftext(p, r, s, f, size, argb, flags));
@@ -6388,7 +6417,7 @@ impl App {
             // Like the lab, the editor has the screen to itself: real shows black around it,
             // with no trace of the lab's time strip below (real/dtef s3). REBORN_DTE_OVERWS
             // keeps what is underneath.
-            if std::env::var_os("REBORN_DTE_OVERWS").is_none() {
+            if !reborn_core::envflag::flag("REBORN_DTE_OVERWS") {
                 px.fill([0, 0, 0, 255]);
             }
             d.draw(&mut px, ws_w(), ws_h(), (ws_w() as i32 - dte::W) / 2, (ws_h() as i32 - dte::H) / 2, &|p, x, y, s, c| text(p, x, y, s, c), &|p, r, s, f, size, argb, flags| self.ws.ftext(p, r, s, f, size, argb, flags));
@@ -6417,7 +6446,7 @@ impl App {
         for (cmd, f) in self.form_under.iter().chain(self.form.iter()) {
             let (x, y) = self.form_xy(cmd, f.w, f.h);
             // Real Animation Setup casts the same drop shadow as the labs (REBORN_FORM_OLD: none).
-            if std::env::var_os("REBORN_FORM_OLD").is_none() {
+            if !reborn_core::envflag::flag("REBORN_FORM_OLD") {
                 drop_shadow(&mut px, ws_w(), ws_h(), (x, y, f.w, f.h));
             }
             f.draw_with(&mut px, ws_w(), ws_h(), x, y, &|p, x, y, s, c| text(p, x, y, s, c), Some(&|p, r, s, f, size, argb, flags| self.ws.ftext(p, r, s, f, size, argb, flags)));
@@ -6564,7 +6593,7 @@ impl App {
             // The selection's attribute buttons (A, M, ...) are placed with the document: after the
             // switch from the modern window to the full screen they stayed where the window had them
             // (live test, F11 with a sphere selected). REBORN_RELAYOUT_NODOC: palettes only.
-            if std::env::var_os("REBORN_RELAYOUT_NODOC").is_none() {
+            if !reborn_core::envflag::flag("REBORN_RELAYOUT_NODOC") {
                 self.update_doc();
             }
         }
@@ -6581,7 +6610,9 @@ impl App {
             return;
         }
         let (k, off, want) = self.sync_layout(&window);
+        let t0 = std::time::Instant::now();
         let frame = self.frame();
+        let t1 = t0.elapsed();
         let Some(surface) = &mut self.surface else { return };
         let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else { return };
         surface.resize(w, h).ok();
@@ -6595,11 +6626,31 @@ impl App {
                 buf[y * ww + x] = (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32;
             }
         }
+        let t2 = t0.elapsed();
         buf.present().ok();
+        // REBORN_PROFILE: per-frame timings (frame composition, scale-out, present) on stderr.
+        if reborn_core::envflag::flag("REBORN_PROFILE") {
+            eprintln!("frame {:?} scale {:?} present {:?} k {k} frame {}x{}", t1, t2 - t1, t0.elapsed() - t2, want.0, want.1);
+        }
     }
 }
 
+thread_local! {
+    /// The newest cursor move held back during a drag (see window_event), and whether it is being handled now.
+    static PENDING_MOVE: std::cell::RefCell<Option<(WindowId, WindowEvent)>> = const { std::cell::RefCell::new(None) };
+    static REPLAYING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 impl App {
+    /// Handle the cursor move held back during a drag, if any.
+    fn flush_move(&mut self, el: &ActiveEventLoop) {
+        if let Some((id, ev)) = PENDING_MOVE.with(|p| p.borrow_mut().take()) {
+            REPLAYING.with(|r| r.set(true));
+            winit::application::ApplicationHandler::window_event(self, el, id, ev);
+            REPLAYING.with(|r| r.set(false));
+        }
+    }
+
     /// Modern interface: the workspace frame scaled to fit the window (whole multiples stay
     /// sharp; in between, bilinear), centred on a dark neutral surround.
     fn redraw_modern(&mut self, window: &Window) {
@@ -6607,7 +6658,7 @@ impl App {
         if (lay().sw, lay().sh) != (lay().aw + 160, lay().ah + 118) {
             set_layout(None, None);
             self.ws.relayout();
-            if std::env::var_os("REBORN_RELAYOUT_NODOC").is_none() {
+            if !reborn_core::envflag::flag("REBORN_RELAYOUT_NODOC") {
                 self.update_doc();
             }
         }
@@ -6672,13 +6723,13 @@ impl App {
                 let _ = win.request_inner_size(LogicalSize::new((lay().aw + 160) as f64, (lay().ah + 118) as f64));
                 let top = win.inner_position().map(|p| p.y).unwrap_or(0);
                 native_menu::set_shown(true, top);
-            } else if std::env::var_os("REBORN_SCREEN").is_none() {
+            } else if !reborn_core::envflag::flag("REBORN_SCREEN") {
                 win.set_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
             }
             native_menu::OFFSET.store(0, std::sync::atomic::Ordering::Relaxed);
             set_layout(None, None);
             self.ws.relayout();
-            if std::env::var_os("REBORN_RELAYOUT_NODOC").is_none() {
+            if !reborn_core::envflag::flag("REBORN_RELAYOUT_NODOC") {
                 self.update_doc();
             }
             win.request_redraw();
@@ -6694,7 +6745,7 @@ impl App {
     /// menu, as in real Bryce, 3 px right of and below the click (real/opt_view etc.). Scripted
     /// runs and REBORN_DRAWNPOPUP keep the drawn look (docs/ui.md, Popup menus).
     fn native_popup(&mut self) {
-        let drawn = std::env::var_os("REBORN_DRAWNPOPUP").is_some() || std::env::var_os("REBORN_SCRIPT").is_some() || std::env::var_os("REBORN_SNAPSHOT").is_some();
+        let drawn = reborn_core::envflag::flag("REBORN_DRAWNPOPUP") || reborn_core::envflag::flag("REBORN_SCRIPT") || reborn_core::envflag::flag("REBORN_SNAPSHOT");
         if drawn || !native_menu::active() {
             return;
         }
@@ -6737,6 +6788,7 @@ impl ApplicationHandler for App {
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         use winit::event_loop::ControlFlow;
+        self.flush_move(el);
         self.native_commands(el);
         self.native_popup();
         if let Some((start, _)) = self.flyaround {
@@ -6766,7 +6818,7 @@ impl ApplicationHandler for App {
             // Repeat starts over at the end, Pendulum turns back and forth; Once stops.
             // REBORN_PLAY_ONCE: always once, as before.
             let d = (self.anim[0] as f64).max(1e-6);
-            if t >= d && self.play_mode > 0 && std::env::var_os("REBORN_PLAY_ONCE").is_none() {
+            if t >= d && self.play_mode > 0 && !reborn_core::envflag::flag("REBORN_PLAY_ONCE") {
                 t = if self.play_mode == 1 { t % d } else { let u = t % (2.0 * d); if u > d { 2.0 * d - u } else { u } };
             }
             if t >= self.anim[0] as f64 {
@@ -6791,7 +6843,7 @@ impl ApplicationHandler for App {
             }
             let frame = std::time::Duration::from_secs_f64(1.0 / self.anim[1].max(1.0) as f64);
             el.set_control_flow(ControlFlow::WaitUntil(std::time::Instant::now() + frame));
-        } else if self.ws.hover_pulses() && self.ws.hover_since.is_some() && std::env::var_os("REBORN_HOVER_STILL").is_none() {
+        } else if self.ws.hover_pulses() && self.ws.hover_since.is_some() && !reborn_core::envflag::flag("REBORN_HOVER_STILL") {
             // The highlight under the cursor pulses (Workspace::hover_weight): one step every 51 ms.
             if self.ws.hover_since.is_some_and(|t| t.elapsed().as_millis() > 850) {
                 if let Some(w) = &self.window {
@@ -6799,7 +6851,7 @@ impl ApplicationHandler for App {
                 }
             }
             el.set_control_flow(ControlFlow::WaitUntil(std::time::Instant::now() + std::time::Duration::from_millis(51)));
-        } else if self.attrs.is_some() && std::env::var_os("REBORN_ATTR_OLDSEL").is_none() {
+        } else if self.attrs.is_some() && !reborn_core::envflag::flag("REBORN_ATTR_OLDSEL") {
             // The caret after the selected name blinks (attrs.rs).
             if let Some(w) = &self.window {
                 w.request_redraw();
@@ -6817,7 +6869,7 @@ impl ApplicationHandler for App {
         // Bryce takes over the whole screen (no title bar); REBORN_SCREEN=WxH opens a plain window
         // of that size instead.
         let attrs = Window::default_attributes().with_title("Bryce Reborn").with_inner_size(LogicalSize::new(ws_w() as f64, ws_h() as f64));
-        let attrs = if std::env::var_os("REBORN_SCREEN").is_some() || modern() { attrs } else { attrs.with_fullscreen(Some(winit::window::Fullscreen::Borderless(None))) };
+        let attrs = if reborn_core::envflag::flag("REBORN_SCREEN") || modern() { attrs } else { attrs.with_fullscreen(Some(winit::window::Fullscreen::Borderless(None))) };
         let window = Rc::new(el.create_window(attrs).expect("window"));
         {
             use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -6844,8 +6896,20 @@ impl ApplicationHandler for App {
         window.request_redraw();
     }
 
-    fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, ev: WindowEvent) {
-        if matches!(ev, WindowEvent::CursorMoved { .. } | WindowEvent::MouseInput { .. } | WindowEvent::Resized(_)) && !modern() && std::env::var_os("REBORN_LAYOUT_ONDRAW").is_none() {
+    fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, ev: WindowEvent) {
+        // While an object, a palette control or a link is dragged, only the newest cursor position
+        // is handled, once per pass of the event loop (about_to_wait, or before the next other
+        // event): each move redraws the wireframe, and a fast mouse sends events quicker than
+        // that, so the work queued up and dragging lagged further and further behind (user
+        // report). Painting and the labs still see every move. REBORN_NOCOALESCE: every move.
+        if matches!(ev, WindowEvent::CursorMoved { .. }) && !REPLAYING.with(|r| r.get()) && (self.obj_drag.is_some() || self.drag.is_some() || self.link_drag.is_some()) && !reborn_core::envflag::flag("REBORN_NOCOALESCE") {
+            PENDING_MOVE.with(|p| *p.borrow_mut() = Some((id, ev)));
+            return;
+        }
+        if !matches!(ev, WindowEvent::CursorMoved { .. }) {
+            self.flush_move(el);
+        }
+        if matches!(ev, WindowEvent::CursorMoved { .. } | WindowEvent::MouseInput { .. } | WindowEvent::Resized(_)) && !modern() && !reborn_core::envflag::flag("REBORN_LAYOUT_ONDRAW") {
             if let Some(w) = self.window.clone() {
                 self.sync_layout(&w);
             }
@@ -7256,7 +7320,7 @@ impl ApplicationHandler for App {
                     // A drag that starts on a tool made of parts but on none of them does
                     // nothing (real/ed10: the sphere as it was). REBORN_EDIT_WHOLE: as before.
                     let parts = self.ws.palettes[pi].ui.elements[ei].states.iter().filter(|n| n.ends_with(" normal")).count();
-                    if parts > 1 && matches!(name.as_str(), "resize" | "rotate" | "reposition") && self.ws.pressed_part.is_none() && std::env::var_os("REBORN_EDIT_WHOLE").is_none() {
+                    if parts > 1 && matches!(name.as_str(), "resize" | "rotate" | "reposition") && self.ws.pressed_part.is_none() && !reborn_core::envflag::flag("REBORN_EDIT_WHOLE") {
                         return;
                     }
                     if !self.drag_edit(&name, now.0 - last.0, now.1 - last.1, self.ws.pressed_part.map_or(0, |p| p.2), self.modifiers.alt_key()) {
@@ -7294,6 +7358,8 @@ impl ApplicationHandler for App {
                     if self.auto_key && matches!(n.as_str(), "resize" | "rotate" | "reposition") {
                         self.key_selected(true);
                     }
+                    // The nano preview held still during the drag (update_doc); bring it up to date.
+                    self.refresh();
                 }
             }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
@@ -7334,7 +7400,7 @@ impl ApplicationHandler for App {
                 // with the native bar hidden, a click at the top edge opened a drawn menu that then
                 // stayed on screen under the native one (live test: Objects clicked just after the
                 // bar hid). REBORN_DRAWN_MENU_CLICK: open it anyway, as before.
-                if cy < 14 && (!native_menu::active() || std::env::var_os("REBORN_DRAWN_MENU_CLICK").is_some()) {
+                if cy < 14 && (!native_menu::active() || reborn_core::envflag::flag("REBORN_DRAWN_MENU_CLICK")) {
                     let hit = menu_titles(&self.ws.menus).iter().position(|(a, b)| cx >= *a && cx < *b);
                     self.ws.open_menu = if hit == self.ws.open_menu { None } else { hit };
                     if let Some(w) = &self.window {
@@ -7526,7 +7592,7 @@ fn lab_fit_centre(scene: &reborn_core::scene::Scene, cam: &reborn_core::scene::C
     // Group boxes too: real calypso's fit loop (0x460eac) takes Groups 6, 7 and 8 (box function
     // 0x5500d0), whose 1% pad sets the box's bottom (y -10.523 against the lights' -10.306).
     // REBORN_TR_FITNOGROUP: groups left out, as before.
-    if std::env::var_os("REBORN_TR_FITNOGROUP").is_none() {
+    if !reborn_core::envflag::flag("REBORN_TR_FITNOGROUP") {
         let n = scene.wire_only.len();
         for o in &scene.wire_only[n.saturating_sub(scene.group_boxes)..] {
             if let (Some(x), Shape::Cube { min, max }) = (&o.xform, &o.shape) {
@@ -7546,8 +7612,8 @@ fn lab_fit_centre(scene: &reborn_core::scene::Scene, cam: &reborn_core::scene::C
     // Square spotlights (pyramid_light_points 0x58dab0) and parallel lights (Bryce's C3dCubeLight, the
     // square_light_points): real duck with one of each new (fitprobe8.sh) counts all four kinds.
     // REBORN_LIGHTPTS_CONEONLY: cone lights only, as before.
-    if std::env::var_os("REBORN_TR_FITNOLIGHT").is_none() {
-        let all = std::env::var_os("REBORN_LIGHTPTS_CONEONLY").is_none();
+    if !reborn_core::envflag::flag("REBORN_TR_FITNOLIGHT") {
+        let all = !reborn_core::envflag::flag("REBORN_LIGHTPTS_CONEONLY");
         for l in &scene.lights {
             // Each light's box points from its record frame (wire::light_record).
             let (mw, c) = reborn_core::wire::light_record(l);
@@ -7573,7 +7639,7 @@ fn lab_fit_centre(scene: &reborn_core::scene::Scene, cam: &reborn_core::scene::C
     add(cam.position - fwd);
     add(cam.position + fwd * 2.0);
     let c = (lo + hi) * 0.5;
-    if std::env::var_os("REBORN_TR_FITDEBUG").is_some() {
+    if reborn_core::envflag::flag("REBORN_TR_FITDEBUG") {
         eprintln!("lab fit box {lo:?} {hi:?} centre {c:?} cam {:?} -> {:?}", cam.position, cam.target);
     }
     c
@@ -8058,10 +8124,12 @@ fn main() {
                         }
                     }
                     "objdrop" => app.obj_drop(),
+                    // objmove:x,y: the held selection follows the cursor to (x, y) (a drag continuing).
+                    "objmove" if nums.len() == 2 => app.obj_move(nums[0], nums[1]),
                     // chiclet:<name>: click one of the selection's chiclets (attr, mat, edit, ...).
                     "chiclet" => {
                         app.ws.chiclets = app.chiclets();
-                        if std::env::var_os("REBORN_CHICLETDEBUG").is_some() {
+                        if reborn_core::envflag::flag("REBORN_CHICLETDEBUG") {
                             eprintln!("chiclets {:?} selected {:?}", app.ws.chiclets.iter().map(|c| (c.0, c.1, c.2)).collect::<Vec<_>>(), app.selected.and_then(|i| app.scene_data.as_ref()?.objects.get(i)).map(|o| o.name.clone()));
                         }
                         app.chiclet_click(arg);
@@ -8159,7 +8227,7 @@ fn main() {
 /// Document Setup, 394 x 323, sits at y 351; Animation Setup, 350 x 230, at 465, 397).
 /// REBORN_FORM_OLD rounds up and left.
 fn form_origin(w: i32, h: i32) -> (i32, i32) {
-    let k = if std::env::var_os("REBORN_FORM_OLD").is_some() { 0 } else { 1 };
+    let k = if reborn_core::envflag::flag("REBORN_FORM_OLD") { 0 } else { 1 };
     ((ws_w() as i32 - w + k) / 2, (ws_h() as i32 - h + k) / 2)
 }
 
@@ -8323,14 +8391,14 @@ const ASET_MODES: [&str; 3] = ["Current Time", "Working Range Low", "Working Ran
 /// Whole frames are truncated: real shows duck's 20.05 s at 15 fps as 20:00 / 300 and
 /// oldcanyon's 10.03 s at 24 fps as 10:00 / 240 (REBORN_ASET_ROUND rounds).
 fn aset_split(t: f32, fps: f32) -> ([f32; 4], f32) {
-    let n = if std::env::var_os("REBORN_ASET_ROUND").is_some() { (t * fps).round() } else { (t * fps + 1e-3).floor() };
+    let n = if reborn_core::envflag::flag("REBORN_ASET_ROUND") { (t * fps).round() } else { (t * fps + 1e-3).floor() };
     let s = (n / fps).floor();
     ([(s / 3600.0).floor(), ((s / 60.0) % 60.0).floor(), s % 60.0, n - s * fps], n)
 }
 
 /// Popups in the native menu look (REBORN_POPUP_OLD: the earlier boxed list).
 fn native_popup() -> bool {
-    std::env::var_os("REBORN_POPUP_OLD").is_none()
+    !reborn_core::envflag::flag("REBORN_POPUP_OLD")
 }
 
 /// Where an old-style options popup sits: (left, top, width), kept on screen.
@@ -8352,7 +8420,7 @@ fn load_image(p: &std::path::Path) -> Option<Image> {
 /// dialog: 0.33 at its right edge, 0.43 under its bottom edge, gone 28 px out; mean squared error
 /// of the ratio 0.0019). REBORN_DLG_NOSHADOW: none.
 fn drop_shadow(px: &mut [[u8; 4]], w: usize, h: usize, (x0, y0, dw, dh): (i32, i32, i32, i32)) {
-    if std::env::var_os("REBORN_DLG_NOSHADOW").is_some() {
+    if reborn_core::envflag::flag("REBORN_DLG_NOSHADOW") {
         return;
     }
     let (off, sigma, strength) = (10.0f32, 6.0f32, 0.635f32);

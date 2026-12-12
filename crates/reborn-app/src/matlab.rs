@@ -51,7 +51,7 @@ impl Slot {
             // (real/labp). REBORN_LAB_SLOTPTR: one slot per record.
             (Slot::Proc(a), Slot::Proc(b)) => {
                 std::sync::Arc::ptr_eq(&a.0, &b.0)
-                    || (std::env::var_os("REBORN_LAB_SLOTPTR").is_none()
+                    || (!reborn_core::envflag::flag("REBORN_LAB_SLOTPTR")
                         && !a.0.name.is_empty()
                         && a.0.name == b.0.name
                         && a.0.mapping.mode == b.0.mapping.mode
@@ -223,7 +223,7 @@ impl MatLab {
         let bump = m.bump.as_ref().map_or(0.0, |b| b.amount / 0.15);
         // The record's own values when imported (oldcanyon's bump 0.271 shows as 27.1 in Bryce;
         // the render bump amount does not convert back). REBORN_LAB_DERIVED uses the render values.
-        let lab = m.lab.filter(|_| std::env::var_os("REBORN_LAB_DERIVED").is_none());
+        let lab = m.lab.filter(|_| !reborn_core::envflag::flag("REBORN_LAB_DERIVED"));
         let lab_v = |i: usize, d: f32| lab.map_or(d, |l| l[i]) * 100.0;
         // Distinct textures of the material, in Bryce's channel order, become slots A–D.
         let mut slots: Vec<Slot> = Vec::new();
@@ -265,7 +265,7 @@ impl MatLab {
             picker,
             background: bg,
             // Specular halo: the record's colour at 468 (kept as spec_exp; oldcanyon's 0.804 grey).
-            colors: [solid, m.ambient_color.unwrap_or(solid), m.specular_color, m.spec_exp.filter(|_| std::env::var_os("REBORN_LAB_OLDHALO").is_none()).unwrap_or(Vec3::ONE), m.trans_color, vol],
+            colors: [solid, m.ambient_color.unwrap_or(solid), m.specular_color, m.spec_exp.filter(|_| !reborn_core::envflag::flag("REBORN_LAB_OLDHALO")).unwrap_or(Vec3::ONE), m.trans_color, vol],
             values0: [0.0; 12],
             value_src0: [None; 8],
             values: [
@@ -419,13 +419,13 @@ impl MatLab {
         // The lab sun's colour (1, 1, 1) at the sky set-up's sun intensity 287/255 (0x5901e0, as
         // br3.rs applies to scene suns): the real library preview's lit floor 151 =
         // (0.499 · 1.1255 · cos 45° + 0.1965) · 255. REBORN_LAB_SUN1 keeps intensity 1.
-        if std::env::var_os("REBORN_LAB_SUN1").is_none() {
+        if !reborn_core::envflag::flag("REBORN_LAB_SUN1") {
             sky.sun_color = Vec3::splat(287.0 / 255.0);
         }
         // Ambient colour (record 424, memory +0x210) white at intensity 1.0 (record 436, memory
         // +0x220, the scene sky's 1.0 sits there too); fill rule as br3.rs reads flags (no 0x100).
         // REBORN_LAB_PRESETAMB keeps the preset ambient.
-        if std::env::var_os("REBORN_LAB_PRESETAMB").is_none() {
+        if !reborn_core::envflag::flag("REBORN_LAB_PRESETAMB") {
             sky.ambient = Vec3::ONE;
             sky.exact_fill = true;
         }
@@ -456,7 +456,7 @@ impl MatLab {
     /// brighter than real at 0.499 (preview error 0.14 -> 0.00).
     /// REBORN_DEFMAT_499 keeps the floor's 0.499.
     pub fn lab_default() -> Material {
-        let c = if std::env::var_os("REBORN_DEFMAT_499").is_none() { 127.0 / 255.0 } else { 0.499 };
+        let c = if !reborn_core::envflag::flag("REBORN_DEFMAT_499") { 127.0 / 255.0 } else { 0.499 };
         Self::lab_floor_coloured(c)
     }
 
@@ -483,7 +483,7 @@ impl MatLab {
             // (0.4457, 0.1612, -0.8805), ours the same; after it (0.9279, 0.3522, -0.1221), ours was
             // (0.256, 0.088, -0.963). REBORN_LAB_SELCUBE: Cube as before.
             3 if self.sel_shape.is_some() => {
-                let ps = if matches!(self.sel_shape, Some(Shape::Terrain(_))) && std::env::var_os("REBORN_LAB_SELCUBE").is_none() {
+                let ps = if matches!(self.sel_shape, Some(Shape::Terrain(_))) && !reborn_core::envflag::flag("REBORN_LAB_SELCUBE") {
                     reborn_core::material::ParamShape::Other
                 } else {
                     reborn_core::material::ParamShape::Cube
@@ -499,7 +499,7 @@ impl MatLab {
         // rotation, t2 = (0, 0.91, 0); heightfields use m2/t2 directly (br3.rs import). It is
         // seen by the lab's dumped camera, (3.25, 1.25, -3.25) level toward the y axis, 48°
         // (docs/re-notes/lab-preview.md). REBORN_LAB_FITSEL keeps the earlier fitted view.
-        let lab_terrain = sel && matches!(self.sel_shape, Some(Shape::Terrain(_))) && std::env::var_os("REBORN_LAB_FITSEL").is_none();
+        let lab_terrain = sel && matches!(self.sel_shape, Some(Shape::Terrain(_))) && !reborn_core::envflag::flag("REBORN_LAB_FITSEL");
         // A selected sphere, and the plain sphere preview: the lab's own sphere. Real Bryce,
         // arrangingobjectscompleted with the Beach Ball selected (labball/labdump.bin): the lab's
         // selection slot (list 0x22b5ac0 +0x17c) holds the lab sphere 0x2332870 itself, m2 =
@@ -510,19 +510,19 @@ impl MatLab {
         // 0x2332870, m2 = 1.25 I at (0, 1.26, 0). Our pyramids are meshes too, though real shows
         // its upright disk for one (labpyr/). REBORN_LAB_FITMESH keeps the fitted view for meshes.
         // A pyramid (our mesh marked C3dPyramid) is shown like a cone, below.
-        let pyramid = matches!(&self.sel_shape, Some(Shape::Mesh(m)) if m.primitive == Some("C3dPyramid")) && std::env::var_os("REBORN_LAB_PYRMESH").is_none();
-        let mesh_sel = sel && !pyramid && matches!(self.sel_shape, Some(Shape::Mesh(_))) && std::env::var_os("REBORN_LAB_FITMESH").is_none();
-        let lab_sphere = std::env::var_os("REBORN_LAB_FITSPHERE").is_none()
+        let pyramid = matches!(&self.sel_shape, Some(Shape::Mesh(m)) if m.primitive == Some("C3dPyramid")) && !reborn_core::envflag::flag("REBORN_LAB_PYRMESH");
+        let mesh_sel = sel && !pyramid && matches!(self.sel_shape, Some(Shape::Mesh(_))) && !reborn_core::envflag::flag("REBORN_LAB_FITMESH");
+        let lab_sphere = !reborn_core::envflag::flag("REBORN_LAB_FITSPHERE")
             && ((sel && matches!(self.sel_shape, Some(Shape::Sphere { .. }))) || mesh_sel || (!sel && !matches!(self.preview_shape, 1 | 2)));
         // A selected cylinder: the lab's own unit cylinder at the sphere's placement. Real Bryce,
         // duck with a new Create-palette cylinder selected (labcyl/labdump.bin): the selection
         // slot holds a cylinder (vtable 0x628940) with identity m1, m2 = 1.25 I, t2 = (0, 1.26,
         // 0), not the selection's own size. REBORN_LAB_FITCYL keeps the fitted view.
-        let lab_cyl = sel && matches!(self.sel_shape, Some(Shape::Cylinder)) && std::env::var_os("REBORN_LAB_FITCYL").is_none();
+        let lab_cyl = sel && matches!(self.sel_shape, Some(Shape::Cylinder)) && !reborn_core::envflag::flag("REBORN_LAB_FITCYL");
         // A selected cube: likewise (duck, a new cube selected; labcube2/labdump.bin): a cube
         // (vtable 0x628528), identity m1, m2 = 2.5 I on Bryce's ±0.5 cube, t2 = (0, 1.26, 0).
         // REBORN_LAB_FITCUBE keeps the fitted view.
-        let lab_cube = sel && matches!(self.sel_shape, Some(Shape::Cube { .. })) && std::env::var_os("REBORN_LAB_FITCUBE").is_none();
+        let lab_cube = sel && matches!(self.sel_shape, Some(Shape::Cube { .. })) && !reborn_core::envflag::flag("REBORN_LAB_FITCUBE");
         let lab_cyl = lab_cyl || lab_cube;
         // A selected cone: real Bryce shows no cone. Duck with a new cone selected (labcone/, the
         // capture shows the red cone selected): the slot holds a C3dCircle (vtable 0x627eb0, a
@@ -532,14 +532,14 @@ impl MatLab {
         // ambient only and comes out dark. REBORN_LAB_FITCONE keeps the fitted view.
         // A selected pyramid: the same upright C3dCircle (labpyr/: m2 rows (1.25, 0, 0), (0, 0, -1),
         // (0, 1.25, 0) at (0, 1.26, 0)). REBORN_LAB_PYRMESH shows it as a mesh (the lab sphere).
-        let lab_cone = sel && (matches!(self.sel_shape, Some(Shape::Cone)) || pyramid) && std::env::var_os("REBORN_LAB_FITCONE").is_none();
+        let lab_cone = sel && (matches!(self.sel_shape, Some(Shape::Cone)) || pyramid) && !reborn_core::envflag::flag("REBORN_LAB_FITCONE");
         // A selected torus: a torus standing in the xy plane. Duck with a new torus selected
         // (labtorus/): the slot holds a C3dTorusType, m2 rows (0.3125, 0, 0), (0, 0, -0.375),
         // (0, 0.3125, 0) at (0, 1.25, 0), and its world box is x ±1.25, y 0..2.5, z ±0.375
         // (object +0x898): outer radius 1.25 in the plane, tube half-thickness 0.375 across it.
         // Ours: ring 1.5, tube 0.5 (br3.rs import scale), so the matrix is 2 m2.
         // REBORN_LAB_FITTORUS keeps the fitted view.
-        let lab_torus = sel && matches!(self.sel_shape, Some(Shape::Torus { .. })) && std::env::var_os("REBORN_LAB_FITTORUS").is_none();
+        let lab_torus = sel && matches!(self.sel_shape, Some(Shape::Torus { .. })) && !reborn_core::envflag::flag("REBORN_LAB_FITTORUS");
         let lab_world = lab_terrain || lab_sphere || lab_cyl || lab_cone || lab_torus;
         let (shape, ps) = if lab_torus {
             (Shape::Torus { ring: 1.5, tube: 0.5 }, reborn_core::material::ParamShape::Cube)
@@ -563,7 +563,7 @@ impl MatLab {
             Mat3::from_diagonal(Vec3::new(6.0, 1.5, 6.0))
         } else if lab_sphere || lab_cyl {
             Mat3::from_diagonal(Vec3::splat(2.5))
-        } else if sel && std::env::var_os("REBORN_LAB_UNITSEL").is_none() {
+        } else if sel && !reborn_core::envflag::flag("REBORN_LAB_UNITSEL") {
             // Its own proportions, the largest side 2 wide (real oldcanyon preview: the flat,
             // wide terrain with its grassy valley floor). REBORN_LAB_UNITSEL squashes it into
             // the unit box instead.
@@ -576,7 +576,7 @@ impl MatLab {
         // Preview sky: fitted to the real oldcanyon lab capture, a flat deep blue (29, 69, 203)
         // that only brightens in the last rows above the horizon (60, 118, 230) .. (97, 157, 221).
         // REBORN_LAB_PALESKY keeps the earlier pale gradient.
-        if std::env::var_os("REBORN_LAB_PALESKY").is_some() {
+        if reborn_core::envflag::flag("REBORN_LAB_PALESKY") {
             sc.sky.zenith = Vec3::new(0.05, 0.25, 0.85);
             sc.sky.horizon = Vec3::new(0.85, 0.9, 1.0);
         } else {
@@ -591,7 +591,7 @@ impl MatLab {
         // Sun from the upper left, in front of the object (the real oldcanyon preview lights the
         // terrain's left faces); the preset's sun sat behind it and left low-ambience materials
         // black. REBORN_LAB_BACKSUN keeps it.
-        if std::env::var_os("REBORN_LAB_BACKSUN").is_none() {
+        if !reborn_core::envflag::flag("REBORN_LAB_BACKSUN") {
             sc.sky.sun_dir = Vec3::new(-0.5, 0.6, 0.6).normalize();
         }
         // Current Selection is seen almost level from close in front, so the object fills the
@@ -613,10 +613,10 @@ impl MatLab {
             // The lab's sun as dumped (sky +0x348, white): the library preview uses the same.
             sc.sky.sun_dir = Vec3::new(1.0, 1.0, 0.0).normalize();
             sc.sky.sun_color = Vec3::ONE;
-            if std::env::var_os("REBORN_LAB_FLATSKY").is_none() {
+            if !reborn_core::envflag::flag("REBORN_LAB_FLATSKY") {
                 Self::lab_sky(&mut sc.sky);
                 // The lab's own floor (REBORN_LAB_OLDFLOOR keeps the fitted 0.55 matte).
-                if std::env::var_os("REBORN_LAB_OLDFLOOR").is_none() {
+                if !reborn_core::envflag::flag("REBORN_LAB_OLDFLOOR") {
                     sc.objects[0].material = Self::lab_floor();
                 }
             }
@@ -636,7 +636,7 @@ impl MatLab {
         // traced -> adaptive: sphere 0.35 -> 0.00, cone 0.15 -> 0.00, pyramid 0.15 -> 0.00, torus
         // 0.23 -> 0.02, no selection 0.34 -> 0.03, cylinder 0.49 -> 0.09, group 1.23 -> 0.14,
         // oldcanyon terrain 0.44 -> 0.14, cube 0.35 -> 0.28. REBORN_LAB_FULLRENDER traces every pixel.
-        let rgb = if std::env::var_os("REBORN_LAB_FULLRENDER").is_none() { sc.adaptive_render(&rs) } else { sc.render(&rs) };
+        let rgb = if !reborn_core::envflag::flag("REBORN_LAB_FULLRENDER") { sc.adaptive_render(&rs) } else { sc.render(&rs) };
         self.preview = Some(Image { w: 96, h: 96, px: rgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect() });
     }
 
@@ -684,14 +684,14 @@ impl MatLab {
     pub fn draw(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, text: &dyn Fn(&mut [[u8; 4]], i32, i32, &str, [u8; 4]), ftext: &dyn Fn(&mut [[u8; 4]], [i32; 4], &str, &str, f32, u32, u32) -> bool) {
         let styled = |px: &mut [[u8; 4]], elem: &str, r: [i32; 4], s: &str| {
             let (font, size, argb, flags) = self.text_style(elem);
-            std::env::var_os("REBORN_LAB_BITMAPTEXT").is_none() && ftext(px, r, s, &font, size, argb, flags)
+            !reborn_core::envflag::flag("REBORN_LAB_BITMAPTEXT") && ftext(px, r, s, &font, size, argb, flags)
         };
         reborn_core::ui::blit_k(px, w, h, &self.background, ox, oy, reborn_core::ui::OPAQUE, false);
         // The preview shows the render's own bytes: our render of the cube preview gives 50 and 151
         // on its two faces, as real's capture (real/labcube2) does, but blending it at alpha 255
         // moved each a level toward the art below (49, 150). REBORN_LAB_BLENDPREVIEW blends again.
         if let Some(p) = &self.preview {
-            if std::env::var_os("REBORN_LAB_BLENDPREVIEW").is_some() {
+            if reborn_core::envflag::flag("REBORN_LAB_BLENDPREVIEW") {
                 blit(px, w, h, p, ox + PREVIEW.0, oy + PREVIEW.1);
             } else {
                 reborn_core::ui::blit_k(px, w, h, p, ox + PREVIEW.0, oy + PREVIEW.1, reborn_core::ui::OPAQUE, false);
@@ -703,7 +703,7 @@ impl MatLab {
         // with WAVE60's scale patched to 0.1, 0.75 and 1.0 (real captures), so what drives it is
         // not known; it is drawn there for every slot that holds a texture.
         // REBORN_LAB_NOSCALEBARS leaves them out.
-        if let Some(bar) = img_of(&self.ui, "blue scale bar").filter(|_| std::env::var_os("REBORN_LAB_NOSCALEBARS").is_none()) {
+        if let Some(bar) = img_of(&self.ui, "blue scale bar").filter(|_| !reborn_core::envflag::flag("REBORN_LAB_NOSCALEBARS")) {
             let rows = (113 - 82).min(bar.h as i32).max(0) as usize;
             let cut = Image { w: bar.w, h: rows, px: bar.px[..rows * bar.w].to_vec() };
             for k in 0..self.slots.len().min(4) {
@@ -718,7 +718,7 @@ impl MatLab {
         // Colour dots: the channel colour through the lab's "color dot" mask (16×12, its alpha
         // the shape and its grey the shading); a texture-driven channel shows black (real Bryce,
         // oldcanyon: diffuse and ambient from slot A). REBORN_LAB_FLATDOT draws flat ellipses.
-        let mask = img_of(&self.ui, "color dot").filter(|_| std::env::var_os("REBORN_LAB_FLATDOT").is_none());
+        let mask = img_of(&self.ui, "color dot").filter(|_| !reborn_core::envflag::flag("REBORN_LAB_FLATDOT"));
         for (i, c) in self.colors.iter().enumerate() {
             let (x, y) = Self::color_dot(i);
             let c = if self.color_src[i].is_some() && mask.is_some() { Vec3::ZERO } else { *c };
@@ -758,14 +758,14 @@ impl MatLab {
             let bar = img_of(&self.ui, if i >= 5 { "green side bar" } else if self.values[i] < 0.0 { "neg orange side bar" } else { "orange side bar" });
             if let Some(b) = bar {
                 // Refraction runs 0..300 (its 100 shows about a third of the bar in real Bryce).
-                let full = if i == 7 && std::env::var_os("REBORN_LAB_REFR100").is_none() { 300.0 } else { 100.0 };
+                let full = if i == 7 && !reborn_core::envflag::flag("REBORN_LAB_REFR100") { 300.0 } else { 100.0 };
                 let frac = (self.values[i].abs() / full).clamp(0.0, 1.0);
                 let vis = (12.0 + (b.w as f32 - 12.0) * frac) as i32;
                 let skip = b.w as i32 - vis;
                 // The bar slides out from under the value box: its first `vis` columns (the
                 // rounded cap first) show, ending at the box (real Bryce, oldcanyon Materials Lab:
                 // 0 shows just the cap, 100 the whole bar). REBORN_LAB_OLDBAR shows the last columns.
-                let from = if std::env::var_os("REBORN_LAB_OLDBAR").is_some() { skip.max(0) as usize } else { 0 };
+                let from = if reborn_core::envflag::flag("REBORN_LAB_OLDBAR") { skip.max(0) as usize } else { 0 };
                 let part = Image { w: vis.max(0) as usize, h: b.h, px: (0..b.h).flat_map(|y| (from..from + vis.max(0) as usize).map(move |x| (y, x))).map(|(y, x)| b.px[y * b.w + x]).collect() };
                 blit(px, w, h, &part, ox + x0 + skip.max(0), oy + y0);
             }
@@ -773,7 +773,7 @@ impl MatLab {
             // Shown from the stored fraction widened to double, then × 100: a new sphere's ambience
             // 0.1965 (f32 0.19650000334) shows 19.7 on real Bryce (real/matgrid), where the f32
             // product 19.6499996 rounded down to 19.6. REBORN_LAB_F32TEXT: the f32 product, as before.
-            let v = if std::env::var_os("REBORN_LAB_F32TEXT").is_some() { v as f64 } else { (v / 100.0) as f64 * 100.0 };
+            let v = if reborn_core::envflag::flag("REBORN_LAB_F32TEXT") { v as f64 } else { (v / 100.0) as f64 * 100.0 };
             let s = if (v - v.round()).abs() < 0.05 { format!("{}", v.round() as i32) } else { format!("{v:.1}") };
             // "slider text" (60, 3, 92, 18) in the row: helvetica 12, white, centred.
             let (l, t, r, b) = self.lab_el("slider text");
@@ -812,7 +812,7 @@ impl MatLab {
                 // The slot's kind lights its button: "tray texture sel" on T for a procedural
                 // texture, "tray pict sel" on P for a picture (the real oldcanyon capture shows
                 // WAVE60's T lit). REBORN_LAB_NOKINDSEL leaves both unlit.
-                if std::env::var_os("REBORN_LAB_NOKINDSEL").is_none() {
+                if !reborn_core::envflag::flag("REBORN_LAB_NOKINDSEL") {
                     let el = if matches!(self.slots[k], Slot::Pict(..)) { "tray pict sel" } else { "tray texture sel" };
                     if let Some(i) = img_of(&self.ui, el) {
                         let (l, t, _, _) = self.tray_el(k, el);
@@ -834,7 +834,7 @@ impl MatLab {
         // outside it up to 255). Drawn after the trays: on the real oldcanyon capture the tray
         // tops darken by exactly (1 - a/255), e.g. 126 -> 79 at a = 94.
         // REBORN_LAB_FLATTRAYAREA leaves it out.
-        if let Some(m) = img_of(&self.ui, "tray area mask").filter(|_| std::env::var_os("REBORN_LAB_FLATTRAYAREA").is_none()) {
+        if let Some(m) = img_of(&self.ui, "tray area mask").filter(|_| !reborn_core::envflag::flag("REBORN_LAB_FLATTRAYAREA")) {
             let (mx, my) = (ox + 447, oy + 39);
             for yy in 0..m.h as i32 {
                 for xx in 0..m.w as i32 {
@@ -854,7 +854,7 @@ impl MatLab {
         // Grid dots for texture-driven channels (column of the slot letter).
         // Slot A's dots are the blue "grid dot 1" in the real lab (oldcanyon); REBORN_LAB_DOT6
         // restores the green one.
-        if let Some(d) = img_of(&self.ui, if std::env::var_os("REBORN_LAB_DOT6").is_some() { "grid dot 6" } else { "grid dot 1" }) {
+        if let Some(d) = img_of(&self.ui, if reborn_core::envflag::flag("REBORN_LAB_DOT6") { "grid dot 6" } else { "grid dot 1" }) {
             for (i, src) in self.color_src.iter().enumerate() {
                 if let Some(k) = src {
                     blit(px, w, h, d, ox + GRID_TOP.0 + GRID_COL_X[*k], oy + GRID_TOP.1 + COLOR_ROW_Y[i] + 3);
@@ -871,11 +871,11 @@ impl MatLab {
         // guide, scrubber and key out; REBORN_LAB_OLDCLOCK keeps the earlier clock fit (centred,
         // TIME_Y).
         if let Some(tc) = &self.time {
-            if std::env::var_os("REBORN_LAB_NOGUIDE").is_none() {
+            if !reborn_core::envflag::flag("REBORN_LAB_NOGUIDE") {
                 tc.draw_guide(px, w, h, ox, oy + TC_Y, self.guide, true);
             }
-            let old = std::env::var_os("REBORN_LAB_OLDCLOCK").is_some();
-            if std::env::var_os("REBORN_LAB_BITMAPTEXT").is_some() || !tc.draw_clock(px, ox, oy + if old { TIME_Y } else { TC_Y }, "00:00:00.00", old, ftext) {
+            let old = reborn_core::envflag::flag("REBORN_LAB_OLDCLOCK");
+            if reborn_core::envflag::flag("REBORN_LAB_BITMAPTEXT") || !tc.draw_clock(px, ox, oy + if old { TIME_Y } else { TC_Y }, "00:00:00.00", old, ftext) {
                 text(px, ox + 498, oy + 452, "00:00:00.00", [230, 230, 230, 255]);
             }
         }
@@ -957,7 +957,7 @@ impl MatLab {
     /// Put a texture into slot k (a new slot when k is past the end, up to four).
     /// Grid columns that take a click: the filled slots, and the next empty one.
     fn grid_cols(&self) -> usize {
-        let extra = self.slots.len() < 4 && std::env::var_os("REBORN_LAB_NOAUTOTEX").is_none();
+        let extra = self.slots.len() < 4 && !reborn_core::envflag::flag("REBORN_LAB_NOAUTOTEX");
         self.slots.len() + extra as usize
     }
 

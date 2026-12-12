@@ -94,7 +94,7 @@ impl Tabs {
         };
         // Set options carry Bryce's own marks: the red "radio on" dot for one-of-several, the red
         // "check on" tick for switches (real Animation tab). REBORN_ATTR_OLDTEXT: black squares.
-        let old = std::env::var_os("REBORN_ATTR_OLDTEXT").is_some();
+        let old = reborn_core::envflag::flag("REBORN_ATTR_OLDTEXT");
         let mark = |px: &mut [[u8; 4]], name: &str, on: bool, img: &str| {
             if let (true, Some(r)) = (on, rect(ui, name)) {
                 match ui.images.get(img).filter(|_| !old) {

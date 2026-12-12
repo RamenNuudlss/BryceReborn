@@ -107,7 +107,7 @@ impl MeshShape {
         let mut hit: Option<(u32, f32, f32)> = None;
         let mut stack = [0u32; 64];
         let mut sp = 1;
-        if std::env::var_os("REBORN_MESHBRUTE").is_some() {
+        if crate::envflag::flag("REBORN_MESHBRUTE") {
             sp = 0;
             for ti in 0..self.tris.len() as u32 {
                 if let Some((t, u, v)) = self.tri_hit(ti, ray, best) {
@@ -264,7 +264,7 @@ impl MeshShape {
         // after the light loop.) Pixel (289, 204): geometric (-0.687655, -0.623049, 0.372747), shading
         // (0.561825, 0.785070, 0.260802) = the smoothed normal, on G's near side.
         // REBORN_MESHSMOOTHFACE only turns the smoothed normal to face the ray, as before.
-        if geo != Vec3::ZERO && std::env::var_os("REBORN_MESHSMOOTHFACE").is_none() {
+        if geo != Vec3::ZERO && !crate::envflag::flag("REBORN_MESHSMOOTHFACE") {
             let g = if geo.dot(ray_d) > 0.0 { -geo } else { geo };
             if n.dot(g) < 0.0 {
                 n = -n;
@@ -357,7 +357,7 @@ pub fn stone(seed: u64) -> MeshShape {
         [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9], [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1],
     ];
     // Two subdivisions (320 triangles; real stones have 142 to 766). REBORN_OLDSTONE: three.
-    for _ in 0..if std::env::var_os("REBORN_OLDSTONE").is_some() { 3 } else { 2 } {
+    for _ in 0..if crate::envflag::flag("REBORN_OLDSTONE") { 3 } else { 2 } {
         let mut mid = std::collections::HashMap::new();
         let mut nf = Vec::with_capacity(f.len() * 4);
         let mut m = |a: u32, b: u32, v: &mut Vec<Vec3>| -> u32 {
@@ -375,7 +375,7 @@ pub fn stone(seed: u64) -> MeshShape {
     // Real stones are angular lumps (real/stone4, 7), so the bumps are a little tighter and deeper
     // than the first guess. REBORN_STONE_NOISE=<frequency>,<depth> (the old shape: 1.6,0.35).
     let nz: Vec<f32> = std::env::var("REBORN_STONE_NOISE").map(|s| s.split(',').filter_map(|t| t.parse().ok()).collect()).unwrap_or_default();
-    let old = std::env::var_os("REBORN_OLDSTONE").is_some();
+    let old = crate::envflag::flag("REBORN_OLDSTONE");
     let (fq, amp) = (nz.first().copied().unwrap_or(if old { 1.6 } else { 2.4 }), nz.get(1).copied().unwrap_or(if old { 0.35 } else { 0.45 }));
     for p in &mut v {
         let k = 1.0 + amp * noise.fbm(*p * fq, 4, 2.0, 0.5);
@@ -446,5 +446,5 @@ pub fn sym_lattice(field: &crate::terrain::HeightField) -> MeshShape {
 
 fn use_fnorm() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("REBORN_MESHMT").is_none())
+    *ON.get_or_init(|| !crate::envflag::flag("REBORN_MESHMT"))
 }

@@ -33,7 +33,7 @@ fn main() {
     let width: usize = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(if is_br3 { 640 } else { 1024 });
     let mut height: usize = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(if is_br3 { 480 } else { 576 });
     // Render at the document's own proportions (Document Setup), keeping the requested width.
-    if is_br3 && std::env::var_os("REBORN_KEEPSIZE").is_none() {
+    if is_br3 && !reborn_core::envflag::flag("REBORN_KEEPSIZE") {
         if let Some((dw, dh)) = std::fs::read(which).ok().and_then(|b| br3::Composite::parse(b).ok()).and_then(|c| c.doc_size()) {
             height = ((width as u64 * dh as u64 + dw as u64 / 2) / dw as u64).max(1) as usize;
         }

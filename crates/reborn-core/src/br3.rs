@@ -183,7 +183,7 @@ impl Composite {
         // Bryce opens a document at its saved current time and renders there (its time display
         // after opening: dockworld4 00:00:05.03, i.e. 5 s + 3 frames at 12 fps; eteggs 4.00).
         // REBORN_ANIMSIZE restores the older rule (time 0 unless the document is 480x360).
-        if std::env::var_os("REBORN_ANIMSIZE").is_some() && self.doc_size() != Some((480, 360)) {
+        if crate::envflag::flag("REBORN_ANIMSIZE") && self.doc_size() != Some((480, 360)) {
             return None;
         }
         let w = |o: usize| {
@@ -383,7 +383,7 @@ impl<'a> Rec<'a> {
 /// 0x0000ff (the blue dome); calypso: 0x005fde blue dishes, 0x640080 purple ground terrain.
 /// REBORN_WIRE_NOFAMILY: every object in the view's default colour.
 pub fn family_colour(d: &[u8], le: bool) -> Option<[u8; 3]> {
-    if d.len() < 0x1e4 || std::env::var_os("REBORN_WIRE_NOFAMILY").is_some() {
+    if d.len() < 0x1e4 || crate::envflag::flag("REBORN_WIRE_NOFAMILY") {
         return None;
     }
     let b = [d[0x1e0], d[0x1e1], d[0x1e2], d[0x1e3]];
@@ -422,7 +422,7 @@ pub fn fold_group_placement(child: &mut [u8], parent: &[u8]) -> bool {
 /// arrangingobjectscompleted (segprobe.sh): the two groups holding Cone 1 and Cone 3 (0x110 =
 /// 0x10000048) have 36 segments, the others 12. REBORN_WIRE_NOTICKS: never.
 fn group_has_ticks(g: u32, raw: &[RawObject], parent: &HashMap<u32, u32>, depth: usize) -> bool {
-    if depth > 32 || std::env::var_os("REBORN_WIRE_NOTICKS").is_some() {
+    if depth > 32 || crate::envflag::flag("REBORN_WIRE_NOTICKS") {
         return false;
     }
     raw.iter().filter(|m| parent.get(&m.ptr) == Some(&g) && m.data.len() >= 0x114).any(|m| {
@@ -773,7 +773,7 @@ fn read_material(d: &[u8]) -> Option<BrMaterial> {
         return None;
     }
     let v = |k: usize| r.f32(MAT_VALUES + 40 * k).clamp(0.0, 4.0);
-    if std::env::var_os("REBORN_MATDEBUG").is_some() {
+    if crate::envflag::flag("REBORN_MATDEBUG") {
         let raw: Vec<f32> = (0..8).map(|k| r.f32(MAT_VALUES + 40 * k)).collect();
         let cols: Vec<Vec3> = (0..6).map(|k| r.col(300 + 56 * k)).collect();
         eprintln!("material values {raw:.3?} colours {cols:.3?} flags {:08x}", r.u32(268));
@@ -802,7 +802,7 @@ fn read_material(d: &[u8]) -> Option<BrMaterial> {
             Ok("old") => if sel & 4 != 0 { 2 } else if sel & 2 != 0 { 1 } else { 0 },
             _ => if sel & 2 != 0 { 1 } else { 0 },
         };
-        if std::env::var_os("REBORN_SLOTDEBUG").is_some() {
+        if crate::envflag::flag("REBORN_SLOTDEBUG") {
             eprintln!("channel {blk}: sel {sel:#x} slots {:?}", (0..3).map(|k| (String::from_utf8_lossy(&d[blk + 8 * k..blk + 8 * k + 4]).to_string(), rd(blk + 8 * k + 4, le))).collect::<Vec<_>>());
         }
         let st = &d[blk + 8 * slot..blk + 8 * slot + 4];
@@ -893,19 +893,19 @@ impl BrMaterial {
         // (thelight's beam cones carry a jupiter4 transparency slot with flags 0x1000b).
         // Volumes (0x100) keep their density textures.
         let (no_tex, no_pict) = (HashMap::new(), HashMap::new());
-        let (textures, picts) = if self.flags & 0x140 == 0 && std::env::var_os("REBORN_TEXFLAGOFF").is_none() {
+        let (textures, picts) = if self.flags & 0x140 == 0 && !crate::envflag::flag("REBORN_TEXFLAGOFF") {
             (&no_tex, &no_pict)
         } else {
             (textures, picts)
         };
         let mut m = Material::matte(self.diffuse_c);
         if let Some(pict) = self.diffuse_pict.and_then(|p| picts.get(&p)) {
-            if std::env::var_os("REBORN_NOPICT").is_none() {
+            if !crate::envflag::flag("REBORN_NOPICT") {
                 m.texture = crate::material::Texture::Picture { pict: pict.clone(), space: Default::default() };
             }
         }
         if let (Some(ptr), Some(perm)) = (self.diffuse_tex, perm) {
-            if std::env::var_os("REBORN_TEXDEBUG").is_some() {
+            if crate::envflag::flag("REBORN_TEXDEBUG") {
                 eprintln!("material diffuse texture {ptr:#x}: found={} supported={} colour={}", textures.contains_key(&ptr),
                     textures.get(&ptr).is_some_and(|t| t.supported()), textures.get(&ptr).is_some_and(|t| t.colour_known()));
                 if let Some(t) = textures.get(&ptr) {
@@ -914,9 +914,9 @@ impl BrMaterial {
                 }
             }
             if let Some(tex) = textures.get(&ptr) {
-                if tex.supported() && std::env::var_os("REBORN_NOTEX").is_none() {
+                if tex.supported() && !crate::envflag::flag("REBORN_NOTEX") {
                     m.texture = crate::material::Texture::Bryce { tex: tex.clone(), perm: perm.clone(), fallback: self.diffuse_c, space: Default::default() };
-                } else if std::env::var_os("REBORN_NOAPPROX").is_none() && std::env::var_os("REBORN_NOTEX").is_none() {
+                } else if !crate::envflag::flag("REBORN_NOAPPROX") && !crate::envflag::flag("REBORN_NOTEX") {
                     // Not exactly reproducible yet: an approximation keeps its colours and grain.
                     let a = tex.approximated();
                     if a.supported() {
@@ -941,7 +941,7 @@ impl BrMaterial {
                 if let (Some(a), Some(b), Some(c)) = (src(0), src(1), src(2)) {
                     m.colour_mix = Some((a, b, c));
                 }
-            } else if sel & 0xf == 2 && std::env::var_os("REBORN_SEL2B").is_none() {
+            } else if sel & 0xf == 2 && !crate::envflag::flag("REBORN_SEL2B") {
                 if let (Some(a), Some(b)) = (src(0), src(1)) {
                     m.alt_mix = Some((a, b, 0.0));
                 }
@@ -955,13 +955,13 @@ impl BrMaterial {
                 }
                 picts.get(&p).map(|pc| crate::material::MixSrc::Pict(pc.clone(), crate::material::TexSpace::default()))
             };
-            if std::env::var_os("REBORN_NOAMBMIX").is_none() {
+            if !crate::envflag::flag("REBORN_NOAMBMIX") {
                 m.amb_mix = match asel & 0xf {
                     4 => match (asrc(0), asrc(1), asrc(2)) {
                         (Some(a), Some(b), Some(c)) => Some(crate::material::ChanMix::Value(a, b, c)),
                         _ => None,
                     },
-                    2 if std::env::var_os("REBORN_SEL2B").is_none() => asrc(0).zip(asrc(1)).map(|(a, b)| crate::material::ChanMix::Alt(a, b, 0.0)),
+                    2 if !crate::envflag::flag("REBORN_SEL2B") => asrc(0).zip(asrc(1)).map(|(a, b)| crate::material::ChanMix::Alt(a, b, 0.0)),
                     _ => None,
                 };
             }
@@ -971,7 +971,7 @@ impl BrMaterial {
         m.ambient = self.ambience;
         // Ambient light is the ambient colour itself, not tinted by the diffuse colour
         // (calibration render: ambience 0.25 adds a flat 0.249 to every channel).
-        m.ambient_color = Some(if std::env::var_os("REBORN_OLDAMB").is_some() { self.ambient_c * self.diffuse_c.max(Vec3::splat(0.0)).lerp(Vec3::ONE, 0.5) } else { self.ambient_c });
+        m.ambient_color = Some(if crate::envflag::flag("REBORN_OLDAMB") { self.ambient_c * self.diffuse_c.max(Vec3::splat(0.0)).lerp(Vec3::ONE, 0.5) } else { self.ambient_c });
         m.specular = self.specularity;
         m.specular_color = self.specular_c;
         // Highlight spread, measured on calibration spheres rendered by Bryce (calib10..14: spec
@@ -979,15 +979,15 @@ impl BrMaterial {
         // half-vector angle in degrees, i.e. a Blinn exponent of 853·(1-e).
         let e = (self.spec_exp.x + self.spec_exp.y + self.spec_exp.z) / 3.0;
         m.shininess = std::env::var("REBORN_SHINE").ok().and_then(|v| v.parse().ok()).unwrap_or_else(|| {
-            if std::env::var_os("REBORN_OLDSHINE").is_some() { 130.0 } else { (853.0 * (1.0 - e.clamp(0.0, 1.0))).max(1.0) }
+            if crate::envflag::flag("REBORN_OLDSHINE") { 130.0 } else { (853.0 * (1.0 - e.clamp(0.0, 1.0))).max(1.0) }
         });
         m.spec_exp = self.spec_exp.is_finite().then_some(self.spec_exp);
         m.reflection = self.reflection.min(1.0);
         m.transparency = self.transparency.min(1.0);
         m.metallic = self.metallicity.min(1.0);
-        if std::env::var_os("REBORN_NOPICT").is_none() {
+        if !crate::envflag::flag("REBORN_NOPICT") {
             m.ambient_pict = self.ambient_pict.and_then(|p| picts.get(&p)).map(|p| (p.clone(), Default::default()));
-            if std::env::var_os("REBORN_NOTRANSCOLTEX").is_none() {
+            if !crate::envflag::flag("REBORN_NOTRANSCOLTEX") {
                 m.trans_col_pict = self.trans_col_pict.and_then(|p| picts.get(&p)).map(|p| (p.clone(), Default::default()));
             }
         }
@@ -999,24 +999,24 @@ impl BrMaterial {
         // camerascene's tube, whose file word is 0). Setting it here also marks the material as imported,
         // so a file word of 0 still takes Bryce's transparency rule (no flag 8 -> weighted, additive)
         // instead of the lerp kept for built-in presets. REBORN_RAWFLAGS keeps the file word.
-        m.bflags = if std::env::var_os("REBORN_RAWFLAGS").is_some() { self.flags } else { self.flags | 0x10000 };
+        m.bflags = if crate::envflag::flag("REBORN_RAWFLAGS") { self.flags } else { self.flags | 0x10000 };
         m.ior_raw = if self.flags & 4 != 0 { 1.0 } else if self.refraction.is_finite() && (0.0..10.0).contains(&self.refraction) { self.refraction } else { 1.0 };
         if self.transparency > 0.0 {
             m.ior = if self.refraction >= 1.0 && self.refraction < 3.0 { self.refraction } else { 1.0 };
             // Refracting transparent surfaces reflect by Fresnel (water reads as a mirror at grazing
             // angles even with reflection near 0).
-            if m.ior > 1.0 && std::env::var_os("REBORN_NOFRESNEL").is_none() {
+            if m.ior > 1.0 && !crate::envflag::flag("REBORN_NOFRESNEL") {
                 m.fresnel = true;
                 m.min_reflect = self.reflection.min(1.0);
                 m.reflection = 1.0;
             }
             // Transparent light is filtered by the transparent colour (untextured surfaces only).
-            if matches!(m.texture, crate::material::Texture::Solid(_)) && std::env::var_os("REBORN_OLDTRANS").is_some() {
+            if matches!(m.texture, crate::material::Texture::Solid(_)) && crate::envflag::flag("REBORN_OLDTRANS") {
                 m.texture = crate::material::Texture::Solid(self.trans_c.lerp(self.diffuse_c, 1.0 - self.transparency));
             }
         }
         let bind = |p: Option<u32>| {
-            p.and_then(|p| textures.get(&p)).filter(|t| t.supported() && std::env::var_os("REBORN_NOTEX").is_none())
+            p.and_then(|p| textures.get(&p)).filter(|t| t.supported() && !crate::envflag::flag("REBORN_NOTEX"))
                 .zip(perm).map(|(t, p)| (t.clone(), p.clone(), Default::default()))
         };
         // The transparent colour channel follows its texture like the diffuse colour: gdb at the tracer's
@@ -1025,17 +1025,17 @@ impl BrMaterial {
         // "pctx" slot as the diffuse block 272. The channel routine fills S+0x54 through the mixer
         // (0x562416: lea edx,[edi+0x54]; push 4; channel struct memory 0x218; call 0x561110).
         // REBORN_NOTRANSCOLTEX keeps the constant.
-        m.trans_col_is_diffuse = std::env::var_os("REBORN_NOTRANSCOLTEX").is_none()
+        m.trans_col_is_diffuse = !crate::envflag::flag("REBORN_NOTRANSCOLTEX")
             && ((self.trans_col_tex.is_some() && self.trans_col_tex == self.diffuse_tex) || (self.trans_col_pict.is_some() && self.trans_col_pict == self.diffuse_pict));
-        m.trans_col_tex = bind(self.trans_col_tex).filter(|t: &crate::material::TexRef| t.0.colour_known() && std::env::var_os("REBORN_NOTRANSCOLTEX").is_none());
+        m.trans_col_tex = bind(self.trans_col_tex).filter(|t: &crate::material::TexRef| t.0.colour_known() && !crate::envflag::flag("REBORN_NOTRANSCOLTEX"));
         // The specular colour channel (S+0x30) follows its texture too: gdb on discogateway's textured
         // floor (flags 0x10048) at the material call reads S+0x30 = S+4 = (0.2275, 0.2902, 0.0549) and
         // (0.0706, 0.1255, 0.0471) at two hits. REBORN_NOSPECCOLTEX keeps the constant.
-        if std::env::var_os("REBORN_NOSPECCOLTEX").is_none() {
+        if !crate::envflag::flag("REBORN_NOSPECCOLTEX") {
             m.spec_col_is_diffuse = (self.spec_col_tex.is_some() && self.spec_col_tex == self.diffuse_tex)
                 || (self.spec_col_pict.is_some() && self.spec_col_pict == self.diffuse_pict);
             m.spec_col_tex = bind(self.spec_col_tex).filter(|t: &crate::material::TexRef| t.0.colour_known());
-            if std::env::var_os("REBORN_NOPICT").is_none() {
+            if !crate::envflag::flag("REBORN_NOPICT") {
                 m.spec_col_pict = self.spec_col_pict.and_then(|p| picts.get(&p)).map(|p| (p.clone(), Default::default()));
             }
             // Three slots with a mixing selector: the channel is mixed like the diffuse and ambient ones
@@ -1049,13 +1049,13 @@ impl BrMaterial {
                 }
                 picts.get(&p).map(|pc| crate::material::MixSrc::Pict(pc.clone(), crate::material::TexSpace::default()))
             };
-            if std::env::var_os("REBORN_NOSPECMIX").is_none() {
+            if !crate::envflag::flag("REBORN_NOSPECMIX") {
                 m.spec_mix = match ssel & 0xf {
                     4 => match (ssrc(0), ssrc(1), ssrc(2)) {
                         (Some(a), Some(b), Some(c)) => Some(crate::material::ChanMix::Value(a, b, c)),
                         _ => None,
                     },
-                    2 if std::env::var_os("REBORN_SEL2B").is_none() => ssrc(0).zip(ssrc(1)).map(|(a, b)| crate::material::ChanMix::Alt(a, b, 0.0)),
+                    2 if !crate::envflag::flag("REBORN_SEL2B") => ssrc(0).zip(ssrc(1)).map(|(a, b)| crate::material::ChanMix::Alt(a, b, 0.0)),
                     _ => None,
                 };
                 if m.spec_mix.is_some() {
@@ -1063,12 +1063,12 @@ impl BrMaterial {
                 }
             }
         }
-        m.ambient_tex = bind(self.ambient_tex).filter(|t: &crate::material::TexRef| t.0.colour_known() && std::env::var_os("REBORN_NOAMBTEX").is_none());
+        m.ambient_tex = bind(self.ambient_tex).filter(|t: &crate::material::TexRef| t.0.colour_known() && !crate::envflag::flag("REBORN_NOAMBTEX"));
         // The ambient colour slot holding the diffuse slot's texture gives the surface colour itself: gdb
         // (workdata/chanprobe.sh) on calypsospacebase's ground at (2.692, 0, 39.859): S+4 and S+0x18 are both
         // (0.7294, 0.6118, 0.5294). Where that texture's colour is only approximated the ambient term fell
         // back to the record's ambient colour (white there). REBORN_AMBRECORD keeps the record colour.
-        if m.ambient_tex.is_none() && self.ambient_tex.is_some() && self.ambient_tex == self.diffuse_tex && std::env::var_os("REBORN_AMBRECORD").is_none() {
+        if m.ambient_tex.is_none() && self.ambient_tex.is_some() && self.ambient_tex == self.diffuse_tex && !crate::envflag::flag("REBORN_AMBRECORD") {
             m.ambient_color = None;
         }
         // Ambient-colour textures: on, now that the ambient term uses the ambient colour untinted
@@ -1077,12 +1077,12 @@ impl BrMaterial {
         // and ambience (592) value blocks; gdb ray tree at a white stripe: Bryce (1.328, 1.314, 1.236) =
         // ambience 1 + the sun's diffuse, at a blue stripe (0.013, 0.251, 0.378) = 0.38 × (ambient +
         // diffuse). REBORN_NOVALPICT keeps the constants.
-        if std::env::var_os("REBORN_NOVALPICT").is_none() && std::env::var_os("REBORN_NOPICT").is_none() {
+        if !crate::envflag::flag("REBORN_NOVALPICT") && !crate::envflag::flag("REBORN_NOPICT") {
             for k in 0..4 {
                 m.val_picts[k] = self.val_picts[k].and_then(|p| picts.get(&p)).map(|p| (p.clone(), Default::default()));
             }
         }
-        if std::env::var_os("REBORN_NOVALTEX").is_none() {
+        if !crate::envflag::flag("REBORN_NOVALTEX") {
             m.diff_val = bind(self.diff_val_tex);
             m.amb_val = bind(self.amb_val_tex);
             m.spec_val = bind(self.spec_val_tex);
@@ -1093,7 +1093,7 @@ impl BrMaterial {
             // terrain's specularity S+0x40 is 0.8012 / 0.8694 / 0.8719 where the mixer's slot values are
             // vA 0.58775 / 0.44311 / 0.20210, vB 0.80121 / 0.86935 / 0.87192 and vC 1 (workdata/mixnear.sh);
             // ours used slot A alone. REBORN_NOVALMIX keeps slot A.
-            if std::env::var_os("REBORN_NOVALMIX").is_none() {
+            if !crate::envflag::flag("REBORN_NOVALMIX") {
                 for (k, (sl, sel)) in self.val_slots.iter().enumerate() {
                     if sel & 0xf == 4 {
                         if let (Some(b), Some(c)) = (bind(sl[1]), bind(sl[2])) {
@@ -1105,12 +1105,12 @@ impl BrMaterial {
         }
         // A textured transparency channel is evaluated even when the material's own value is 0:
         // T = min(1, 1 − v) (sulfurplanet's cloud plane: transparency 0, flags 0x10048).
-        if self.transparency > 0.0 || (self.flags & 8 != 0 && std::env::var_os("REBORN_NOTRANSLERP").is_none()) {
-            m.trans_tex = bind(self.trans_tex).filter(|_| std::env::var_os("REBORN_NOTRANSTEX").is_none());
+        if self.transparency > 0.0 || (self.flags & 8 != 0 && !crate::envflag::flag("REBORN_NOTRANSLERP")) {
+            m.trans_tex = bind(self.trans_tex).filter(|_| !crate::envflag::flag("REBORN_NOTRANSTEX"));
         }
-        if (self.flags & 0x100 != 0 || (self.flags & 0x400 != 0 && std::env::var_os("REBORN_NOBEAMVOL").is_none())) && std::env::var_os("REBORN_NOVOLUME").is_none() {
+        if (self.flags & 0x100 != 0 || (self.flags & 0x400 != 0 && !crate::envflag::flag("REBORN_NOBEAMVOL"))) && !crate::envflag::flag("REBORN_NOVOLUME") {
             let base = if self.base_density.is_finite() && self.base_density > 0.0 { self.base_density } else { 0.5 };
-            if std::env::var_os("REBORN_TEXDEBUG").is_some() {
+            if crate::envflag::flag("REBORN_TEXDEBUG") {
                 if let Some(t) = self.density_tex.and_then(|p| textures.get(&p)) {
                     let comps: Vec<String> = t.comps.iter().take(t.ncomp).map(|c| format!("n{} acc{} tt{} tacc{} turb{:.2} cm{}", c.ntype, c.acc, c.t_type, c.t_acc, c.turb, c.colour.mode)).collect();
                     eprintln!("volume density texture: supported={} base {base} vol_c {:?} blend {:?} comps {comps:?} mapping {:?}", t.supported(), self.vol_c, t.blend, t.mapping);
@@ -1121,11 +1121,11 @@ impl BrMaterial {
                 // The march's colour is the shading sample's diffuse colour S+4 (file 300 or the
                 // diffuse texture; 0x5e7ce0 / 0x5e8610 read [S+4]). File 872 is only the interior
                 // filter on light leaving the volume. REBORN_VOLCOL872 restores the old choice.
-                color: if std::env::var_os("REBORN_VOLCOL872").is_some() && self.vol_c.length() > 0.01 { self.vol_c } else { self.diffuse_c },
+                color: if crate::envflag::flag("REBORN_VOLCOL872") && self.vol_c.length() > 0.01 { self.vol_c } else { self.diffuse_c },
                 density_tex: bind(self.density_tex),
                 color_tex: bind(self.diffuse_tex).filter(|t: &crate::material::TexRef| t.0.colour_known()),
-                color_fade: self.diffuse_fade.filter(|_| std::env::var_os("REBORN_KEYTEXFULL").is_none()).unwrap_or(1.0),
-                exact: (self.base_density.is_finite() && self.vol_fuzz.is_finite() && self.vol_quality.is_finite() && std::env::var_os("REBORN_OLDVOL").is_none()).then(|| crate::material::VolExact {
+                color_fade: self.diffuse_fade.filter(|_| !crate::envflag::flag("REBORN_KEYTEXFULL")).unwrap_or(1.0),
+                exact: (self.base_density.is_finite() && self.vol_fuzz.is_finite() && self.vol_quality.is_finite() && !crate::envflag::flag("REBORN_OLDVOL")).then(|| crate::material::VolExact {
                     threshold: self.base_density,
                     fuzz: self.vol_fuzz,
                     edge: if self.vol_edge.is_finite() { self.vol_edge } else { 1.0 },
@@ -1141,7 +1141,7 @@ impl BrMaterial {
         // height 0.0014 and an empty bump slot, and its reflected and refracted rays at (0.078, 0.001, −4.239)
         // are those of the flat normal ((−0.6917, 0.5338, 0.4865) for (−0.6917, −0.5338, 0.4865) in). Ours
         // wobbled the normal there to (0.012, 0.999, 0.040). REBORN_BUMPNOSLOT keeps that fallback.
-        let bump_slot = self.bump_tex.is_some() || self.bump_slots.0.iter().any(|p| p.is_some()) || std::env::var_os("REBORN_BUMPNOSLOT").is_some();
+        let bump_slot = self.bump_tex.is_some() || self.bump_slots.0.iter().any(|p| p.is_some()) || crate::envflag::flag("REBORN_BUMPNOSLOT");
         // Small amounts count too: discogateway's mirror ball (Sphere 1, bump 0.0078 with a texture) reflects
         // the camera ray of pixel (374, 154) along (0.1015, 0.6992, −0.7077) from (−4.965, 3.772, −15.196),
         // i.e. off the normal (0.009, 0.324, −0.946), not the sphere's own (0.012, 0.304, −0.953).
@@ -1154,10 +1154,10 @@ impl BrMaterial {
         if (self.bump > bump_min || (neg_ok && self.bump < 0.0)) && bump_slot {
             let tex = self.bump_tex.and_then(|p| textures.get(&p)).filter(|t| t.supported()).zip(perm).map(|(t, p)| (t.clone(), p.clone(), Default::default()));
             let k: f32 = std::env::var("REBORN_BUMPK").ok().and_then(|v| v.parse().ok()).unwrap_or(0.3);
-            let exact = tex.is_some() && std::env::var_os("REBORN_OLDBUMP").is_none();
+            let exact = tex.is_some() && !crate::envflag::flag("REBORN_OLDBUMP");
             let amount = if exact { self.bump * 20.0 } else if tex.is_some() { self.bump * k } else { (self.bump * 0.15).min(0.6) };
             // Two- or three-slot bump channels mix the slots' vectors like the colour mixer.
-            let mix = perm.filter(|_| exact && std::env::var_os("REBORN_NOBUMPMIX").is_none()).and_then(|perm| {
+            let mix = perm.filter(|_| exact && !crate::envflag::flag("REBORN_NOBUMPMIX")).and_then(|perm| {
                 let (sl, sel) = self.bump_slots;
                 let src = |k: usize| -> Option<crate::material::MixSrc> {
                     let p = sl[k]?;
@@ -1208,9 +1208,9 @@ fn orient_slerp(d: &[u8]) -> Option<[f64; 4]> {
         (v.len() >= 32).then(|| [0, 1, 2, 3].map(|j| get_f64(v, 8 * j, le)))
     };
     let a = q(k)?;
-    if std::env::var_os("REBORN_ORIENTDEBUG").is_some() {
+    if crate::envflag::flag("REBORN_ORIENTDEBUG") {
         eprintln!("orient: {} keys k {k} f {f:.5} len {}", keys.len(), d.len());
-        if std::env::var_os("REBORN_ORIENTHEX").is_some() {
+        if crate::envflag::flag("REBORN_ORIENTHEX") {
             for (i, c) in d.chunks(4).enumerate() {
                 let w = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
                 eprintln!("    +{:3}: {w:08x} f32 {:<14e} f64here {:e}", i * 4, f32::from_bits(w), if i * 4 + 8 <= d.len() { f64::from_le_bytes(d[i * 4..i * 4 + 8].try_into().unwrap()) } else { 0.0 });
@@ -1330,7 +1330,7 @@ fn track_bracket_fle(d: &[u8], fle_flip: bool) -> Option<Option<(Vec<(&[u8], boo
         })
     };
     let valid = |vlen: usize| valid_w(vlen, &[2]);
-    let vlen = if std::env::var_os("REBORN_TRACKMARK").is_some() {
+    let vlen = if crate::envflag::flag("REBORN_TRACKMARK") {
         let Some(mark) = (196..d.len().saturating_sub(4)).step_by(4).find(|&p| u32at(p) == 2 && f64at(p - 8) > 0.0) else {
             return None;
         };
@@ -1367,7 +1367,7 @@ fn track_bracket_fle(d: &[u8], fle_flip: bool) -> Option<Option<(Vec<(&[u8], boo
     // reproduces them to 3e-6 is 0.997548, and the map gives 0.9975476 at 0.993062.
     // REBORN_NOTIMEMAP brackets at t itself.
     let t = (|| {
-        if std::env::var_os("REBORN_NOTIMEMAP").is_some() || times.len() < 2 || times.len() != n {
+        if crate::envflag::flag("REBORN_NOTIMEMAP") || times.len() < 2 || times.len() != n {
             return None;
         }
         let m = 192 + (n - 1) * stride + vlen;
@@ -1394,8 +1394,8 @@ fn track_bracket_fle(d: &[u8], fle_flip: bool) -> Option<Option<(Vec<(&[u8], boo
     // the bump step 0x5617e2 on channelmarker's water (Mat_eBump with four 40-byte blocks, all at time 0:
     // 0.2712, 0.3729, 0.1356, 0.3729): amount 5.423728 = 20 × 0.27119, the first block; taking the last
     // gave 7.4576 and waves 1.37 times too steep. REBORN_LASTEQKEY keeps the last.
-    let k = if times.len() > 1 && times.iter().all(|&kt| kt == 0.0) && std::env::var_os("REBORN_LASTEQKEY").is_none() { 0 } else { k };
-    if std::env::var_os("REBORN_TRACKDEBUG").is_some() {
+    let k = if times.len() > 1 && times.iter().all(|&kt| kt == 0.0) && !crate::envflag::flag("REBORN_LASTEQKEY") { 0 } else { k };
+    if crate::envflag::flag("REBORN_TRACKDEBUG") {
         let vals: Vec<String> = keys.iter().map(|(kd, kle)| (0..(kd.len() / 8).min(3)).map(|i| format!("{:.6}", get_f64(kd, 8 * i, *kle))).collect::<Vec<_>>().join(",")).collect();
         eprintln!("track: t {t:.3} vlen {vlen} times {times:?} -> key {k} vals {vals:?}");
     }
@@ -1419,7 +1419,7 @@ fn track_value_mode<'a>(d: &'a [u8], kind: Lerp, force: Option<&str>) -> Option<
     let (v1, le) = keys[k];
     let env_mode = std::env::var("REBORN_TRACKLERP").unwrap_or_default();
     let mode = match force {
-        Some(m) if env_mode.is_empty() && std::env::var_os("REBORN_SUNVKB").is_none() => m.to_string(),
+        Some(m) if env_mode.is_empty() && !crate::envflag::flag("REBORN_SUNVKB") => m.to_string(),
         _ => env_mode,
     };
     let n_keys = keys.len();
@@ -1525,7 +1525,7 @@ fn track_value_mode<'a>(d: &'a [u8], kind: Lerp, force: Option<&str>) -> Option<
             // plain (0.596, 0, 0.596) and key 1 at 1.53 s with `brtx` -> Starflowers; at 1.4 s Bryce
             // draws the bob banded grey-blue, not flat. REBORN_KEYTEXHOLD keeps key k's slot.
             let tagged = |v: &[u8]| v.len() >= 28 && (&v[..4] == b"brtx" || &v[..4] == b"xtrb");
-            if at == 28 && !tagged(v1) && tagged(v2) && out.len() >= 28 && std::env::var_os("REBORN_KEYTEXHOLD").is_none() {
+            if at == 28 && !tagged(v1) && tagged(v2) && out.len() >= 28 && !crate::envflag::flag("REBORN_KEYTEXHOLD") {
                 out[..28].copy_from_slice(&v2[..28]);
                 KEYTEX_F.with(|c| c.set(Some(f as f32)));
             }
@@ -1597,7 +1597,7 @@ fn track_key0(d: &[u8]) -> Option<(&[u8], bool)> {
     // (statue's camera Cam_eFOV: 3 keys 52 apart, 600 bytes): key 0's first double, the key layout being
     // found by track_bracket_fle.
     // REBORN_NOTRACKTAIL keeps them unread.
-    if std::env::var_os("REBORN_NOTRACKTAIL").is_none() && d.len() >= 200 {
+    if !crate::envflag::flag("REBORN_NOTRACKTAIL") && d.len() >= 200 {
         let b = [d[8], d[9], d[10], d[11]];
         for le in [true, false] {
             if (2..100_000).contains(&if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }) {
@@ -1790,7 +1790,7 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
         }
         // Camera tracks with a single key are stale: moving the camera without animating it updates
         // the record only (earth, lighttut, spacestation). Animated camera tracks are evaluated.
-        if o.class == "C3dBaseCamera" && std::env::var_os("REBORN_CAMDEBUG").is_some() {
+        if o.class == "C3dBaseCamera" && crate::envflag::flag("REBORN_CAMDEBUG") {
             for t in &tracks {
                 eprintln!("camtrack {} {} keys {} len {}", o.name, t.class, track_nkeys(&t.data), t.data.len());
                 if std::env::var("REBORN_CAMTRACKHEX").ok().as_deref() == Some(t.class.as_str()) {
@@ -1806,7 +1806,7 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
         let has_bank = tracks.iter().any(|t| t.class == "Cam_eBank");
         // A camera whose tracks are only Obj_e ones (no Cam_e tracks) was moved without being
         // animated: its record is the live pose (spacestation).
-        if o.class == "C3dBaseCamera" && !tracks.iter().any(|t| t.class.starts_with("Cam_e")) && std::env::var_os("REBORN_OLDCAMOBJ").is_none() {
+        if o.class == "C3dBaseCamera" && !tracks.iter().any(|t| t.class.starts_with("Cam_e")) && !crate::envflag::flag("REBORN_OLDCAMOBJ") {
             tracks.clear();
         }
         if o.class == "C3dBaseCamera" && !has_bank && std::env::var("REBORN_CAMRULE").map_or(true, |v| v != "all") {
@@ -1826,8 +1826,8 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
         // lies 8 px to the right of ours with a 0.33 degree roll; with the record's pose the render matches
         // (full-resolution error 1.99 -> 0.84; channelmarker 3.52 -> 1.26, watertest 11.79 -> 11.54). Camera
         // tracks are evaluated only for an explicitly requested time (REBORN_CAMTRACK=1: always).
-        let cam_saved = o.class == "C3dBaseCamera" && !EXPLICIT_TIME.load(std::sync::atomic::Ordering::Relaxed) && std::env::var_os("REBORN_CAMTRACK").is_none();
-        if std::env::var_os("REBORN_NOTRACK").is_some() || (o.class == "C3dBaseCamera" && std::env::var_os("REBORN_NOCAMTRACK").is_some()) {
+        let cam_saved = o.class == "C3dBaseCamera" && !EXPLICIT_TIME.load(std::sync::atomic::Ordering::Relaxed) && !crate::envflag::flag("REBORN_CAMTRACK");
+        if crate::envflag::flag("REBORN_NOTRACK") || (o.class == "C3dBaseCamera" && crate::envflag::flag("REBORN_NOCAMTRACK")) {
             out.push(o);
             continue;
         }
@@ -1846,12 +1846,12 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
         // by more than 3 -> 38). REBORN_OBJTRACK: evaluate non-tracking objects' tracks as before.
         let obj_saved = o.class != "C3dBaseCamera"
             && !EXPLICIT_TIME.load(std::sync::atomic::Ordering::Relaxed)
-            && (std::env::var_os("REBORN_OBJTRACK").is_none() || std::env::var_os("REBORN_OBJREC").is_some() || (trackers.contains(&o.ptr) && std::env::var_os("REBORN_TRACKERKEYS").is_none()));
+            && (!crate::envflag::flag("REBORN_OBJTRACK") || crate::envflag::flag("REBORN_OBJREC") || (trackers.contains(&o.ptr) && !crate::envflag::flag("REBORN_TRACKERKEYS")));
         // Scale tracks run linearly between keys. gdb on storm's Render to Disk (workdata/diskmat.sh storm
         // 405 380): Cone 147's world matrix rows have lengths 0.0992170 and 0.396868 at 6.708333 s, between
         // keys (0.205, 0.82) at 5.694167 s and (0.0984, 0.3936) at 6.716167 s: the straight blend at fraction
         // 0.992335 gives 0.0992170 and 0.396868; the Bézier segment gave 0.0987. REBORN_SCALEEASE keeps it.
-        let lin_scale = std::env::var_os("REBORN_SCALEEASE").is_none();
+        let lin_scale = !crate::envflag::flag("REBORN_SCALEEASE");
         let get = |name: &str, n: usize| {
             tracks.iter().rev().filter(|_| !(obj_saved && name.starts_with("Obj_e"))).find(|t| t.class == name).and_then(|t| if name == "Obj_eScale" && lin_scale { track_value_mode(&t.data, Lerp::F64(n), Some("linear")) } else { track_value(&t.data, Lerp::F64(n)) }).map(|(v, l)| (v.into_owned(), l))
         };
@@ -1878,7 +1878,7 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
             // (59.94012 degrees), the record's value; its Cam_eFOV track (keys 60, 35.9, 60 degrees at 0, 4.4,
             // 10 s) gives 60 at the saved 10 s. Statue's grid lines sat up to 0.6 px off at the top right.
             // REBORN_CAMSCALARTRACK evaluates these tracks as before.
-            if cam_saved && t.class.starts_with("Cam_e") && std::env::var_os("REBORN_CAMSCALARTRACK").is_none() {
+            if cam_saved && t.class.starts_with("Cam_e") && !crate::envflag::flag("REBORN_CAMSCALARTRACK") {
                 continue;
             }
             let Some((off, kind)) = track_target(&o.class, &t.class) else { continue };
@@ -1894,7 +1894,7 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
             // dome's cloud call (workdata/domestages3.sh): cover 0.3399 (keys 0.5, 0.325), amplitude 1.3660
             // (1, 1.4), level 64.7276; the eased curve gave 0.3455, 1.3531, 63.7192.
             // REBORN_SCALAREASE keeps the eased curve for them.
-            let scalar = !matches!(kind, Kind::V3) && std::env::var_os("REBORN_SCALAREASE").is_none();
+            let scalar = !matches!(kind, Kind::V3) && !crate::envflag::flag("REBORN_SCALAREASE");
             let force = (t.class == "SunL_eSunVctr" || scalar).then_some("linear");
             KEYTEX_F.with(|c| c.set(None));
             let Some((v, tle)) = track_value_mode(&t.data, lerp, force) else { continue };
@@ -1921,13 +1921,13 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
         }
         // Transforms: object pose and camera orientation from Obj_e / Cam_e tracks.
         if d.len() >= 0x1dc {
-            if let Some((p, ple)) = get("Obj_ePosition", 3).filter(|_| !(o.class == "C3dBaseCamera" && std::env::var_os("REBORN_NOCAMPOS").is_some())) {
+            if let Some((p, ple)) = get("Obj_ePosition", 3).filter(|_| !(o.class == "C3dBaseCamera" && crate::envflag::flag("REBORN_NOCAMPOS"))) {
                 if p.len() >= 24 {
                     (0..3).for_each(|i| put_f64(d, 0x1c4 + 8 * i, get_f64(&p, 8 * i, ple), le));
                     applied += 1;
                 }
             }
-            if o.class == "C3dBaseCamera" && std::env::var_os("REBORN_CAMDEBUG").is_some() {
+            if o.class == "C3dBaseCamera" && crate::envflag::flag("REBORN_CAMDEBUG") {
                 for n in ["Cam_eCorpOrient", "Cam_eCraOrient", "Obj_eOrigin", "Obj_ePosition", "Cam_eBank", "Obj_ePathT"] {
                     if let Some((v, l)) = get(n, if n == "Obj_ePathT" || n == "Cam_eBank" { 1 } else { 3 }) {
                         let k = (v.len() / 8).min(3);
@@ -1942,7 +1942,7 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
             // 2.0795656); with the record's stale (5.187661034, 0.445919441, 6.889195153) ours was 0.011
             // away, (-2.8977294, 4.8189378, 2.0735872), and every ray through the small torus with it.
             // REBORN_NOORIGINTRACK keeps the record's offset.
-            if o.class != "C3dBaseCamera" && std::env::var_os("REBORN_NOORIGINTRACK").is_none() {
+            if o.class != "C3dBaseCamera" && !crate::envflag::flag("REBORN_NOORIGINTRACK") {
                 if let Some((p, ple)) = get("Obj_eOrigin", 3) {
                     if p.len() >= 24 {
                         (0..3).for_each(|i| put_f64(d, 0x164 + 8 * i, get_f64(&p, 8 * i, ple), le));
@@ -1950,7 +1950,7 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
                     }
                 }
             }
-            if o.class == "C3dBaseCamera" && std::env::var_os("REBORN_NOCAMORIENT").is_none() {
+            if o.class == "C3dBaseCamera" && !crate::envflag::flag("REBORN_NOCAMORIENT") {
                 if let Some((a, ale)) = get("Cam_eCraOrient", 3) {
                     if a.len() >= 24 {
                         let bank = get("Cam_eBank", 1).map(|(b, bl)| get_f64(&b, 0, bl)).unwrap_or(get_f64(&a, 16, ale));
@@ -1964,7 +1964,7 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
                         } else {
                             camera_rows(get_f64(&a, 0, ale), get_f64(&a, 8, ale), bank_s)
                         };
-                        if std::env::var_os("REBORN_CAMDEBUG").is_some() {
+                        if crate::envflag::flag("REBORN_CAMDEBUG") {
                             eprintln!("camrows {} pitch {} yaw {} bank {} rows {:?}", o.name, get_f64(&a, 0, ale), get_f64(&a, 8, ale), bank, rows);
                         }
                         for (i, row) in rows.iter().enumerate() {
@@ -1976,7 +1976,7 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
                 }
             } else if let (Some((q, qle)), Some((sc, sle))) = (
                 get("Obj_eOrient", 4).map(|(q, qle)| {
-                    let exact = std::env::var_os("REBORN_QUATKB").is_none().then(|| tracks.iter().rev().find(|t| t.class == "Obj_eOrient").and_then(|t| orient_slerp(&t.data))).flatten();
+                    let exact = (!crate::envflag::flag("REBORN_QUATKB")).then(|| tracks.iter().rev().find(|t| t.class == "Obj_eOrient").and_then(|t| orient_slerp(&t.data))).flatten();
                     match exact {
                         Some(e) => {
                             let mut b = vec![0u8; 32];
@@ -1988,7 +1988,7 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
                 }),
                 get("Obj_eScale", 3),
             ) {
-                if std::env::var_os("REBORN_OBJTRACKDEBUG").is_some() && q.len() >= 32 && sc.len() >= 24 {
+                if crate::envflag::flag("REBORN_OBJTRACKDEBUG") && q.len() >= 32 && sc.len() >= 24 {
                     if let Some(t) = tracks.iter().rev().find(|t| t.class == "Obj_eOrient") {
                         if let Some((keys, k, f, _)) = track_bracket_tcb(&t.data) {
                             for (i, (v, l)) in keys.iter().enumerate() {
@@ -2015,10 +2015,10 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
                     // −6.24824 / −1.03283 22.76305 −4.43861 / 3.81296 5.13228 18.17693), divided by S and
                     // expressed in R's rows give exactly that triangle (6 digits, both spheres).
                     // REBORN_SHEAR1 applies component 1 only, as before.
-                    if std::env::var_os("REBORN_NOSHEAR").is_none() {
+                    if !crate::envflag::flag("REBORN_NOSHEAR") {
                         if let Some((sh, shl)) = get("Obj_eShear", 3).filter(|(v, _)| v.len() >= 24) {
                             let k = [0, 1, 2].map(|i| get_f64(&sh, 8 * i, shl) as f32).map(|v| if v.is_finite() { v } else { 0.0 });
-                            if std::env::var_os("REBORN_SHEAR1").is_some() {
+                            if crate::envflag::flag("REBORN_SHEAR1") {
                                 cols[2] += cols[0] * k[1];
                             } else {
                                 let (x, y) = (cols[0], cols[1]);
@@ -2110,7 +2110,7 @@ pub fn square_light_points(mw: Mat3, centre: Vec3) -> Vec<Vec3> {
 /// the cube's corners only in a turned group (calypso's Group 6). REBORN_GROUPBOX_CUBEPTS: the
 /// unit cube for every primitive, as before.
 fn primitive_box_points(shape: &Shape) -> Option<Vec<Vec3>> {
-    if std::env::var_os("REBORN_GROUPBOX_CUBEPTS").is_some() {
+    if crate::envflag::flag("REBORN_GROUPBOX_CUBEPTS") {
         return None;
     }
     match shape {
@@ -2215,12 +2215,12 @@ pub fn texture_box(shape: &Shape) -> (Vec3, Vec3) {
         // 0.035701253, -0.007015245) is ours / 1.0200, the record box being (-2, -1.6316, -1.7523) ..
         // (2, 1.6316, 1.7523) against the vertices' smaller one). REBORN_MESHVERTBOX keeps the
         // vertices' box.
-        Shape::Mesh(ms) => ms.rec_bounds.filter(|_| std::env::var_os("REBORN_MESHVERTBOX").is_none()).unwrap_or_else(|| ms.bounds()),
+        Shape::Mesh(ms) => ms.rec_bounds.filter(|_| !crate::envflag::flag("REBORN_MESHVERTBOX")).unwrap_or_else(|| ms.bounds()),
         Shape::Torus { ring, tube } => (Vec3::new(-ring - tube, -tube, -ring - tube), Vec3::new(ring + tube, *tube, ring + tube)),
-        Shape::Cube { min, max } if std::env::var_os("REBORN_CUBEBOX5").is_none() => (*min, *max),
+        Shape::Cube { min, max } if !crate::envflag::flag("REBORN_CUBEBOX5") => (*min, *max),
         // Bryce's plane maps object-space textures as if its box spanned ±10 of its memory
         // matrix, ±5 of ours (gdb at 0x561aae, sulfurplanet: texture point = local·s/20).
-        Shape::Plane { .. } if std::env::var_os("REBORN_PLANEBOX1").is_none() => (Vec3::splat(-5.0), Vec3::splat(5.0)),
+        Shape::Plane { .. } if !crate::envflag::flag("REBORN_PLANEBOX1") => (Vec3::splat(-5.0), Vec3::splat(5.0)),
         _ => (Vec3::splat(-0.5), Vec3::splat(0.5)),
     }
 }
@@ -2270,15 +2270,15 @@ fn picture_textures(comp: &Composite, raw: &[RawObject]) -> (HashMap<u32, Arc<cr
             let b = [o.data[0x1f8], o.data[0x1f9], o.data[0x1fa], o.data[0x1fb]];
             if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
         };
-        if std::env::var_os("REBORN_TEXDEBUG").is_some() {
+        if crate::envflag::flag("REBORN_TEXDEBUG") {
             eprintln!("pict {:#x} -> image {ip:#x} found={} (images {:x?})", o.ptr, images.contains_key(&ip), images.keys().collect::<Vec<_>>());
         }
         if let Some(img) = images.get(&ip) {
             let mapping = crate::btexture::Mapping::parse(&o.data, le, true);
-            if std::env::var_os("REBORN_TEXDEBUG").is_some() {
+            if crate::envflag::flag("REBORN_TEXDEBUG") {
                 eprintln!("   mapping {mapping:?} freq {:?}", mapping.freq());
             }
-            if std::env::var_os("REBORN_SLOTDEBUG").is_some() { eprintln!("pict {:#x} {:?}", o.ptr, mapping); }
+            if crate::envflag::flag("REBORN_SLOTDEBUG") { eprintln!("pict {:#x} {:?}", o.ptr, mapping); }
             picts.insert(o.ptr, Arc::new(crate::picture::PictTexture { mapping, image: img.clone() }));
         }
     }
@@ -2301,7 +2301,7 @@ pub fn preset_material(bytes: Vec<u8>, id: u32) -> Option<Material> {
     let rec = raw.iter().find(|o| o.id == id && o.class == "C3dBaseMaterial")?;
     // Picture textures as a scene's (Simple&Fast, Complex fx and Miscellaneous use them).
     // REBORN_PRESET_NOPICT: left out, as before.
-    let picts = if std::env::var_os("REBORN_PRESET_NOPICT").is_some() { HashMap::new() } else { picture_textures(&comp, &raw).1 };
+    let picts = if crate::envflag::flag("REBORN_PRESET_NOPICT") { HashMap::new() } else { picture_textures(&comp, &raw).1 };
     Some(read_material(&rec.data)?.to_material(&textures, perm.as_ref(), &picts))
 }
 
@@ -2327,7 +2327,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
         let (dur, fps, cur) = (a[0] as f64, a[1] as f64, a[2] as f64);
         let frames = (dur * fps).round();
         let last = (frames - 1.0) / fps;
-        (keep.is_some() && fps > 0.0 && frames >= 2.0 && cur > 0.0 && cur >= last + 1e-6 && std::env::var_os("REBORN_LASTFRAME_OFF").is_none()).then_some(last)
+        (keep.is_some() && fps > 0.0 && frames >= 2.0 && cur > 0.0 && cur >= last + 1e-6 && !crate::envflag::flag("REBORN_LASTFRAME_OFF")).then_some(last)
     })();
     // Only the camera: statue's spotlights, linked to the camera, stay where the saved time puts them
     // (real Spotlight 1 at (6.6136, 6.8898, -2.2003), tlstatue3; with the last frame's camera they
@@ -2341,7 +2341,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
             // (gdb, matrix stack during its line adds, lmat.sh) has origin (6.614782, 6.892208,
             // -2.205331), the record's centre plus exactly the camera's (-0.001767, 0.002358,
             // -0.004029), and the record's axes. REBORN_LASTFRAME_LIGHTSTAY: frames stay.
-            if std::env::var_os("REBORN_LASTFRAME_LIGHTSTAY").is_none() {
+            if !crate::envflag::flag("REBORN_LASTFRAME_LIGHTSTAY") {
                 let d = c.position - imp.scene.camera.position;
                 for &k in &imp.camera_lights {
                     if let Some(l) = imp.scene.lights.get_mut(k) {
@@ -2355,7 +2355,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
         }
         return Ok(imp);
     }
-    EVAL_TIME.store(if std::env::var_os("REBORN_TIME0").is_some() { 0f64 } else { now }.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    EVAL_TIME.store(if crate::envflag::flag("REBORN_TIME0") { 0f64 } else { now }.to_bits(), std::sync::atomic::Ordering::Relaxed);
     EXPLICIT_TIME.store(at.is_some(), std::sync::atomic::Ordering::Relaxed);
     // Single-key Obj_e tracks right before each record (for saving edits back).
     let mut obj_tracks: HashMap<u32, [Option<(Vec<usize>, bool)>; 3]> = HashMap::new();
@@ -2428,7 +2428,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
     let mut body_ptrs = std::collections::HashSet::new();
     // Square lights made solids here: still lights to Bryce's Fit in View (see `square_light_points`).
     let mut square_solids = std::collections::HashSet::new();
-    if std::env::var_os("REBORN_NOLIGHTBODY").is_none() {
+    if !crate::envflag::flag("REBORN_NOLIGHTBODY") {
         for o in raw.iter_mut().filter(|o| o.class == "C3dCubeLight" && o.data.len() >= 0x1dc) {
             if let Some(le) = record_endian(&o.data) {
                 let f = Rec { d: &o.data, le }.u32(0x110);
@@ -2479,7 +2479,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
     // `square_light_points`), for their groups' boxes. REBORN_LIGHTPTS_CONEONLY: cone lights only,
     // as before (other lights by their cube, solids by their corners).
     let mut cone_pts: Vec<(u32, Vec<Vec3>)> = Vec::new();
-    let all_light_pts = std::env::var_os("REBORN_LIGHTPTS_CONEONLY").is_none();
+    let all_light_pts = !crate::envflag::flag("REBORN_LIGHTPTS_CONEONLY");
     // Fit in View's points for lights not in `lights` (Scene::light_fit).
     let mut light_fit: Vec<Vec3> = Vec::new();
     let mut csg_sub: Vec<(u32, u32, crate::scene::Role)> = Vec::new();
@@ -2502,14 +2502,14 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
     // Motion paths (C3dPath): world nodes with their tension/continuity/bias, and each object's
     // path parameter s (node units) from the Obj_ePathT track just before its record.
     let path_nodes = path_nodes(&raw, &groups);
-    let path_s: HashMap<u32, f64> = if std::env::var_os("REBORN_OLDPATH").is_some() { HashMap::new() } else { path_params(&comp.objects(), f64::from_bits(EVAL_TIME.load(std::sync::atomic::Ordering::Relaxed))) };
+    let path_s: HashMap<u32, f64> = if crate::envflag::flag("REBORN_OLDPATH") { HashMap::new() } else { path_params(&comp.objects(), f64::from_bits(EVAL_TIME.load(std::sync::atomic::Ordering::Relaxed))) };
     // A link parent that rides a path passes on its place on the path, not its record's stale
     // position: real statue's spotlights are children of the path camera, and gdb at 0x5d322b
     // (segprobe.sh) puts each cone's centre at (6.616, 6.894, -2.200) and (-8.489, 4.955,
     // -3.512); camera-on-path + light position x camera matrix (record 0x17c) gives (6.616, 6.890,
     // -2.203) and (-8.485, 4.944, -3.502), where the record's camera position put them 7 units
     // lower. REBORN_LINKPATHREC: the record's position.
-    if std::env::var_os("REBORN_LINKPATHREC").is_none() {
+    if !crate::envflag::flag("REBORN_LINKPATHREC") {
         let on: Vec<(u32, Vec3)> = groups
             .xform
             .keys()
@@ -2523,7 +2523,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
     let listed: Option<std::collections::HashSet<u32>> = raw.iter().any(|o| o.class == "C3dRootObjList").then(|| {
         raw.iter().filter(|o| o.class == "C3dRootObjList" || o.class == "C3dObjList").flat_map(|o| object_list(&o.data)).collect()
     });
-    let unlisted = |o: &crate::br3::RawObject| listed.as_ref().is_some_and(|l| !l.contains(&o.ptr)) && std::env::var_os("REBORN_ALLOBJS").is_none();
+    let unlisted = |o: &crate::br3::RawObject| listed.as_ref().is_some_and(|l| !l.contains(&o.ptr)) && !crate::envflag::flag("REBORN_ALLOBJS");
     // Procedural textures by runtime pointer; Bryce's lattice table comes from the user's install.
     let perm = crate::bnoise::Perm::locate().map(Arc::new);
     let mut textures: HashMap<u32, Arc<crate::btexture::Texture>> = HashMap::new();
@@ -2532,7 +2532,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
             let le = o.data[0] == 1;
             if let Some(mut t) = crate::btexture::Texture::parse(&o.data, le) {
                 t.name = o.name.clone();
-                if std::env::var_os("REBORN_SLOTDEBUG").is_some() {
+                if crate::envflag::flag("REBORN_SLOTDEBUG") {
                     eprintln!("texture {:#x} {} mapping {:?}", o.ptr, o.name, t.mapping);
                 }
                 textures.insert(o.ptr, Arc::new(t));
@@ -2590,7 +2590,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                 // Rz(+0.02)) fit a pinhole (residual 7e-7) that lands on an axis-aligned 640/15-pixel
                 // grid of ours only with M2 alone and the bank negated; M2·M1 left a 1.146° roll.
                 // REBORN_CAMM1 keeps M2·M1, REBORN_BANKSIGN=1 the old bank sign.
-                let m = if std::env::var_os("REBORN_CAMM1").is_some() { m } else { r.mat3(0x17c) };
+                let m = if crate::envflag::flag("REBORN_CAMM1") { m } else { r.mat3(0x17c) };
                 let cam = BrCamera {
                     ptr: o.ptr,
                     rec: (m, t),
@@ -2600,7 +2600,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                     fov: r.f64(0x2d4) as f32,
                     zoom: (r.f64(0x2fc) as f32, r.f64(0x304) as f32),
                     pan: (r.f64(0x2ec) as f32, r.f64(0x2f4) as f32),
-                    hi: std::env::var_os("REBORN_CAMM1").is_none().then(|| {
+                    hi: (!crate::envflag::flag("REBORN_CAMM1")).then(|| {
                         let (m1, t1, m2, t2) = (r.dmat3(0x11c), r.dvec3(0x164), r.dmat3(0x17c), r.dvec3(0x1c4));
                         let _ = m1;
                         crate::scene::CameraHi { pos: m2 * t1 + t2, fwd: m2.z_axis.normalize(), up: m2.y_axis.normalize(), fov: r.f64(0x2d4), zoom: (r.f64(0x2fc), r.f64(0x304)), pan: (r.f64(0x2ec), r.f64(0x2f4)) }
@@ -2609,7 +2609,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                 // The live perspective camera's flag word (0x10c) bit 29 is set when the document
                 // was saved in camera view and clear in Director's view (decoded against the view
                 // icon Bryce shows on opening each sample scene).
-                if std::env::var_os("REBORN_CAMDEBUG").is_some() {
+                if crate::envflag::flag("REBORN_CAMDEBUG") {
                     eprintln!("camrec64 {} t1 {:?} t2 {:?} m1 {:?} m2 {:?} f2d4 {} extra {:?}", o.name, r.dvec3(0x164).to_array(), r.dvec3(0x1c4).to_array(), r.dmat3(0x11c).to_cols_array(), r.dmat3(0x17c).to_cols_array(), r.f64(0x2d4), (0..12).map(|i| r.f64(0x1dc + 8 * i)).collect::<Vec<_>>());
                     let b = [o.data[0x10c], o.data[0x10d], o.data[0x10e], o.data[0x10f]];
                     eprintln!("camrec {} flags {:08x} at {:.2} up {:.4} fwd {:.4} m1 {:.4?} m2 {:.4?}", o.name, if r.le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }, cam.pos, cam.up, cam.fwd, r.mat3(0x11c), r.mat3(0x17c));
@@ -2637,7 +2637,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                     sky.sun_dir = v.normalize();
                     sun_vec = Some(v.normalize());
                     sky.sun_record = Some(v);
-                    if std::env::var_os("REBORN_CAMDEBUG").is_some() { eprintln!("sun record vector {:.3?} colour {:.3?}", v, r.col(SUN_COLOR)); }
+                    if crate::envflag::flag("REBORN_CAMDEBUG") { eprintln!("sun record vector {:.3?} colour {:.3?}", v, r.col(SUN_COLOR)); }
                 }
                 sun_on = Some(r.u32(0x110) & 0x100 != 0);
                 // Environmental Attributes' Starfield and Comets (see Sky::sun_word).
@@ -2649,7 +2649,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                     // Sun intensity (sun object +0xbc0) = 287/255 (0x62a9f0, set at 0x5901e0 in the sky
                     // set-up; gdb: 1.12550 in beautdesert2, arrangingobjectscompleted, earth, wetdune2).
                     // REBORN_SUN11 restores the old fitted 1.1.
-                    sky.sun_color = c * if std::env::var_os("REBORN_SUN11").is_some() { 1.1 } else { 287.0 / 255.0 };
+                    sky.sun_color = c * if crate::envflag::flag("REBORN_SUN11") { 1.1 } else { 287.0 / 255.0 };
                 }
                 let _halo = r.col(SUN_HALO);
                 let (ca, cb) = (r.col(836), r.col(848));
@@ -2685,7 +2685,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                     sky.ambient = r.col(SKY_AMBIENT) * if within(amb_int as f64, 0.0, 4.0) { amb_int } else { 1.0 };
                     let floor = r.f64(SKY_SHADOW) as f32;
                     sky.diffuse_floor = if (0.0..=1.0).contains(&floor) { floor } else { 0.1 };
-                    if std::env::var_os("REBORN_OLDFILL").is_none() {
+                    if !crate::envflag::flag("REBORN_OLDFILL") {
                         let fl = r.u32(SKY_FLAGS);
                         sky.exact_fill = fl & 0x100 == 0 || fl & 8 != 0;
                     }
@@ -2717,7 +2717,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                     // 392 itself (eteggs: zeroing that colour in Bryce removes the term). Otherwise it is
                     // ((2·c + B + D + A)·0.2 + colour)·0.5 with runtime colours not decoded yet, so it is
                     // left out unless REBORN_FILLNON8 is set.
-                    if flags & 0x100 != 0 && std::env::var_os("REBORN_NOFILL").is_none() {
+                    if flags & 0x100 != 0 && !crate::envflag::flag("REBORN_NOFILL") {
                         let c = r.col(392);
                         if c.is_finite() {
                             sky.fill_c392 = c;
@@ -2725,7 +2725,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                         if c.is_finite() && c.max_element() <= 4.0 {
                             sky.fill = if flags & 8 != 0 {
                                 c
-                            } else if std::env::var_os("REBORN_FILLNON8").is_some() {
+                            } else if crate::envflag::flag("REBORN_FILLNON8") {
                                 // Only the colour's half is known; the rest comes from runtime colours.
                                 (Vec3::splat(std::env::var("REBORN_FILLREST").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0)) + c) * 0.5
                             } else {
@@ -2736,7 +2736,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                     if flags & 0x50 == 0 {
                         sky.cloud_cover = 0.0;
                     }
-                    if flags & 0x10 != 0 && mode != SkyMode::AtmosphereOff && std::env::var_os("REBORN_NOCLOUDS").is_none() && std::env::var_os("REBORN_OLDCLOUDS").is_none() {
+                    if flags & 0x10 != 0 && mode != SkyMode::AtmosphereOff && !crate::envflag::flag("REBORN_NOCLOUDS") && !crate::envflag::flag("REBORN_OLDCLOUDS") {
                         let find = |name: &str| raw.iter().find(|t| t.class == "C3dTexture" && t.name == name).and_then(|t| textures.get(&t.ptr)).cloned();
                         // The cloud offset (memory +0x188, copied to +0x4e8 and, halved, +0x4f8) and the octave
                         // phase (+0x1b8 -> +0x518) advance with time: wind speed × (1 + the time in 1/200 s
@@ -2759,22 +2759,22 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                         // bouncingbal (0x3c0002d3, record speed 0.5, four sky tracks, none of them the wind's)
                         // matches its reference with no offset (1.0000) and not with one (0.954).
                         // REBORN_WINDKEYED restores the keyed-track test.
-                        let wind_off = if std::env::var_os("REBORN_WINDKEYED").is_some() {
+                        let wind_off = if crate::envflag::flag("REBORN_WINDKEYED") {
                             comp.objects()
                                 .iter()
                                 .find(|t| t.class == "Sky_eWindSpeed" && t.data.len() >= 0xfc)
                                 .map(|t| f64::from_be_bytes(t.data[0xc0..0xc8].try_into().unwrap()))
-                                .filter(|v| v.is_finite() && v.abs() < 1e4 && std::env::var_os("REBORN_NOWINDTIME").is_none())
+                                .filter(|v| v.is_finite() && v.abs() < 1e4 && !crate::envflag::flag("REBORN_NOWINDTIME"))
                                 .map_or(0.0, |speed| speed * (1.0 + (200.0 * now).round()))
                         } else {
                             let speed = r.f64(848);
-                            if r.u32(SKY_FLAGS) & 0x200 != 0 && comp.objects().iter().any(|t| t.class == "Sky_eWindSpeed") && speed.is_finite() && speed.abs() < 1e4 && std::env::var_os("REBORN_NOWINDTIME").is_none() {
+                            if r.u32(SKY_FLAGS) & 0x200 != 0 && comp.objects().iter().any(|t| t.class == "Sky_eWindSpeed") && speed.is_finite() && speed.abs() < 1e4 && !crate::envflag::flag("REBORN_NOWINDTIME") {
                                 speed * (1.0 + (200.0 * now).round())
                             } else {
                                 0.0
                             }
                         };
-                        let wind_dir = if std::env::var_os("REBORN_WINDKEYED").is_some() { 0.0 } else { r.f64(840).to_radians() };
+                        let wind_dir = if crate::envflag::flag("REBORN_WINDKEYED") { 0.0 } else { r.f64(840).to_radians() };
                         if let Some(perm) = perm.as_ref() {
                             sky.exact_clouds = Some(crate::sky::ExactClouds {
                                 high: find("high cloud texture"),
@@ -2789,8 +2789,8 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                                 // A file without any Sky_e track keeps the record's wind: citydesertdusklanding
                                 // (workdata/skymem.sh) has +0x188 = 0.1953, +0x190 = 0.0488 = record 304 / 312.
                                 // REBORN_NORECORDWIND leaves it at 0 there.
-                                wind: if std::env::var_os("REBORN_RECORDWIND").is_some()
-                                    || (!comp.objects().iter().any(|t| t.class.starts_with("Sky_e")) && std::env::var_os("REBORN_NORECORDWIND").is_none())
+                                wind: if crate::envflag::flag("REBORN_RECORDWIND")
+                                    || (!comp.objects().iter().any(|t| t.class.starts_with("Sky_e")) && !crate::envflag::flag("REBORN_NORECORDWIND"))
                                 {
                                     (r.f64(304), r.f64(312))
                                 } else {
@@ -2807,9 +2807,9 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                                 // sulfurplanet, citydesertdusklanding (record 0.8): +0x1b0 = +0x510 = 0). Files
                                 // with some sky tracks but no Sky_eWindTurb keep the record's value (syncrovelo,
                                 // beautdesert2: 0.8 in memory). REBORN_OCT856 reads the record regardless.
-                                oct: (if std::env::var_os("REBORN_OCT344").is_some() {
+                                oct: (if crate::envflag::flag("REBORN_OCT344") {
                                     r.f64(344)
-                                } else if comp.objects().iter().any(|t| t.class.starts_with("Sky_e")) || std::env::var_os("REBORN_OCT856").is_some() {
+                                } else if comp.objects().iter().any(|t| t.class.starts_with("Sky_e")) || crate::envflag::flag("REBORN_OCT856") {
                                     r.f64(856)
                                 } else {
                                     0.0
@@ -2818,7 +2818,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                         }
                     }
                     // Exact cloud layer (flag 0x10): level + 24.414 high, frequency · 0.00256, wind · 0.5.
-                    if flags & 0x10 != 0 && mode != SkyMode::AtmosphereOff && std::env::var_os("REBORN_NOCLOUDS").is_none() {
+                    if flags & 0x10 != 0 && mode != SkyMode::AtmosphereOff && !crate::envflag::flag("REBORN_NOCLOUDS") {
                         let name = std::env::var("REBORN_CLOUDTEX").unwrap_or_else(|_| "high cloud texture".into());
                         let tex = raw.iter().find(|t| t.class == "C3dTexture" && t.name == name).and_then(|t| textures.get(&t.ptr));
                         if let (Some(tex), Some(perm)) = (tex, perm.as_ref()) {
@@ -2837,7 +2837,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                     }
                     // Sky dome colour: the "base colour" at 368 (randomspheres' lavender, earth's black).
                     // With the atmosphere off Bryce draws the 404 colour (black in every sample).
-                    let sky_color = if std::env::var_os("REBORN_SKYOLD").is_some() {
+                    let sky_color = if crate::envflag::flag("REBORN_SKYOLD") {
                         if mode == SkyMode::Custom { r.col(SKY_COLOR) } else { r.col(SKY_DEFAULT_COLOR) }
                     } else if mode == SkyMode::AtmosphereOff {
                         r.col(SKY_DEFAULT_COLOR)
@@ -2879,8 +2879,8 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                     let r = Rec { d: &o.data, le };
                     r.u32(0x110) & 0x19 == 0x01 && r.u32(0x10c) & 0x20 != 0 && r.u32(0x10c) & 0xf7ff_ff00 == 0
                 })
-                && std::env::var_os("REBORN_SHOWHIDDEN").is_none()
-                && std::env::var_os("REBORN_WIRE_NOHIDDEN").is_some() =>
+                && !crate::envflag::flag("REBORN_SHOWHIDDEN")
+                && crate::envflag::flag("REBORN_WIRE_NOHIDDEN") =>
             {
                 // Hidden spheres are usually tracking targets: keep their centres.
                 if let Some(le) = record_endian(&o.data).filter(|_| o.data.len() >= 0x1dc) {
@@ -2901,7 +2901,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                 let r = Rec { d: &o.data, le };
                 let (m2, t2) = (r.mat3(0x17c), r.vec3(0x1c4));
                 let (m, t) = if c == "C3dHeightField" {
-                    if std::env::var_os("REBORN_HFMIRROR").is_some() && m2.determinant() < 0.0 {
+                    if crate::envflag::flag("REBORN_HFMIRROR") && m2.determinant() < 0.0 {
                         (Mat3::from_cols(m2.x_axis, -m2.y_axis, m2.z_axis), t2)
                     } else {
                         (m2, t2)
@@ -2918,7 +2918,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                     let k = std::env::var("REBORN_PRIMK").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(2.0);
                     (m2 * m1 * k, m2 * t1 + t2)
                 };
-                if std::env::var_os("REBORN_DUMPREC").is_some() {
+                if crate::envflag::flag("REBORN_DUMPREC") {
                     eprintln!("rec {} {c} ptr {:#x} parent {:?}
    m1 {:?}
    t1 {:?}
@@ -2962,7 +2962,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                 if std::env::var("REBORN_SKIPOBJ").is_ok_and(|v| v.split(',').any(|n| n == o.name || n == c)) {
                     continue;
                 }
-                if std::env::var_os("REBORN_DUMP").is_some() {
+                if crate::envflag::flag("REBORN_DUMP") {
                     eprintln!("{:<20} {:<16} {:#x} t {:>7.2?} rows {:>6.2?}", o.name, c, o.ptr, t.to_array(), [m.x_axis.to_array(), m.y_axis.to_array(), m.z_axis.to_array()]);
                 }
                 let shape = match c {
@@ -2973,7 +2973,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                         // tracer under gdb, meets cube 68 at local x = +0.5 of its memory matrix).
                         let d = if c == "C3dCube" { 0.25 } else { 0.5 };
                         let h = std::env::var("REBORN_CUBEH").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(d);
-                        if c == "C3dSlab" && std::env::var_os("REBORN_FINITESLAB").is_none() {
+                        if c == "C3dSlab" && !crate::envflag::flag("REBORN_FINITESLAB") {
                             // Bryce's slab is infinite across x/z (its "infinite slab"): renderanimate's
                             // Water Slab 3 (memory matrix diag(0.4, 0.0879, 0.4) at the origin) is hit at
                             // x = −1.95, z = −6.23 on its top face y = 0.0879 (gdb at 0x5e4865).
@@ -2993,8 +2993,8 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                     }
                     "C3dPlane" => Shape::Plane { y: 0.0 },
                     // 2D faces: a square / disc in the local y = 0 plane (size not yet checked in Bryce).
-                    "C3dSquare" if std::env::var_os("REBORN_NOSQUARE").is_none() => Shape::Square,
-                    "C3dDisk" if std::env::var_os("REBORN_NOSQUARE").is_none() => Shape::Disk,
+                    "C3dSquare" if !crate::envflag::flag("REBORN_NOSQUARE") => Shape::Square,
+                    "C3dDisk" if !crate::envflag::flag("REBORN_NOSQUARE") => Shape::Disk,
                     "C3dSquare" | "C3dDisk" => continue,
                     "C3dTriMeshType2" => {
                         let Some(mesh) = trimesh(&r) else {
@@ -3021,7 +3021,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                 let Some(mut x) = Xform::from_world(m, t) else { continue };
                 // The record's doubles, where the placement above is just their rounding (a primitive
                 // outside any group, off any path): see Xform::hi.
-                if c != "C3dHeightField" && (c != "C3dTriMeshType2" || std::env::var_os("REBORN_MESH32").is_none()) {
+                if c != "C3dHeightField" && (c != "C3dTriMeshType2" || !crate::envflag::flag("REBORN_MESH32")) {
                     // Meshes are placed without the factor 2 (their vertices are in the record's own units).
                     let k = if c == "C3dTriMeshType2" { 1.0 } else { std::env::var("REBORN_PRIMK").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(2.0) };
                     let (m1, t1, m2, t2) = (r.dmat3(0x11c), r.dvec3(0x164), r.dmat3(0x17c), r.dvec3(0x1c4));
@@ -3051,7 +3051,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                 // With the body as a second object ours marched 1.75 of it, stopped at the body's base and
                 // marched the rest one ray level deeper at twice the step: (0.1071, 0.1154, 0.2036).
                 // REBORN_BEAMBODY keeps the second object.
-                if PLACED.contains(&c) && body_ptrs.contains(&o.ptr) && std::env::var_os("REBORN_BEAMBODY").is_none() && std::env::var_os("REBORN_NOLIGHTBEAMS").is_none() {
+                if PLACED.contains(&c) && body_ptrs.contains(&o.ptr) && !crate::envflag::flag("REBORN_BEAMBODY") && !crate::envflag::flag("REBORN_NOLIGHTBEAMS") {
                     if material_for(o.id).is_some_and(|bm| bm.flags & 0x400 != 0 && bm.flags & 0x100 == 0) {
                         continue;
                     }
@@ -3070,11 +3070,11 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                             _ => P::Other,
                         };
                         mat.place_textures(m, t, blo, bhi, ps);
-                        if std::env::var_os("REBORN_MATDEBUG").is_some() {
+                        if crate::envflag::flag("REBORN_MATDEBUG") {
                             let md = |p: Option<u32>| p.and_then(|p| textures.get(&p)).map(|t| (t.mapping.mode, t.supported(), t.colour_known()));
                             eprintln!("{} ({c}): diff {:?} amb {:?} trans {:?} bump {:?} t={} a={} d={} refl={}", o.name, md(bm.diffuse_tex), md(bm.ambient_tex), md(bm.trans_tex), md(bm.bump_tex), bm.transparency, bm.ambience, bm.diffusion, bm.reflection);
                         }
-                        if std::env::var_os("REBORN_TEXDEBUG").is_some() && (bm.diffuse_pict.is_some() || bm.ambient_pict.is_some()) {
+                        if crate::envflag::flag("REBORN_TEXDEBUG") && (bm.diffuse_pict.is_some() || bm.ambient_pict.is_some()) {
                             eprintln!("picture material on {} ({c}): diffuse {:?} ambient {:?} trans {}", o.name, bm.diffuse_pict, bm.ambient_pict, bm.transparency);
                         }
                         // Terrains without a decoded texture fall back to altitude colouring.
@@ -3083,7 +3083,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                         // (material flags 0) the tracer never reaches the material call 0x5e4bc0 (gdb, no
                         // hits) and the reference terrain is the flat grey of its colour. The invented
                         // altitude colouring is kept only behind REBORN_MOUNTAIN.
-                        if c == "C3dHeightField" && !textured && std::env::var_os("REBORN_MOUNTAIN").is_some() {
+                        if c == "C3dHeightField" && !textured && crate::envflag::flag("REBORN_MOUNTAIN") {
                             let y0 = t.y - m.y_axis.length() * 0.5;
                             let y1 = t.y + m.y_axis.length() * 0.5;
                             let mut mm = Material::mountain(y0, y1);
@@ -3123,7 +3123,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                 let hidden = {
                     let r = Rec { d: &o.data, le };
                     r.u32(0x110) & 0x19 == 0x01 && r.u32(0x10c) & 0x20 != 0 && r.u32(0x10c) & 0xf7ff_ff00 == 0
-                } && std::env::var_os("REBORN_SHOWHIDDEN").is_none();
+                } && !crate::envflag::flag("REBORN_SHOWHIDDEN");
                 if hidden {
                     *skipped.entry(format!("{c} (hidden)")).or_default() += 1;
                     wire_only_ptrs.push(o.ptr);
@@ -3141,7 +3141,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                 // 2081 segments where Sphere 1 has 2080, the first local (0, 0, 0) .. t1; on screen
                 // from the ball's centre to (239.8, 280.0) of the view, t2's place).
                 // REBORN_WIRE_NOORIGINLINE: none.
-                if o.data.len() >= 0x1dc && std::env::var_os("REBORN_WIRE_NOORIGINLINE").is_none() {
+                if o.data.len() >= 0x1dc && !crate::envflag::flag("REBORN_WIRE_NOORIGINLINE") {
                     let r = Rec { d: &o.data, le: record_le(&o.class, &o.data) };
                     let t1 = r.vec3(0x164);
                     if t1.is_finite() && t1.length() > 1e-4 {
@@ -3188,16 +3188,16 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                     // lc (0.357, 0.439, 0.714), (0.671, 0.808, 0.937), (0.776, 0.867, 0.957) at three
                     // samples. REBORN_NOLIGHTTEX keeps the constant.
                     let mut light_mat = None;
-                    if std::env::var_os("REBORN_NOLIGHTMAT").is_none() {
+                    if !crate::envflag::flag("REBORN_NOLIGHTMAT") {
                         // Without flag 0x40 the light colour is simply multiplied by the material's diffuse colour
                         // (mem +0x178: 0x59d32a for sphere lights, 0x53a0f3.. for cone lights). gdb
                         // (workdata/lightprobe.sh) on technocity's street lamps (flags 0x108, light and material
                         // colour both (1, 0.706, 0.329)): lc (1.0000, 0.4983, 0.1085), the square.
                         // REBORN_LIGHTMAT40 keeps the old rule (flag 0x40 only).
-                        if let Some(m) = material_for(o.id).filter(|m| m.flags & 0x40 != 0 || std::env::var_os("REBORN_LIGHTMAT40").is_none()) {
+                        if let Some(m) = material_for(o.id).filter(|m| m.flags & 0x40 != 0 || !crate::envflag::flag("REBORN_LIGHTMAT40")) {
                             let mut mat = m.to_material(&textures, perm.as_ref(), &picts);
                             let textured = m.flags & 0x40 != 0 && (!matches!(mat.texture, crate::material::Texture::Solid(_)) || mat.colour_mix.is_some());
-                            if textured && std::env::var_os("REBORN_NOLIGHTTEX").is_none() {
+                            if textured && !crate::envflag::flag("REBORN_NOLIGHTTEX") {
                                 let mwk = mw * 2.0;
                                 mat.place_textures(mwk, centre, Vec3::splat(-0.5), Vec3::splat(0.5), crate::material::ParamShape::Sphere);
                                 light_mat = Some(std::sync::Arc::new(mat));
@@ -3211,29 +3211,29 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                         // Parallel lights shine down their local −Y axis everywhere, with no falloff.
                         let parallel = par.then(|| (mw * Vec3::NEG_Y).normalize_or_zero()).filter(|d| *d != Vec3::ZERO);
                         let flags = r.u32(0x110);
-                        if std::env::var_os("REBORN_LIGHTDEBUG").is_some() { eprintln!("light words 10c {:#x} 110 {:#x} family {:?}", r.u32(0x10c), r.u32(0x110), family_colour(&o.data, le)); eprintln!("light record flags {flags:#x} class {} len {} f64@656.. {:?}", o.class, o.data.len(), (0..8).filter(|k| 656 + 8 * k + 8 <= o.data.len()).map(|k| r.f64(656 + 8 * k)).collect::<Vec<_>>()); }
+                        if crate::envflag::flag("REBORN_LIGHTDEBUG") { eprintln!("light words 10c {:#x} 110 {:#x} family {:?}", r.u32(0x10c), r.u32(0x110), family_colour(&o.data, le)); eprintln!("light record flags {flags:#x} class {} len {} f64@656.. {:?}", o.class, o.data.len(), (0..8).filter(|k| 656 + 8 * k + 8 <= o.data.len()).map(|k| r.f64(656 + 8 * k)).collect::<Vec<_>>()); }
                         let vismask: u32 = std::env::var("REBORN_VISMASK").ok().and_then(|v| u32::from_str_radix(&v, 16).ok()).unwrap_or(0x8000_0000);
                         // Bit 0x80000000 is the squared-falloff flag (light loop 0x5e2680), not a visibility
                         // flag; the fitted glow keyed to it is now opt-in (REBORN_GLOW). Bryce draws light
                         // beams as the 0x400 volume march (vlx 0.809/20.5 -> 0.995/0.5 without the glow).
-                        let visible = (flags & vismask != 0 && std::env::var_os("REBORN_GLOW").is_some())
+                        let visible = (flags & vismask != 0 && crate::envflag::flag("REBORN_GLOW"))
                             .then(|| (mw * Vec3::X).length().max((mw * Vec3::Y).length()).max((mw * Vec3::Z).length()));
                         // Bryce lights fall off linearly with distance (fitted on 16 scenes with light objects:
                         // discorock's lights 6.8 units up still pool on the floor).
                         // Falloff from the object flags (Bryce's light loop 0x5e2680, memory 0x87c = record
                         // 0x110): 0x400 none, 0x80000000 1/(d+1)², otherwise 1/(d+1).
                         let falloff = std::env::var("REBORN_FALLOFF").ok().and_then(|v| v.parse().ok()).unwrap_or(
-                            if std::env::var_os("REBORN_OLDFALL").is_some() { 1u8 } else if flags & 0x400 != 0 { 0 } else if flags & 0x8000_0000 != 0 { 4 } else { 3 });
+                            if crate::envflag::flag("REBORN_OLDFALL") { 1u8 } else if flags & 0x400 != 0 { 0 } else if flags & 0x8000_0000 != 0 { 4 } else { 3 });
                         if spot {
                             spot_frames.push((lights.len(), o.ptr, centre, mw, apex));
                         }
                         // Cone softness exponent (memory 0xb60 = record 836, the cone light's own tail).
-                        let softness = if o.class == "C3dConeLight" && o.data.len() >= 844 && std::env::var_os("REBORN_OLDBEAM").is_none() {
+                        let softness = if o.class == "C3dConeLight" && o.data.len() >= 844 && !crate::envflag::flag("REBORN_OLDBEAM") {
                             let v = r.f64(836) as f32;
                             if v.is_finite() && (0.0..100.0).contains(&v) { v } else { 0.0 }
                         } else { 0.0 };
                         // Bryce lights a cone from the object's centre and shapes the beam from the apex.
-                        let centre_pos = spot && o.class == "C3dConeLight" && std::env::var_os("REBORN_SPOTAPEXPOS").is_none() && std::env::var_os("REBORN_OLDBEAM").is_none();
+                        let centre_pos = spot && o.class == "C3dConeLight" && !crate::envflag::flag("REBORN_SPOTAPEXPOS") && !crate::envflag::flag("REBORN_OLDBEAM");
                         let (position, apex_w) = if centre_pos { (centre, Some(pos)) } else { (pos, None) };
                         // Light objects whose material has flag 0x400 are light-scattering volumes the tracer
                         // marches (0x5e9f20, >2000 calls in movingsmoker and pendulum). movingsmoker shows no
@@ -3241,10 +3241,10 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                         // workdata/beamlight.sh). REBORN_NOLIGHTBEAMS skips them.
                         let beam_obj = (o.class == "C3dSphereLight" || o.class == "C3dConeLight")
                             .then(|| material_for(o.id)).flatten()
-                            .filter(|bm| bm.flags & 0x400 != 0 && bm.flags & 0x100 == 0 && std::env::var_os("REBORN_NOLIGHTBEAMS").is_none())
+                            .filter(|bm| bm.flags & 0x400 != 0 && bm.flags & 0x100 == 0 && !crate::envflag::flag("REBORN_NOLIGHTBEAMS"))
                             .and_then(|bm| {
                                 let mwk = mw * 2.0;
-                                if std::env::var_os("REBORN_LIGHTDEBUG").is_some() {
+                                if crate::envflag::flag("REBORN_LIGHTDEBUG") {
                                     eprintln!("beam volume {} centre {centre:.3} axes {:.3} {:.3} {:.3}", o.name, (mwk * Vec3::X).length(), (mwk * Vec3::Y).length(), (mwk * Vec3::Z).length());
                                 }
                                 let x = crate::scene::Xform::from_world(mwk, centre)?;
@@ -3260,7 +3260,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                                 // light-local (2.08, −3.53, 0.90), radius 2.27 = (1 − y)/2. Built as the same cone
                                 // scaled 64× about its apex; `unit` keeps the march in Bryce's local units.
                                 // REBORN_SHORTBEAM keeps the object's own cone.
-                                let x = if o.class == "C3dConeLight" && std::env::var_os("REBORN_SHORTBEAM").is_none() {
+                                let x = if o.class == "C3dConeLight" && !crate::envflag::flag("REBORN_SHORTBEAM") {
                                     // Long enough for the march's own limit of 200 local units from the ray's
                                     // start (0x62ca88; opacity fades from 100 on): gdb, lightcompleted pixel
                                     // (549, 134) (workdata/diskvol.sh, vsamples.sh): the ray reflected off the
@@ -3292,7 +3292,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                         // dome lights (0x908) light the buildings under the domes: Bryce's pixel (416, 352) is
                         // (51, 112, 34) where ours, shadowed, was (36, 14, 7). REBORN_LIGHTOFFLIT / REBORN_LIGHT800SHADOW
                         // keep the old behaviour.
-                        if flags & 0x100 == 0 && std::env::var_os("REBORN_LIGHTOFFLIT").is_none() {
+                        if flags & 0x100 == 0 && !crate::envflag::flag("REBORN_LIGHTOFFLIT") {
                             notes.push(format!("light {} is switched off (flags {flags:#x})", o.name));
                             // Still a light object to Fit in View: real citydesertdusklanding's fit loop
                             // takes Square Light 6 (flags 0x8, rows 64) with box y -51 .. 45 (fitprobe7.sh).
@@ -3302,7 +3302,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                         if selected_bit(&o.data) == Some(true) {
                             selected_lights.push(lights.len());
                         }
-                        let no_shadow = flags & 0x800 != 0 && std::env::var_os("REBORN_LIGHT800SHADOW").is_none();
+                        let no_shadow = flags & 0x800 != 0 && !crate::envflag::flag("REBORN_LIGHT800SHADOW");
                         if let Some(v) = beam_item {
                             light_slots.push((lights.len(), v));
                         }
@@ -3313,7 +3313,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                             // They had looked hidden because they were placed at the path camera's stale
                             // record position, off the view (see `Groups::on_path`). REBORN_WIRE_LIGHTHIDE4
                             // hides lights with bit 4 of word 0x110, the old rule.
-                            wire_hidden: r.u32(0x110) & 0x4 != 0 && std::env::var_os("REBORN_WIRE_LIGHTHIDE4").is_some(),
+                            wire_hidden: r.u32(0x110) & 0x4 != 0 && crate::envflag::flag("REBORN_WIRE_LIGHTHIDE4"),
                             kind: match o.class.as_str() { "C3dSphereLight" => crate::scene::LightKind::Radial, "C3dCubeLight" => crate::scene::LightKind::Parallel, "C3dPyramidLight" => crate::scene::LightKind::SquareSpot, _ => crate::scene::LightKind::Spot },
                             edge: if o.class == "C3dCubeLight" && o.data.len() >= 848 { [r.f32(840), r.f32(844)].map(|v| if v.is_finite() && (0.0..100.0).contains(&v) { v } else { 0.0 }) } else { [0.0; 2] } });
                     } else {
@@ -3350,7 +3350,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
     // Heuristic (the stored view mode is not decoded yet): a live camera below the ground plane
     // means the document was saved in Director's view (camerascenecompleted).
     let factory = |c: &BrCamera| (c.pos - Vec3::new(-10.0, 3.0, 10.0)).length() < 1e-3 || c.pos.y < 0.0;
-    let director_view = persp_flags.is_some_and(|f| f & 0x2000_0000 == 0) && std::env::var_os("REBORN_NOVIEWFLAG").is_none();
+    let director_view = persp_flags.is_some_and(|f| f & 0x2000_0000 == 0) && !crate::envflag::flag("REBORN_NOVIEWFLAG");
     if director_view && !directors.is_empty() {
         notes.push("document saved in Director's view".into());
     }
@@ -3374,7 +3374,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
     // view basis to keep Sphere 1 centred, and edits to its orientation fields changed nothing.
     let track_links: Vec<(u32, u32)> = raw.iter().filter(|o| o.class == "C3dObjTrackList").flat_map(|o| track_list(&o.data)).collect();
     let mut cams = cams;
-    if std::env::var_os("REBORN_NOTRACKLINK").is_none() {
+    if !crate::envflag::flag("REBORN_NOTRACKLINK") {
         // Tracking objects: Bryce keeps their saved orientation on load (a moved cone in storm kept
         // its matrix in memory), so they are left as saved; REBORN_TRACKAXIS=±x/±y/±z re-aims them.
         let axis = std::env::var("REBORN_TRACKAXIS").unwrap_or_else(|_| "off".into());
@@ -3428,7 +3428,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
         // A camera linked to an object (eteggs: to a sphere) is placed by the parent's frame: Bryce's
         // memory after rendering holds parent position + parent basis * camera record, for both the
         // position and the axes.
-        if std::env::var_os("REBORN_NOCAMPARENT").is_none() {
+        if !crate::envflag::flag("REBORN_NOCAMPARENT") {
             for c in &mut cams {
                 if groups.parent.get(&c.ptr).is_some_and(|p| !paths.contains_key(p)) {
                     let (m, t) = groups.to_world(c.ptr, Mat3::IDENTITY, c.pos);
@@ -3489,7 +3489,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
             if groups.parent.get(&ptr) == Some(&c.ptr) {
                 if let Some(l) = lights.get_mut(k) {
                     let nc = match local(ptr) {
-                        Some((_, t)) if std::env::var_os("REBORN_CAMCHILDDELTA").is_none() => c.pos + eval * t,
+                        Some((_, t)) if !crate::envflag::flag("REBORN_CAMCHILDDELTA") => c.pos + eval * t,
                         _ => c.pos + delta * (centre - rt),
                     };
                     l.position += nc - centre;
@@ -3504,7 +3504,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
             if groups.parent.get(ptr) == Some(&c.ptr) {
                 if let Some(x) = objects[k].xform {
                     let (m, o) = match local(*ptr) {
-                        Some((lm, lt)) if std::env::var_os("REBORN_CAMCHILDDELTA").is_none() => (eval * lm, c.pos + eval * lt),
+                        Some((lm, lt)) if !crate::envflag::flag("REBORN_CAMCHILDDELTA") => (eval * lm, c.pos + eval * lt),
                         _ => (delta * x.to_local.inverse(), c.pos + delta * (x.origin - rt)),
                     };
                     objects[k].xform = crate::scene::Xform::from_world(m, o);
@@ -3513,7 +3513,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
         }
     }
     // A tracking spotlight turns its beam (local -Y) toward the target, keeping its size.
-    if std::env::var_os("REBORN_NOTRACKLINK").is_none() && std::env::var_os("REBORN_NOSPOTTRACK").is_none() {
+    if !crate::envflag::flag("REBORN_NOTRACKLINK") && !crate::envflag::flag("REBORN_NOSPOTTRACK") {
         for &(k, ptr, centre0, mw, apex) in &spot_frames {
             let centre = centres.get(&ptr).copied().unwrap_or(centre0);
             let Some(t) = track_links.iter().find(|(a, _)| *a == ptr).and_then(|(_, b)| centres.get(b)) else { continue };
@@ -3551,7 +3551,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
     let sky_chips = chips;
     // The document's object and polygon counts (Bryce 3D.exe 0x42ac0a..0x42ade2): every listed
     // object but cameras, and the sum of each one's polygon count (vtable +0x180), groups excluded.
-    let info = (!std::env::var_os("REBORN_NOINFO").is_some()).then(|| {
+    let info = (!crate::envflag::flag("REBORN_NOINFO")).then(|| {
         let (mut n, mut polys) = (0u32, 0u64);
         // The sun sits outside the saved object lists but in Bryce's (oldcanyon: 10 terrains + sun = 11).
         for o in raw.iter().filter(|o| o.class == "C3dSunLight" || !unlisted(o)) {
@@ -3559,7 +3559,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
             // Bryce's objects: real calypso reads "46 objects" / "527041 polygons", its list (gdb at
             // 0x42acff, listcal/) holding the six cone lights once; with their bodies we said 52 / 527233.
             // REBORN_INFO_BODIES counts them.
-            if body_ptrs.contains(&o.ptr) && !o.class.ends_with("Light") && std::env::var_os("REBORN_INFO_BODIES").is_none() {
+            if body_ptrs.contains(&o.ptr) && !o.class.ends_with("Light") && !crate::envflag::flag("REBORN_INFO_BODIES") {
                 continue;
             }
             let p: u64 = match o.class.as_str() {
@@ -3577,7 +3577,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
             };
             n += 1;
             polys += p;
-            if std::env::var_os("REBORN_INFODUMP").is_some() {
+            if crate::envflag::flag("REBORN_INFODUMP") {
                 eprintln!("info {} {:?} {p}", o.class, o.name);
             }
         }
@@ -3592,7 +3592,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
             let pan = if c.pan.0.is_finite() && c.pan.1.is_finite() && c.pan.0.abs() < 10.0 && c.pan.1.abs() < 10.0 { c.pan } else { (0.0, 0.0) };
             let mode = std::env::var("REBORN_PANZOOM").unwrap_or_else(|_| "1".into());
             let (zoom, pan) = if mode == "0" { ((1.0, 1.0), (0.0, 0.0)) } else { (zoom, pan) };
-            let flip = |v: Vec3| if std::env::var_os("REBORN_CAMFLIP").is_some() { Vec3::new(-v.x, v.y, -v.z) } else { v };
+            let flip = |v: Vec3| if crate::envflag::flag("REBORN_CAMFLIP") { Vec3::new(-v.x, v.y, -v.z) } else { v };
             Camera {
                 position: flip(c.pos),
                 target: flip(c.pos + c.fwd),
@@ -3608,7 +3608,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                     // Zoom and pan as validated above; the record's doubles where they are the same numbers.
                     if (h.zoom.0 as f32, h.zoom.1 as f32) != zoom { h.zoom = (zoom.0 as f64, zoom.1 as f64); }
                     if (h.pan.0 as f32, h.pan.1 as f32) != pan { h.pan = (pan.0 as f64, pan.1 as f64); }
-                    if std::env::var_os("REBORN_CAMDEBUG").is_some() {
+                    if crate::envflag::flag("REBORN_CAMDEBUG") {
                         eprintln!("camhi pos {:?} vs {:?} fwd {:?} vs {:?} up {:?} vs {:?} fov {} zoom {:?} pan {:?}", h.pos, c.pos, h.fwd, c.fwd, h.up, c.up, h.fov, h.zoom, h.pan);
                     }
                     h
@@ -3666,14 +3666,14 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
     }
     notes.push(format!("sun direction {:.2?} (elevation {:.1}°), colour {:.2?}, ambient {:.2?}", sky.sun_dir.to_array(), sky.sun_dir.y.clamp(-1.0, 1.0).asin().to_degrees(), sky.sun_color.to_array(), sky.ambient.to_array()));
     // Sun below the horizon: Bryce switches to night; the moon (opposite the sun) lights the scene.
-    if sky.sun_dir.y < 0.0 && sky.bryce.is_some_and(|b| b.mode != crate::sky::SkyMode::AtmosphereOff) && std::env::var_os("REBORN_NONIGHT").is_none() {
+    if sky.sun_dir.y < 0.0 && sky.bryce.is_some_and(|b| b.mode != crate::sky::SkyMode::AtmosphereOff) && !crate::envflag::flag("REBORN_NONIGHT") {
         let envk = |k: &str, d: f32| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
         sky.night = (-sky.sun_dir.y * envk("REBORN_NIGHTK", 4.0)).clamp(0.0, 1.0);
         sky.sun_dir = -sky.sun_dir;
         // Bryce lights the night with the dome's night colour C (sun +0xbb0 = sky +0x3dc, copied at
         // 0x590222) at intensity 287/255: wetdune2's light loop (gdb at 0x5e28b9) has colour
         // (0.2762, 0.2762, 0.3452) = C. The fitted half sun colour stays for REBORN_MOONK / non-exact skies.
-        let exact_night = sky.bryce.filter(|_| std::env::var_os("REBORN_MOONK").is_none()).map(|b| {
+        let exact_night = sky.bryce.filter(|_| !crate::envflag::flag("REBORN_MOONK")).map(|b| {
             crate::sky::ExactDome::new(&b, -sky.sun_dir, sky.haze_color, sky.sun_rec_a, sky.sun_rec_b, (sky.fog_height, sky.fog_density_raw, sky.fog_color)).night_light()
         });
         // The night colour does not depend on the sun's own colour: dockworld4's sun record colour is black
@@ -3682,14 +3682,14 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
         // Bryce's (0.1559, 0.0956, 0.0743) is our far lamp's (0.1095, 0.0671, 0.0486) plus base · N·L 0.253 ·
         // 1.1255 · that colour. REBORN_NIGHTSUNCOL keeps "no moonlight under a black sun".
         match exact_night {
-            Some(c) if sky.sun_color != Vec3::ZERO || std::env::var_os("REBORN_NIGHTSUNCOL").is_none() => sky.sun_color = c * (287.0 / 255.0),
+            Some(c) if sky.sun_color != Vec3::ZERO || !crate::envflag::flag("REBORN_NIGHTSUNCOL") => sky.sun_color = c * (287.0 / 255.0),
             _ => sky.sun_color *= envk("REBORN_MOONK", 0.5),
         }
         notes.push(format!("night: moon light from {:.2?}, colour {:.4?}", sky.sun_dir.to_array(), sky.sun_color.to_array()));
     }
     // Flag 0x100 without 8: Bryce builds the fill from the dome colours (sky.rs fill_non8).
     if let Some(b) = sky.bryce.as_ref() {
-        if b.flags & 0x100 != 0 && b.flags & 8 == 0 && std::env::var_os("REBORN_OLDFILL").is_none() && std::env::var_os("REBORN_NOFILL").is_none() {
+        if b.flags & 0x100 != 0 && b.flags & 8 == 0 && !crate::envflag::flag("REBORN_OLDFILL") && !crate::envflag::flag("REBORN_NOFILL") {
             if let Some(f) = sky.fill_non8() {
                 sky.fill = f;
                 sky.exact_fill = true;
@@ -3712,7 +3712,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
             // Meshes keep their role: they have no inside, but the group's other members clip them
             // (thelight's lightning mesh is grouped with an intersect sphere and ends at it in Bryce's
             // render). REBORN_NOMESHCSG drops the role as before.
-            let no_inside = (matches!(o.shape, Shape::Mesh(_)) && std::env::var_os("REBORN_NOMESHCSG").is_some()) || (matches!(o.shape, Shape::Terrain(_)) && std::env::var_os("REBORN_NOTERRCSG").is_some());
+            let no_inside = (matches!(o.shape, Shape::Mesh(_)) && crate::envflag::flag("REBORN_NOMESHCSG")) || (matches!(o.shape, Shape::Terrain(_)) && crate::envflag::flag("REBORN_NOTERRCSG"));
             if no_inside || o.csg.is_some_and(|(g, _)| g == 0) {
                 o.csg = None;
             }
@@ -3721,7 +3721,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
         // the ten cones inside it (all 0x10000048) — Bryce's rays entering the sphere report the group
         // as the hit object and land on the sphere's far side, never on a cone (gdb at 0x5e4865,
         // workdata/orighit.sh). REBORN_NOPOSUNION restores "boolean only with a negative/intersect member".
-        let union_ok = std::env::var_os("REBORN_NOPOSUNION").is_none();
+        let union_ok = !crate::envflag::flag("REBORN_NOPOSUNION");
         let active: Vec<u32> = objects.iter().filter_map(|o: &Object| o.csg.filter(|(_, r)| union_ok || *r != Role::Positive).map(|(g, _)| g)).collect();
         for o in &mut objects {
             if o.csg.is_some_and(|(g, _)| !active.contains(&g)) {
@@ -3734,7 +3734,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
         // at pixel (416, 352) goes on to the ground at (10.624, 0.031, 25.389) (workdata/raytree2.sh, probe
         // pixel (130, 110)) where ours met a building at (9.257, 1.669, 27.606): the union has no inner
         // faces. REBORN_NONESTEDCSG keeps nested groups as separate solids.
-        if std::env::var_os("REBORN_NONESTEDCSG").is_none() {
+        if !crate::envflag::flag("REBORN_NONESTEDCSG") {
             for o in raw.iter().filter(|o| o.class == "C3dGroupType" && o.data.len() >= 0x114) {
                 let f = Rec { d: &o.data, le: record_le(&o.class, &o.data) }.u32(0x110);
                 use crate::scene::Role::*;
@@ -3760,12 +3760,12 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
     // The sun lights surfaces when its flags have 0x100, whatever the sky mode: heirspinner (Atmosphere
     // Off, sun flags 0x400501) gets the sun at I = 1.1255 in Bryce's light loop (gdb at 0x5e28b9), while
     // statue's sun (0x400) is off. REBORN_OFFSUNMODE restores "no sun with the atmosphere off".
-    let flag_rule = std::env::var_os("REBORN_OFFSUNMODE").is_none();
+    let flag_rule = !crate::envflag::flag("REBORN_OFFSUNMODE");
     if flag_rule && sun_on == Some(false) {
         sky.sun_color = Vec3::ZERO;
     }
     sky.sun_in_loop = sun_on != Some(false);
-    if std::env::var_os("REBORN_OFFSUN").is_none() && sky.bryce.is_some_and(|b| b.mode == crate::sky::SkyMode::AtmosphereOff) {
+    if !crate::envflag::flag("REBORN_OFFSUN") && sky.bryce.is_some_and(|b| b.mode == crate::sky::SkyMode::AtmosphereOff) {
         if !flag_rule {
             sky.sun_color = Vec3::ZERO;
         }
@@ -3779,7 +3779,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
             s.loaded = Some((x.to_local, x.origin));
         }
     }
-    if std::env::var_os("REBORN_LIGHTDEBUG").is_some() {
+    if crate::envflag::flag("REBORN_LIGHTDEBUG") {
         for (i, l) in lights.iter().enumerate() {
             if let Ok(v) = std::env::var("REBORN_BEAMPROBE") {
                 let c: Vec<f32> = v.split(',').filter_map(|x| x.parse().ok()).collect();
@@ -3799,7 +3799,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
     // .. (17.1486, 2.3121, 4): the 441 cones' tight bounds are (0.4516, −0.39, −29.6446) .. (17.1517, 2.319,
     // −2.0512) with our poses, the rest is the water plane's box. REBORN_OBJMIXTOP keeps each object's own top.
     let mut objects = objects;
-    if std::env::var_os("REBORN_OBJMIXTOP").is_none() {
+    if !crate::envflag::flag("REBORN_OBJMIXTOP") {
         let mut top = f32::NEG_INFINITY;
         for o in &objects {
             use crate::scene::Shape;
@@ -3815,7 +3815,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                     // A) with w = 0.057 at three points of height 1.056 (A, B the two textures' colours there,
                     // equal to ours), i.e. (y / 4.42)^2; with the stand-in in the box ours had a top of 144
                     // and w = 0.00005. REBORN_BEAMTOP keeps the stand-in's top.
-                    let unit = o.material.volume.as_ref().and_then(|v| v.exact).filter(|e| e.beam && e.unit > 1.0 && std::env::var_os("REBORN_BEAMTOP").is_none()).map(|e| e.unit);
+                    let unit = o.material.volume.as_ref().and_then(|v| v.exact).filter(|e| e.beam && e.unit > 1.0 && !crate::envflag::flag("REBORN_BEAMTOP")).map(|e| e.unit);
                     let (mw, origin) = match unit {
                         Some(u) => {
                             let big = x.to_local.inverse();
@@ -3867,7 +3867,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
     let mut box_tops: Vec<u32> = Vec::new();
     let mut box_chains: Vec<Vec<u32>> = Vec::new();
     let mut box_ptrs: Vec<u32> = Vec::new();
-    if std::env::var_os("REBORN_WIRE_NOGROUPBOX").is_none() {
+    if !crate::envflag::flag("REBORN_WIRE_NOGROUPBOX") {
         let mut boxes = Vec::new();
         // Bryce's group box (0x54fb70): the union of its direct children's boxes taken in the
         // group's own frame (a child group's own box placed by its frame, 0x5500d0), then 1% of
@@ -3875,8 +3875,8 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
         // gdb on arrangingobjectscompleted ($TEMP/ui/real/fitprobe4.sh): Group 4's box is Group
         // 3's grown by 1.020 on each axis, Group 1's the cones' by 1.019-1.020.
         // REBORN_GROUPBOX_FLAT: every member at once, unpadded, as before.
-        let nested = std::env::var_os("REBORN_GROUPBOX_FLAT").is_none();
-        let mesh_boxes: HashMap<u32, (Vec3, Vec3)> = if std::env::var_os("REBORN_GROUPBOX_MESHVERTS").is_some() { HashMap::new() } else { raw.iter().filter_map(|o| Some((o.ptr, mesh_record_box(o)?))).collect() };
+        let nested = !crate::envflag::flag("REBORN_GROUPBOX_FLAT");
+        let mesh_boxes: HashMap<u32, (Vec3, Vec3)> = if crate::envflag::flag("REBORN_GROUPBOX_MESHVERTS") { HashMap::new() } else { raw.iter().filter_map(|o| Some((o.ptr, mesh_record_box(o)?))).collect() };
         let gframes: HashMap<u32, (Mat3, Vec3)> = raw
             .iter()
             .filter(|o| o.class == "C3dGroupType" && o.data.len() >= 0x1e4 && !unlisted(o))
@@ -3896,7 +3896,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
             let inv = gm.inverse();
             let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
             if nested {
-                match nested_box(if std::env::var_os("REBORN_GROUPBOX_LIGHTVOL").is_some() { &[] } else { &cone_pts }, &mesh_boxes, o.ptr, &gframes, &objects, &object_ptrs, &groups.parent, 0) {
+                match nested_box(if crate::envflag::flag("REBORN_GROUPBOX_LIGHTVOL") { &[] } else { &cone_pts }, &mesh_boxes, o.ptr, &gframes, &objects, &object_ptrs, &groups.parent, 0) {
                     Some((a, b)) => (lo, hi) = (a, b),
                     None => continue,
                 }
@@ -3914,7 +3914,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                 }
                 let (Some(x), true) = (&ob.xform, member) else { continue };
                 let Some((mut a, mut b)) = crate::wire::local_bounds(&ob.shape) else { continue };
-                if std::env::var_os("REBORN_GROUPBOX_TIGHT").is_none() && !matches!(ob.shape, Shape::Cube { .. } | Shape::Mesh(_)) {
+                if !crate::envflag::flag("REBORN_GROUPBOX_TIGHT") && !matches!(ob.shape, Shape::Cube { .. } | Shape::Mesh(_)) {
                     (a, b) = (Vec3::splat(-0.5), Vec3::splat(0.5));
                 }
                 let (om, ot) = (x.to_local.inverse(), x.origin);
@@ -3974,7 +3974,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
         // Light 5 (168), Sphere 6 (171) in that order (real/tlcal2, t2 matched). REBORN_WIRE_POSLAST
         // keeps the last record per ptr, as before.
         let mut pos: HashMap<u32, usize> = HashMap::new();
-        let last = std::env::var_os("REBORN_WIRE_POSLAST").is_some();
+        let last = crate::envflag::flag("REBORN_WIRE_POSLAST");
         for (k, o) in raw.iter().enumerate() {
             if last { pos.insert(o.ptr, k); } else { pos.entry(o.ptr).or_insert(k); }
         }
@@ -3990,7 +3990,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
             v
         };
         let keys: Vec<Vec<usize>> = object_ptrs.iter().chain(wire_only_ptrs.iter()).map(|&p| path(p)).collect();
-        if std::env::var_os("REBORN_WIRE_ORDERDUMP").is_some() {
+        if crate::envflag::flag("REBORN_WIRE_ORDERDUMP") {
             for (k, (key, p)) in keys.iter().zip(object_ptrs.iter().chain(wire_only_ptrs.iter())).enumerate() {
                 eprintln!("wire key {k} {key:?} class {}", raw.get(*pos.get(p).unwrap_or(&0)).map_or("?", |o| o.class.as_str()));
             }
@@ -4024,7 +4024,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
     let camera_lights: Vec<usize> = light_ptrs.iter().enumerate().filter(|(_, p)| groups.parent.get(p).is_some_and(|q| cams.iter().any(|c| c.ptr == *q))).map(|(k, _)| k).collect();
     let link_parent: Vec<Option<usize>> = object_ptrs.iter().map(|ptr| groups.parent.get(ptr).and_then(|p| object_ptrs.iter().position(|q| q == p))).collect();
     // Groups saved selected: their members open selected (real/gsel).
-    let sel_groups: Vec<u32> = if std::env::var_os("REBORN_NOGROUPSEL").is_some() { Vec::new() } else { raw.iter().filter(|o| o.class == "C3dGroupType" && group_selected_bit(&o.data) == Some(true)).map(|o| o.ptr).collect() };
+    let sel_groups: Vec<u32> = if crate::envflag::flag("REBORN_NOGROUPSEL") { Vec::new() } else { raw.iter().filter(|o| o.class == "C3dGroupType" && group_selected_bit(&o.data) == Some(true)).map(|o| o.ptr).collect() };
     let chains_of = |ptr: u32| {
         let (mut chain, mut p) = (Vec::new(), ptr);
         for _ in 0..64 {
@@ -4050,7 +4050,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
         })
         .collect();
     let box_groups: Vec<u32> = box_tops.iter().map(|t| tops.iter().position(|x| x == t).map_or(0, |k| k as u32 + 1)).collect();
-    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub, wire_only, group_boxes, group_ticks, light_volumes, light_fit, wire_order, light_slots, origin_lines }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, in_director, camera_hidden: persp_flags.is_some_and(|f| f & 0x14 != 0) && std::env::var_os("REBORN_CAMSHOWN").is_none(), path_lines: { let mut seen = std::collections::HashSet::new(); raw.iter().filter(|o| seen.insert(o.ptr) || std::env::var_os("REBORN_PATHDUP").is_some()).filter_map(|o| { let nodes = path_nodes.get(&o.ptr)?; Some(crate::wire::PathLine { points: (0..=40).map(|k| path_eval(nodes, (nodes.len() - 1) as f64 * k as f64 / 40.0)).collect(), nodes: nodes.len(), colour: family_colour(&o.data, record_le(&o.class, &o.data)) }) }).collect() }, other_camera, sky_chips, info, sky_widgets, object_groups, box_groups, object_chains, box_chains, group_names: raw.iter().filter(|o| o.class == "C3dGroupType").map(|o| (o.ptr, o.name.clone())).collect(), selected, selected_lights, locked, link_parent, camera_lights, key_times: KEY_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())), track_times: TRACK_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())) })
+    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub, wire_only, group_boxes, group_ticks, light_volumes, light_fit, wire_order, light_slots, origin_lines }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, in_director, camera_hidden: persp_flags.is_some_and(|f| f & 0x14 != 0) && !crate::envflag::flag("REBORN_CAMSHOWN"), path_lines: { let mut seen = std::collections::HashSet::new(); raw.iter().filter(|o| seen.insert(o.ptr) || crate::envflag::flag("REBORN_PATHDUP")).filter_map(|o| { let nodes = path_nodes.get(&o.ptr)?; Some(crate::wire::PathLine { points: (0..=40).map(|k| path_eval(nodes, (nodes.len() - 1) as f64 * k as f64 / 40.0)).collect(), nodes: nodes.len(), colour: family_colour(&o.data, record_le(&o.class, &o.data)) }) }).collect() }, other_camera, sky_chips, info, sky_widgets, object_groups, box_groups, object_chains, box_chains, group_names: raw.iter().filter(|o| o.class == "C3dGroupType").map(|o| (o.ptr, o.name.clone())).collect(), selected, selected_lights, locked, link_parent, camera_lights, key_times: KEY_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())), track_times: TRACK_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())) })
 }
 
 /// Terrain record: 900-byte header then an N×N grid of 16-bit heights.
@@ -4112,7 +4112,7 @@ fn trimesh(r: &Rec) -> Option<crate::mesh::MeshShape> {
         return None;
     }
     let (nv, nn, nf) = (u32_at(0x284) as usize, u32_at(0x288) as usize, u32_at(0x28c) as usize);
-    if std::env::var_os("REBORN_MESHHDR").is_some() {
+    if crate::envflag::flag("REBORN_MESHHDR") {
         eprintln!("mesh hdr nv {nv} nn {nn} nf {nf} words {:08x?}", (0..55).map(|i| u32_at(0x280 + 4 * i)).collect::<Vec<_>>());
         let fs = r.d.len().saturating_sub(nf * 76);
         for k in 0..nf.min(3) {
@@ -4149,7 +4149,7 @@ fn trimesh(r: &Rec) -> Option<crate::mesh::MeshShape> {
         // -0.580473, 0.810514)), where our interpolated vertex normal was (-0.254, -0.483, 0.838) (N·L 0.399
         // for the lamp against Bryce's 0.235). Such faces take the flat normal. REBORN_MESHSMOOTH3 keeps
         // the vertex normals.
-        let flat = [15, 16, 17].iter().all(|&i| u32_at(o + 4 * i) == 3) && std::env::var_os("REBORN_MESHSMOOTH3").is_none();
+        let flat = [15, 16, 17].iter().all(|&i| u32_at(o + 4 * i) == 3) && !crate::envflag::flag("REBORN_MESHSMOOTH3");
         // The face's own normal, doubles at +36 (used for its plane, see mesh::MeshShape::tri_hit).
         let fnv = r.vec3(o + 36);
         let fnorm = (fnv.is_finite() && (fnv.length() - 1.0).abs() < 1e-3).then_some(fnv);
@@ -4159,7 +4159,7 @@ fn trimesh(r: &Rec) -> Option<crate::mesh::MeshShape> {
     // The record's own bounding box (doubles at 0x294: min x y z, max x y z), which Bryce's object-space
     // texture mapping normalises by (see MeshShape::rec_bounds).
     let (blo, bhi) = (r.vec3(0x294), r.vec3(0x2ac));
-    if std::env::var_os("REBORN_MESHHDR").is_some() {
+    if crate::envflag::flag("REBORN_MESHHDR") {
         eprintln!("mesh record box {blo:?} {bhi:?} vertex box {:?}", m.bounds());
     }
     if blo.is_finite() && bhi.is_finite() && (bhi - blo).min_element() > 0.0 {
@@ -4472,7 +4472,7 @@ fn group_parents(raw: &[RawObject]) -> Groups {
             // A group's member list shares the group's runtime pointer.
             "C3dObjList" => {
                 for c in object_list(&o.data) {
-                    if std::env::var_os("REBORN_DUMP").is_some() {
+                    if crate::envflag::flag("REBORN_DUMP") {
                         eprintln!("objlist {:#x} child {:#x}", o.ptr, c);
                     }
                     if c != 0 && c != o.ptr {
@@ -4484,19 +4484,19 @@ fn group_parents(raw: &[RawObject]) -> Groups {
             // to their parent like group members (statue's spotlights ride its path camera).
             c if o.data.len() >= 0x1dc
                 && (c == "C3dGroupType"
-                    || (std::env::var_os("REBORN_NOLINKXFORM").is_none() && (c == "C3dBaseCamera" || c == "C3dPath" || PLACED.contains(&c)))) =>
+                    || (!crate::envflag::flag("REBORN_NOLINKXFORM") && (c == "C3dBaseCamera" || c == "C3dPath" || PLACED.contains(&c)))) =>
             {
                 let r = Rec { d: &o.data, le: record_le(&o.class, &o.data) };
                 // A placed parent passes on only its keyframed transform (rotation·scale at 0x17c,
                 // position at 0x1c4), not its own origin offset (0x11c/0x164): Bryce's child world
                 // matrix is origin_c · L_c · L_parent (gdb, torusballet: object+0x268 / +0x2c8 / +0x388).
-                let (m, t) = if PLACED.contains(&c) && std::env::var_os("REBORN_OLDLINKPARENT").is_none() {
+                let (m, t) = if PLACED.contains(&c) && !crate::envflag::flag("REBORN_OLDLINKPARENT") {
                     (r.mat3(0x17c), r.vec3(0x1c4))
                 } else {
                     r.placement()
                 };
                 if m.is_finite() && t.is_finite() && m.determinant().abs() > 1e-12 {
-                    xform64.insert(o.ptr, if PLACED.contains(&c) && std::env::var_os("REBORN_OLDLINKPARENT").is_none() {
+                    xform64.insert(o.ptr, if PLACED.contains(&c) && !crate::envflag::flag("REBORN_OLDLINKPARENT") {
                         (r.dmat3(0x17c), r.dvec3(0x1c4))
                     } else {
                         let (m1, t1, m2, t2) = (r.dmat3(0x11c), r.dvec3(0x164), r.dmat3(0x17c), r.dvec3(0x1c4));
@@ -4546,7 +4546,7 @@ pub fn save_edits(source: &[u8], sources: &[Option<SaveInfo>], objects: &[Object
         }
         let m2 = m * base.inverse();
         let t2 = t - m2 * s.t1;
-        if std::env::var_os("REBORN_DUMP").is_some() {
+        if crate::envflag::flag("REBORN_DUMP") {
             let old = |o: usize| f64_at(source, o, s.le);
             eprintln!("save {}: t2 {:?} (was {:?}) pos keys {:?}", o.name, t2.to_array(),
                 [old(s.record + 0x1c4), old(s.record + 0x1cc), old(s.record + 0x1d4)],
@@ -4709,7 +4709,7 @@ pub fn save_materials(out: &mut [u8], source: &[u8], sources: &[Option<SaveInfo>
         // file's texture was taken as it is (one Bryce reproduces exactly), not an approximation
         // standing in for it. REBORN_NOTEXSAVE: not written.
         if let (Texture::Bryce { tex: a, .. }, Texture::Bryce { tex: b, .. }, Some(t)) = (&old.texture, &new.texture, ms.texture) {
-            if !std::sync::Arc::ptr_eq(a, b) && t < source.len() && std::env::var_os("REBORN_NOTEXSAVE").is_none() {
+            if !std::sync::Arc::ptr_eq(a, b) && t < source.len() && !crate::envflag::flag("REBORN_NOTEXSAVE") {
                 let le = source[t] == 1;
                 if let Some(file) = crate::btexture::Texture::parse(&source[t..], le).filter(|f| f.supported()) {
                     crate::btexture::write_diff(&file, b, &mut out[t..], le);
@@ -4761,7 +4761,7 @@ pub fn heightfield_record(old: &[u8], le: bool, f: &HeightField) -> Vec<u8> {
         body.extend_from_slice(&[0, 0, 0, 0]);
         // Bryce only keeps runs that are smaller than the plain grid; a larger run list stops it
         // loading the rest of the scene (an edited terrain went empty), so fall back to plain.
-        if body.len() < 2 * f.h.len() || std::env::var_os("REBORN_HFALWAYSRLE").is_some() {
+        if body.len() < 2 * f.h.len() || crate::envflag::flag("REBORN_HFALWAYSRLE") {
             let put = |o: &mut Vec<u8>, at: usize, v: u32| o[at..at + 4].copy_from_slice(&if tle { v.to_le_bytes() } else { v.to_be_bytes() });
             put(&mut out, 0x2e0, f.res as u32);
             put(&mut out, 0x2ec, body.len() as u32);

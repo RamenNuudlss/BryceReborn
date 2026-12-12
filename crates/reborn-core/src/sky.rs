@@ -115,7 +115,7 @@ impl Sky {
         let e = (-10.0 * y.abs()).exp();
         let c520 = cl.cloud_color.lerp(hcol, e) * if -y < 0.125 { 1.0 + 3.0 * y } else { 0.625 };
         let f = ((ex.c324 * 2.0 + ex.b + c520 + ex.a) * 0.2 + self.fill_c392) * 0.5;
-        if std::env::var_os("REBORN_DOMEDEBUG").is_some() {
+        if crate::envflag::flag("REBORN_DOMEDEBUG") {
             eprintln!("fill non8: c324 {:?} b {:?} a {:?} c520 {c520:?} c392 {:?} -> {f:?}", ex.c324, ex.b, ex.a, self.fill_c392);
         }
         f.is_finite().then_some(f)
@@ -377,7 +377,7 @@ impl ExactClouds {
     /// the sky's layers (0x592d4c.., 0x59310c..) and the cloud shadows: 1 − c510·(1 − clamp(0.8·Σ
     /// f·noise₅(a·X/f, b·c518/f, a·Z/f))), f = 1, ½, … > 0.001.
     fn octave(&self, x: f64, z: f64, a: f64, b: f64) -> f64 {
-        if self.oct.0 == 0.0 || std::env::var_os("REBORN_NOCLOUDOCT").is_some() {
+        if self.oct.0 == 0.0 || crate::envflag::flag("REBORN_NOCLOUDOCT") {
             return 1.0;
         }
         let (mut sum, mut f) = (0.0, 1.0);
@@ -388,7 +388,7 @@ impl ExactClouds {
                 break;
             }
         }
-        if std::env::var_os("REBORN_CLOUDDEBUG").is_some() {
+        if crate::envflag::flag("REBORN_CLOUDDEBUG") {
             eprintln!("OCT sum {sum:.5} oct0 {:.5} oct1 {:.5} x {x:.5} z {z:.5} a {a} b {b}", self.oct.0, self.oct.1);
         }
         1.0 - (1.0 - (sum * 0.8).clamp(0.0, 1.0)) * self.oct.0
@@ -448,7 +448,7 @@ impl ExactClouds {
         // Set-up (0x58fa58..0x58fca7): cloud colours pulled toward a sun-height hue.
         let hue = (((255.0 + 150.0 * y) as i32).rem_euclid(255)) as f32 / 255.0;
         // Lightness 130/255 (immediate 0x3f028283 at 0x58fad5). REBORN_OLDCLOUDS keeps the earlier port.
-        let oldc = std::env::var_os("REBORN_OLDCLOUDS").is_some();
+        let oldc = crate::envflag::flag("REBORN_OLDCLOUDS");
         let hcol = hls(hue, if oldc { 0.51 } else { 130.0 / 255.0 }, 1.0);
         // Light colours of the layers (docs/re-notes/cloud-layers.md): with the sun below the horizon the low
         // layer is lit by sky+0x3d0 = min((−0.5y, −0.5y, −0.625y), (0.374, 0.374, 0.438)) instead of the sun
@@ -505,11 +505,11 @@ impl ExactClouds {
                     let m = 1.0 - k.min(4.0) * 0.15 - u * 0.5;
                     cl *= m;
                     cl = cl.lerp(light, ((1.0 - if oldc { k } else { k.min(4.0) }) * u2).clamp(0.0, 1.0));
-                    if std::env::var_os("REBORN_CLOUDDEBUG").is_some() {
+                    if crate::envflag::flag("REBORN_CLOUDDEBUG") {
                         eprintln!("CLOUD low: x {x:.4} z {z:.4} h3 {h3_low:.4} v1 {v1:.4} v2 {v2:.4} v3 {v3:.4} cover {:.4} amp {:.4} oct {:.4} k {k:.4} l {l:.4} dk {dk:.4} m {m:.4} u {u:.4} cl {cl:.4} c520 {c520:.4} c52c {c52c:.4} light {light:.4}", self.cover, self.amp, self.octave(x, z, 20.0, 0.005));
                     }
                     col = col.lerp(cl, k.min(1.0));
-                } else if std::env::var_os("REBORN_CLOUDDEBUG").is_some() {
+                } else if crate::envflag::flag("REBORN_CLOUDDEBUG") {
                     eprintln!("CLOUD low: x {x:.4} z {z:.4} v1 {v1:.4} cover {:.4} amp {:.4} oct {:.4} k {k:.4} (no cloud)", self.cover, self.amp, self.octave(x, z, 20.0, 0.005));
                 }
             }
@@ -663,8 +663,8 @@ impl ExactDome {
         if f & 0x80 == 0 || f & 0x400 != 0 || f & 0x800 != 0 {
             return col;
         }
-        let tint = std::env::var_os("REBORN_NOHAZETINT").is_none();
-        if self.fog_height > 0.0 && self.fog_density > 0.0 && std::env::var_os("REBORN_NOSKYFOG").is_none() {
+        let tint = !crate::envflag::flag("REBORN_NOHAZETINT");
+        if self.fog_height > 0.0 && self.fog_density > 0.0 && !crate::envflag::flag("REBORN_NOSKYFOG") {
             let (c580, c588) = (0.390_625f32, 19.531_25f32);
             let x = t - c580;
             if x > 0.0 {
@@ -675,7 +675,7 @@ impl ExactDome {
                 if self.fog_density < 0.1 {
                     dd *= self.fog_density * 10.0;
                 }
-                if std::env::var_os("REBORN_FOGDEBUG").is_some() {
+                if crate::envflag::flag("REBORN_FOGDEBUG") {
                     eprintln!("FOG t {t} dy {dy} oy {oy} H {} density {} h0 {h0} h1 {h1} dd {dd} e {e} colour {:?}", self.fog_height, self.fog_density, self.fog_color);
                 }
                 if dd > 0.0 {
@@ -686,7 +686,7 @@ impl ExactDome {
         }
         if self.haze > 0.0 {
             // Haze path clamped to the sky distance for rays going up (0x594aa..).
-            let t = if dy > 0.0 && std::env::var_os("REBORN_NOHAZECLAMP").is_none() { t.min((self.scale / (2.0 * dy)).abs()) } else { t };
+            let t = if dy > 0.0 && !crate::envflag::flag("REBORN_NOHAZECLAMP") { t.min((self.scale / (2.0 * dy)).abs()) } else { t };
             let x = t - self.c558;
             if x > 0.0 {
                 let x = x.min(1e9) / self.c560;
@@ -733,7 +733,7 @@ impl ExactDome {
             // (0.0198, 0.0125, 0.0125). REBORN_DARKNIGHTB keeps the conversion.
             if y >= 0.0 {
                 hls((140.0 + 115.0 * (1.0 - y)) / 255.0, (200.0 - 60.0 * (1.0 - y)) / 255.0, 1.0)
-            } else if std::env::var_os("REBORN_DARKNIGHTB").is_some() {
+            } else if crate::envflag::flag("REBORN_DARKNIGHTB") {
                 hls(1.0, (140.0 + 128.0 * y) / 255.0, y + 1.0)
             } else {
                 Vec3::ONE
@@ -782,7 +782,7 @@ impl ExactDome {
             fog_color: fog.2,
             // Stars: flags 0x8000 with a star or comet count (0x591427..0x591465, set-up 0x59046b..).
             tint_k: b.tint_k,
-            stars: (f & 0x8000 != 0 && (b.stars.1 != 0 || b.stars.2 != 0) && std::env::var_os("REBORN_NOSTARS").is_none()).then(|| star_field(b.stars)),
+            stars: (f & 0x8000 != 0 && (b.stars.1 != 0 || b.stars.2 != 0) && !crate::envflag::flag("REBORN_NOSTARS")).then(|| star_field(b.stars)),
             moon: (f & 0x20000 != 0).then(moon_image).flatten(),
         }
     }
@@ -794,7 +794,7 @@ impl ExactDome {
     /// docs/re-notes/moon.md). gdb light loop on lighttut (workdata/lightpx.sh lighttut 240 315): colour
     /// (0.3599, 0.3599, 0.4380), I 1.1255, where C is (0.3599, 0.3599, 0.4496). REBORN_NIGHTCRAW keeps C.
     pub fn night_light(&self) -> Vec3 {
-        if std::env::var_os("REBORN_NIGHTCRAW").is_some() {
+        if crate::envflag::flag("REBORN_NIGHTCRAW") {
             return self.c;
         }
         self.c.min(Vec3::new(0.374, 0.374, 0.438))
@@ -845,7 +845,7 @@ impl ExactDome {
         // watertest (workdata/domestages3.sh, ray (0.7374, 0.1490, -0.6588)): colour after the sun stage
         // (1.5661, 1.2791, 0.7850) against ours (1.1999, 0.9129, 0.4188), 0.3662 = 1.2 × 0.30518 apart.
         // REBORN_NOSUNDISCK leaves it out.
-        if s >= thr && s >= (1.22f32 * dsun).to_radians().cos() && std::env::var_os("REBORN_NOSUNDISCK").is_none() {
+        if s >= thr && s >= (1.22f32 * dsun).to_radians().cos() && !crate::envflag::flag("REBORN_NOSUNDISCK") {
             col += Vec3::splat(0.305_180_44);
         }
         col *= 0.7 + 0.5 * u;
@@ -855,7 +855,7 @@ impl ExactDome {
         // The moon (docs/re-notes/moon.md, static decode of 0x591ee8..0x592baf): N = −sun. Its 22° / 46°
         // rings are the sun's with N, C and c3f0 (0x591ee8..0x5923d6; the 46° one only inside the 0x10000
         // block). REBORN_NOMOON skips rings and disc.
-        let moon_on = std::env::var_os("REBORN_NOMOON").is_none();
+        let moon_on = !crate::envflag::flag("REBORN_NOMOON");
         let nm = -self.sun;
         let sm = d.dot(nm);
         if moon_on && f & 0x10000 != 0 {
@@ -901,8 +901,8 @@ impl ExactDome {
                     let u = x - x.trunc() + 1.0;
                     if u >= 1.0 { u - 1.0 } else { u }
                 };
-                let flip = std::env::var_os("REBORN_MOONFLIPV").is_some();
-                let uu = if std::env::var_os("REBORN_MOONFLIPU").is_some() { -uu } else { uu };
+                let flip = crate::envflag::flag("REBORN_MOONFLIPV");
+                let uu = if crate::envflag::flag("REBORN_MOONFLIPU") { -uu } else { uu };
                 let (px, py) = (frac(0.49 * uu + 0.5) * 255.0, frac(if flip { 0.5 + 0.49 * vv } else { 0.5 - 0.49 * vv }) * 255.0);
                 let (ix, iy) = (px.trunc() as usize, py.trunc() as usize);
                 let (wx, wy) = (((px - ix as f32) * 256.0) as i32, ((py - iy as f32) * 256.0) as i32);
@@ -965,7 +965,7 @@ impl ExactDome {
         // (0.99255, 0.99990, 1.0), workdata/disktreep.sh bouncingbal 100 240). REBORN_LEVELRAYRAW keeps it.
         if d.y != 0.0 {
             col = self.along(col, oy, d, (self.scale / (2.0 * d.y)).abs());
-        } else if std::env::var_os("REBORN_LEVELRAYRAW").is_none() {
+        } else if !crate::envflag::flag("REBORN_LEVELRAYRAW") {
             col = self.along(col, oy, Vec3::new(d.x, 1e-12, d.z), (self.scale / 2e-12).abs());
         }
         col
@@ -1018,7 +1018,7 @@ impl Default for Sky {
 impl Sky {
     /// Colour seen looking along `dir` with nothing in the way.
     pub fn background(&self, origin: Vec3, dir: Vec3) -> Vec3 {
-        if std::env::var_os("REBORN_SKYELEV").is_some() {
+        if crate::envflag::flag("REBORN_SKYELEV") {
             return Vec3::splat(dir.y.max(0.0));
         }
         let up = dir.y.max(0.0);
@@ -1042,14 +1042,14 @@ impl Sky {
                 // (wetdune2: every set-up value read at 0x5913c0 equals ExactDome's; REBORN_NOCUSTOMNIGHT
                 // keeps the fitted night). Fogged skies (oldcanyon's ground fog) are not verified yet.
                 Ok("softdark") => matches!(b.mode, SkyMode::Soft | SkyMode::Darker),
-                _ => matches!(b.mode, SkyMode::Soft | SkyMode::Darker) || (b.mode == SkyMode::Custom && (self.night == 0.0 || std::env::var_os("REBORN_NOCUSTOMNIGHT").is_none())),
+                _ => matches!(b.mode, SkyMode::Soft | SkyMode::Darker) || (b.mode == SkyMode::Custom && (self.night == 0.0 || !crate::envflag::flag("REBORN_NOCUSTOMNIGHT"))),
             };
             if exact_ok {
                 // At night the importer turns sun_dir into the moon's direction; Bryce's sky works
                 // from the sun itself.
                 let sun = if self.night > 0.0 { -self.sun_dir } else { self.sun_dir };
                 let ex = ExactDome::new(b, sun, self.haze_color, self.sun_rec_a, self.sun_rec_b, (self.fog_height, self.fog_density_raw, self.fog_color));
-                if std::env::var_os("REBORN_DOMEDEBUG").is_some() {
+                if crate::envflag::flag("REBORN_DOMEDEBUG") {
                     static ONCE: std::sync::Once = std::sync::Once::new();
                     ONCE.call_once(|| eprintln!("dome {ex:?}"));
                 }
@@ -1068,7 +1068,7 @@ impl Sky {
             // reference from y = 100 down to the horizon at 148: (10, 36, 62), (16, 41, 64), (24, 47, 68),
             // (35, 56, 74), (66, 82, 92); this gives (11, 37, 62), (16, 41, 65), (25, 48, 69), (36, 56, 74), (66,
             // 82, 92), the flat background colour (4, 32, 59) everywhere. REBORN_OFFDOMEFLAT keeps it flat.
-            if b.mode == SkyMode::AtmosphereOff && std::env::var_os("REBORN_OFFDOMEFLAT").is_none() && std::env::var_os("REBORN_FITHAZEOFF").is_none() {
+            if b.mode == SkyMode::AtmosphereOff && !crate::envflag::flag("REBORN_OFFDOMEFLAT") && !crate::envflag::flag("REBORN_FITHAZEOFF") {
                 let sun = if self.night > 0.0 { -self.sun_dir } else { self.sun_dir };
                 let ex = ExactDome::new(b, sun, self.haze_color, self.sun_rec_a, self.sun_rec_b, (self.fog_height, self.fog_density_raw, self.fog_color));
                 // The path length is the dome tail's own, scale / (2·d.y) (0x5940ff), not an endless one: the
@@ -1084,7 +1084,7 @@ impl Sky {
                 c = ex.along(c, origin.y, dir, dist);
             }
             // Sun disc (about 2.2° radius in reference renders) with a soft halo.
-            if b.mode != SkyMode::AtmosphereOff && self.night == 0.0 && std::env::var_os("REBORN_NOSUNDISC").is_none() {
+            if b.mode != SkyMode::AtmosphereOff && self.night == 0.0 && !crate::envflag::flag("REBORN_NOSUNDISC") {
                 let cs = dir.dot(self.sun_dir);
                 if cs > 0.99925 {
                     c = self.sun_color.min(Vec3::ONE) * 1.2;
@@ -1189,7 +1189,7 @@ impl Sky {
     }
 
     pub fn sunset(&self) -> f32 {
-        if std::env::var_os("REBORN_NOSUNSET").is_some() {
+        if crate::envflag::flag("REBORN_NOSUNSET") {
             return 0.0;
         }
         let elev = self.sun_dir.y.clamp(-1.0, 1.0).asin().to_degrees();
@@ -1206,7 +1206,7 @@ impl Sky {
         let sun_h = Vec3::new(self.sun_dir.x, 0.0, self.sun_dir.z).normalize_or_zero();
         let toward_sun = horiz.dot(sun_h);
         let c = b.sky_color.max(Vec3::ZERO);
-        if b.mode == SkyMode::Soft && b.flags & 0x200 == 0 && self.night == 0.0 && std::env::var_os("REBORN_OLDSOFT").is_none() {
+        if b.mode == SkyMode::Soft && b.flags & 0x200 == 0 && self.night == 0.0 && !crate::envflag::flag("REBORN_OLDSOFT") {
             return self.soft_open_dome(dir);
         }
         let dome = match b.mode {
@@ -1226,7 +1226,7 @@ impl Sky {
         // Measured on lighttut renders by Bryce with the sky patched (night1..night6): the Soft night
         // dome is (0.8, 0.8, 1.0)·(0.072 + 0.22·y) for elevations y up to about 0.5; the Darker one
         // is black apart from its haze. (Custom keeps the older fitted colour.)
-        let old_night = std::env::var_os("REBORN_OLDNIGHT").is_some();
+        let old_night = crate::envflag::flag("REBORN_OLDNIGHT");
         let night_col = match b.mode {
             _ if old_night => Vec3::new(0.13, 0.135, 0.19),
             SkyMode::Soft => Vec3::new(0.8, 0.8, 1.0) * (0.072 + 0.22 * dir.y.clamp(0.0, 0.6)),
@@ -1260,7 +1260,7 @@ impl Sky {
 
     /// Apply aerial perspective (haze) and ground fog to a surface colour seen at distance `dist`.
     pub fn atmosphere(&self, color: Vec3, origin: Vec3, hit: Vec3, dist: f32) -> Vec3 {
-        if std::env::var_os("REBORN_NOATMOS").is_some() {
+        if crate::envflag::flag("REBORN_NOATMOS") {
             return color;
         }
         // Bryce's surface haze and ground fog (0x594620 with the hit distance, tracer 0x5e6696).
@@ -1268,8 +1268,8 @@ impl Sky {
         // lavalake, camera ray (0.766396, -0.342109, 0.543690), distance 60.158: (0.0988, 0.0146, 0.0079) ->
         // (0.5141, 0.1298, 0.0038); the routine gives (0.5177, 0.1300, 0.0038) from our (0.106, 0.015, 0.008),
         // the old fitted model (0.179, 0.038, 0.007). REBORN_FITHAZEOFF keeps the fitted model for them.
-        if std::env::var_os("REBORN_FITHAZE").is_none() {
-            if let Some(b) = self.bryce.as_ref().filter(|b| b.mode != SkyMode::AtmosphereOff || std::env::var_os("REBORN_FITHAZEOFF").is_none()) {
+        if !crate::envflag::flag("REBORN_FITHAZE") {
+            if let Some(b) = self.bryce.as_ref().filter(|b| b.mode != SkyMode::AtmosphereOff || !crate::envflag::flag("REBORN_FITHAZEOFF")) {
                 let d = (hit - origin).normalize_or_zero();
                 let sun = if self.night > 0.0 { -self.sun_dir } else { self.sun_dir };
                 let ex = ExactDome::new(b, sun, self.haze_color, self.sun_rec_a, self.sun_rec_b, (self.fog_height, self.fog_density_raw, self.fog_color));
@@ -1283,7 +1283,7 @@ impl Sky {
             if b.mode != SkyMode::AtmosphereOff && b.haze_amount > 0.0 {
                 let k = 0.00279 * b.haze_amount.powf(0.541) * dist;
                 let f = 1.0 - (-k.powf(1.017)).exp();
-                let target = if std::env::var_os("REBORN_OLDHAZE").is_some() || !matches!(b.mode, SkyMode::Soft | SkyMode::Darker) {
+                let target = if crate::envflag::flag("REBORN_OLDHAZE") || !matches!(b.mode, SkyMode::Soft | SkyMode::Darker) {
                     self.haze_color * Vec3::new(0.931, 1.185, 1.755)
                 } else {
                     self.haze_color * self.haze_tint()

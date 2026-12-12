@@ -38,7 +38,7 @@ pub struct Attrs {
 /// x 2 here and resting on the ground, reads Position 0 / 20.48 / 0 and Size 20.48 / 40.96 /
 /// 20.48 in real Bryce 3D. REBORN_ATTR_RAWUNITS shows ours.
 pub fn unit(k: usize) -> f32 {
-    if (3..6).contains(&k) || std::env::var_os("REBORN_ATTR_RAWUNITS").is_some() { 1.0 } else { 10.24 }
+    if (3..6).contains(&k) || reborn_core::envflag::flag("REBORN_ATTR_RAWUNITS") { 1.0 } else { 10.24 }
 }
 
 /// A value as the fields show it: two decimals, and a bare "0" for nothing. Real after drags on
@@ -49,7 +49,7 @@ fn shown(v: f32) -> String {
     if t == "0.00" || t == "-0.00" {
         return "0".into();
     }
-    if std::env::var_os("REBORN_ATTR_TRIM").is_none() {
+    if !reborn_core::envflag::flag("REBORN_ATTR_TRIM") {
         return t;
     }
     let t = t.trim_end_matches('0').trim_end_matches('.');
@@ -127,7 +127,7 @@ impl Attrs {
         for (k, n) in FLAGS.iter().enumerate() {
             if let (true, Some(r)) = (self.flags[k], self.rect(n)) {
                 // Bryce's red tick (image "check on"), as on the Animation tab.
-                match self.ui.images.get("check on").filter(|_| std::env::var_os("REBORN_ATTR_OLDTEXT").is_none()) {
+                match self.ui.images.get("check on").filter(|_| !reborn_core::envflag::flag("REBORN_ATTR_OLDTEXT")) {
                     Some(i) => blit(px, w, h, i, ox + r.0, oy + r.1),
                     None => fill(px, (r.0 + 3, r.1 + 3, r.0 + 9, r.1 + 9), [20, 20, 20, 255]),
                 }
@@ -142,7 +142,7 @@ impl Attrs {
         if let (Some(r), Some(i)) = (self.rect("transfer negative"), self.ui.images.get("transfer negative")) {
             reborn_core::ui::blit_alpha(px, w, h, i, ox + r.0, oy + r.1, if self.role == 2 { 256 } else { 128 });
         }
-        let old = std::env::var_os("REBORN_ATTR_OLDTEXT").is_some();
+        let old = reborn_core::envflag::flag("REBORN_ATTR_OLDTEXT");
         // "Absolute Coordinates" beside the menu triangle, greyed (real: 114 px of bold text ending
         // at x 198 of the dialog).
         if let (false, Some(r)) = (old, self.rect("hierarchy text")) {
@@ -160,7 +160,7 @@ impl Attrs {
                 text(px, ox + r.0 + 2, oy + r.1 + 2, &s, [0, 0, 0, 255]);
             } else {
                 let sel = self.fresh && self.editing.is_none();
-                if sel && std::env::var_os("REBORN_ATTR_OLDSEL").is_some() {
+                if sel && reborn_core::envflag::flag("REBORN_ATTR_OLDSEL") {
                     fill(px, (r.0 + 1, r.1 + 1, r.0 + 3 + 5 * s.len() as i32, r.3 - 1), [0, 0, 128, 255]);
                 } else if sel {
                     // Real (real/dlg1, dialog at (725,516)): the highlight is the text's own

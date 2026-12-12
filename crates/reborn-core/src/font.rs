@@ -217,7 +217,7 @@ impl OutlineFont {
                 // a-b. AddLine nudges both ends. On the wireframe captures the pixels this changes
                 // go from 1 to 52 of 69 exact (thelight; duck 0 -> 40 of 54, statue 0 -> 33 of
                 // 45). REBORN_FONT_NUDGEALL: every point nudged and every curve solved, as before.
-                let old = std::env::var_os("REBORN_FONT_NUDGEALL").is_some();
+                let old = crate::envflag::flag("REBORN_FONT_NUDGEALL");
                 let pts: Vec<([f32; 2], bool)> = if old {
                     cont.iter().map(|&(p, on)| ([nudge(p[0] - ox as f32), nudge(p[1] - oy as f32)], on)).collect()
                 } else {
@@ -245,7 +245,7 @@ impl OutlineFont {
                         })
                         .collect()
                 };
-                let exact_quads = !old && std::env::var_os("REBORN_FONT_QUADF64").is_none();
+                let exact_quads = !old && !crate::envflag::flag("REBORN_FONT_QUADF64");
                 for seg in segs {
                     if exact_quads && seg.len() == 3 {
                         axiom_quad(&seg, 0, &mut cols);
@@ -381,7 +381,7 @@ fn segments(pts: &[([f32; 2], bool)]) -> Vec<Vec<[f32; 2]>> {
     // from the last point to that start. So the first curve runs start -> first point -> next
     // midpoint, not last point -> first point -> midpoint as TrueType has it. The walk then goes
     // from the first point. REBORN_FONT_TTSTART: start at the first on-curve point, as before.
-    let axiom = std::env::var_os("REBORN_FONT_TTSTART").is_none();
+    let axiom = !crate::envflag::flag("REBORN_FONT_TTSTART");
     let s = if axiom { (pts[0].1).then_some(0) } else { pts.iter().position(|p| p.1) };
     let start = match s {
         Some(i) => pts[i].0,

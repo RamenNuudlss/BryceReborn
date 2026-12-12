@@ -5,6 +5,7 @@
 
 pub mod axiom_rng;
 pub mod br3;
+pub mod envflag;
 pub mod br3write;
 pub mod material;
 pub mod mesh;

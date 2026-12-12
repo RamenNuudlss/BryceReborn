@@ -86,7 +86,7 @@ impl Form {
         for e in ui.elements.iter().skip(1).filter(|e| !skip.iter().any(|p| e.name.starts_with(p))) {
             // An element with art reaches as far as its art: edit3dtrans.dat's background claims
             // 20..1108 for a 116 px picture (REBORN_FORM_OLD: the rectangle).
-            match ui.images.get(&e.name).filter(|_| std::env::var_os("REBORN_FORM_OLD").is_none()) {
+            match ui.images.get(&e.name).filter(|_| !reborn_core::envflag::flag("REBORN_FORM_OLD")) {
                 Some(i) => {
                     w = w.max(e.rect.left + (i.w as i32).min(e.rect.width()));
                     h = h.max(e.rect.top + (i.h as i32).min(e.rect.height()));
@@ -102,7 +102,7 @@ impl Form {
         let mut panels: Vec<_> = ui.elements.iter().skip(1).filter(|e| !skip.iter().any(|p| e.name.starts_with(p))).filter_map(|e| ui.images.get(&e.name).map(|i| (e, i))).collect();
         panels.sort_by_key(|(e, _)| -(e.rect.width() * e.rect.height()));
         // Panels are copied exactly (REBORN_FORM_OLD: the alpha-255 blend, 1 level short).
-        let old = std::env::var_os("REBORN_FORM_OLD").is_some();
+        let old = reborn_core::envflag::flag("REBORN_FORM_OLD");
         // A file whose backdrop is not an element (prefs.dat's 227 x 205 "prefs back"): its
         // largest free image goes at the dialog's corner (it was left blank grey before).
         if !old && !panels.iter().any(|(e, _)| e.rect.left == 0 && e.rect.top == 0) {
@@ -318,7 +318,7 @@ impl Form {
     /// own ixtx style, and an on check is the file's "microbead" image (red dot) over its ball.
     /// REBORN_FORM_OLD keeps the flat grey boxes and black squares.
     pub fn draw_with(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, text: &dyn Fn(&mut [[u8; 4]], i32, i32, &str, [u8; 4]), ft: Option<&dyn Fn(&mut [[u8; 4]], [i32; 4], &str, &str, f32, u32, u32) -> bool>) {
-        let ft = ft.filter(|_| std::env::var_os("REBORN_FORM_OLD").is_none());
+        let ft = ft.filter(|_| !reborn_core::envflag::flag("REBORN_FORM_OLD"));
         if ft.is_some() {
             return self.draw_new(px, w, h, ox, oy, text, ft.unwrap());
         }
@@ -570,7 +570,7 @@ impl Form {
                     // rect) the sizes column fits real/dset_duck/s1.png best there (mean error over
                     // the column 11.8 -> 5.0; 4 px in fitted the old advance-width pen).
                     // REBORN_FORM_ROWRIGHT4 keeps 4.
-                    let rin = if std::env::var_os("REBORN_FORM_ROWRIGHT4").is_some() { 4 } else { 3 };
+                    let rin = if reborn_core::envflag::flag("REBORN_FORM_ROWRIGHT4") { 4 } else { 3 };
                     let t = [rr[0] + 5, rr[1] + 2, rr[2] - rin, rr[3] + 2];
                     ft(px, t, ixtx.map_or("", |x| x.0.as_str()), &st.font, st.size, argb, 0);
                     ft(px, t, l, &st.font, st.size, argb, 0x20);
@@ -580,7 +580,7 @@ impl Form {
             // Centred when the ixtx flags have 0x80 without 0x40: inferred from three real
             // labels (doc title 0xa3 centred; "text mode" 0xfc and the rows' 0x63 left).
             let centre = ixtx.map_or(0, |t| if t.2 & 0xc0 == 0x80 { 0x80 } else { 0 });
-            let centre = if std::env::var_os("REBORN_FORM_LEFTLABEL").is_some() { 0 } else { centre };
+            let centre = if reborn_core::envflag::flag("REBORN_FORM_LEFTLABEL") { 0 } else { centre };
             match style {
                 Some(st) if ft(px, rr, l, &st.font, st.size, st.argb, centre) => {}
                 _ => text(px, rr[0] + 16, rr[1] + (r.3 - r.1 - 8) / 2, l, [40, 40, 40, 255]),
@@ -740,7 +740,7 @@ impl Form {
 /// or when the font file is missing.
 fn win_field_font() -> Option<&'static reborn_core::winfont::Strike> {
     static F: std::sync::OnceLock<Option<reborn_core::winfont::Strike>> = std::sync::OnceLock::new();
-    if std::env::var_os("REBORN_FIELD_OLDFONT").is_some() {
+    if reborn_core::envflag::flag("REBORN_FIELD_OLDFONT") {
         return None;
     }
     F.get_or_init(reborn_core::winfont::ms_sans_serif).as_ref()

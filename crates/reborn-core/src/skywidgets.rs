@@ -11,7 +11,7 @@ use crate::btexture::{Globals, Texture};
 
 /// REBORN_NOSKYWIDGETS turns the reproduced widgets off (Import::sky_widgets stays None).
 pub fn enabled() -> bool {
-    std::env::var_os("REBORN_NOSKYWIDGETS").is_none()
+    !crate::envflag::flag("REBORN_NOSKYWIDGETS")
 }
 
 /// What the two widgets read from a scene (Import::sky_widgets).

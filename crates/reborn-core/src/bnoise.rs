@@ -446,7 +446,7 @@ pub fn supported(t: u32) -> bool {
 pub fn noise(pm: &Perm, t: u32, x: f64, y: f64, z: f64, mode: i32) -> f64 {
     // Debug: REBORN_NOISEDEBUG lists every noise call (to compare with workdata/texnoise.py).
     static DBG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *DBG.get_or_init(|| std::env::var_os("REBORN_NOISEDEBUG").is_some()) {
+    if *DBG.get_or_init(|| crate::envflag::flag("REBORN_NOISEDEBUG")) {
         eprintln!("noise{t} mode {mode} p {x:.6} {y:.6} {z:.6}");
     }
     match t {
@@ -686,7 +686,7 @@ pub fn noise(pm: &Perm, t: u32, x: f64, y: f64, z: f64, mode: i32) -> f64 {
         // 0.10895 = bias × 0.5 at every point, and the texture's colours (89, 98, 106), (94, 103, 111), (96,
         // 105, 112) follow from it; with 0 ours were (108, 119, 128), (113, 124, 133), (114, 126, 135).
         // REBORN_NOISE0ZERO keeps 0.
-        0 if std::env::var_os("REBORN_NOISE0ZERO").is_none() => 0.5,
+        0 if !crate::envflag::flag("REBORN_NOISE0ZERO") => 0.5,
         _ => 0.0,
     }
 }

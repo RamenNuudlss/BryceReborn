@@ -50,7 +50,7 @@ impl LightLab {
         // The dialog is as large as its elements: 239 x 175 (real Light Lab, duck scene: title
         // bar from (521, 425), last column 759, last row 599). REBORN_LL_OLDSIZE: the old 240 x 176.
         let (mut w, mut h) = ui.elements.iter().fold((0, 0), |(w, h), e| (w.max(e.rect.right), h.max(e.rect.bottom)));
-        if std::env::var_os("REBORN_LL_OLDSIZE").is_some() || w <= 0 || h <= 0 {
+        if reborn_core::envflag::flag("REBORN_LL_OLDSIZE") || w <= 0 || h <= 0 {
             (w, h) = (240, 176);
         }
         let mut bg = Image { w: w as usize, h: h as usize, px: vec![[180, 180, 180, 255]; (w * h) as usize] };
@@ -90,7 +90,7 @@ impl LightLab {
     /// ours. REBORN_LL_BALL: the old ball-on-a-floor view.
     pub fn update_preview(&mut self) {
         use reborn_core::scene::{Camera, Object, Shape, Xform};
-        let ball = std::env::var_os("REBORN_LL_BALL").is_some();
+        let ball = reborn_core::envflag::flag("REBORN_LL_BALL");
         // REBORN_LLP=<camera height>,<fov>,<light y>,<light z>,<ambient>,<albedo>,<intensity x>: fitting aid.
         let p: Vec<f32> = std::env::var("REBORN_LLP").ok().map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_default();
         let g = |k: usize, d: f32| p.get(k).copied().unwrap_or(d);

@@ -117,7 +117,7 @@ impl Image {
     /// up the image), truncated to the pixel, wrapped, and blended bilinearly with pixels x + 1 and
     /// y + 1 by the fractions.
     pub fn sample_bryce(&self, u: f64, v: f64) -> [f32; 4] {
-        if std::env::var_os("REBORN_PICTFLOAT").is_some() {
+        if crate::envflag::flag("REBORN_PICTFLOAT") {
             return self.sample_bryce_float(u, v);
         }
         // 0x5c789a..0x5c7a64 and the texel blend 0x5c76f0: x = w u and y = h - h v are truncated toward
@@ -142,7 +142,7 @@ impl Image {
         // 159 (3, 124, 201, 96), column 0 white): at x 159.394, y 381.53 the colour is (50, 148, 211) and
         // the value 0.4941, a white share of 0.186 = 0.394 x (1 - 0.53); at x 159.973, y 381.549 (114,
         // 182, 225), 0.6510: 0.44 = 0.973 x (1 - 0.549). REBORN_PICTLOWERX reads x and x + 1 there too.
-        let (x2, x3) = if std::env::var_os("REBORN_PICTLOWERX").is_some() {
+        let (x2, x3) = if crate::envflag::flag("REBORN_PICTLOWERX") {
             (xi, x1)
         } else {
             let x2 = Self::wrap_bryce(x1 as i64 - 1, self.w);
@@ -196,7 +196,7 @@ impl Image {
     pub fn bump_bryce(&self, u: f64, v: f64) -> (f64, f64) {
         let x = (self.w as f64 * u).trunc() as i64;
         let y = (self.h as f64 - self.h as f64 * v).trunc() as i64;
-        if std::env::var_os("REBORN_PICTFLOAT").is_some() {
+        if crate::envflag::flag("REBORN_PICTFLOAT") {
             let at = |xi: i64, yi: i64| {
                 let xi = xi.rem_euclid(self.w as i64) as usize;
                 let yi = yi.rem_euclid(self.h as i64) as usize;
@@ -210,7 +210,7 @@ impl Image {
         let at = |xi: usize, yi: usize| self.px[yi * self.w + xi][3] as f64;
         let a = at(xi, yi);
         let x1 = (xi + 1) % self.w;
-        let x2 = if std::env::var_os("REBORN_PICTLOWERX").is_some() { xi } else { Self::wrap_bryce(x1 as i64 - 1, self.w) };
+        let x2 = if crate::envflag::flag("REBORN_PICTLOWERX") { xi } else { Self::wrap_bryce(x1 as i64 - 1, self.w) };
         ((a - at(x1, yi)) / 255.0, (at(x2, (yi + 1) % self.h) - a) / 255.0)
     }
 }

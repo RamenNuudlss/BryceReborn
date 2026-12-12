@@ -133,7 +133,7 @@ fn preset_curve(k: usize) -> Vec<(f64, f64)> {
 /// along the preset's drawn curve. REBORN_TR_OLD: the earlier stand-in easing functions.
 pub fn ease(k: usize, u: f64) -> f64 {
     let u = u.clamp(0.0, 1.0);
-    if std::env::var_os("REBORN_TR_OLD").is_none() {
+    if !reborn_core::envflag::flag("REBORN_TR_OLD") {
         let c = preset_curve(k);
         for w in c.windows(2) {
             let ((x0, y0), (x1, y1)) = (w[0], w[1]);
@@ -165,7 +165,7 @@ impl TimeRoom {
                 reborn_core::ui::copy_art(&mut bg.px, bg.w, bg.h, i, e.rect.left, e.rect.top);
             }
         }
-        let old = std::env::var_os("REBORN_TR_OLD").is_some();
+        let old = reborn_core::envflag::flag("REBORN_TR_OLD");
         // Real opens at 100 px a second whatever the animation's length: the duck (20 s) shows
         // 0.0 to 4.4 labelled every 40 px over the 463 px marker container (real/amb1 s4).
         let t1 = if old { dur.max(1.0) } else { 4.63 };
@@ -632,7 +632,7 @@ impl TimeRoom {
                     // the lab's own camera, not the scene camera): the lab camera goes back to its
                     // default place and turns to face the middle of the scene; its zoom and pan
                     // reset. See main.rs `tr_wire`. REBORN_TR_OLDFIT: only the zoom resets.
-                    "fit in view" if std::env::var_os("REBORN_TR_OLDFIT").is_some() => {
+                    "fit in view" if reborn_core::envflag::flag("REBORN_TR_OLDFIT") => {
                         self.pzoom = 1.0;
                         Some(TrAction::PreviewView)
                     }
@@ -647,7 +647,7 @@ impl TimeRoom {
                     // at (645, 470) with the cursor 10 px below, the horizon moves down 17.5 px
                     // every 1.75 s; 20 px below, 35 px). See `tick`. REBORN_TR_NOPAN: the old
                     // time-scale pan.
-                    "pan" if std::env::var_os("REBORN_TR_NOPAN").is_none() => {
+                    "pan" if !reborn_core::envflag::flag("REBORN_TR_NOPAN") => {
                         self.phold = Some(((x, y), (x, y), std::time::Instant::now()));
                         Some(TrAction::None)
                     }
@@ -655,11 +655,11 @@ impl TimeRoom {
                     // wireframe (real/pa: one press, no render). REBORN_TR_RENDERBTN: it renders.
                     // A drag in the preview orbits it (real/pj); see main.rs `tr_wire`.
                     // REBORN_TR_NOORBIT: it does nothing.
-                    "preview screen area" if std::env::var_os("REBORN_TR_NOORBIT").is_none() => {
+                    "preview screen area" if !reborn_core::envflag::flag("REBORN_TR_NOORBIT") => {
                         self.odrag = Some(((x, y), self.porbit));
                         Some(TrAction::None)
                     }
-                    "render preview" if std::env::var_os("REBORN_TR_RENDERBTN").is_none() => {
+                    "render preview" if !reborn_core::envflag::flag("REBORN_TR_RENDERBTN") => {
                         // A second press goes back to the view before (real/pk s25, s27).
                         self.pcam = !self.pcam;
                         Some(TrAction::PreviewView)
@@ -673,7 +673,7 @@ impl TimeRoom {
                     "drawer 6" => Some(TrAction::Transport("next")),
                     "drawer 7" => Some(TrAction::Transport("end")),
                     // Real duck capture (amb7): drawer 1 opens Animation Setup; drawer 8 changes nothing.
-                    "drawer 1" if std::env::var_os("REBORN_TR_NOSETUP").is_none() => Some(TrAction::SetupTime),
+                    "drawer 1" if !reborn_core::envflag::flag("REBORN_TR_NOSETUP") => Some(TrAction::SetupTime),
                     "drawer 1" | "drawer 8" => Some(TrAction::Redraw),
                     _ => None,
                 };

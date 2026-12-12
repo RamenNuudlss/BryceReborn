@@ -133,7 +133,7 @@ impl Writer {
     pub fn serialize(&self) -> Vec<u8> {
         // Bryce reads the document-settings block at the header's "last id": when new ids were
         // allocated above it, move that block up to stay last.
-        if std::env::var_os("REBORN_NODOCMOVE").is_none() {
+        if !crate::envflag::flag("REBORN_NODOCMOVE") {
             let last = be32(&self.header, 0x264);
             if self.allocated > last && self.blocks.contains_key(&last) {
                 let mut w2 = Writer { header: self.header.clone(), blocks: self.blocks.clone(), used: self.used.clone(), order: self.order.clone(), ntables: self.ntables, allocated: self.allocated, anchor: None };
@@ -650,7 +650,7 @@ pub fn remove_object(w: &mut Writer, ib: u32) {
     }
     // Free the class-list slot (only on request: freeing it shifts how later entries are read,
     // which moved grouped objects; Bryce's own deletes leave the slot and record in place).
-    if let Some(i) = inst.values().flatten().find(|i| i.ib == ib).copied().filter(|_| std::env::var_os("REBORN_FREESLOT").is_some()) {
+    if let Some(i) = inst.values().flatten().find(|i| i.ib == ib).copied().filter(|_| crate::envflag::flag("REBORN_FREESLOT")) {
         let mut lb = w.block(i.list).to_vec();
         lb[i.at..i.at + 60].fill(0);
         w.put_block(i.list, &lb);

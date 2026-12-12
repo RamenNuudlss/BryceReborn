@@ -82,14 +82,14 @@ pub fn heights_from_image(img: &Image, n: usize) -> HeightField {
 /// against the real editor capture correlates 0.98 flipped and 0.61 as stored.
 /// REBORN_TEDIT_ZDOWN draws row 0 at the top as before.
 fn flip_z() -> bool {
-    std::env::var_os("REBORN_TEDIT_ZDOWN").is_none()
+    !reborn_core::envflag::flag("REBORN_TEDIT_ZDOWN")
 }
 
 /// Copy an opaque image exactly. An alpha blend of a 255-alpha image floors 255/256 and left
 /// the editor 2 levels darker than the real one (128 -> 126 on the panel grey), as it did the
 /// Materials Lab. REBORN_TEDIT_BLENDART blends as before.
 fn copy(px: &mut [[u8; 4]], w: usize, h: usize, img: &Image, x: i32, y: i32) {
-    if std::env::var_os("REBORN_TEDIT_BLENDART").is_some() {
+    if reborn_core::envflag::flag("REBORN_TEDIT_BLENDART") {
         blit(px, w, h, img, x, y);
     } else {
         reborn_core::ui::blit_k(px, w, h, img, x, y, reborn_core::ui::OPAQUE, false);
@@ -112,7 +112,7 @@ impl TerrainEd {
         let filter_bg = ui.images.get("filter background").map(|i| opaque(i));
         let elev_bg = ui.images.get("elev background").map(|i| opaque(i));
         let pict_bg = ui.images.get("pictures background").map(|i| opaque(i));
-        let old_brush = std::env::var_os("REBORN_TEDIT_OLDBRUSH").is_some();
+        let old_brush = reborn_core::envflag::flag("REBORN_TEDIT_OLDBRUSH");
         let mut t = TerrainEd {
             tab: 0,
             filter: 0,
@@ -160,7 +160,7 @@ impl TerrainEd {
         let f = &self.field;
         let mut px = vec![[0u8, 0, 0, 255]; n * n];
         let flip = flip_z();
-        let linear = std::env::var_os("REBORN_TEDIT_LINEAR2D").is_some();
+        let linear = reborn_core::envflag::flag("REBORN_TEDIT_LINEAR2D");
         for y in 0..n {
             let fy = if flip { n - 1 - y } else { y };
             for x in 0..n {
@@ -456,7 +456,7 @@ impl TerrainEd {
         // "bracket middle" tiled, "bracket center" centred (y 128), "bracket bottom" ending at
         // the area's bottom (each placed to within 0.85 mean error). REBORN_TEDIT_NOLEGEND
         // leaves the art's own ramp.
-        if std::env::var_os("REBORN_TEDIT_NOLEGEND").is_none() {
+        if !reborn_core::envflag::flag("REBORN_TEDIT_NOLEGEND") {
             let mut put = |x: i32, y: i32, c: [u8; 4]| {
                 let (dx, dy) = (ox + x, oy + y);
                 if dx >= 0 && dy >= 0 && (dx as usize) < w && (dy as usize) < h {
@@ -513,12 +513,12 @@ impl TerrainEd {
         }
         // The real editor prints no resolution under the 2D view (oldcanyon capture);
         // REBORN_TEDIT_RESTEXT keeps the earlier "512x512" label.
-        if std::env::var_os("REBORN_TEDIT_RESTEXT").is_some() {
+        if reborn_core::envflag::flag("REBORN_TEDIT_RESTEXT") {
             text(px, ox + 340, oy + 300, &format!("{0}x{0}", self.field.res), [220, 220, 220, 255]);
         }
         // Time guide, scrubber and clock at TC_Y; the key stays the grey one in the background
         // art (unlike the lab's yellow key). REBORN_TEDIT_NOGUIDE leaves them out.
-        if let Some(tc) = self.time.as_ref().filter(|_| std::env::var_os("REBORN_TEDIT_NOGUIDE").is_none()) {
+        if let Some(tc) = self.time.as_ref().filter(|_| !reborn_core::envflag::flag("REBORN_TEDIT_NOGUIDE")) {
             tc.draw_guide(px, w, h, ox, oy + TC_Y, self.guide, false);
             // The clock sits 2 px higher than the guide's origin: at 413 + 45, as in the lab
             // (fitted on the capture).
@@ -535,7 +535,7 @@ impl TerrainEd {
         // the level is dragged. What Bryce's level means is not established; here it is the sea
         // level flattened on release. REBORN_TEDIT_OLDLEVEL draws the earlier blue line.
         if let Some(e) = self.ui.elements.iter().find(|e| e.name == "level control") {
-            let old = std::env::var_os("REBORN_TEDIT_OLDLEVEL").is_some();
+            let old = reborn_core::envflag::flag("REBORN_TEDIT_OLDLEVEL");
             let (x0, x1, y0, y1) = if old {
                 let y = e.rect.bottom - (self.level * e.rect.height() as f32) as i32;
                 (e.rect.left, e.rect.right, y, y + 1)
@@ -676,7 +676,7 @@ impl TerrainEd {
                 "level control" => {
                     // The marker follows the mouse: down raises the level (REBORN_TEDIT_OLDLEVEL: up).
                     let d = (y - ly) as f32 / 68.0;
-                    self.level = (self.level + if std::env::var_os("REBORN_TEDIT_OLDLEVEL").is_some() { -d } else { d }).clamp(0.0, 1.0)
+                    self.level = (self.level + if reborn_core::envflag::flag("REBORN_TEDIT_OLDLEVEL") { -d } else { d }).clamp(0.0, 1.0)
                 }
                 _ => {}
             }
@@ -770,7 +770,7 @@ impl TerrainEd {
 
 /// REBORN_TEDIT_RENDERPREVIEW: the earlier ray-traced preview on a sky-coloured rectangle.
 fn old_preview() -> bool {
-    std::env::var_os("REBORN_TEDIT_RENDERPREVIEW").is_some()
+    reborn_core::envflag::flag("REBORN_TEDIT_RENDERPREVIEW")
 }
 
 /// Lab-coordinate area of the 3D preview: (left, top, width, height), under the elevation panel.
@@ -866,7 +866,7 @@ fn preview_iso(f: &HeightField) -> Image {
 /// REBORN_TEDIT_ISOPREVIEW: the earlier fitted triangle preview (preview_iso) instead of the
 /// exe's voxel renderer below.
 fn iso_preview() -> bool {
-    std::env::var_os("REBORN_TEDIT_ISOPREVIEW").is_some()
+    reborn_core::envflag::flag("REBORN_TEDIT_ISOPREVIEW")
 }
 
 /// The resting 3D preview's plate in its 256 x 192 target, as 16.16 screen points with map

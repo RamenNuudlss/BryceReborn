@@ -57,12 +57,12 @@ fn holes_mode() -> Option<u8> {
 
 fn old_diag() -> bool {
     static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *V.get_or_init(|| std::env::var_os("REBORN_OLDDIAG").is_some())
+    *V.get_or_init(|| crate::envflag::flag("REBORN_OLDDIAG"))
 }
 
 fn old_grid() -> bool {
     static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *V.get_or_init(|| std::env::var_os("REBORN_OLDGRID").is_some())
+    *V.get_or_init(|| crate::envflag::flag("REBORN_OLDGRID"))
 }
 
 #[derive(Clone)]
@@ -95,7 +95,7 @@ impl TerrainShape {
         // horizontal unit vector that all but vanishes beside a flat one once the frame's y scale (65535 per
         // box height) is applied: the tilt of a cliff stays inside the cliff's own cell. REBORN_TERRNORMOLD
         // keeps the unnormalised gradients blended over the triangle.
-        let raw = std::env::var_os("REBORN_TERRNORMOLD").is_none();
+        let raw = !crate::envflag::flag("REBORN_TERRNORMOLD");
         for z in 0..n {
             for x in 0..n {
                 if raw {
@@ -128,7 +128,7 @@ impl TerrainShape {
         let g = grid_scale(n);
         let q = (p - self.min) / self.size;
         let (fx, fz) = (q.x * g, q.z * g);
-        if std::env::var_os("REBORN_TERRDEBUG").is_some() {
+        if crate::envflag::flag("REBORN_TERRDEBUG") {
             eprintln!("terrain contains: q {q:.4} fx {fx:.2} fz {fz:.2} of {s} flipped {flipped} h {:?}", (0.0..=s).contains(&fx).then(|| self.field.get((fx as usize).min(n - 1), (fz.max(0.0) as usize).min(n - 1))));
         }
         if !(0.0..=s).contains(&fx) || !(0.0..=s).contains(&fz) || q.y < 0.0 || (flipped && q.y > 1.0) {
@@ -247,7 +247,7 @@ impl TerrainShape {
                         // whole triangles dropped. REBORN_CLIPTRIS drops triangles with a vertex outside instead.
                         if holes_mode().is_none() {
                             let out = |h: f32| h < self.clip.0 || h > self.clip.1;
-                            if std::env::var_os("REBORN_CLIPTRIS").is_some() {
+                            if crate::envflag::flag("REBORN_CLIPTRIS") {
                                 if out(a.y) || out(b.y) || out(c.y) {
                                     continue;
                                 }
@@ -261,9 +261,9 @@ impl TerrainShape {
                         // workdata/disktreep.sh animatecamera 373 208: Bryce meets the water at (-0.21952590,
                         // 0.08789062, -4.11266417) first and the terrain 0.0004 under it). REBORN_TERRSLACK
                         // keeps the old test.
-                        let take = if all.is_some() { t >= tmin - 1e-3 && t <= tmax + 1e-3 } else { t > 1e-4 && t <= tmax + 1e-3 && (t <= t_max || std::env::var_os("REBORN_TERRSLACK").is_some()) && best.map_or(true, |(bt, _)| t < bt) };
+                        let take = if all.is_some() { t >= tmin - 1e-3 && t <= tmax + 1e-3 } else { t > 1e-4 && t <= tmax + 1e-3 && (t <= t_max || crate::envflag::flag("REBORN_TERRSLACK")) && best.map_or(true, |(bt, _)| t < bt) };
                         if take {
-                            let nl = if std::env::var_os("REBORN_TERRNORMOLD").is_none() {
+                            let nl = if !crate::envflag::flag("REBORN_TERRNORMOLD") {
                                 // The four corner normals of the cell, blended bilinearly at the hit's
                                 // position in the cell and normalised (0x5dec50..0x5ded46), then from the raw
                                 // frame to the local one: x, z cells -> box, y height units -> box.
@@ -421,7 +421,7 @@ impl Object {
                 q * q + l.y * l.y < tube * tube
             }
             Shape::Terrain(t) => {
-                let flipped = std::env::var_os("REBORN_TERRLOCALIN").is_none() && self.xform.as_ref().is_some_and(|x| (x.to_local * Vec3::Y).y < 0.0);
+                let flipped = !crate::envflag::flag("REBORN_TERRLOCALIN") && self.xform.as_ref().is_some_and(|x| (x.to_local * Vec3::Y).y < 0.0);
                 t.contains_dir(l, flipped)
             }
             Shape::Mesh(_) | Shape::Disk | Shape::Square => false,
@@ -607,7 +607,7 @@ impl Object {
                 // so x and z tie exactly, and the centre column shows the -z face (antialiased toward
                 // the +x face: 125 between 50 and 151). The later axis wins.
                 // REBORN_CUBETIE_X: x first, as before.
-                let x_first = std::env::var_os("REBORN_CUBETIE_X").is_some();
+                let x_first = crate::envflag::flag("REBORN_CUBETIE_X");
                 let n = if x_first && tv.x == t {
                     Vec3::new(-ray.d.x.signum(), 0.0, 0.0)
                 } else if tv.z == t {
@@ -685,7 +685,7 @@ fn torus(ray: &Ray, t_max: f32, rr: f64, r: f64) -> Option<(f32, Vec3)> {
         // 0.001077, -2.872598) crosses Torus 1's rim at (2.318907, 4.134351, -1.481227) and (2.257467,
         // 4.263037, -1.437908), 0.149 apart, and comes back with T 0.009835; ours stepped over the chord and
         // lit the floor. REBORN_TORUSNOGRAZE keeps the plain walk.
-        if fa > 0.0 && fb > 0.0 && std::env::var_os("REBORN_TORUSNOGRAZE").is_none() {
+        if fa > 0.0 && fb > 0.0 && !crate::envflag::flag("REBORN_TORUSNOGRAZE") {
             let fm = f(0.5 * (a + nb));
             if fm < fa.min(fb) {
                 // Ternary search for the minimum of f on [a, nb].
@@ -718,7 +718,7 @@ fn torus(ray: &Ray, t_max: f32, rr: f64, r: f64) -> Option<(f32, Vec3)> {
 /// REBORN_F32SHAPES: solve spheres, cylinders and cones in single precision as before.
 fn f32_shapes() -> bool {
     static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *F.get_or_init(|| std::env::var_os("REBORN_F32SHAPES").is_some())
+    *F.get_or_init(|| crate::envflag::flag("REBORN_F32SHAPES"))
 }
 
 /// Capped cylinder or cone in the unit cube, solved in doubles (see the sphere).
@@ -732,7 +732,7 @@ fn cyl_cone(ray: &Ray, t_max: f32, cone: bool) -> Option<(f32, Vec3)> {
 /// REBORN_XFORM32: ignore the double-precision placements.
 fn xform32() -> bool {
     static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *F.get_or_init(|| std::env::var_os("REBORN_XFORM32").is_some())
+    *F.get_or_init(|| crate::envflag::flag("REBORN_XFORM32"))
 }
 
 fn cyl_cone64(o: glam::DVec3, d: glam::DVec3, t_max: f64, cone: bool) -> Option<(f64, glam::DVec3)> {
@@ -904,7 +904,7 @@ impl Camera {
     /// REBORN_RAYF32 keeps the single-precision ray.
     pub fn ray64(&self, sx: f64, sy: f64, aspect: f64) -> Ray {
         use glam::DVec3;
-        if std::env::var_os("REBORN_RAYF32").is_some() {
+        if crate::envflag::flag("REBORN_RAYF32") {
             return self.ray(sx as f32, sy as f32, aspect as f32);
         }
         // The camera itself in the record's doubles where we have them: its position, axes and field of
@@ -914,7 +914,7 @@ impl Camera {
         // and returns (0.077256, 0.350600, 0.348457); ours traced along exactly that ray agrees, (0.0773,
         // 0.3506, 0.3484), but our own centre ray was (0.166103929, -0.109937795, 0.979960799) and returned
         // (0.0317, 0.1236, 0.1484). REBORN_CAMF32 keeps the single-precision camera.
-        let hi = self.hi.filter(|_| std::env::var_os("REBORN_CAMF32").is_none());
+        let hi = self.hi.filter(|_| !crate::envflag::flag("REBORN_CAMF32"));
         let pos64 = hi.map_or(self.position.as_dvec3(), |h| h.pos);
         let fwd = hi.map_or_else(|| (self.target.as_dvec3() - self.position.as_dvec3()).normalize(), |h| h.fwd);
         let up0 = hi.map_or_else(|| self.up.map_or(DVec3::Y, |u| u.as_dvec3()), |h| h.up);
@@ -923,11 +923,11 @@ impl Camera {
         let fov = hi.map_or((self.fov_deg as f64).to_radians(), |h| h.fov);
         let (zoom, pan) = hi.map_or(((self.zoom.0 as f64, self.zoom.1 as f64), (self.pan.0 as f64, self.pan.1 as f64)), |h| (h.zoom, h.pan));
         let t = (fov * 0.5).tan();
-        let (mut hx, mut hy) = if self.fov_horizontal && std::env::var_os("REBORN_FOVDIAG").is_none() {
+        let (mut hx, mut hy) = if self.fov_horizontal && !crate::envflag::flag("REBORN_FOVDIAG") {
             let hx = (fov * 0.4).tan();
             (hx, hx / aspect)
         } else if self.fov_horizontal {
-            let a = if std::env::var_os("REBORN_FOV43").is_some() { 4.0 / 3.0 } else { aspect };
+            let a = if crate::envflag::flag("REBORN_FOV43") { 4.0 / 3.0 } else { aspect };
             let diag = (1.0 + a * a).sqrt();
             (t * aspect / diag, t / diag)
         } else {
@@ -952,7 +952,7 @@ impl Camera {
         // creatingobjectscompleted 1.4976e-5 (all 60 degrees at 4:3, hy 0.33392); thelight (fov 1.02387)
         // 1.536e-5 (hy 0.32570); technocity (640 x 384, hy 0.26714) 1.871e-5: each 5.000e-6 / hy.
         // REBORN_EYEATPOS starts the rays at the position itself.
-        let o64 = if std::env::var_os("REBORN_EYEATPOS").is_some() { pos64 } else { pos64 - fwd * (5e-6 / hy) };
+        let o64 = if crate::envflag::flag("REBORN_EYEATPOS") { pos64 } else { pos64 - fwd * (5e-6 / hy) };
         let ray = Ray { o: o64.as_vec3(), d: d.as_vec3() };
         LAST_EYE.with(|e| e.set(Some(ray.o)));
         RAY64.with(|r| r.set(Some((ray.o, ray.d, o64, d))));
@@ -968,7 +968,7 @@ impl Camera {
         let t = (self.fov_deg.to_radians() * 0.5).tan();
         // Bryce measures its field of view across the image diagonal (fitted against original
         // renders: a 60 degree camera spans 0.8 * tan(30 deg) horizontally at 4:3).
-        let (mut hx, mut hy) = if self.fov_horizontal && std::env::var_os("REBORN_FOVDIAG").is_none() {
+        let (mut hx, mut hy) = if self.fov_horizontal && !crate::envflag::flag("REBORN_FOVDIAG") {
             // Bryce's projection (0x52e150, checked against primary rays captured from Bryce under
             // a debugger in technocity): half-width tan(0.4·fov) whatever the proportions, and
             // square pixels.
@@ -977,7 +977,7 @@ impl Camera {
         } else if self.fov_horizontal {
             // REBORN_FOV43: the vertical extent is that of a 4:3 frame whatever the document's
             // proportions (tested against square and wide documents).
-            let a = if std::env::var_os("REBORN_FOV43").is_some() { 4.0 / 3.0 } else { aspect };
+            let a = if crate::envflag::flag("REBORN_FOV43") { 4.0 / 3.0 } else { aspect };
             let diag = (1.0 + a * a).sqrt();
             (t * aspect / diag, t / diag)
         } else {
@@ -1062,7 +1062,7 @@ pub enum LightKind {
 /// Whether parallel lights light a square column (`Light::column`). REBORN_OLDPARALLEL: an imported
 /// C3dCubeLight as a square spotlight and a new parallel light everywhere, as before.
 pub fn parallel_columns() -> bool {
-    std::env::var_os("REBORN_OLDPARALLEL").is_none()
+    !crate::envflag::flag("REBORN_OLDPARALLEL")
 }
 
 impl Light {
@@ -1106,7 +1106,7 @@ impl Light {
             return self.column(p);
         }
         match (self.apex, self.cone) {
-            (Some(a), Some((_, false))) if std::env::var_os("REBORN_OLDBEAM").is_none() => self.beam(p - a),
+            (Some(a), Some((_, false))) if !crate::envflag::flag("REBORN_OLDBEAM") => self.beam(p - a),
             _ => self.beam(d),
         }
     }
@@ -1116,7 +1116,7 @@ impl Light {
         let Some((to_local, square)) = self.cone else { return 1.0 };
         let env = |k: &str, v: f32| std::env::var(k).ok().and_then(|s| s.parse().ok()).unwrap_or(v);
         let l = to_local * d;
-        if !square && std::env::var_os("REBORN_OLDBEAM").is_none() {
+        if !square && !crate::envflag::flag("REBORN_OLDBEAM") {
             // Bryce's cone light (0x539bc0): in the light's local frame, from the apex at y = 1,
             // cos = -normalize(p - apex).y; dark outside 26.57° (cos 0.8944); softness S scales the
             // intensity by t^S with t running 0..1 from the edge to the axis.
@@ -1157,7 +1157,7 @@ impl Light {
     pub fn mat_tint(&self, p: Vec3) -> Vec3 {
         let Some(m) = &self.mat else { return Vec3::ONE };
         let (mw, c) = self.mat_frame;
-        if std::env::var_os("REBORN_LIGHTTEXWORLD").is_some() || mw.determinant().abs() < 1e-12 {
+        if crate::envflag::flag("REBORN_LIGHTTEXWORLD") || mw.determinant().abs() < 1e-12 {
             return m.color_at(p, Vec3::Y);
         }
         let inv = mw.inverse();
@@ -1166,7 +1166,7 @@ impl Light {
             // onto the base plane y = -1 (s = -2 / v.y, 0x6282d0), mapped back with the object
             // matrix (0x604cb0); the normal is the transformed (0, -1, 0).
             let v = (inv * (p - c) - Vec3::Y).normalize_or_zero();
-            if v.y.abs() > 1e-12 && std::env::var_os("REBORN_CONETEXSPHERE").is_none() {
+            if v.y.abs() > 1e-12 && !crate::envflag::flag("REBORN_CONETEXSPHERE") {
                 let s = -2.0 / v.y;
                 let q = c + mw * Vec3::new(s * v.x, -1.0, s * v.z);
                 let n = (inv.transpose() * Vec3::NEG_Y).normalize_or_zero();
@@ -1299,7 +1299,7 @@ thread_local! {
 /// The doubles behind `ray` when it is in the precision lane (see RAY64).
 pub fn ray64_of(ray: &Ray) -> Option<(glam::DVec3, glam::DVec3)> {
     static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *OFF.get_or_init(|| std::env::var_os("REBORN_NOLANE64").is_some()) {
+    if *OFF.get_or_init(|| crate::envflag::flag("REBORN_NOLANE64")) {
         return None;
     }
     RAY64.with(|r| r.get()).filter(|(o, d, _, _)| *o == ray.o && *d == ray.d).map(|(_, _, o, d)| (o, d))
@@ -1373,9 +1373,9 @@ impl Scene {
                 }
                 // Meshes return the smoothed normal on the viewer's side of the hit triangle (Mesh::intersect),
                 // which at a silhouette can tilt away from the ray: such a hit is still a front hit.
-                let front = if matches!(obj.shape, Shape::Terrain(_)) && std::env::var_os("REBORN_SMOOTHFACING").is_none() {
+                let front = if matches!(obj.shape, Shape::Terrain(_)) && !crate::envflag::flag("REBORN_SMOOTHFACING") {
                     TERRAIN_FRONT.with(|f| f.get())
-                } else if matches!(obj.shape, Shape::Mesh(_)) && std::env::var_os("REBORN_MESHSMOOTHFACE").is_none() {
+                } else if matches!(obj.shape, Shape::Mesh(_)) && !crate::envflag::flag("REBORN_MESHSMOOTHFACE") {
                     Some(true)
                 } else {
                     None
@@ -1390,16 +1390,16 @@ impl Scene {
                 // (-1.95663354, 3.40698230, 3.65354459), already above Cone 1's base, hits the cone at
                 // (-1.95599924, 3.42948355, 3.67907497), geometric normal (0.092944, 0.916811, 0.388355)
                 // along the ray, colour 0.0494. REBORN_CULLALL culls for every ray as before.
-                if std::env::var_os("REBORN_SEEINNER").is_none() && back && obj.material.volume.is_none() && obj.material.transparency < 0.5
-                    && (ray.o == self.camera.eye() || std::env::var_os("REBORN_CULLALL").is_some())
+                if !crate::envflag::flag("REBORN_SEEINNER") && back && obj.material.volume.is_none() && obj.material.transparency < 0.5
+                    && (ray.o == self.camera.eye() || crate::envflag::flag("REBORN_CULLALL"))
                     && ENTERED.with(|e| e.get()) != Some(i)
                     && !ENTERED_FUZZY.with(|e| e.borrow().contains(&i))
                     // A terrain is a surface, not a solid: its faces stop a ray from either side. gdb ray
                     // tree, sulfurplanet pixel (60, 380): the sun shadow ray from the terrain hit (−1.964,
                     // 0.134, −9.435) is stopped by the same terrain at (−1.948, 0.134, −9.444) (T 0), a
                     // face that points along the ray. REBORN_TERRCULL skips such faces as before.
-                    && (!matches!(obj.shape, Shape::Terrain(_)) || std::env::var_os("REBORN_TERRCULL").is_some())
-                    && (!matches!(obj.shape, Shape::Plane { .. }) || std::env::var_os("REBORN_PLANECULL").is_some())
+                    && (!matches!(obj.shape, Shape::Terrain(_)) || crate::envflag::flag("REBORN_TERRCULL"))
+                    && (!matches!(obj.shape, Shape::Plane { .. }) || crate::envflag::flag("REBORN_PLANECULL"))
                 {
                     continue;
                 }
@@ -1412,7 +1412,7 @@ impl Scene {
                 // the back-face bump rule it made duck worse.) REBORN_NOMESHGEO keeps the smoothed side.
                 let geo = match &obj.shape {
                     Shape::Terrain(_) => front.and(TERRAIN_GEO.with(|f| f.get())),
-                    Shape::Mesh(_) if std::env::var_os("REBORN_NOMESHGEO").is_none() => Some(crate::mesh::LAST_GEO.with(|c| c.get())).filter(|g| *g != Vec3::ZERO),
+                    Shape::Mesh(_) if !crate::envflag::flag("REBORN_NOMESHGEO") => Some(crate::mesh::LAST_GEO.with(|c| c.get())).filter(|g| *g != Vec3::ZERO),
                     _ => None,
                 }
                 .map(|g| match &obj.xform {
@@ -1424,7 +1424,7 @@ impl Scene {
                 best64 = LAST64.with(|l| l.get()).map(|(t64, n64)| (i, t64, n64));
             }
         }
-        if std::env::var_os("REBORN_NOCSG").is_none() {
+        if !crate::envflag::flag("REBORN_NOCSG") {
             for g in groups {
                 let interval = std::env::var("REBORN_CSGINTERVAL").ok();
                 let plain = !self.csg_sub.iter().any(|(c, p, _)| *c == g || *p == g);
@@ -1500,7 +1500,7 @@ impl Scene {
         // eteggs' Group 2 (Terrain 1 positive, seven disjoint spheres intersect): Bryce's camera rays hit
         // the group on the terrain inside each sphere (gdb at 0x5e4865), which an "inside every
         // intersect member" rule would leave empty. REBORN_CSGALLINTERSECT keeps the old rule.
-        let all = std::env::var_os("REBORN_CSGALLINTERSECT").is_some();
+        let all = crate::envflag::flag("REBORN_CSGALLINTERSECT");
         let (mut pos, mut any_int, mut in_int) = (false, false, false);
         for o in &self.objects {
             match o.csg {
@@ -1565,7 +1565,7 @@ impl Scene {
             // along it; with the surface listed first whatever the direction the plane had no span there
             // and the ray went free, lighting the wall. REBORN_PLANECROSSORDER keeps the old order.
             let (a, b) = (((*y - lo.y) / ld.y, n), ((*y - 1.0e6 - lo.y) / ld.y, -n));
-            return if a.0 <= b.0 || std::env::var_os("REBORN_PLANECROSSORDER").is_some() { vec![a, b] } else { vec![b, a] };
+            return if a.0 <= b.0 || crate::envflag::flag("REBORN_PLANECROSSORDER") { vec![a, b] } else { vec![b, a] };
         }
         // A terrain lists all its crossings in one pass: the stepping walk below needs 2e-4 between two
         // crossings and lost one of a close pair. gdb, eteggs' Render to Disk pixel (232, 334)
@@ -1576,7 +1576,7 @@ impl Scene {
         // (1.13338798, 1.01132799, 2.08097318), t 2.4545 (T 0, sand (0.5449, 0.4922, 0.3838)). Ours listed
         // eight (1.9820285 once), had the ray outside there and let it pass: (0.6772, 0.6117, 0.4367).
         // REBORN_CSGTERRWALK keeps the stepping walk.
-        if let (Shape::Terrain(t), true) = (&o.shape, std::env::var_os("REBORN_CSGTERRWALK").is_none()) {
+        if let (Shape::Terrain(t), true) = (&o.shape, !crate::envflag::flag("REBORN_CSGTERRWALK")) {
             let hits: Vec<(f32, Vec3, Vec3)> = match &o.xform {
                 Some(x) => {
                     let tt = x.to_local.transpose();
@@ -1591,7 +1591,7 @@ impl Scene {
         // Both walks start a little beyond the origin on the other side, so that a crossing within the
         // intersection routine's own minimum distance of the origin (a shadow ray starts 1e-4 off the
         // surface it left) is always listed, on its proper side. REBORN_CSGWALK0 starts both at the origin.
-        let lead = if std::env::var_os("REBORN_CSGWALK0").is_some() { 0.0 } else { 4.0 * step };
+        let lead = if crate::envflag::flag("REBORN_CSGWALK0") { 0.0 } else { 4.0 * step };
         let walk = |dir: Vec3| {
             let mut out: Vec<(f32, Vec3)> = Vec::new();
             let start = ray.o - dir * lead;
@@ -1657,7 +1657,7 @@ impl Scene {
             };
             present[r] = true;
             let hits = self.csg_crossings(i, ray);
-            if std::env::var_os("REBORN_CSGDEBUG").is_some() {
+            if crate::envflag::flag("REBORN_CSGDEBUG") {
                 eprintln!("csg member {i} {} role {r} crossings {:?}", o.name, hits.iter().map(|h| h.0).collect::<Vec<_>>());
             }
             any_pos |= r == 0 && !hits.is_empty();
@@ -1754,7 +1754,7 @@ impl Scene {
             pos = v;
         }
         let tmin = 1e-4 / ray.d.length().max(1e-9);
-        if std::env::var_os("REBORN_CSGDEBUG").is_some() {
+        if crate::envflag::flag("REBORN_CSGDEBUG") {
             for e in &pos {
                 eprintln!("  csg {g:#x}: t {:.5} k {} owner {} n {:.3}", e.t, e.k, self.objects[e.owner].name, e.n);
             }
@@ -1780,10 +1780,10 @@ impl Scene {
             // 0.251, -0.347) and lit the wall: (0.1096, 0.0862, 0.0673). REBORN_CSGNOFRONT: side from the
             // smoothed normal.
             let exact = CSG_GEO.with(|c| c.borrow().iter().find(|g| g.0 == e.pos && g.1 == e.t).map(|g| g.2));
-            let front = exact.filter(|_| std::env::var_os("REBORN_CSGNOFRONT").is_none() && std::env::var_os("REBORN_CSGNOGEO").is_none()).map(|g| g.dot(ray.d) < 0.0);
-            if exact.is_some() && std::env::var_os("REBORN_CSGNOGEO").is_none() {
+            let front = exact.filter(|_| !crate::envflag::flag("REBORN_CSGNOFRONT") && !crate::envflag::flag("REBORN_CSGNOGEO")).map(|g| g.dot(ray.d) < 0.0);
+            if exact.is_some() && !crate::envflag::flag("REBORN_CSGNOGEO") {
                 geo = exact;
-            } else if matches!(self.objects[e.pos].shape, Shape::Terrain(_)) && std::env::var_os("REBORN_CSGNOGEO").is_none() {
+            } else if matches!(self.objects[e.pos].shape, Shape::Terrain(_)) && !crate::envflag::flag("REBORN_CSGNOGEO") {
                 let o = &self.objects[e.pos];
                 TERRAIN_GEO.with(|f| f.set(None));
                 if o.intersect(&Ray { o: ray.o + ray.d * (e.t - 1e-3), d: ray.d }, 4e-3).is_some() {
@@ -1796,7 +1796,7 @@ impl Scene {
             // A closed negative member's face is seen from inside that member: its outward normal points
             // away from the viewer, and the hit is a front face of what remains, so the normal is turned
             // (terrains, open sheets, keep theirs). REBORN_CSGMEMBERN keeps the member's normal.
-            let n = if self.objects[e.pos].csg.is_some_and(|(_, r)| r == Role::Negative) && !matches!(self.objects[e.pos].shape, Shape::Terrain(_) | Shape::Plane { .. }) && std::env::var_os("REBORN_CSGMEMBERN").is_none() { -e.n } else { e.n };
+            let n = if self.objects[e.pos].csg.is_some_and(|(_, r)| r == Role::Negative) && !matches!(self.objects[e.pos].shape, Shape::Terrain(_) | Shape::Plane { .. }) && !crate::envflag::flag("REBORN_CSGMEMBERN") { -e.n } else { e.n };
             Hit { t: e.t, n, obj: e.owner, front, geo, back: false }
         })
     }
@@ -1822,7 +1822,7 @@ impl Scene {
             }
             let p_in = self.csg_inside(g, ray.o + ray.d * (th - eps));
             let p_out = self.csg_inside(g, ray.o + ray.d * (th + eps));
-            if std::env::var_os("REBORN_CSGDEBUG").is_some() {
+            if crate::envflag::flag("REBORN_CSGDEBUG") {
                 eprintln!("  csg {g:#x}: member {i} {} t {th:.5} n {n:.3} before {p_in} after {p_out}", self.objects[i].name);
             }
             if p_in != p_out {

@@ -91,7 +91,7 @@ impl Projector {
         let right = up0.cross(fwd).normalize();
         let up = fwd.cross(right);
         let t = (cam.fov_deg.to_radians() * 0.5).tan();
-        let (hx, hy) = if cam.fov_horizontal && std::env::var_os("REBORN_FOVDIAG").is_none() {
+        let (hx, hy) = if cam.fov_horizontal && !crate::envflag::flag("REBORN_FOVDIAG") {
             // Same projection as the renderer (Bryce 0x52e150).
             let hx = (cam.fov_deg.to_radians() * 0.4).tan();
             (hx, hx / aspect)
@@ -217,7 +217,7 @@ fn plot(px: &mut [[u8; 4]], w: usize, h: usize, x: i32, y: i32, c: [u8; 4], a: f
     // 7839 +2 against 247 -1).
     if !max && d[3] == 255 && ON_PAPER.with(|o| o.get()) {
         let ai = (a * 256.0) as i32;
-        if std::env::var_os("REBORN_WIRE_CHANBLEND").is_some() {
+        if crate::envflag::flag("REBORN_WIRE_CHANBLEND") {
             for k in 0..3 {
                 let v = d[k] as i32;
                 d[k] = (v + (((c[k] as i32 - v) * ai) >> 8)).clamp(0, 255) as u8;
@@ -265,7 +265,7 @@ fn bryce_blend(d: u32, c: u32, a: i32) -> u32 {
 
 /// Whether lines are drawn with Bryce's own rasteriser (see `line`). REBORN_WIRE_OLDRASTER: ours.
 pub fn bryce_raster() -> bool {
-    std::env::var_os("REBORN_WIRE_OLDRASTER").is_none()
+    !crate::envflag::flag("REBORN_WIRE_OLDRASTER")
 }
 
 /// Bryce's 2D line clip (0x5e0860, called from 0x5d33c0 before the rasteriser): Cohen-Sutherland
@@ -319,7 +319,7 @@ fn clip2d(mut a: (f32, f32), mut b: (f32, f32), w: usize, h: usize) -> Option<((
 
 fn line(px: &mut [[u8; 4]], w: usize, h: usize, pen: Pen, a: (f32, f32), b: (f32, f32), c: [u8; 4]) {
     // REBORN_WIRE_NOCLIP2D: no clip, every pixel inside the image is drawn.
-    let (a, b) = if pen.aa && bryce_raster() && std::env::var_os("REBORN_WIRE_NOCLIP2D").is_none() {
+    let (a, b) = if pen.aa && bryce_raster() && !crate::envflag::flag("REBORN_WIRE_NOCLIP2D") {
         match clip2d(a, b, w, h) {
             Some(s) => s,
             None => return,
@@ -327,7 +327,7 @@ fn line(px: &mut [[u8; 4]], w: usize, h: usize, pen: Pen, a: (f32, f32), b: (f32
     } else {
         (a, b)
     };
-    if std::env::var_os("REBORN_WIRE_LINEDUMP").is_some() {
+    if crate::envflag::flag("REBORN_WIRE_LINEDUMP") {
         // Measuring aid: each clipped line's ends, as real's 0x5e1490 arguments (rasprobe3.sh).
         eprintln!("line {:.3} {:.3} {:.3} {:.3} c {:02x}{:02x}{:02x}", a.0, a.1, b.0, b.1, c[0], c[1], c[2]);
     }
@@ -341,8 +341,8 @@ fn line(px: &mut [[u8; 4]], w: usize, h: usize, pen: Pen, a: (f32, f32), b: (f32
     // REBORN_WIRE_CAMWU: the camera's dots from the Wu line's start, as before.
     let mask_ok = pen.dash == 0
         || pen.dash >= 4
-        || (pen.dash == 2 && std::env::var_os("REBORN_WIRE_NEGWU").is_none())
-        || (pen.dash == 1 && std::env::var_os("REBORN_WIRE_CAMWU").is_none());
+        || (pen.dash == 2 && !crate::envflag::flag("REBORN_WIRE_NEGWU"))
+        || (pen.dash == 1 && !crate::envflag::flag("REBORN_WIRE_CAMWU"));
     if pen.aa && bryce_raster() && mask_ok {
         // Bryce's own anti-aliased line (0x5e1490: x-major 0x5e1020, y-major 0x5e0b60), in 16.16
         // fixed point (scale at 0x6379a0): ends ordered along the major axis; the first pixel,
@@ -422,7 +422,7 @@ fn line(px: &mut [[u8; 4]], w: usize, h: usize, pen: Pen, a: (f32, f32), b: (f32
         // Pixel k is centred on coordinate k (real duck: the horizon at y 552.0 fills row 552 alone,
         // where centres at k + 0.5 split it between rows 551 and 552). REBORN_WIRE_HALFPX: centres at
         // k + 0.5.
-        let o = if std::env::var_os("REBORN_WIRE_HALFPX").is_some() { 0.5 } else { 0.0 };
+        let o = if crate::envflag::flag("REBORN_WIRE_HALFPX") { 0.5 } else { 0.0 };
         let x0 = (a.0 - o).round() as i32;
         let x1 = (b.0 - o).round() as i32;
         for x in x0..=x1 {
@@ -475,7 +475,7 @@ pub fn local_bounds(shape: &Shape) -> Option<(Vec3, Vec3)> {
 /// Whether square spotlights and parallel lights are drawn and boxed as real Bryce does (below).
 /// REBORN_WIRE_OLDSQUARE: a square spotlight as a spotlight, a parallel light as a star, as before.
 pub fn square_lights() -> bool {
-    std::env::var_os("REBORN_WIRE_OLDSQUARE").is_none()
+    !crate::envflag::flag("REBORN_WIRE_OLDSQUARE")
 }
 
 /// A light's matrix and centre as Bryce's box functions take them (br3's `*_light_points`): an
@@ -506,7 +506,7 @@ pub fn light_frame(l: &crate::scene::Light) -> (Mat3, Vec3) {
     // our 2 x 2 x 2 volume cone, its axis drawn on below the base. REBORN_WIRE_LIGHTREC: the
     // record's cube as it is.
     let (mw, c) = light_record(l);
-    if l.mat_frame != (Mat3::IDENTITY, Vec3::ZERO) && std::env::var_os("REBORN_WIRE_LIGHTREC").is_some() {
+    if l.mat_frame != (Mat3::IDENTITY, Vec3::ZERO) && crate::envflag::flag("REBORN_WIRE_LIGHTREC") {
         return (mw, c);
     }
     match l.kind {
@@ -556,7 +556,7 @@ fn light_outline(l: &crate::scene::Light) -> Vec<(Vec3, Vec3)> {
     // (sin 60k, -1, cos 60k), each vertex joined to the next and to the apex (0, 1, 0), then the axis
     // (0, 0, 0) .. (0, -2, 0); here in the box frame (x, z halved, y (r + 0.5) / 3).
     // REBORN_WIRE_SQUARECONE: the four-sided pyramid fitted to the duck capture before.
-    if l.cone.is_some() && std::env::var_os("REBORN_WIRE_SQUARECONE").is_none() {
+    if l.cone.is_some() && !crate::envflag::flag("REBORN_WIRE_SQUARECONE") {
         let apex = Vec3::new(0.0, 0.5, 0.0);
         let h = |k: usize| {
             let a = (k % 6) as f32 * std::f32::consts::FRAC_PI_3;
@@ -607,7 +607,7 @@ pub fn light_box(l: &crate::scene::Light) -> [Vec3; 8] {
     // (0, -2, 0) and the cross points at y -1 below, in the record frame, not the hexagon drawn).
     // Unturned, that is the 2 x 3 x 2 box of a new spotlight (duck). REBORN_LIGHTBOX_OWN:
     // the light's own turned box for cone lights too.
-    if l.cone.is_some() && !(square_lights() && l.kind == LightKind::SquareSpot) && std::env::var_os("REBORN_LIGHTBOX_OWN").is_none() {
+    if l.cone.is_some() && !(square_lights() && l.kind == LightKind::SquareSpot) && !crate::envflag::flag("REBORN_LIGHTBOX_OWN") {
         let (mw, c) = light_record(l);
         let (ax, ay, az) = (mw.x_axis, mw.y_axis, mw.z_axis);
         let ends = [c + ay, c - ay * 2.0];
@@ -617,7 +617,7 @@ pub fn light_box(l: &crate::scene::Light) -> [Vec3; 8] {
         // added: origin (6.614782, 6.892208, -2.205331)), these six points give real statue's box
         // edges (boxw.sh, adds 0x5d44f2..0x5d45db) to 4e-6, the circle misses by 0.0027.
         // REBORN_LIGHTBOX_CIRCLE: the whole circle.
-        let (lo, hi) = if std::env::var_os("REBORN_LIGHTBOX_CIRCLE").is_some() {
+        let (lo, hi) = if crate::envflag::flag("REBORN_LIGHTBOX_CIRCLE") {
             let r = Vec3::new(Vec3::new(ax.x, az.x, 0.0).length(), Vec3::new(ax.y, az.y, 0.0).length(), Vec3::new(ax.z, az.z, 0.0).length());
             (ends[0].min(ends[1]).min(centre - r), ends[0].max(ends[1]).max(centre + r))
         } else {
@@ -664,11 +664,11 @@ fn selection_box_inner(scene: &Scene, selected: &[usize], as_box: &[usize], rest
     if let Some((m, t)) = group {
         let own: [Vec3; 8] = std::array::from_fn(|c| m * Vec3::new(if c & 1 == 0 { -0.5 } else { 0.5 }, if c & 2 == 0 { -0.5 } else { 0.5 }, if c & 4 == 0 { -0.5 } else { 0.5 }) + t);
         // REBORN_GROUPSEL_OWN: the group's own (tilted) box; default the world-aligned box around it.
-        if std::env::var_os("REBORN_GROUPSEL_OWN").is_some() {
+        if crate::envflag::flag("REBORN_GROUPSEL_OWN") {
             return Some(own);
         }
         let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
-        let top_only = std::env::var_os("REBORN_GROUPSEL_TOP").is_some();
+        let top_only = crate::envflag::flag("REBORN_GROUPSEL_TOP");
         for x in selected.iter().filter(|&&i| i >= first).filter_map(|&i| scene.wire_only.get(i - scene.objects.len())?.xform.as_ref()) {
             let (bm, bt) = (x.to_local.inverse(), x.origin);
             if top_only && (bm, bt) != (m, t) {
@@ -698,7 +698,7 @@ fn selection_box_inner(scene: &Scene, selected: &[usize], as_box: &[usize], rest
         // terrain picked at screen (640, 560), real/akoldsel: the top face handle at (117, 85) of
         // the 240 x 180 view, where the heights' span puts it at (117, 88)). REBORN_SELBOX_FIT:
         // the heights' span.
-        let unit = bryce && matches!(o.shape, Shape::Terrain(_)) && std::env::var_os("REBORN_SELBOX_FIT").is_none();
+        let unit = bryce && matches!(o.shape, Shape::Terrain(_)) && !crate::envflag::flag("REBORN_SELBOX_FIT");
         if as_box.contains(&i) || unit {
             (lo, hi) = (Vec3::splat(-0.5), Vec3::splat(0.5));
         } else {
@@ -716,7 +716,7 @@ fn selection_box_inner(scene: &Scene, selected: &[usize], as_box: &[usize], rest
     // above shows corner handles at (91, 92) and (91, 108) and side face handles at (11, 99) and
     // (176, 102), where its own turned box puts them at (56, 90), (56, 109), (15, 107), (136, 101)
     // (fitted camera, $TEMP/ui/selfit.py). REBORN_SELBOX_OWN: the object's own box.
-    let own = !bryce || std::env::var_os("REBORN_SELBOX_OWN").is_some();
+    let own = !bryce || crate::envflag::flag("REBORN_SELBOX_OWN");
     match boxes.len() {
         0 => None,
         1 if own => Some(boxes[0]),
@@ -800,7 +800,7 @@ fn outline(shape: &Shape) -> Vec<(Vec3, Vec3)> {
 #[allow(non_snake_case)]
 fn outline_n(shape: &Shape, N: usize) -> Vec<(Vec3, Vec3)> {
     use std::f32::consts::{FRAC_PI_2, PI, TAU};
-    let coarse = std::env::var_os("REBORN_WIRE_COARSE").is_some();
+    let coarse = crate::envflag::flag("REBORN_WIRE_COARSE");
     let mut s = Vec::new();
     let ring = |s: &mut Vec<(Vec3, Vec3)>, f: &dyn Fn(f32) -> Vec3, n: usize| {
         for i in 0..n {
@@ -823,9 +823,9 @@ fn outline_n(shape: &Shape, N: usize) -> Vec<(Vec3, Vec3)> {
             // previous row, then the edge to the next longitude (the pole rows' edges have zero
             // length and draw nothing). The set of edges is ours; only the order differs, which
             // matters where the blended lines cross. REBORN_WIRE_SPHORDER0 keeps rings, then meridians.
-            if std::env::var_os("REBORN_WIRE_SPHORDER0").is_none() {
+            if !crate::envflag::flag("REBORN_WIRE_SPHORDER0") {
                 let lat = |j: usize| FRAC_PI_2 - j as f32 * PI / sn as f32;
-                let dir = if std::env::var_os("REBORN_WIRE_SPHLONNEG").is_some() { -1.0 } else { 1.0 };
+                let dir = if crate::envflag::flag("REBORN_WIRE_SPHLONNEG") { -1.0 } else { 1.0 };
                 let lon = |k: i64| dir * k as f32 * TAU / sn as f32;
                 for j in 1..=sn {
                     for k in 0..sn as i64 {
@@ -890,7 +890,7 @@ fn outline_n(shape: &Shape, N: usize) -> Vec<(Vec3, Vec3)> {
                 ring(&mut s, &|t| c + Vec3::new(t.cos() * a.cos(), t.sin(), t.cos() * a.sin()) * r, 24);
             }
         }
-        Shape::Cube { min, max } if min.x <= -1000.0 && std::env::var_os("REBORN_WIRE_SLABBOX").is_none() => {
+        Shape::Cube { min, max } if min.x <= -1000.0 && !crate::envflag::flag("REBORN_WIRE_SLABBOX") => {
             // An infinite slab (br3 C3dSlab) is drawn as the ground plane's grid, 8 cells over local
             // -5..5 (the slab's box in Fit in View, docs/ui.md), on its top and bottom faces. Real
             // lighttut draws its OCEAN as lines in its family magenta over rows 85-130 under the
@@ -906,7 +906,7 @@ fn outline_n(shape: &Shape, N: usize) -> Vec<(Vec3, Vec3)> {
             // square, then the four vertical edges down (cut at the ground). Anything on the bottom
             // face is under the ground there, so it is not known; the box's bottom square is drawn.
             // REBORN_WIRE_SLABOLDGRID: the axis-aligned grid on both faces fitted before.
-            if std::env::var_os("REBORN_WIRE_SLABOLDGRID").is_none() {
+            if !crate::envflag::flag("REBORN_WIRE_SLABOLDGRID") {
                 let (y, e, st) = (max.y, ext, ext / n as f32);
                 for sign in [1.0f32, -1.0] {
                     for k in -(2 * n - 1)..=(2 * n - 1) {
@@ -996,7 +996,7 @@ fn outline_n(shape: &Shape, N: usize) -> Vec<(Vec3, Vec3)> {
             let step = (n / lines).max(1);
             // Vertex i at 1/N of the box, as the renderer places it (scene.rs `grid_scale`).
             // REBORN_WIRE_TOLDGRID: 1/(N-1), as before.
-            let g = if std::env::var_os("REBORN_WIRE_TOLDGRID").is_some() { (n - 1) as f32 } else { n as f32 };
+            let g = if crate::envflag::flag("REBORN_WIRE_TOLDGRID") { (n - 1) as f32 } else { n as f32 };
             let at = |i: usize, j: usize| {
                 let hgt = t.field.h[j.min(n - 1) * n + i.min(n - 1)];
                 t.min + Vec3::new(i as f32 / g * t.size.x, hgt * t.size.y, j as f32 / g * t.size.z)
@@ -1050,7 +1050,7 @@ fn outline_n(shape: &Shape, N: usize) -> Vec<(Vec3, Vec3)> {
             // outside cut off at the crossing by interpolation (0x55b630/0x55b570).
             // REBORN_WIRE_TOLDLINES: the old grid (no last row or closing segment; lines dropped
             // whole per REBORN_WIRE_TCLIP=off|any|both).
-            if std::env::var_os("REBORN_WIRE_TOLDLINES").is_none() && n >= 2 {
+            if !crate::envflag::flag("REBORN_WIRE_TOLDLINES") && n >= 2 {
                 let last = n - 1;
                 let mut idx = Vec::new();
                 let mut k = 0usize;
@@ -1143,7 +1143,7 @@ fn outline_n(shape: &Shape, N: usize) -> Vec<(Vec3, Vec3)> {
             // (0x62c030) x (1 - t)^4 (pow at 0x5bccd9, 4.0 at 0x62c060))), three edges a triangle.
             // N = 32 gives triangles / 306.2, inside the fitted (304.4, 309.05]; N = 8 gives / 125.5.
             // REBORN_WIRE_MSTRIDEFIT: the fitted divisors (307, 128 for N <= 8).
-            let stride = if std::env::var_os("REBORN_WIRE_MSTRIDEFIT").is_some() {
+            let stride = if crate::envflag::flag("REBORN_WIRE_MSTRIDEFIT") {
                 let limit = if N <= 8 { 128 } else { 307 };
                 (m.tris.len() / limit).max(1)
             } else {
@@ -1196,7 +1196,7 @@ pub fn path_ribbon(p: &PathLine) -> Vec<(Vec3, Vec3)> {
     // the rotation between consecutive tangents, which are central differences. gdb on real statue
     // (real/wstpa, the camera path's 41 points): within 0.17 degrees of real's sides everywhere,
     // against up to 17.8 for the horizontal side across each step. REBORN_WIRE_PATHHORIZ: horizontal.
-    let horiz = std::env::var_os("REBORN_WIRE_PATHHORIZ").is_some();
+    let horiz = crate::envflag::flag("REBORN_WIRE_PATHHORIZ");
     let tan = |k: usize| (pts[(k + 1).min(n - 1)] - pts[k.saturating_sub(1)]).normalize_or_zero();
     let mut sides = Vec::with_capacity(n);
     let mut sd = tan(0).cross(Vec3::Y).normalize_or_zero();
@@ -1246,7 +1246,7 @@ pub fn camera_body(cam: &Camera, w: usize, h: usize) -> Vec<(Vec3, Vec3)> {
     // corners 1 unit out along right and up, and its four corners joined to a point 1 unit behind
     // the eye. From behind, those four edges read as a cross. REBORN_WIRE_OLDCAMBODY: the earlier
     // fitted square (2.1 across, at the eye, with its diagonals).
-    if std::env::var_os("REBORN_WIRE_OLDCAMBODY").is_none() {
+    if !crate::envflag::flag("REBORN_WIRE_OLDCAMBODY") {
         let at = |x: f32, y: f32| p.pos + p.fwd + p.right * x + p.up * y;
         let q = [at(-1.0, -1.0), at(1.0, -1.0), at(1.0, 1.0), at(-1.0, 1.0)];
         let apex = p.pos - p.fwd;
@@ -1284,7 +1284,7 @@ pub fn camera_strokes(cam: &Camera, w: usize, h: usize, ground: f32) -> Vec<(Vec
     // the eye and on the view's corners (0, 1), (240, 1), (0.8, 180), (240.7, 180)). For an
     // unpanned 48 degree camera that is duck's fitted 21.8 ahead. REBORN_WIRE_CAMOLD: the
     // unpanned frame `len` ahead.
-    let old = std::env::var_os("REBORN_WIRE_CAMOLD").is_some() || std::env::var_os("REBORN_WIRE_CAMLEN").is_some();
+    let old = crate::envflag::flag("REBORN_WIRE_CAMOLD") || crate::envflag::flag("REBORN_WIRE_CAMLEN");
     let corner = |sx: f32, sy: f32| {
         if old {
             p.pos + (p.fwd + p.right * (sx * p.hx) + p.up * (sy * p.hy)) * len
@@ -1323,7 +1323,7 @@ pub fn draw(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected: &[us
 /// `paths` are motion paths (Objects ▸ Create Path), drawn as polylines with a dot at each key.
 pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected: &[usize], as_box: &[usize], paths: &[Vec<Vec3>]) -> Vec<[u8; 4]> {
     // REBORN_WIRE_LAYERPAPER: draw into a transparent buffer as before, composited by the caller.
-    let on_paper = style.paper && std::env::var_os("REBORN_WIRE_LAYERPAPER").is_none() && style.paper_bg.as_ref().is_some_and(|b| b.len() == w * h);
+    let on_paper = style.paper && !crate::envflag::flag("REBORN_WIRE_LAYERPAPER") && style.paper_bg.as_ref().is_some_and(|b| b.len() == w * h);
     let mut px = match &style.paper_bg {
         Some(b) if on_paper => b.as_ref().clone(),
         _ => vec![if style.paper { [0, 0, 0, 0] } else { style.background }; w * h],
@@ -1334,7 +1334,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
     DEPTH.with(|d| d.borrow_mut().0 = if dump.is_some() { vec![0.0; w * h] } else { Vec::new() });
     let mut pr = Projector::new(&scene.camera, w, h);
     pr.near = style.near.max(style.near_rel * scene.camera.position.length());
-    if style.paper && style.hide_underground && pr.ortho.is_none() && std::env::var_os("REBORN_WIRE_NOHORIZON").is_none() {
+    if style.paper && style.hide_underground && pr.ortho.is_none() && !crate::envflag::flag("REBORN_WIRE_NOHORIZON") {
         // The horizon: where level directions meet the image, drawn under everything in blue
         // (real duck wireframe: one row of (111, 174, 238) over paper 222 and (105, 168, 232) over
         // 210, i.e. (0, 126, 254) at half opacity, across the whole document). REBORN_WIRE_NOHORIZON: none.
@@ -1351,7 +1351,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                 // both ends' rows to integers before drawing (0x5d4e88, 0x5d4eb9): real
                 // arrangingobjectscompleted's horizon at 499.97 is on row 499. REBORN_WIRE_HORIZONF:
                 // fractional rows.
-                let (mut ya, mut yb) = if std::env::var_os("REBORN_WIRE_HORIZONF").is_some() { (y_at(0.0), y_at(w as f32)) } else { (y_at(0.0).trunc(), y_at(w as f32).trunc()) };
+                let (mut ya, mut yb) = if crate::envflag::flag("REBORN_WIRE_HORIZONF") { (y_at(0.0), y_at(w as f32)) } else { (y_at(0.0).trunc(), y_at(w as f32).trunc()) };
                 // Its ends in full (0x5d4e22 .. 0x5d4eb9): with (m1, m4, m7) column 1 of the view
                 // matrix (+0x148), F the focal length in pixels and (cx, cy) half the document, the
                 // left end is cy + (F m7 - cx m1) / m4 stored as a float (0x5d4e6a) and the right end
@@ -1361,7 +1361,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                 // -1.0694e-16 in both): its horizon steps from row 144 on the left to 143 on the
                 // right. Only level cameras (up and view direction level to rounding) take this; a
                 // turned camera's up is not that column. REBORN_WIRE_HORIZONOLD: both ends from the projection.
-                let exact = scene.camera.up.filter(|u| u.y > 0.5 && u.x.abs() < 1e-9 && u.z.abs() < 1e-9 && pr.fwd.y.abs() < 1e-6 && std::env::var_os("REBORN_WIRE_HORIZONOLD").is_none() && std::env::var_os("REBORN_WIRE_HORIZONF").is_none());
+                let exact = scene.camera.up.filter(|u| u.y > 0.5 && u.x.abs() < 1e-9 && u.z.abs() < 1e-9 && pr.fwd.y.abs() < 1e-6 && !crate::envflag::flag("REBORN_WIRE_HORIZONOLD") && !crate::envflag::flag("REBORN_WIRE_HORIZONF"));
                 if let Some(u) = exact {
                     let (cx, cy) = ((w / 2) as f64, (h / 2) as f64);
                     let f = h as f64 / (2.0 * pr.hy as f64);
@@ -1373,11 +1373,11 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                     let base = cy + pan;
                     let r = base.floor() + (base - base.floor() + dr).floor();
                     let (nl, nr) = (l.trunc() as f32, r as f32);
-                    if std::env::var_os("REBORN_WIRE_HORIZONDUMP").is_some() {
+                    if crate::envflag::flag("REBORN_WIRE_HORIZONDUMP") {
                         eprintln!("horizon old {ya} {yb} exact {nl} {nr} (y0 {} yw {} dl {dl:e} dr {dr:e})", y_at(0.0), y_at(w as f32));
                     }
                     (ya, yb) = (nl, nr);
-                } else if pr.fwd.y.abs() < 1e-6 && std::env::var_os("REBORN_WIRE_HORIZONROLL").is_none() && std::env::var_os("REBORN_WIRE_HORIZONOLD").is_none() && std::env::var_os("REBORN_WIRE_HORIZONF").is_none() {
+                } else if pr.fwd.y.abs() < 1e-6 && !crate::envflag::flag("REBORN_WIRE_HORIZONROLL") && !crate::envflag::flag("REBORN_WIRE_HORIZONOLD") && !crate::envflag::flag("REBORN_WIRE_HORIZONF") {
                     // A rolled camera looking level: the same ends, with m7 = 0 (the view direction is
                     // level) and m1 / m4 the horizon's slope. They sit about the document centre plus the
                     // vertical pan, not on the projected horizon: real oldcanyon (camera up (-0.0115,
@@ -1394,7 +1394,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                 }
                 // Colour 0x007fff, as real passes it to the rasteriser (0x5e1490's ecx+4: real thelight
                 // and oldcanyon, rasall.sh). REBORN_WIRE_HORIZON7EFE: the earlier fit (0, 126, 254).
-                let hc = if std::env::var_os("REBORN_WIRE_HORIZON7EFE").is_some() { [0, 126, 254, 255] } else { [0, 127, 255, 255] };
+                let hc = if crate::envflag::flag("REBORN_WIRE_HORIZON7EFE") { [0, 126, 254, 255] } else { [0, 127, 255, 255] };
                 line(&mut px, w, h, pen, (0.0, ya), (w as f32, yb), hc);
             }
         }
@@ -1423,14 +1423,14 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
     // t / 256, t = clamp(trunc(((z0 + z1) / 2 - near) * +0x1f4 * 256), 0, 256) (0x5d327d-0x5d339c),
     // z the ends' camera depths after the ground cut and before the near clip.
     // REBORN_WIRE_NOFADE: no fade.
-    let fade: Option<(f32, f32)> = (std::env::var_os("REBORN_WIRE_NOFADE").is_none() && style.paper).then(|| {
+    let fade: Option<(f32, f32)> = (!crate::envflag::flag("REBORN_WIRE_NOFADE") && style.paper).then(|| {
         // The scene box (0x56dc40) is the union over the scene's top-level list of each item's local
         // box (vtable +0x184) taken to world by its eight corners (0x5ca1c0). gdb on real
         // arrangingobjectscompleted: planes flat at their height, terrains their whole box (not their
         // heights), the sun light -1..1 about the origin, the camera a unit cube turned by its heading
         // about its position. REBORN_WIRE_FADETIGHT: the objects' outlines only.
         let (mut bl, mut bh) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
-        let tight = std::env::var_os("REBORN_WIRE_FADETIGHT").is_some();
+        let tight = crate::envflag::flag("REBORN_WIRE_FADETIGHT");
         let mut add = |p: Vec3| {
             bl = bl.min(p);
             bh = bh.max(p);
@@ -1474,7 +1474,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             // cube's pitch (and the lights below); for a level camera this is the heading turn.
             // REBORN_WIRE_FADEHEADING: heading only, as before.
             if let Some((cp, cf)) = cam {
-                let e = if std::env::var_os("REBORN_WIRE_FADEHEADING").is_some() {
+                let e = if crate::envflag::flag("REBORN_WIRE_FADEHEADING") {
                     let f = Vec3::new(cf.x, 0.0, cf.z).normalize_or_zero();
                     Vec3::new(f.x.abs() + f.z.abs(), 1.0, f.x.abs() + f.z.abs())
                 } else {
@@ -1489,7 +1489,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             // Each light (not the sun, already in) as its local -0.5..0.5 cube through its frame:
             // with these, statue's range comes out at -3.2556 / 21.2991. REBORN_WIRE_FADENOLIGHTS:
             // none.
-            if std::env::var_os("REBORN_WIRE_FADENOLIGHTS").is_none() {
+            if !crate::envflag::flag("REBORN_WIRE_FADENOLIGHTS") {
                 for l in scene.lights.iter().filter(|l| l.parallel.is_none()) {
                     let (m, t) = light_frame(l);
                     for k in 0..8 {
@@ -1509,7 +1509,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                 hi = hi.max(z);
             }
         }
-        if std::env::var_os("REBORN_WIRE_FADEDUMP").is_some() {
+        if crate::envflag::flag("REBORN_WIRE_FADEDUMP") {
             eprintln!("fade near {lo} far {hi} box {bl} {bh} view hx {} hy {} pos {:?} fwd {:?}", pr.hx, pr.hy, pr.pos, pr.fwd);
         }
         (lo, 0.5 / (hi - lo).max(1.0))
@@ -1523,11 +1523,11 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
     let all: Vec<&crate::scene::Object> = scene.objects.iter().chain(scene.wire_only.iter()).collect();
     let order: Vec<usize> = {
         let o = &scene.wire_order;
-        let ok = o.len() == all.len() && std::env::var_os("REBORN_WIRE_INDEXORDER").is_none() && {
+        let ok = o.len() == all.len() && !crate::envflag::flag("REBORN_WIRE_INDEXORDER") && {
             let mut seen = vec![false; all.len()];
             o.iter().all(|&i| i < seen.len() && !std::mem::replace(&mut seen[i], true))
         };
-        if std::env::var_os("REBORN_WIRE_ORDERDUMP").is_some() {
+        if crate::envflag::flag("REBORN_WIRE_ORDERDUMP") {
             eprintln!("wire order ok {ok} len {} items {} order {:?}", o.len(), all.len(), o);
         }
         if ok { o.clone() } else { (0..all.len()).collect() }
@@ -1538,13 +1538,13 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
     let light_strokes = |k: usize, l: &crate::scene::Light| -> Vec<(Vec3, Vec3, [u8; 4])> {
         let (m, t) = light_frame(l);
         let col = if style.sel_light == Some(k) { style.selected } else { l.wire.map(|c| [c[0], c[1], c[2], 255]).unwrap_or([252, 239, 7, 255]) };
-        let lfade = std::env::var_os("REBORN_WIRE_LIGHTNOFADE").is_none();
+        let lfade = !crate::envflag::flag("REBORN_WIRE_LIGHTNOFADE");
         let mut out = Vec::new();
         for (a, b) in light_outline(l) {
             let (mut wa, mut wb) = (m * a + t, m * b + t);
             let mut c = col;
             if lfade {
-                if style.hide_underground && std::env::var_os("REBORN_WIRE_UNDERGROUND").is_none() {
+                if style.hide_underground && !crate::envflag::flag("REBORN_WIRE_UNDERGROUND") {
                     const Y0: f32 = -0.01;
                     if wa.y < Y0 && wb.y < Y0 {
                         continue;
@@ -1572,8 +1572,8 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
     // go over its lines: the dish rings cover the cone lights' white strokes. Here a light goes
     // where its lit-volume item is in the order (Scene::light_slots). Only outline-drawn lights
     // (not the star). REBORN_WIRE_LIGHTSLAST: every light after the objects, as before.
-    let star = !style.paper || std::env::var_os("REBORN_WIRE_LIGHTSTAR").is_some();
-    let slot_of: std::collections::HashMap<usize, usize> = if std::env::var_os("REBORN_WIRE_LIGHTSLAST").is_none() && !star {
+    let star = !style.paper || crate::envflag::flag("REBORN_WIRE_LIGHTSTAR");
+    let slot_of: std::collections::HashMap<usize, usize> = if !crate::envflag::flag("REBORN_WIRE_LIGHTSLAST") && !star {
         scene.light_slots.iter().filter(|&&(k, v)| {
             scene.light_volumes.contains(&v)
                 && scene.lights.get(k).is_some_and(|l| !(l.parallel.is_some() && !square_lights()) && !(l.wire_hidden && style.sel_light != Some(k)))
@@ -1596,7 +1596,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         };
         // A light's lit volume is not an object of the view: real calypso shows each cone light as a
         // pyramid in its family colour and nothing of the volume. REBORN_WIRE_LIGHTVOL draws them.
-        if style.hidden.contains(&i) || (scene.light_volumes.contains(&i) && std::env::var_os("REBORN_WIRE_LIGHTVOL").is_none()) {
+        if style.hidden.contains(&i) || (scene.light_volumes.contains(&i) && !crate::envflag::flag("REBORN_WIRE_LIGHTVOL")) {
             continue;
         }
         // REBORN_WIRE_ONLY=<i>[,<j>..]: draw only these objects (measuring tool; -1 draws none).
@@ -1638,7 +1638,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             // Real statue (tlprobe10.sh, segments at 0x5d30a0): the nine lines along z (x = -10 ..
             // 10 local), then the nine along x, each from its -10 end. REBORN_WIRE_PLANEPAIRS: the
             // two directions interleaved, as before.
-            let lines: Vec<(Vec3, Vec3)> = if std::env::var_os("REBORN_WIRE_PLANEPAIRS").is_some() {
+            let lines: Vec<(Vec3, Vec3)> = if crate::envflag::flag("REBORN_WIRE_PLANEPAIRS") {
                 (-n..=n).flat_map(|k| {
                     let f = k as f32 * ext / n as f32;
                     [(Vec3::new(f, y, -ext), Vec3::new(f, y, ext)), (Vec3::new(-ext, y, f), Vec3::new(ext, y, f))]
@@ -1657,7 +1657,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                     // Plane lines go through the same line-list add (0x5d30a0) and so get the
                     // depth fade like any other. REBORN_WIRE_PLANENOFADE: unfaded.
                     let mut fc = c;
-                    if let Some((near, k)) = fade.filter(|_| std::env::var_os("REBORN_WIRE_PLANENOFADE").is_none()) {
+                    if let Some((near, k)) = fade.filter(|_| !crate::envflag::flag("REBORN_WIRE_PLANENOFADE")) {
                         let zm = ((wa - pr.pos).dot(pr.fwd) + (wb - pr.pos).dot(pr.fwd)) * 0.5;
                         let t = (((zm - near) * k * 256.0) as i32).clamp(0, 256);
                         for ch in 0..3 {
@@ -1679,7 +1679,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         // A selected group's box is as strong as object lines (real/olib2: the Boolean Lesson #3
         // box's top edge at green 131 over paper 222, a sphere line's strength).
         // REBORN_WIRE_SELGROUPHALF: half like the rest.
-        let sel_full = selected.contains(&i) && std::env::var_os("REBORN_WIRE_SELGROUPHALF").is_none();
+        let sel_full = selected.contains(&i) && !crate::envflag::flag("REBORN_WIRE_SELGROUPHALF");
         if i >= scene.objects.len() + scene.wire_only.len().saturating_sub(scene.group_boxes) && !sel_full {
             let f = std::env::var("REBORN_WIRE_GROUPALPHA").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0);
             col[3] = (255.0 * f.clamp(0.0, 1.0)) as u8;
@@ -1696,8 +1696,8 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         // usual strength. REBORN_WIRE_LOCKHALF: the fitted half opacity instead.
         // The shadow pass takes the colour before this (0x5d3fed works from the +0x888 floats).
         let shadow_col = col;
-        if style.locked.contains(&i) && !selected.contains(&i) && std::env::var_os("REBORN_WIRE_LOCKFULL").is_none() {
-            if std::env::var_os("REBORN_WIRE_LOCKHALF").is_some() {
+        if style.locked.contains(&i) && !selected.contains(&i) && !crate::envflag::flag("REBORN_WIRE_LOCKFULL") {
+            if crate::envflag::flag("REBORN_WIRE_LOCKHALF") {
                 col[3] = (col[3] as f32 * 0.5).round() as u8;
             } else {
                 for ch in 0..3 {
@@ -1708,9 +1708,9 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         }
         // While a link or target drag is on, everything is drawn coarser. REBORN_WIRE_DRAGN=<steps>
         // (32: full detail).
-        let underground_cut = std::env::var_os("REBORN_WIRE_UNDERGROUND").is_none();
+        let underground_cut = !crate::envflag::flag("REBORN_WIRE_UNDERGROUND");
         let dragn = (style.dragging || style.link.is_some()).then(|| std::env::var("REBORN_WIRE_DRAGN").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(8));
-        let mut edges = if as_box.contains(&i) { outline(&Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) }) } else if let Some(n) = dragn.filter(|n| *n < 32) { outline_n(&o.shape, n) } else if style.half_res.contains(&i) && std::env::var_os("REBORN_WIRE_NOHALF").is_none() { outline_n(&o.shape, 16) } else { outline(&o.shape) };
+        let mut edges = if as_box.contains(&i) { outline(&Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) }) } else if let Some(n) = dragn.filter(|n| *n < 32) { outline_n(&o.shape, n) } else if style.half_res.contains(&i) && !crate::envflag::flag("REBORN_WIRE_NOHALF") { outline_n(&o.shape, 16) } else { outline(&o.shape) };
         // Corner triangles on a group's box (Bryce's group wire 0x54f1e0, when 0x54d210 holds; see
         // br3 `group_has_ticks`): at each corner the points 0.15 (0x628f08) of the way along its
         // three edges, joined. gdb on real arrangingobjectscompleted: 24 segments after the 12 edges,
@@ -1735,7 +1735,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         // opacity on new objects in the duck scene (real / two layers / one layer / every stroke
         // blended): sphere 440 / 392 / 9 / 747 of about 4600, cylinder 87 / 103 / 1 / 126, cone
         // 60 / 85 / 0, torus 442 / 180 / 4 / 1631 (real/new_*). REBORN_WIRE_SEL1: one layer.
-        let two = style.paper && i < scene.objects.len() && selected.contains(&i) && !as_box.contains(&i) && std::env::var_os("REBORN_WIRE_SEL1").is_none() && !matches!(o.shape, Shape::Mesh(_) | Shape::Terrain(_));
+        let two = style.paper && i < scene.objects.len() && selected.contains(&i) && !as_box.contains(&i) && !crate::envflag::flag("REBORN_WIRE_SEL1") && !matches!(o.shape, Shape::Mesh(_) | Shape::Terrain(_));
         let nm = if two { m.inverse().transpose() } else { m };
         let lc = if two { local_bounds(&o.shape).map_or(Vec3::ZERO, |(lo, hi)| (lo + hi) * 0.5) } else { Vec3::ZERO };
         for (a, b) in edges {
@@ -1803,16 +1803,16 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             strokes.push((wa, wb, c, PATH_STROKE));
         }
     }
-    if let Some(cam) = style.camera_obj.as_ref().filter(|_| std::env::var_os("REBORN_WIRE_NOCAMOBJ").is_none()) {
+    if let Some(cam) = style.camera_obj.as_ref().filter(|_| !crate::envflag::flag("REBORN_WIRE_NOCAMOBJ")) {
         // Real's camera rays go through the line-list add like any line, cut at y -0.01 (0x62c6e0)
         // when underground lines are hidden; that end decides the dots' phase (mask 1 counted from
         // it). REBORN_WIRE_CAMGROUND: cut at the shadow ground as before.
-        let cam_cut = if style.hide_underground && std::env::var_os("REBORN_WIRE_CAMGROUND").is_none() { -0.01 } else { style.shadow_y };
+        let cam_cut = if style.hide_underground && !crate::envflag::flag("REBORN_WIRE_CAMGROUND") { -0.01 } else { style.shadow_y };
         // Depth-faded like every line the list add takes (0x5d327d: real arrangingobjectscompleted's
         // camera rays come to the rasteriser as 0x66..0x76 greys, not the unfaded 0x5a).
         // The body stays unfaded (fading it too takes arrangingobjectscompleted from 0.034 to
         // 0.086). REBORN_WIRE_CAMNOFADE: unfaded, as before.
-        let cfade = |a: Vec3, b: Vec3, c: [u8; 4]| match fade.filter(|_| std::env::var_os("REBORN_WIRE_CAMNOFADE").is_none()) {
+        let cfade = |a: Vec3, b: Vec3, c: [u8; 4]| match fade.filter(|_| !crate::envflag::flag("REBORN_WIRE_CAMNOFADE")) {
             Some((near, k)) => {
                 let zm = ((a - pr.pos).dot(pr.fwd) + (b - pr.pos).dot(pr.fwd)) * 0.5;
                 let t = (((zm - near) * k * 256.0) as i32).clamp(0, 256);
@@ -1828,7 +1828,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         // arrangingobjectscompleted gives the four rays' depths as ours (eye 15.7903, ends -6.1407,
         // -2.8821, 7.2454, 5.9008: t 66, 74, 97, 94) and 0x44 + (0xca - 0x44) t / 256 is the 0x66,
         // 0x6a, 0x76, 0x75 they are drawn in. REBORN_WIRE_CAMOBJCOL: the object colour, as before.
-        let cam_col = if std::env::var_os("REBORN_WIRE_CAMOBJCOL").is_some() { style.object } else { [0x44, 0x44, 0x44, 255] };
+        let cam_col = if crate::envflag::flag("REBORN_WIRE_CAMOBJCOL") { style.object } else { [0x44, 0x44, 0x44, 255] };
         for (a, b) in camera_strokes(cam, w, h, cam_cut) {
             strokes.push((a, b, cfade(a, b, cam_col), CAMERA_STROKE));
             base.push(style.object);
@@ -1838,7 +1838,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         // centre pixel 222 -> 137), and 0x565656 on arrangingobjectscompleted, where its depth gives
         // t 110 and 202 x 110 / 256 = 86. Its shadow is the body's (below). REBORN_WIRE_BLUELENS:
         // the body's blue.
-        let black_lens = std::env::var_os("REBORN_WIRE_BLUELENS").is_none() && std::env::var_os("REBORN_WIRE_OLDCAMBODY").is_none();
+        let black_lens = !crate::envflag::flag("REBORN_WIRE_BLUELENS") && !crate::envflag::flag("REBORN_WIRE_OLDCAMBODY");
         for (n, (a, b)) in camera_body(cam, w, h).into_iter().enumerate() {
             let c = if n == 0 && black_lens { cfade(a, b, [0, 0, 0, 255]) } else { [90, 96, 222, 255] };
             strokes.push((a, b, c, CAMERA_BODY));
@@ -1850,10 +1850,10 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
     // primitive's lines never do: a new 142 polygon stone drawn in full has a quarter of its red
     // pixels at green 30-60 over paper 222 (two or three strokes at 0.5), against none below 60
     // for ours when the whole mesh shared one layer (real/stone7). REBORN_WIRE_MESHMAX: one layer.
-    let mesh_acc = std::env::var_os("REBORN_WIRE_MESHMAX").is_none();
+    let mesh_acc = !crate::envflag::flag("REBORN_WIRE_MESHMAX");
     let nobj = scene.objects.len();
     let per_tri = |i: usize| mesh_acc && i < nobj && matches!(scene.objects[i].shape, Shape::Mesh(_)) && !as_box.contains(&i);
-    let sel_acc = std::env::var_os("REBORN_WIRE_SELOVER").is_some();
+    let sel_acc = crate::envflag::flag("REBORN_WIRE_SELOVER");
     let sel_over = |i: usize| sel_acc && selected.contains(&i);
     if style.paper && style.shadow_alpha > 0.0 {
         // Ground shadows: each stroke dropped straight down onto y 0, drawn faintly in its own colour
@@ -1864,7 +1864,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         // 1.72; none: 0.34 / 1.99). REBORN_WIRE_SHADOW=<alpha>[,<ground y>] in the app; 0 hides them.
         let sp = Pen { aa: pen.aa, alpha: style.shadow_alpha, max: false, dash: 0 };
         let g = style.shadow_y;
-        let below = std::env::var_os("REBORN_WIRE_SHBELOW").is_none();
+        let below = !crate::envflag::flag("REBORN_WIRE_SHBELOW");
         // The selection's shadow is darker and builds up to a flat tone: the box-edge colour
         // (102, 32, 32), its strokes blended over each other and the result laid down at 0.3. Under a
         // new sphere in the duck scene the paper drops by (18.4, 32.2, 32.2) on average, red / green
@@ -1887,13 +1887,13 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         // of 1/255 and truncated (0x5d3fed-0x5d4097: 0x597860 scale by 0.8 = 0x3f4ccccd, 0x597510
         // add); a selected object's is 0xb09090 (0x5d40ae). Strokes already on the ground are
         // drawn too. REBORN_WIRE_OLDSHADOW: the earlier fitted shadows (object colour at 0.1).
-        let bryce_shadow = bryce_raster() && std::env::var_os("REBORN_WIRE_OLDSHADOW").is_none();
+        let bryce_shadow = bryce_raster() && !crate::envflag::flag("REBORN_WIRE_OLDSHADOW");
         // Lights drop shadows like objects: real statue's faint yellow cone at the top left of its
         // camera view is Spotlight 2's outline at y 0 (its apex (-9.39, 5.17, -3.86) lands on the
         // cone's tip at (62, 76) of the 480 x 360 view; the light itself is above the view). The
         // colour is the light's before the depth fade. Lights drawn after the objects (not in
         // the list order) shadow here too. REBORN_WIRE_LIGHTNOSHADOW: lights drop none.
-        let light_shadows = std::env::var_os("REBORN_WIRE_LIGHTNOSHADOW").is_none();
+        let light_shadows = !crate::envflag::flag("REBORN_WIRE_LIGHTNOSHADOW");
         let light_base = |k: usize| -> [u8; 4] {
             if style.sel_light == Some(k) { style.selected } else { scene.lights.get(k).and_then(|l| l.wire).map(|c| [c[0], c[1], c[2], 255]).unwrap_or([252, 239, 7, 255]) }
         };
@@ -1915,7 +1915,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         // ends' depths (gdb at the fade, 0x5d328b, real arrangingobjectscompleted: depths 3.897,
         // 5.527, 11.309, 10.637, t 62, 70, 96, 93, drawn in 0xaaacd0, 0xacadcf, 0xb0b1cf, 0xafb1cf,
         // each channel exact), dotted. REBORN_WIRE_CAMSHADOWOLD: (60, 60, 180) at 0.15, as before.
-        let cam_sh_new = std::env::var_os("REBORN_WIRE_CAMSHADOWOLD").is_none();
+        let cam_sh_new = !crate::envflag::flag("REBORN_WIRE_CAMSHADOWOLD");
         for (si, (a, b, c, i)) in strokes.iter().enumerate() {
             if bryce_shadow && (*i != CAMERA_STROKE || cam_sh_new) && (light_shadows || !(LIGHT_STROKE..CAMERA_STROKE).contains(i)) {
                 k = if *i == prev { k + 1 } else { 0 };
@@ -1941,7 +1941,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                 // The camera body's shadow is not faded: real arrangingobjectscompleted's body and
                 // lens shadows reach the rasteriser as 0xb2b3ce .. 0xb3b4ce (rasarr.sh), the body
                 // blue's shadow colour 0xb3b4ce itself. REBORN_WIRE_CAMBODYSHFADE: faded.
-                let body_sh_flat = *i == CAMERA_BODY && std::env::var_os("REBORN_WIRE_CAMBODYSHFADE").is_none();
+                let body_sh_flat = *i == CAMERA_BODY && !crate::envflag::flag("REBORN_WIRE_CAMBODYSHFADE");
                 if let Some((near, kk)) = fade.filter(|_| !body_sh_flat) {
                     let zm = ((fa - pr.pos).dot(pr.fwd) + (fb - pr.pos).dot(pr.fwd)) * 0.5;
                     let t = (((zm - near) * kk * 256.0) as i32).clamp(0, 256);
@@ -1999,7 +1999,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
     // Negative boolean members are drawn dashed, two pixels on and two off along each line from its
     // start (real/olib: Boolean Lesson #3's negative cube, on both its horizontal and vertical
     // edges; its positive sphere stays solid). REBORN_WIRE_NEGSOLID: solid like the rest.
-    let neg_dash = std::env::var_os("REBORN_WIRE_NEGSOLID").is_none();
+    let neg_dash = !crate::envflag::flag("REBORN_WIRE_NEGSOLID");
     let negative = |i: usize| neg_dash && i < nobj && scene.objects[i].csg.is_some_and(|(g, r)| g != 0 && r == crate::scene::Role::Negative);
     // Intersect members (word 0x110 bit 0x20) are dashed by the rasteriser's mask: real thelight's
     // Sphere 2 (0x10000060) leaves its body pixels out wherever the count still to go has bit 2
@@ -2008,7 +2008,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
     // against 4126 / 5808 / 4783 / 4199. REBORN_WIRE_ISECTMASK=<mask> tries another (0: solid).
     let isect_mask: u8 = std::env::var("REBORN_WIRE_ISECTMASK").ok().and_then(|v| v.parse().ok()).unwrap_or(4);
     let intersect = |i: usize| isect_mask >= 4 && i < nobj && scene.objects[i].csg.is_some_and(|(g, r)| g != 0 && r == crate::scene::Role::Intersect);
-    if std::env::var_os("REBORN_WIRE_ORDERDUMP").is_some() {
+    if crate::envflag::flag("REBORN_WIRE_ORDERDUMP") {
         let mut seq: Vec<(usize, usize)> = Vec::new();
         for s in &strokes {
             match seq.last_mut() {
@@ -2061,7 +2061,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             }
         }
     }
-    if style.paper && style.link.is_none() && !style.dragging && std::env::var_os("REBORN_WIRE_NOHANDLES").is_none() {
+    if style.paper && style.link.is_none() && !style.dragging && !crate::envflag::flag("REBORN_WIRE_NOHANDLES") {
         // The selection's bounding box and handles (real duck scene, new sphere selected): faint box
         // edges ((-12, -19, -19) on paper 222: (102, 32, 32) at opacity 0.1), a black 3 x 3 square
         // on each of the eight corners and a 77 grey one on each face centre. REBORN_WIRE_NOHANDLES:
@@ -2072,7 +2072,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             // line-list add like any line, main pass only, in 0xb09090 (view +0x1cc at the add, gdb
             // on real statue) depth-faded toward 0xcacaca. REBORN_WIRE_OLDSELBOX: (102, 32, 32) at
             // 0.1, the earlier fit on duck.
-            let old_box = std::env::var_os("REBORN_WIRE_OLDSELBOX").is_some();
+            let old_box = crate::envflag::flag("REBORN_WIRE_OLDSELBOX");
             let bp = Pen { aa: pen.aa, alpha: 0.1, max: false, dash: 0 };
             for a in 0..8usize {
                 for bit in [1usize, 2, 4] {
@@ -2096,7 +2096,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                     }
                 }
             }
-            let solid = std::env::var_os("REBORN_WIRE_SOLIDHANDLES").is_some();
+            let solid = crate::envflag::flag("REBORN_WIRE_SOLIDHANDLES");
             let mut dot = |p: Vec3, col: [u8; 4]| {
                 if let Some((x, y)) = pr.point(p) {
                     // Real handles sit at floor + 1 of the projected point (all eight corners of the

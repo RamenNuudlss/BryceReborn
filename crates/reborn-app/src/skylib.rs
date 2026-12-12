@@ -46,7 +46,7 @@ pub const FILE: &str = "Sky Presets.bsk";
 pub const CELLS: usize = 29;
 
 pub fn enabled() -> bool {
-    std::env::var_os("REBORN_SKYLIB_OFF").is_none()
+    !reborn_core::envflag::flag("REBORN_SKYLIB_OFF")
 }
 
 /// Shrink with a triangle filter whose support is the scale factor (separable).
@@ -115,13 +115,13 @@ pub fn sky_preview_sized(scene: &reborn_core::scene::Scene, w: usize, h: usize) 
     // 0, 0.7071), image-plane half sizes giving 48 degrees across the 130 pixels (32.8 down the
     // 86), corner sampling with the antialiasing sweep (context byte +1 = 1).
     // REBORN_SKYLIB_FITPREV keeps the fitted view below.
-    if std::env::var_os("REBORN_SKYLIB_FITPREV").is_none() && std::env::var_os("REBORN_SKYLIB_PREV").is_none() {
+    if !reborn_core::envflag::flag("REBORN_SKYLIB_FITPREV") && !reborn_core::envflag::flag("REBORN_SKYLIB_PREV") {
         let mut sc = scene.clone();
         sc.objects.clear();
         sc.lights.clear();
         // The world's plane does not show: both real previews have sky and haze below the horizon
         // (with the lab floor, duck 0.00 -> 69.86). REBORN_SKYLIB_FLOOR adds it.
-        if std::env::var_os("REBORN_SKYLIB_FLOOR").is_some() {
+        if reborn_core::envflag::flag("REBORN_SKYLIB_FLOOR") {
             sc.objects.push(Object { csg: None, name: "floor".into(), shape: Shape::Plane { y: 0.0 }, material: crate::matlab::MatLab::lab_floor(), xform: Xform::from_world(Mat3::IDENTITY, Vec3::ZERO), wire: None });
         }
         sc.objects.push(Object { csg: None, name: "ball".into(), shape: Shape::Sphere { center: Vec3::ZERO, radius: 1.0 }, material: crate::matlab::MatLab::lab_default(), xform: Xform::from_world(Mat3::from_diagonal(Vec3::splat(0.2)), Vec3::new(0.0, 0.8, 0.0)), wire: None });
@@ -132,7 +132,7 @@ pub fn sky_preview_sized(scene: &reborn_core::scene::Scene, w: usize, h: usize) 
         // whose sky is linked: real's preview camera is the same as oldcanyon's (skylib3/labdump.bin),
         // yet its sky matches ours only with the sun turned with the camera (preview error 54.72 ->
         // 0.00). REBORN_SKYLIB_WORLDSUN keeps the world sun.
-        if scene.sky.flags & 0x200 != 0 && std::env::var_os("REBORN_SKYLIB_WORLDSUN").is_none() {
+        if scene.sky.flags & 0x200 != 0 && !reborn_core::envflag::flag("REBORN_SKYLIB_WORLDSUN") {
             let frame = |c: &Camera| {
                 let f = (c.target - c.position).normalize();
                 let r = c.up.unwrap_or(Vec3::Y).cross(f).normalize();
@@ -193,7 +193,7 @@ pub fn scroll(top: usize, n: usize, up: bool) -> usize {
         // One preset per click (real/limp3: seven clicks on the down arrow move the first cell
         // from preset 0 to 7, the grid shifting along its rows). With both arrows shown the
         // upper half goes back (assumed). REBORN_LIB_ROWSCROLL: a row of six, the old guess.
-    let step = if std::env::var_os("REBORN_LIB_ROWSCROLL").is_some() { 6 } else { 1 };
+    let step = if reborn_core::envflag::flag("REBORN_LIB_ROWSCROLL") { 6 } else { 1 };
     let both = top > 0 && top + CELLS < n;
     if (up && both) || top + CELLS >= n {
         if step == 6 && top + CELLS >= n && !both {

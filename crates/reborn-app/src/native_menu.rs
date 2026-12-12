@@ -51,7 +51,7 @@ mod imp {
 
     /// Build the bar. Item ids are "cmd:<four-character command>".
     pub fn install(menus: &[reborn_core::ui::Menu], hwnd: isize) {
-        if std::env::var_os("REBORN_DRAWNMENU").is_some() {
+        if reborn_core::envflag::flag("REBORN_DRAWNMENU") {
             return;
         }
         let bar = Menu::new();

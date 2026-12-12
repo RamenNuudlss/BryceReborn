@@ -345,7 +345,7 @@ impl UiFile {
         // whole tool, with alpha 0 only where the axis parts go, and is copied opaque;
         // st-tab-edit.png), else a "... normal" state, else the image the imel names, else the
         // element's own image, else the first state. REBORN_UI_NORMAL_FIRST=1 skips entry 0.
-        if std::env::var_os("REBORN_UI_NORMAL_FIRST").is_none() {
+        if !crate::envflag::flag("REBORN_UI_NORMAL_FIRST") {
             if let Some(img) = e.rest.as_ref().and_then(|n| self.images.get(n)) {
                 return Some(img);
             }
@@ -398,7 +398,7 @@ impl UiFile {
         if depth > 16 || e.kind & 1 == 0 || e.flags & 0x10000 == 0 {
             return;
         }
-        let kids: Vec<(i32, usize)> = if std::env::var_os("REBORN_UI_STABLESORT").is_some() {
+        let kids: Vec<(i32, usize)> = if crate::envflag::flag("REBORN_UI_STABLESORT") {
             let mut kids: Vec<(i32, usize)> = self
                 .esets
                 .get(&e.name)
@@ -515,7 +515,7 @@ impl UiFile {
             }
         }
         // The element tree from the esets (REBORN_UI_FLAT: the earlier flat file-order drawing).
-        if !self.esets.is_empty() && std::env::var_os("REBORN_UI_FLAT").is_none() {
+        if !self.esets.is_empty() && !crate::envflag::flag("REBORN_UI_FLAT") {
             for p in self.tree(w as i32, h as i32) {
                 let e = &self.elements[p.elem];
                 // Only image elements draw a picture; containers and text elements have no imel.
@@ -540,7 +540,7 @@ impl UiFile {
                     // weight it copies exactly at alpha 255 on the original (the stretched guide
                     // fill shows 136 where the packed blend would give 135). REBORN_TILE_PACKED
                     // uses the packed rule instead.
-                    if k >= 256 && use_alpha && std::env::var_os("REBORN_TILE_PACKED").is_none() {
+                    if k >= 256 && use_alpha && !crate::envflag::flag("REBORN_TILE_PACKED") {
                         blit_exact255(&mut px, w, h, &tile, r.left, r.top);
                     } else {
                         blit_k(&mut px, w, h, &tile, r.left, r.top, k, use_alpha);
@@ -567,7 +567,7 @@ impl UiFile {
             // Weight and copy-or-blend from the element's imel record (CImElement::Render
             // 0x1007C1B7): the plopups are 0.15 with UseAlpha, the camera XZ control has no
             // UseAlpha and is copied whole. REBORN_BLEND_LEGACY keeps the earlier measured fit.
-            if std::env::var_os("REBORN_BLEND_LEGACY").is_some() {
+            if crate::envflag::flag("REBORN_BLEND_LEGACY") {
                 let k = if e.name.ends_with(" plopup") { 37 * 256 / 255 } else if e.name == "camera XZ control" { OPAQUE } else { 256 };
                 blit_alpha(&mut px, w, h, img, e.rect.left, e.rect.top, k);
             } else {
@@ -664,7 +664,7 @@ pub fn blit(dst: &mut [[u8; 4]], w: usize, h: usize, img: &Image, x: i32, y: i32
 /// art's own values (Deep Texture Editor, real/dte3: art 96 shows as 96, the blend gave 94).
 /// REBORN_BLENDBG blends with alpha as before.
 pub fn copy_art(dst: &mut [[u8; 4]], w: usize, h: usize, img: &Image, x: i32, y: i32) {
-    if std::env::var_os("REBORN_BLENDBG").is_some() {
+    if crate::envflag::flag("REBORN_BLENDBG") {
         let o = Image { w: img.w, h: img.h, px: img.px.iter().map(|p| [p[0], p[1], p[2], 255]).collect() };
         blit(dst, w, h, &o, x, y);
     } else {
@@ -710,7 +710,7 @@ pub fn blit_exact255(dst: &mut [[u8; 4]], w: usize, h: usize, img: &Image, x: i3
 
 #[allow(clippy::too_many_arguments)]
 fn blit_inner(dst: &mut [[u8; 4]], w: usize, h: usize, img: &Image, x: i32, y: i32, k: u32, use_alpha: bool, exact_all: bool) {
-    let legacy = std::env::var_os("REBORN_BLEND_LEGACY").is_some();
+    let legacy = crate::envflag::flag("REBORN_BLEND_LEGACY");
     let k = if !use_alpha && k >= 256 { OPAQUE } else { k };
     let (x0, x1) = (x.max(0), (x + img.w as i32).min(w as i32));
     if x1 <= x0 {

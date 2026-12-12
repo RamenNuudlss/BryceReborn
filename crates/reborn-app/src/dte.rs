@@ -135,7 +135,7 @@ impl Dte {
             tex.comps.push(default_component());
             tex.ncomp = 1;
         }
-        let mut d = Dte { menu: None, ui, background: bg, tex, perm, comp: 0, shape: 0, panel: 0, open: [std::env::var_os("REBORN_DTE_OLD").is_some(), false, false], nedit: None, previews: Vec::new(), editing: None, colordlg: None, bryce: bryce.to_path_buf(), status: String::new(), hover: None };
+        let mut d = Dte { menu: None, ui, background: bg, tex, perm, comp: 0, shape: 0, panel: 0, open: [reborn_core::envflag::flag("REBORN_DTE_OLD"), false, false], nedit: None, previews: Vec::new(), editing: None, colordlg: None, bryce: bryce.to_path_buf(), status: String::new(), hover: None };
         d.update_previews();
         Some(d)
     }
@@ -147,7 +147,7 @@ impl Dte {
     /// count only while their panel shows. Returns whether the look changed. REBORN_DTE_NOHOVER:
     /// none.
     pub fn hover(&mut self, x: i32, y: i32) -> bool {
-        if std::env::var_os("REBORN_DTE_NOHOVER").is_some() || std::env::var_os("REBORN_DTE_OLD").is_some() {
+        if reborn_core::envflag::flag("REBORN_DTE_NOHOVER") || reborn_core::envflag::flag("REBORN_DTE_OLD") {
             return false;
         }
         let shown = |n: &str| {
@@ -178,7 +178,7 @@ impl Dte {
                 best = Some((area, help.unwrap_or_default(), pre.map(|p| (p, r.0, r.1))));
             }
         }
-        if std::env::var_os("REBORN_DTE_DEBUG").is_some() {
+        if reborn_core::envflag::flag("REBORN_DTE_DEBUG") {
             eprintln!("dte hover {x},{y}: {best:?}");
         }
         let h = best.map(|(_, t, p)| (t, p));
@@ -293,9 +293,9 @@ impl Dte {
         // Flat previews sample as the Materials Lab tray thumbnails do (labthumbs: point
         // (u * 0.2, v * 0.2, 0) with the slope globals from u and v). Fitted on real/dte3, where
         // all four previews show that large-scale picture. REBORN_DTE_OLDPREVIEW: ours as before.
-        if (self.shape == 0 || std::env::var_os("REBORN_DTE_OLDSHAPES").is_none()) && std::env::var_os("REBORN_DTE_OLDPREVIEW").is_none() {
+        if (self.shape == 0 || !reborn_core::envflag::flag("REBORN_DTE_OLDSHAPES")) && !reborn_core::envflag::flag("REBORN_DTE_OLDPREVIEW") {
             let sc = std::env::var("REBORN_DTE_PSCALE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.2);
-            if std::env::var_os("REBORN_DTE_NOPSHADE").is_none() {
+            if !reborn_core::envflag::flag("REBORN_DTE_NOPSHADE") {
                 return self.render_flat(t, n, sc);
             }
             let [c, _, _] = reborn_core::labthumbs::thumbnails_scaled(t, &self.perm, n, sc);
@@ -399,7 +399,7 @@ impl Dte {
     pub fn draw(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, text: &dyn Fn(&mut [[u8; 4]], i32, i32, &str, [u8; 4]), ftext: crate::attrs::FText) {
         // Copied, not blended (ui::copy_art; REBORN_BLENDBG blends).
         reborn_core::ui::copy_art(px, w, h, &self.background, ox, oy);
-        if std::env::var_os("REBORN_DTE_OLD").is_none() {
+        if !reborn_core::envflag::flag("REBORN_DTE_OLD") {
             self.draw_parts(px, w, h, ox, oy, ftext);
             self.draw_panels(px, w, h, ox, oy, text, ftext);
             if let Some((k, phase, freq)) = self.nedit {
@@ -595,7 +595,7 @@ impl Dte {
         if let Some((font, size, argb)) = style("status text") {
             let r = self.el("status text");
             // 1 px up and left of the rect's corner (best of 35 shifts against real/dte2).
-            let d = if std::env::var_os("REBORN_DTE_STATUS0").is_some() { 0 } else { 1 };
+            let d = if reborn_core::envflag::flag("REBORN_DTE_STATUS0") { 0 } else { 1 };
             // A help line sits 1 px up from the rect's corner, not also 1 px left as the title
             // does: best whole-pixel shift over five help lines of real/dteh (status mean error
             // 0.3 .. 7.9; no single shift fits all, the rest is sub-pixel glyph placement).
@@ -630,7 +630,7 @@ impl Dte {
         // (measured on the ink; the blend-mode names, drawn the same way, already match).
         // REBORN_DTE_TEXTTOP: as before.
         let down = |st: &str| match st {
-            _ if std::env::var_os("REBORN_DTE_TEXTTOP").is_some() => 0,
+            _ if reborn_core::envflag::flag("REBORN_DTE_TEXTTOP") => 0,
             "filter list" => 2,
             _ => 3,
         };
@@ -657,7 +657,7 @@ impl Dte {
             // The noise and phase panels' edit button rests lit: real (real/dte4 s5, s7) shows
             // "np edit prelite" at 3/4 opacity as soon as either panel opens (13 -> 0.7 levels
             // over the button). REBORN_DTE_NOEDITLIGHT leaves it dark.
-            if k != 1 && std::env::var_os("REBORN_DTE_NOEDITLIGHT").is_none() {
+            if k != 1 && !reborn_core::envflag::flag("REBORN_DTE_NOEDITLIGHT") {
                 if let Some(i) = self.ui.images.get("np edit prelite") {
                     let r = self.el(if k == 0 { "noise edit" } else { "phase edit" });
                     reborn_core::ui::blit_k(px, w, h, i, ox + r.0, oy + r.1, 192, true);
@@ -684,7 +684,7 @@ impl Dte {
                     // REBORN_DTE_OLDCURVE: the filter at constant slope, as before.
                     let r = self.el("filter preview");
                     let (cw, ch) = (r.2 - r.0, r.3 - r.1);
-                    if std::env::var_os("REBORN_DTE_OLDCURVE").is_some() {
+                    if reborn_core::envflag::flag("REBORN_DTE_OLDCURVE") {
                         let mut dot = |x: i32, y: i32| {
                             if x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h {
                                 px[y as usize * w + x as usize] = [0, 126, 97, 255];
@@ -738,7 +738,7 @@ impl Dte {
                     // component 1 has a frequency of 41.9: taken to be a change from the
                     // texture as opened, so 0 until it is dragged. REBORN_DTE_NOISEFREQ: the
                     // frequency, as before.
-                    let f = if std::env::var_os("REBORN_DTE_NOISEFREQ").is_some() { (c.m[0] * c.m[0] + c.m[3] * c.m[3] + c.m[6] * c.m[6]).sqrt() } else { 0.0 };
+                    let f = if reborn_core::envflag::flag("REBORN_DTE_NOISEFREQ") { (c.m[0] * c.m[0] + c.m[3] * c.m[3] + c.m[6] * c.m[6]).sqrt() } else { 0.0 };
                     put(px, "np values", "noise value", &shown("noise value", f));
                     img(px, "np select bullet", self.el(&format!("noise comp{bullet}")));
                     img(px, "noise scrubber", self.el("noise scrubber"));
@@ -820,7 +820,7 @@ impl Dte {
         // the raw accumulated noise (no turbulence, no filter) as 255 - trunc(v k), k = 160 on
         // the lower left face, 100 on the right, 255 on the top (0x623400 / 08 / 10).
         // REBORN_DTE_OLDNPREVIEW: the component's flat preview, as before.
-        if std::env::var_os("REBORN_DTE_OLDNPREVIEW").is_none() {
+        if !reborn_core::envflag::flag("REBORN_DTE_OLDNPREVIEW") {
             let (phase, c) = (self.nedit.is_some_and(|(_, p, _)| p), &self.tex.comps[k.min(self.tex.ncomp - 1)]);
             let (ty, mode, oct, acc, p) = if phase { (c.t_type, c.t_mode, c.t_oct, c.t_acc, c.tp) } else { (c.ntype, c.mode, c.octaves, c.acc, c.np) };
             let m = reborn_core::btexture::noise_matrix(p).map(|v| v * 0.00625);
@@ -898,7 +898,7 @@ impl Dte {
                 self.nedit = None;
                 return LabResult::Redraw;
             }
-            if std::env::var_os("REBORN_DTE_OLDNEDIT").is_none() {
+            if !reborn_core::envflag::flag("REBORN_DTE_OLDNEDIT") {
                 // Real (real/dten2): Type opens its menu at the click with the current type
                 // ticked; each arrow steps its stored value by 1 (X 36 -> 37 -> 38, XY 12 -> 13,
                 // YZ 195 -> 194) and the matrix follows. Mode is taken to open its menu too.
@@ -996,7 +996,7 @@ impl Dte {
             if inside(self.el(n)) {
                 self.panel = k;
                 // Taken to hide a showing panel again (not captured).
-                self.open[k] = !self.open[k] || std::env::var_os("REBORN_DTE_OLD").is_some();
+                self.open[k] = !self.open[k] || reborn_core::envflag::flag("REBORN_DTE_OLD");
                 return LabResult::Redraw;
             }
         }
@@ -1032,7 +1032,7 @@ impl Dte {
             if inside(self.el(&format!("blend mode {k}"))) && k + 1 < self.tex.ncomp {
                 // Real: the menu of blend modes at the click (REBORN_DTE_BLENDCYCLE: the old
                 // click-to-cycle).
-                if std::env::var_os("REBORN_DTE_BLENDCYCLE").is_none() {
+                if !reborn_core::envflag::flag("REBORN_DTE_BLENDCYCLE") {
                     self.menu = Some((format!("dte blend {k}"), BLEND_MENU.iter().map(|s| s.to_string()).collect(), self.tex.blend[k].max(0) as usize));
                     return LabResult::Redraw;
                 }
@@ -1124,7 +1124,7 @@ impl Dte {
         }
         // Panels: the showing one under the click, topmost first (phase, noise, filter: the
         // file's priorities 64, 48, 32).
-        if std::env::var_os("REBORN_DTE_OLD").is_none() {
+        if !reborn_core::envflag::flag("REBORN_DTE_OLD") {
             match [(2, "phase background"), (0, "noise background"), (1, "filter background")].iter().find(|(k, n)| self.open[*k] && inside(self.el(n))) {
                 Some((k, _)) => self.panel = *k,
                 None => return LabResult::None,
@@ -1132,7 +1132,7 @@ impl Dte {
         }
         match self.panel {
             1 => {
-                if inside(self.el("filter list")) && std::env::var_os("REBORN_DTE_BLENDCYCLE").is_none() {
+                if inside(self.el("filter list")) && !reborn_core::envflag::flag("REBORN_DTE_BLENDCYCLE") {
                     // Real: the function menu at the click (REBORN_DTE_BLENDCYCLE: cycle).
                     let k = self.filter_val().kind.max(0) as usize;
                     self.menu = Some(("dte filter".into(), FILTER_MENU.iter().map(|s| s.to_string()).collect(), k));

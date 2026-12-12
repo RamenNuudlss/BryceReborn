@@ -183,8 +183,8 @@ impl Mapping {
         // 0x55f56a..0x55f6eb: only picture textures convert the stored scale (1 − s with flag 2,
         // else 17·s + 1); procedural textures use it as it is (clouds' Rocky gray: texture point =
         // world point · s · 0.5, from Bryce's mapping routine 0x55f440 in an emulator).
-        let raw = std::env::var_os("REBORN_OLDFREQ").is_none();
-        let pict17 = std::env::var_os("REBORN_PICT1MS").is_none();
+        let raw = !crate::envflag::flag("REBORN_OLDFREQ");
+        let pict17 = !crate::envflag::flag("REBORN_PICT1MS");
         self.scale.map(|s| {
             if raw && !self.picture {
                 s
@@ -269,14 +269,14 @@ impl Texture {
                     // not decide. gdb on bouncingbal (workdata/bumpcomp.sh): the ground's "SlopeBump25"
                     // has flags 6 / 4 and file words 0 / 0, memory words 4 / 4, and its second
                     // component's vector is the material's bump. REBORN_BUMPWORD reads the file word.
-                    bump_on: if std::env::var_os("REBORN_BUMPWORD").is_some() { r.i(c + 4) != 0 } else { r.i(c) & 4 != 0 },
+                    bump_on: if crate::envflag::flag("REBORN_BUMPWORD") { r.i(c + 4) != 0 } else { r.i(c) & 4 != 0 },
                     ntype: ((w >> 2) & 63) as u32,
                     mode: w & 3,
                     octaves: ((w >> 8) % 10) as u32,
                     acc: ((w >> 8) / 10) as u32,
                     m: r.m9(c + 0x60),
                     // Turbulence amount: an integer in the file (Bryce converts it to float on load).
-                    turb: if std::env::var_os("REBORN_TURBBITS").is_some() { r.f(c + 0x24) as f64 * 0.1 } else { r.i(c + 0x24) as f64 * std::env::var("REBORN_TURBK").ok().and_then(|v| v.parse().ok()).unwrap_or(0.1) },
+                    turb: if crate::envflag::flag("REBORN_TURBBITS") { r.f(c + 0x24) as f64 * 0.1 } else { r.i(c + 0x24) as f64 * std::env::var("REBORN_TURBK").ok().and_then(|v| v.parse().ok()).unwrap_or(0.1) },
                     t_type: ((tw >> 2) & 63) as u32,
                     t_mode: tw & 3,
                     t_oct: ((tw >> 8) % 10) as u32,
@@ -298,7 +298,7 @@ impl Texture {
             vsel: [r.i(0x40c), r.i(0x410)],
             sel: r.i(0x414),
             cops: [r.i(0x3fc), r.i(0x400)],
-            gturb_fresh: r.i(0x41c) != 0 && std::env::var_os("REBORN_GTURBHALVED").is_none(),
+            gturb_fresh: r.i(0x41c) != 0 && !crate::envflag::flag("REBORN_GTURBHALVED"),
             gt_typed: (r.i(0x10) >> 2) & 63 != 0,
             gturb: {
                 // Bryce (texture setup 0x5b0920; evaluator prologue 0x5a6570): word at 0x10 as a
@@ -306,7 +306,7 @@ impl Texture {
                 // 0x18 / 0x1c (degrees; the first offset by 90), scales at 0x20..0x28.
                 let amount = r.i(0x14);
                 let w = r.i(0x10);
-                (amount != 0 && ((w >> 2) & 63) != 0 && std::env::var_os("REBORN_NOGTURB").is_none()).then(|| {
+                (amount != 0 && ((w >> 2) & 63) != 0 && !crate::envflag::flag("REBORN_NOGTURB")).then(|| {
                     let a = (r.i(0x18) as f64 + 90.0).to_radians();
                     let b = (r.i(0x1c) as f64).to_radians();
                     let (s0, s1, s2) = (r.i(0x20) as f64, r.i(0x24) as f64, r.i(0x28) as f64);
@@ -325,7 +325,7 @@ impl Texture {
             // Texture-level filter enable: bit 0 of the word at 0x414 (Bryce's in-memory 0x418, the
             // file layout sitting 4 bytes lower here: clouds' Rocky gray, kind 7 gain 2, doubles
             // every value in Bryce's evaluator). REBORN_GFILTER418 reads the old offset.
-            gfilter: (r.i(if std::env::var_os("REBORN_GFILTER418").is_some() { 0x418 } else { 0x414 }) & 1 != 0).then(|| r.filter(0x2c)),
+            gfilter: (r.i(if crate::envflag::flag("REBORN_GFILTER418") { 0x418 } else { 0x414 }) & 1 != 0).then(|| r.filter(0x2c)),
             colour: r.cmap(0x3c),
             stored_colour: r.col(0x380),
             comps,
@@ -341,8 +341,8 @@ impl Texture {
                 && ACC_OK.contains(&c.acc)
                 && (c.turb == 0.0 || c.t_type == 0 || (supported(c.t_type) && ACC_OK.contains(&c.t_acc)))
                 && (c.colour.mode == 0 || !c.has_colour || matches!(c.colour.mode, 1 | 2 | 3 | 4 | 5 | 6 | 7 | 9 | 10 | 12 | 14))
-        }) && (std::env::var_os("REBORN_NOBLEND14").is_none() || self.blend.iter().take(self.ncomp.saturating_sub(1)).all(|&b| b != 14))
-            && (matches!(self.colour.mode, 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 9 | 10 | 12 | 14) || (!(0..=16).contains(&self.colour.mode) && std::env::var_os("REBORN_RAWCMODE").is_none()))
+        }) && (!crate::envflag::flag("REBORN_NOBLEND14") || self.blend.iter().take(self.ncomp.saturating_sub(1)).all(|&b| b != 14))
+            && (matches!(self.colour.mode, 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 9 | 10 | 12 | 14) || (!(0..=16).contains(&self.colour.mode) && !crate::envflag::flag("REBORN_RAWCMODE")))
     }
 
     /// A stand-in for a texture with parts the renderer can't evaluate exactly: unknown noise
@@ -382,7 +382,7 @@ impl Texture {
         let first = (self.comps[0].has_colour && self.comps[0].colour.mode != 0) || (self.outputs & 2 != 0 && self.colour.mode != 0);
         // Any coloured component reaches the output through the colour ops / tail mix (eteggs'
         // DesertBump3D: comp 0 is value-only, comps 1-2 carry the sand colours; matches Bryce).
-        first || (std::env::var_os("REBORN_COLOURFIRST").is_none() && self.comps.iter().any(|c| c.has_colour && c.colour.mode != 0))
+        first || (!crate::envflag::flag("REBORN_COLOURFIRST") && self.comps.iter().any(|c| c.has_colour && c.colour.mode != 0))
     }
 
     /// Each used component's value at `p` (after the texture-wide turbulence), for probe comparisons.
@@ -401,7 +401,7 @@ impl Texture {
     /// Component value and the point buffer as the accumulator leaves it (used by colour mode 7).
     fn comp_value_q(&self, c: &Component, pm: &Perm, p: [f64; 3], g: &Globals) -> (f64, [f64; 3]) {
         let m = &c.m;
-        let pre = std::env::var_os("REBORN_TURBPRE").is_some();
+        let pre = crate::envflag::flag("REBORN_TURBPRE");
         let mut p = p;
         if pre && c.turb != 0.0 && c.t_type != 0 {
             turbulence(&mut p, c, pm);
@@ -413,7 +413,7 @@ impl Texture {
         ];
         if !pre && c.turb != 0.0 && c.t_type != 0 {
             turbulence(&mut q, c, pm);
-            if std::env::var_os("REBORN_TURBF32").is_some() {
+            if crate::envflag::flag("REBORN_TURBF32") {
                 q = q.map(|v| v as f32 as f64);
             }
         }
@@ -442,7 +442,7 @@ impl Texture {
         // vector from component values at three points left by the islands' "Ilands7", the same three
         // values (0.12142, 0.16822, 0.04644) at different hit points.
         let any_bump = self.comps[..self.ncomp].iter().any(|c| c.bump_on);
-        let shifted: Option<[[f64; 3]; 3]> = if self.gt_typed && any_bump && std::env::var_os("REBORN_NOSTALEBUMP").is_none() {
+        let shifted: Option<[[f64; 3]; 3]> = if self.gt_typed && any_bump && !crate::envflag::flag("REBORN_NOSTALEBUMP") {
             if self.gturb.is_some() {
                 let s = [0, 1, 2].map(|i| {
                     let mut q = p;
@@ -462,7 +462,7 @@ impl Texture {
         };
         let comp = |c: &Component| -> (f64, [f64; 3]) {
             let v0 = self.comp_value(c, pm, warp(p), g);
-            if !c.bump_on && std::env::var_os("REBORN_BUMPALL").is_none() {
+            if !c.bump_on && !crate::envflag::flag("REBORN_BUMPALL") {
                 return (v0, [0.0; 3]);
             }
             let mut d = [0.0; 3];
@@ -478,7 +478,7 @@ impl Texture {
                 d[i] = self.comp_value(c, pm, q, g) - v0;
             }
             let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] + 0.5 / (c.octaves as f64 + 1.0)).sqrt();
-            if std::env::var_os("REBORN_BUMPDEBUG").is_some() {
+            if crate::envflag::flag("REBORN_BUMPDEBUG") {
                 eprintln!("bump comp v0 {v0:.5} d {d:?} oct {}", c.octaves);
             }
             (v0, d.map(|x| x / len))
@@ -542,7 +542,7 @@ impl Texture {
             // colour becomes the later component's colour map at its value. Other ops: open.
             let cop = self.cops[k - 1];
             let bmode = self.blend[k - 1];
-            if std::env::var_os("REBORN_NOCOPS").is_none() {
+            if !crate::envflag::flag("REBORN_NOCOPS") {
                 if cop == 6 || (cop == 1 && bmode == 1) {
                     let mut m = self.comps[k].colour;
                     // Every map mode starts from the colour it is handed (normally the map's first
@@ -561,8 +561,8 @@ impl Texture {
                     // (maps 6 and 7, blend 8, op 1) (57, 90, 149), (28, 49, 153), (27, 29, 169), (34, 50, 126) b, g,
                     // r at four points; with component B's own buffer ours had (30, 73, 155), (28, 34, 152), (28,
                     // 26, 138), (30, 44, 137), with A's exactly Bryce's. REBORN_MODE7QB keeps B's buffer.
-                    if let Some(cb) = lookup(&self.comps[k].colour, vb, pm, if std::env::var_os("REBORN_MODE7QB").is_some() { qb } else { qa }, qa, g) {
-                        if std::env::var_os("REBORN_TEXCOLDEBUG").is_some() {
+                    if let Some(cb) = lookup(&self.comps[k].colour, vb, pm, if crate::envflag::flag("REBORN_MODE7QB") { qb } else { qa }, qa, g) {
+                        if crate::envflag::flag("REBORN_TEXCOLDEBUG") {
                             eprintln!("  texcol: comp {k} op 1 mode {bmode}: a {col:?} (v {v:.5}) b {cb:?} (v {vb:.5}) weight {:.5}", blend_weight(bmode, v, vb, g));
                         }
                         col = cblend(bmode, col, cb, v, vb, g);
@@ -570,8 +570,8 @@ impl Texture {
                 }
             }
             v = match self.vsel[k - 1] {
-                6 if std::env::var_os("REBORN_NOVSEL").is_none() => vb,
-                7 if std::env::var_os("REBORN_NOVSEL").is_none() => v,
+                6 if !crate::envflag::flag("REBORN_NOVSEL") => vb,
+                7 if !crate::envflag::flag("REBORN_NOVSEL") => v,
                 _ => blend(self.blend[k - 1], v, vb, g),
             };
         }
@@ -583,7 +583,7 @@ impl Texture {
         let tail = |col: [u8; 3], v: f64| {
             if self.outputs & 2 != 0 && self.colour.mode != 0 {
                 if let Some(ct) = lookup(&self.colour, v, pm, qa, qa, g) {
-                    if std::env::var_os("REBORN_TEXCOLDEBUG").is_some() {
+                    if crate::envflag::flag("REBORN_TEXCOLDEBUG") {
                         eprintln!("  texcol: tail col {col:?} map {ct:?} at v {v:.5} sel {}", self.sel);
                     }
                     return mix(col, ct, 0.25);
@@ -591,7 +591,7 @@ impl Texture {
             }
             col
         };
-        if std::env::var_os("REBORN_OLDTEXOUT").is_some() {
+        if crate::envflag::flag("REBORN_OLDTEXOUT") {
             return (v, tail(col, v));
         }
         match self.sel {
@@ -654,7 +654,7 @@ pub fn turbulence_with(p: &mut [f64; 3], c: &Component, pm: &Perm, fresh: bool) 
         // the first axis' last point, (812.25, 560.92, 399.36). REBORN_SPIRALINPLACE keeps that.
         let saved = b;
         p[axis] += accumulate(pm, c.t_type, &mut b, c.t_mode, c.t_oct, c.t_acc).unwrap_or(0.0) * c.turb;
-        if matches!(c.t_acc, 5 | 6) && std::env::var_os("REBORN_SPIRALINPLACE").is_none() {
+        if matches!(c.t_acc, 5 | 6) && !crate::envflag::flag("REBORN_SPIRALINPLACE") {
             b = saved;
         }
     }
@@ -836,7 +836,7 @@ fn lookup(m: &ColourMap, t: f64, pm: &Perm, q: [f64; 3], q0: [f64; 3], g: &Globa
     // (0.7020, 0.5725, 0.4824) from (0.9333, 0.7137, 0.4549) at (2.395, 0, 39.859). Its bump, built from the
     // same texture, gives Bryce's normals (0.11901, 0.94935, −0.2908) and (−0.07014, 0.99613, 0.05296) to five
     // decimals (workdata/bumpnear.sh). REBORN_RAWCMODE keeps such textures as unsupported.
-    if !(0..=16).contains(&m.mode) && std::env::var_os("REBORN_RAWCMODE").is_none() {
+    if !(0..=16).contains(&m.mode) && !crate::envflag::flag("REBORN_RAWCMODE") {
         return Some(m.c[0]);
     }
     match m.mode {
@@ -854,7 +854,7 @@ fn lookup(m: &ColourMap, t: f64, pm: &Perm, q: [f64; 3], q0: [f64; 3], g: &Globa
             // (workdata/chanprobe.sh) on kairock's alienred38 at three points: Bryce's colours (0.3882, 0.2863,
             // 0.1725), (0.4078, 0.3020, 0.2000), (0.3961, 0.2902, 0.1843); with (x, y, z) ours were (0.5098,
             // 0.3333, 0.2000), (0.5255, 0.3529, 0.2235), (0.4941, 0.3333, 0.2039). REBORN_MODE10XYZ: the old order.
-            let n = if std::env::var_os("REBORN_MODE10XYZ").is_some() { noise(pm, 9, q0[0], q0[1], q0[2], 2) } else { noise(pm, 9, q0[0], q0[2], q0[1], 2) } - 0.5 + t;
+            let n = if crate::envflag::flag("REBORN_MODE10XYZ") { noise(pm, 9, q0[0], q0[1], q0[2], 2) } else { noise(pm, 9, q0[0], q0[2], q0[1], 2) } - 0.5 + t;
             Some(grad(&m.c, n.clamp(0.0, 1.0), false))
         }
         7 => Some(jitter(pm, grad(&m.c, t, false), q)),
