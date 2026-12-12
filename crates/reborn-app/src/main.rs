@@ -200,6 +200,10 @@ fn ws_h() -> usize {
 }
 
 /// The document's rectangle on the screen, centred in the view area: (x, y, w, h).
+/// The colour that stands for the full-window render in the interface frame: where the frame
+/// still shows it after everything is drawn, redraw puts the render's own pixels.
+const HIRES_KEY: [u8; 4] = [255, 0, 254, 255];
+
 fn doc_rect() -> (i32, i32, i32, i32) {
     let l = lay();
     (l.ox + 140 + (l.aw - l.dw + 1) as i32 / 2, l.oy + 80 + (l.ah - l.dh + 1) as i32 / 2, l.dw as i32, l.dh as i32)
@@ -1411,6 +1415,16 @@ struct App {
     /// The file's motion paths (`Import::path_lines`), drawn as ribbons in every wireframe view.
     path_lines: Vec<reborn_core::wire::PathLine>,
     other_cam: Option<reborn_core::scene::Camera>,
+    /// The full-window render (see start_hires): width, height and 0RGB pixels at the window's own
+    /// resolution, once its background job has delivered it.
+    hires: Option<(usize, usize, Vec<u32>)>,
+    /// The running job's result channel: (generation, width, height, RGB bytes).
+    hires_rx: Option<std::sync::mpsc::Receiver<(u64, usize, usize, Vec<u8>)>>,
+    hires_gen: u64,
+    hires_want: (usize, usize),
+    /// When to start the job asked for (a moment after the last request, so a window still
+    /// settling its size at launch does not start one per size: two ran side by side, a minute each).
+    hires_due: Option<std::time::Instant>,
     /// The file's six orthographic view cameras (Import::view_cameras).
     view_cams: Vec<Option<reborn_core::scene::Camera>>,
     /// The status text's object and polygon counts (Import::info) less what the scene's own
@@ -1894,9 +1908,33 @@ impl App {
             let nrgb = nsrc.nano_preview(80.0 / 60.0);
             self.ws.nano = Some(Image { w: 80, h: 60, px: nrgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect() });
         }
+        if !self.rendered {
+            if self.hires.is_some() || self.hires_rx.is_some() {
+                (self.hires, self.hires_rx) = (None, None);
+                self.hires_gen += 1;
+            }
+            self.hires_due = None;
+        } else if self.hires_on() {
+            // The full-window render is in: the whole view area shows it (HIRES_KEY marks where).
+            if let (Some((hw, hh, _)), Some(sz)) = (&self.hires, self.hires_size()) {
+                if (*hw, *hh) == sz {
+                    let l = lay();
+                    self.ws.doc = Some(Image { w: l.aw, h: l.ah, px: vec![HIRES_KEY; l.aw * l.ah] });
+                    self.ws.chiclets = self.chiclets();
+                    return;
+                }
+                self.hires = None;
+            }
+        }
         // The wireframe fills the document; a render is the render resolution, centred.
         let (num, den) = RENDER_RES[self.render_res.min(RENDER_RES.len() - 1)];
         let (w, h) = if self.rendered { ((self.doc_res.0 * num / den).max(8), (self.doc_res.1 * num / den).max(8)) } else { self.doc_res };
+        // While the full-window render runs, the document-size picture already shown stays (nothing
+        // has changed since it was made: any change clears `rendered` and the job with it).
+        if self.rendered && (self.hires_rx.is_some() || self.hires_due.is_some()) && self.ws.doc.as_ref().is_some_and(|d| (d.w, d.h) == (w, h)) {
+            self.hires_due = Some(std::time::Instant::now() + std::time::Duration::from_millis(250));
+            return;
+        }
         let px = if self.rendered {
             let Some(vis) = self.visible_scene() else { return };
             let rgb = vis.render(&RenderSettings { width: w, height: h, aa: 1, max_depth: reborn_core::render::bryce_max_depth() });
@@ -1927,6 +1965,9 @@ impl App {
         };
         self.ws.doc = Some(Image { w, h, px });
         self.ws.chiclets = self.chiclets();
+        if self.rendered && self.hires_on() {
+            self.hires_due = Some(std::time::Instant::now() + std::time::Duration::from_millis(250));
+        }
     }
 
     /// The column of small buttons Bryce puts beside the selection in the wireframe view.
@@ -6732,7 +6773,97 @@ impl App {
         if self.scene_data.is_none() {
             self.load_scene();
         }
+        self.drop_hires();
         self.update_doc();
+    }
+
+    /// Whether a render fills the view area at the window's resolution (user request: the
+    /// render "to match the full window at full resolution", the original's quality with more
+    /// pixels). The original renders at the document's render resolution, centred on the paper;
+    /// that stays for snapshots, REBORN_SCREEN, the modern interface and REBORN_RENDER_DOCRES.
+    fn hires_on(&self) -> bool {
+        FILL_AREA.load(std::sync::atomic::Ordering::Relaxed) && !modern() && self.window.is_some() && !reborn_core::envflag::flag("REBORN_RENDER_DOCRES")
+    }
+
+    /// The view area in window pixels.
+    fn hires_size(&self) -> Option<(usize, usize)> {
+        let k = pixel_scale(self.window.as_ref()?);
+        let l = lay();
+        Some(((l.aw as f64 * k).round() as usize, (l.ah as f64 * k).round() as usize))
+    }
+
+    fn drop_hires(&mut self) {
+        if self.hires.is_some() || self.hires_rx.is_some() {
+            self.hires = None;
+            self.hires_rx = None;
+            self.hires_gen += 1;
+        }
+        self.hires_due = None;
+    }
+
+    /// Start the full-window render on its own thread (the window stays live; the document-size
+    /// render shows meanwhile). The same tracer and settings as the document render, at the view
+    /// area's size in window pixels. The picture keeps the document's vertical framing and shows
+    /// more to the sides where the area is wider than the document: the camera's 2D zoom is
+    /// scaled by the ratio of the two aspects (and its 2D pan divided by it), since a ray's
+    /// horizontal extent is fixed by the field of view and its vertical one divided by the aspect
+    /// (Camera::ray64).
+    fn start_hires(&mut self) {
+        let Some((w, h)) = self.hires_size() else { return };
+        if w < 16 || h < 16 || (self.hires_rx.is_some() && self.hires_want == (w, h)) {
+            return;
+        }
+        let Some(vis) = self.visible_scene() else { return };
+        let mut sc = vis.into_owned();
+        let f = ((w as f32 / h as f32) / (self.doc_res.0.max(1) as f32 / self.doc_res.1.max(1) as f32)).max(1.0);
+        let c = &mut sc.camera;
+        c.zoom = (c.zoom.0 * f, c.zoom.1 * f);
+        c.pan.0 /= f;
+        if let Some(hi) = &mut c.hi {
+            hi.zoom = (hi.zoom.0 * f as f64, hi.zoom.1 * f as f64);
+            hi.pan.0 /= f as f64;
+        }
+        self.hires_gen += 1;
+        let job = self.hires_gen;
+        self.hires_want = (w, h);
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.hires_rx = Some(rx);
+        let depth = reborn_core::render::bryce_max_depth();
+        // Its own worker threads: on the shared pool the window's own renders (the document-size
+        // picture, the nano preview) queued behind this one and the window stopped answering.
+        let threads = render_threads(self.prefs.render_share);
+        std::thread::spawn(move || {
+            let t0 = std::time::Instant::now();
+            let run = || sc.render(&RenderSettings { width: w, height: h, aa: 1, max_depth: depth });
+            let rgb = match reborn_core::rayon::ThreadPoolBuilder::new().num_threads(threads).build() {
+                Ok(pool) => pool.install(run),
+                Err(_) => run(),
+            };
+            if reborn_core::envflag::flag("REBORN_PROFILE") {
+                eprintln!("full-window render {w}x{h} in {:?}", t0.elapsed());
+            }
+            let _ = tx.send((job, w, h, rgb));
+        });
+    }
+
+    /// Take the full-window render when its job is done. True while one is still running.
+    fn poll_hires(&mut self) -> bool {
+        let Some(rx) = &self.hires_rx else { return false };
+        match rx.try_recv() {
+            Ok((job, w, h, rgb)) => {
+                self.hires_rx = None;
+                if job == self.hires_gen && self.rendered {
+                    self.hires = Some((w, h, rgb.chunks_exact(3).map(|c| (c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32).collect()));
+                    self.refresh();
+                }
+                false
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => true,
+            Err(_) => {
+                self.hires_rx = None;
+                false
+            }
+        }
     }
 
     /// Classic interface: fit the frame (and so every palette's place) to the window. Done
@@ -6771,7 +6902,27 @@ impl App {
         }
         let (k, off, want) = self.sync_layout(&window);
         let t0 = std::time::Instant::now();
-        let frame = self.frame();
+        let mut frame = self.frame();
+        // Where the frame shows the full-window render's key colour, the render itself goes: the
+        // frame gets the render's colour there (so what is drawn over it scales against the
+        // picture) and those window pixels are set from the render after the scale-out.
+        let l = lay();
+        let (ax, ay) = ((l.ox + 140).max(0) as usize, (l.oy + 80).max(0) as usize);
+        let mut mask: Vec<bool> = Vec::new();
+        if let Some((hw, hh, hp)) = self.hires.as_ref().filter(|_| self.rendered) {
+            mask = vec![false; frame.len()];
+            for y in ay..(ay + l.ah).min(want.1) {
+                for x in ax..(ax + l.aw).min(want.0) {
+                    let i = y * want.0 + x;
+                    if frame[i] == HIRES_KEY {
+                        mask[i] = true;
+                        let (hx, hy) = ((((x - ax) as f64 + 0.5) * k) as usize, (((y - ay) as f64 + 0.5) * k) as usize);
+                        let c = hp[hy.min(hh - 1) * hw + hx.min(hw - 1)];
+                        frame[i] = [(c >> 16) as u8, (c >> 8) as u8, c as u8, 255];
+                    }
+                }
+            }
+        }
         let t1 = t0.elapsed();
         let Some(surface) = &mut self.surface else { return };
         let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else { return };
@@ -6790,6 +6941,25 @@ impl App {
             }
         } else {
             scale_frame(&frame, fw, fh, off, &mut buf, ww, k);
+        }
+        if let Some((hw, hh, hp)) = self.hires.as_ref().filter(|_| !mask.is_empty()) {
+            let (x0, y0) = ((ax as f64 * k).round() as i64, ((ay as f64 - off as f64) * k).round() as i64);
+            for hy in 0..*hh {
+                let y = y0 + hy as i64;
+                if y < 0 || y as usize >= wh {
+                    continue;
+                }
+                let sy = ((y as f64 / k) as usize + off).min(fh - 1);
+                for hx in 0..*hw {
+                    let x = x0 + hx as i64;
+                    if x < 0 || x as usize >= ww {
+                        continue;
+                    }
+                    if mask[sy * fw + ((x as f64 / k) as usize).min(fw - 1)] {
+                        buf[y as usize * ww + x as usize] = hp[hy * hw + hx];
+                    }
+                }
+            }
         }
         let t2 = t0.elapsed();
         buf.present().ok();
@@ -6971,12 +7141,8 @@ impl App {
     }
 }
 
-impl ApplicationHandler for App {
-    fn user_event(&mut self, el: &ActiveEventLoop, _: ()) {
-        self.native_commands(el);
-    }
-
-    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+impl App {
+    fn idle(&mut self, el: &ActiveEventLoop) {
         use winit::event_loop::ControlFlow;
         self.flush_move(el);
         self.native_commands(el);
@@ -7049,6 +7215,26 @@ impl ApplicationHandler for App {
             el.set_control_flow(ControlFlow::WaitUntil(std::time::Instant::now() + std::time::Duration::from_millis(265)));
         } else {
             el.set_control_flow(ControlFlow::Wait);
+        }
+    }
+}
+
+impl ApplicationHandler for App {
+    fn user_event(&mut self, el: &ActiveEventLoop, _: ()) {
+        self.native_commands(el);
+    }
+
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        self.idle(el);
+        if self.hires_due.is_some_and(|t| t <= std::time::Instant::now()) {
+            self.hires_due = None;
+            if self.rendered && self.hires_on() {
+                self.start_hires();
+            }
+        }
+        // A full-window render is running or about to start: look again shortly.
+        if self.poll_hires() || self.hires_due.is_some() {
+            el.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(std::time::Instant::now() + std::time::Duration::from_millis(40)));
         }
     }
 
@@ -7942,7 +8128,7 @@ fn main() {
     }
     // Headless check: REBORN_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("REBORN_SNAPSHOT") {
-        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, director: false, camera_hidden: false, path_lines: Vec::new(), other_cam: None, view_cams: Vec::new(), info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, play_mode: 0, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), file_chains: Vec::new(), box_chains: Vec::new(), ungrouped: Vec::new(), motion_cache: Default::default(), group_names: Default::default(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, family_nums: Default::default(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, director: false, camera_hidden: false, path_lines: Vec::new(), other_cam: None, hires: None, hires_rx: None, hires_gen: 0, hires_want: (0, 0), hires_due: None, view_cams: Vec::new(), info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, play_mode: 0, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), file_chains: Vec::new(), box_chains: Vec::new(), ungrouped: Vec::new(), motion_cache: Default::default(), group_names: Default::default(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, family_nums: Default::default(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
         app.render_doc();
         // REBORN_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
         if let Ok(script) = std::env::var("REBORN_SCRIPT") {
@@ -8465,7 +8651,7 @@ fn main() {
     }
     let el = EventLoop::new().expect("event loop");
     PROXY.set(std::sync::Mutex::new(el.create_proxy())).ok();
-    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, director: false, camera_hidden: false, path_lines: Vec::new(), other_cam: None, view_cams: Vec::new(), info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, play_mode: 0, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), file_chains: Vec::new(), box_chains: Vec::new(), ungrouped: Vec::new(), motion_cache: Default::default(), group_names: Default::default(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, family_nums: Default::default(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, director: false, camera_hidden: false, path_lines: Vec::new(), other_cam: None, hires: None, hires_rx: None, hires_gen: 0, hires_want: (0, 0), hires_due: None, view_cams: Vec::new(), info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, play_mode: 0, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), file_chains: Vec::new(), box_chains: Vec::new(), ungrouped: Vec::new(), motion_cache: Default::default(), group_names: Default::default(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, family_nums: Default::default(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
     el.run_app(&mut app).expect("run");
 }
 

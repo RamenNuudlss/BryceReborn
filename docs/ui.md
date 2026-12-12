@@ -67,6 +67,16 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
   REBORN_CAM_KEEPHI: keep them. Objects carry their placement in doubles the same way (Xform::hi);
   a dragged object rendered where the file had it until those are dropped too
   (REBORN_XFORM_KEEPHI: keep them).
+* Full-window render (not the original's behaviour, which renders at the document's render
+  resolution, centred on the paper; user request: the render "to match the full window at full
+  resolution", the original's quality with more pixels). In the classic window a render first
+  shows the document-size picture as before, then a second one made by the same tracer and
+  settings at the view area's size in window pixels (2217 x 1115 on a maximized 2560 x 1440
+  window; duck takes about a minute) replaces it, drawn pixel for pixel, not scaled with the
+  interface. It runs on its own threads so the window stays live, and is dropped when anything
+  changes. It keeps the document's vertical framing and shows more to the sides. The wireframe
+  still shows the document's own 4:3 frame. REBORN_RENDER_DOCRES: the document-size render
+  only. Snapshots, REBORN_SCREEN and the modern interface are unchanged.
 * Responsiveness (user report: dragging lagged). REBORN_* switches are read once
   (reborn-core::envflag): checking them per pixel made opening oldcanyon with its render take
   2.9 s, now 0.6 s with identical pixels. During a drag only the newest cursor move is handled per
