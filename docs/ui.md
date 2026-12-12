@@ -776,8 +776,35 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
   REBORN_NOROLEKEYS: none. REBORN_WIRE_ROLEGROUPED: dashes only for group members;
   REBORN_WIRE_SHSOLID: solid shadows, both as before. A file's ungrouped object with a role
   still loads without it in ours (open).
-* **Other plain keys.** s swaps the time palette for the selection palette (real/pk3 s7),
-  which ours does not have yet. m turns the whole screen black in the Wine rig and it stays
+* **Time/Selection palette.** The time palette's file (timepalette.dat) holds both: the
+  containers "time controls" and "key controls" are placed, "selection container" and "vcr
+  container" are not (bit 0 of the kind). The button at the right end ("page flip") and the s
+  key swap the two pairs: toggled once ours is 1 pixel off real/sp1 s1, twice 1 pixel off s0.
+  What is put away takes no pointer and the Keyframe Indicator is not drawn. REBORN_NOPAGEFLIP.
+  * Under the pointer an icon or arrow shows its own picture over the background at half
+    weight, steady (real/sp1 s2..s24: fitted weight 125..128 of 256 for all 20, residual under
+    half a level); the toggle shows "page flip prelite" whole. With the help text ("Select" /
+    "Volumetric Slabs" and so on, from the file) all 24 pointer positions are 0 to 25 pixels
+    off, the 25 a row of the Slabs picture. REBORN_SELPAL_NOHOVER.
+  * A one-line help text with a descender ("Select Options…") sits higher by the descender's
+    depth, so the ink box's foot stays put, not the baseline: 720 pixels off before, 1 after
+    (real/sp1 s19). REBORN_HELP_NODESC.
+  * A type icon selects every object of its type and does nothing when there is none
+    (real/sp4 s5, s6; real/sp2 s2, s3). The large arrows step through the types the scene has,
+    in the icons' order and round again, to the first object of the type; the small arrows
+    step through the objects of the selection's type, round again (real/sp4, real/sp5). What
+    is current is the selection's type, not a counter (real/sp7). Replayed in ours, the 17
+    steps of real/sp4 give the same status text at every step. REBORN_NOSELPAL.
+  * The triangle opens Select Camera (grey), Select Meshes, Select Groups (grey), Select
+    Inverse, Select All, Select None, Alternate VCR Mode: the same box as real/sp3 s4.
+  * Not done: Select Meshes' submenu (Select All Meshes, then each mesh by name; ours selects
+    all meshes), Alternate VCR Mode (the arrows then act differently, real/sp5 s20..s24, not
+    understood), Solo Selection (real hides everything but the selection, real/sp3 s8), the
+    Families menu (real lists Default Family, Family 3, Family 17 for the duck), and the
+    types ours does not tell apart on load: stones, symmetrical lattices and the four lights.
+  * Open: a cube made from the Create palette is drawn in real with a line across the middle
+    of each face (real/sp4 s2); ours draws the 12 edges, about 2,200 pixels off.
+* **Other plain keys.** m turns the whole screen black in the Wine rig and it stays
   so (real/pk2 s14, pk5), so what it does is not known. a to h, j, k, l, q, r, t to z, 5 to 0,
   `=` and space change nothing on a selected skull.
   The nudge, Tab, view, zoom and role keys act only while no menu, popup, room or dialog is

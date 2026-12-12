@@ -434,7 +434,51 @@ impl Workspace {
             }
         }
         ws.relayout();
+        // REBORN_UIDUMP=<n>: print palette n's element tree (esets, flags, placed rectangles).
+        if let Some(n) = std::env::var("REBORN_UIDUMP").ok().and_then(|v| v.parse::<usize>().ok()) {
+            if let Some(p) = ws.palettes.get(n) {
+                for (k, e) in p.ui.elements.iter().enumerate() {
+                    eprintln!("elem {k} {:?} kind {} flags {:#x} rect {:?} placed {:?} states {:?} image {:?} rest {:?} layer {} imel {:?}", e.name, e.kind, e.flags, e.rect, p.placed.get(k).copied().flatten(), e.states, e.image, e.rest, e.layer, e.imel);
+                }
+                let mut ks: Vec<&String> = p.ui.esets.keys().collect();
+                ks.sort();
+                for k in ks {
+                    eprintln!("eset {k:?}: {:?}", p.ui.esets[k].iter().map(|c| format!("{}{} p{}", c.name, if c.create { "" } else { " (on demand)" }, c.priority)).collect::<Vec<_>>());
+                }
+                let mut ts: Vec<&String> = p.ui.texts.keys().collect();
+                ts.sort();
+                eprintln!("texts {ts:?}");
+                let mut hs: Vec<(&String, &Vec<String>)> = p.ui.help.iter().collect();
+                hs.sort();
+                for (k, v) in hs {
+                    eprintln!("help {k:?}: {v:?}");
+                }
+            }
+        }
         ws
+    }
+
+    /// The Time/Selection Palette Toggle ("page flip", and the s key): the time palette's time
+    /// and key controls give way to its selection and VCR containers, and back. In
+    /// timepalette.dat the four are children of "palette container"; the two that start out
+    /// hidden have bit 0 of their kind clear (0x2000147e against 0x2000147f), which is what
+    /// keeps an element from being placed. Real duck (real/sp1 s1, pk3 s7): after a click on
+    /// the toggle or the s key the object type icons and the arrows stand where the transport
+    /// and key buttons were.
+    fn flip_palette(&mut self) {
+        if let Some(p) = self.palettes.get_mut(2) {
+            for e in &mut p.ui.elements {
+                if matches!(e.name.as_str(), "time controls" | "key controls" | "selection container" | "vcr container") {
+                    e.kind ^= 1;
+                }
+            }
+        }
+        self.relayout();
+    }
+
+    /// The selection palette is up (see flip_palette).
+    fn selection_palette(&self) -> bool {
+        self.palettes.get(2).is_some_and(|p| p.ui.elements.iter().any(|e| e.name == "selection container" && e.kind & 1 != 0))
     }
 
     /// Place the palettes round the view area (measured on the original, workdata/ui/open-*.png):
@@ -706,7 +750,18 @@ impl Workspace {
             // the four 36.3 -> 13.3 (8: 17.0; 8 less half a pixel: 13.0, no better for the blur).
             (Some((ts, tt)), None) if !old => {
                 let up = std::env::var("REBORN_HELP_LONE").ok().and_then(|v| v.parse::<i32>().ok()).unwrap_or(7);
-                let t0 = sm.top - up - (0.75 * ts as f32).ceil() as i32;
+                // A line with a descender sits higher by the descender's depth: real's "Select
+                // Options…" (12) has its ink on rows 797..808 where this rule alone gave 800..811,
+                // row for row the same counts (real/sp1 s19); its ink box reaches 0.218 em = 2.6 px
+                // under the baseline, the four above 0.3 px at most. So the ink box's foot, not the
+                // baseline, is what stays put. REBORN_HELP_NODESC: the baseline, as before.
+                let desc = if reborn_core::envflag::flag("REBORN_HELP_NODESC") {
+                    0
+                } else {
+                    let font = p.ui.texts.get("top multiplex text").and_then(|(_, style, _)| p.ui.styles.get(style)).and_then(|st| self.fonts.get(&st.font));
+                    font.map_or(0, |f| f.ink_box(&tt, ts as f32).3.round().max(0.0) as i32)
+                };
+                let t0 = sm.top - up - (0.75 * ts as f32).ceil() as i32 - desc;
                 out.push(("top multiplex text", tt, ts as f32, reborn_core::ui::Rect { top: t0, bottom: t0 + ts + 1, ..top }));
             }
             (Some((ts, tt)), Some((bs, bt))) => {
@@ -762,7 +817,19 @@ impl Workspace {
                 }
                 first
             };
+            // The time palette's containers that the Palette Toggle has put away, and what they
+            // hold, take no pointer (see `flip_palette`).
+            let away: std::collections::HashSet<&str> = p
+                .ui
+                .elements
+                .iter()
+                .filter(|c| c.kind & 1 == 0 && matches!(c.name.as_str(), "time controls" | "key controls" | "selection container" | "vcr container"))
+                .flat_map(|c| p.ui.esets.get(&c.name).into_iter().flatten().map(|ch| ch.name.as_str()).chain(std::iter::once(c.name.as_str())))
+                .collect();
             for (ei, e) in order {
+                if away.contains(e.name.as_str()) {
+                    continue;
+                }
                 // Placed by the element tree: the rectangle is already in palette coordinates.
                 if p.placed.get(ei).copied().flatten().is_some() {
                     let helped = p.ui.help.contains_key(&e.name) && !reborn_core::envflag::flag("REBORN_HOVER_STATESONLY");
@@ -1031,8 +1098,14 @@ impl Workspace {
                 if !reborn_core::envflag::flag("REBORN_CAMCTL_STATE1") {
                     order.sort_by_key(|&i| p.ui.elements[i].name != "camera XZ control");
                 }
+                let tree = p.placed.iter().any(|r| r.is_some());
                 for ei in order {
                     let e = &p.ui.elements[ei];
+                    // An element the tree does not place is not up (the Keyframe Indicator while
+                    // the selection palette shows: real/sp1 s1 has no key there).
+                    if tree && p.placed[ei].is_none() {
+                        continue;
+                    }
                     if let Some(&st) = self.states.get(&e.name) {
                         // An indicator without a state list (the time palette's "key") shows the image of
                         // its own name while set, and the palette's background otherwise.
@@ -1253,6 +1326,24 @@ impl Workspace {
                         let r = p.rect(he);
                         let k: u32 = std::env::var("REBORN_HOVER_TEXT").ok().and_then(|v| v.parse().ok()).unwrap_or(128);
                         reborn_core::ui::blit_k(&mut px, ws_w(), ws_h(), img, p.x + r.left, p.y + r.top, k, true);
+                    }
+                    // The selection palette's icons and arrows are elements of opacity 0 with a
+                    // picture of their own name; under the cursor that picture lies over the
+                    // background at half weight, steady. Real duck, the pointer on each in turn
+                    // (real/sp1 s2..s24): least-squares weight 125..128 of 256 for all 20, mean
+                    // residual 0.05..0.46 levels. The Palette Toggle shows "page flip prelite"
+                    // whole (s25: weight 256, residual 0). REBORN_SELPAL_NOHOVER: neither.
+                    if pi == 2 && !reborn_core::envflag::flag("REBORN_SELPAL_NOHOVER") {
+                        let r = p.rect(he);
+                        if e.states.is_empty() && (e.name.starts_with("sel ") || e.name == "solo mode") && e.imel.is_some_and(|(o, _)| o == 0.0) {
+                            if let Some(img) = p.ui.images.get(&e.name) {
+                                reborn_core::ui::blit_k(&mut px, ws_w(), ws_h(), img, p.x + r.left, p.y + r.top, 128, true);
+                            }
+                        } else if e.name == "page flip" {
+                            if let Some(img) = p.ui.images.get("page flip prelite") {
+                                reborn_core::ui::blit_k(&mut px, ws_w(), ws_h(), img, p.x + r.left, p.y + r.top, 256, true);
+                            }
+                        }
                     }
                     // A tool made of parts shows the part under the cursor in its "normal" state,
                     // pulsing (`part_weight_at`; REBORN_PART_STILL: whole and steady, as before),
@@ -3939,6 +4030,24 @@ impl App {
                 self.open_timeroom();
                 false
             }
+            "page flip" if !reborn_core::envflag::flag("REBORN_NOPAGEFLIP") => {
+                self.ws.flip_palette();
+                false
+            }
+            // The selection palette (see `select_type`). REBORN_NOSELPAL: its icons and arrows
+            // do nothing, as before.
+            n if SEL_TYPES.contains(&n) && !reborn_core::envflag::flag("REBORN_NOSELPAL") => {
+                self.select_type(SEL_TYPES.iter().position(|t| *t == n).unwrap_or(0));
+                false
+            }
+            "sel next object" | "sel prev object" if !reborn_core::envflag::flag("REBORN_NOSELPAL") => {
+                self.step_type(if name == "sel next object" { 1 } else { -1 });
+                false
+            }
+            "sel last object" | "sel first object" if !reborn_core::envflag::flag("REBORN_NOSELPAL") => {
+                self.step_object(if name == "sel last object" { 1 } else { -1 });
+                false
+            }
             // Real oldcanyon (real/dcA, dcB): the camera nudged by the trackball redraws the wireframe
             // pixel for pixel the same with and without a click on Depth Cue first, and the button looks
             // the same, so the click changes nothing on screen. Ours does the same; the fading toggle is
@@ -4079,6 +4188,11 @@ impl App {
                 (RENDER_MENU.iter().map(|s| s.to_string()).collect(), t)
             }
             "materials options" => (vec!["Edit 2D Pict Textures...".into(), "Edit 3D Solid Textures...".into()], Vec::new()),
+            // The selection palette's triangle. Real duck (real/sp3 s4, real/sp6 s9): Select
+            // Camera and Select Groups grey, Select Meshes with a submenu ("Select All Meshes",
+            // a line, then each mesh by name). Ours has no submenus: the item selects every
+            // mesh. Alternate VCR Mode is not understood yet and does nothing.
+            "sel pal options" if !reborn_core::envflag::flag("REBORN_NOSELPAL") => (SELPAL_MENU.iter().map(|s| s.to_string()).collect(), Vec::new()),
             "resize options" => space(0, "Unscale", &["Flip X", "Flip Y", "Flip Z", "-"]),
             "rotate options" => space(1, "Unrotate", &[]),
             "reposition options" => space(2, "Unreposition", &[]),
@@ -4196,6 +4310,26 @@ impl App {
                     _ => return false,
                 }
             }
+            "sel pal options" => match item {
+                "Select Inverse" => {
+                    self.command_core("invs");
+                }
+                "Select All" => {
+                    self.command_core("sela");
+                }
+                "Select None" => {
+                    self.command_core("desa");
+                }
+                "Select Meshes" => {
+                    let v: Vec<usize> = self.scene_data.as_ref().map_or(Vec::new(), |sc| {
+                        sc.objects.iter().enumerate().filter(|(_, o)| matches!(&o.shape, reborn_core::scene::Shape::Mesh(m) if m.primitive.is_none())).map(|(i, _)| i).collect()
+                    });
+                    if !v.is_empty() {
+                        self.set_selection(v);
+                    }
+                }
+                _ => {}
+            },
             "randomize options" => match rows(&DISPERSE_MENU) {
                 Some(k) => self.opts.disperse = k,
                 None => return false,
@@ -6936,6 +7070,11 @@ impl App {
                 self.ws.info = Vec::new();
                 return true;
             }
+            // s is the Time/Selection Palette Toggle (real/pk3 s7).
+            "s" if !reborn_core::envflag::flag("REBORN_NOPAGEFLIP") => {
+                self.ws.flip_palette();
+                return true;
+            }
             // - and + are the zoom out and zoom in buttons: real duck's top view grid is 98,
             // 66, 44 px wide after 2, -, - and 66, 98 after +, + again (real/pk4), about the
             // view's centre, the front and camera views alike; = alone does nothing.
@@ -6997,6 +7136,95 @@ impl App {
         }
         self.refresh();
         self.ws.info = info;
+        true
+    }
+
+    /// Which of the selection palette's types object `i` is (an index into `SEL_TYPES`), from
+    /// the shape it loaded as. Stones, symmetrical lattices and the lights are not told apart
+    /// yet and have none; nor have meshes, which the palette has no icon for.
+    fn sel_type_of(&self, i: usize) -> Option<usize> {
+        use reborn_core::scene::Shape;
+        let o = self.scene_data.as_ref()?.objects.get(i)?;
+        Some(match &o.shape {
+            // A C3dSlab loads as a cube without end across x and z (br3.rs).
+            Shape::Cube { max, .. } if max.x > 1.0e3 => 0,
+            Shape::Plane { .. } => 1,
+            Shape::Terrain(_) => 2,
+            Shape::Sphere { .. } => 5,
+            Shape::Torus { .. } => 6,
+            Shape::Cylinder => 7,
+            Shape::Cube { .. } => 8,
+            Shape::Mesh(m) if m.primitive == Some("C3dPyramid") => 9,
+            Shape::Cone => 10,
+            Shape::Disk => 11,
+            Shape::Square => 12,
+            _ => return None,
+        })
+    }
+
+    fn sel_objects_of(&self, t: usize) -> Vec<usize> {
+        let n = self.scene_data.as_ref().map_or(0, |s| s.objects.len());
+        (0..n).filter(|&i| self.sel_type_of(i) == Some(t)).collect()
+    }
+
+    /// A type icon of the selection palette selects every object of its type, and does nothing
+    /// when the scene has none. Real duck with a sphere and two cubes added: Spheres gives
+    /// "2 objects" / "512 polygons", Cubes "2 objects" / "12 polygons" (real/sp4 s5, s6), Infinite
+    /// Planes the water plane (real/sp3 s2); Stones and Volumetric Slabs, of which it has none,
+    /// change nothing (real/sp2 s2, s3).
+    fn select_type(&mut self, t: usize) -> bool {
+        let v = self.sel_objects_of(t);
+        if v.is_empty() || self.rendered {
+            return false;
+        }
+        self.set_selection(v);
+        self.refresh();
+        true
+    }
+
+    /// The large arrows step through the types the scene has objects of, in the icons' order
+    /// and round again, and select the first object of the type. Real duck (a water plane and a
+    /// sphere) with three cubes added, Next over and over: Water Plane 1, Sphere 1, Cube 1,
+    /// Water Plane 1, Sphere 1; Previous from Water Plane 1: Cube 1 (real/sp4 s7..s11, s14, s15;
+    /// real/sp5 s5..s7, s14..s16). From a mesh or from nothing Next gives the first type
+    /// (real/sp3 s11, real/sp2 s5).
+    fn step_type(&mut self, dir: i32) -> bool {
+        let n = self.scene_data.as_ref().map_or(0, |s| s.objects.len());
+        let mut present: Vec<usize> = (0..n).filter_map(|i| self.sel_type_of(i)).collect();
+        present.sort_unstable();
+        present.dedup();
+        if present.is_empty() || self.rendered {
+            return false;
+        }
+        // What is current is the selection's type, not a counter of the palette's own: after
+        // Next has given Water Plane 1, Tab (which selects Sphere 1) and Next give Cube 1, where
+        // a counter would give Sphere 1 (real/sp7 s3..s5; so s8 and s10).
+        let cur = self.sel_all().into_iter().find_map(|i| self.sel_type_of(i));
+        let len = present.len() as i32;
+        let k = match cur.and_then(|c| present.iter().position(|&t| t == c)) {
+            Some(k) => (k as i32 + dir).rem_euclid(len),
+            None if dir > 0 => 0,
+            None => len - 1,
+        } as usize;
+        let Some(&first) = self.sel_objects_of(present[k]).first() else { return false };
+        self.set_selection(vec![first]);
+        self.refresh();
+        true
+    }
+
+    /// The small arrows step through the objects of the current type, round again. Real, on
+    /// Cube 1 of three: Last gives Cube 2, Cube 3, Cube 1, then First Cube 3, Cube 2 (real/sp5
+    /// s8..s12); with one object of the type nothing changes (real/sp2 s8, s9).
+    fn step_object(&mut self, dir: i32) -> bool {
+        let Some(cur) = self.sel_all().into_iter().find(|&i| self.sel_type_of(i).is_some()) else { return false };
+        let v = self.sel_objects_of(self.sel_type_of(cur).unwrap_or(0));
+        let Some(k) = v.iter().position(|&i| i == cur) else { return false };
+        if v.len() < 2 || self.rendered {
+            return false;
+        }
+        let next = v[(k as i32 + dir).rem_euclid(v.len() as i32) as usize];
+        self.set_selection(vec![next]);
+        self.refresh();
         true
     }
 
@@ -9624,6 +9852,13 @@ thread_local! {
 }
 
 /// The palette option menus' fixed items, as the real program lists them.
+/// The selection palette's object types in the order of its icons (timepalette.dat, the
+/// children of "selection container"); the four lights that follow are not handled yet.
+const SEL_TYPES: [&str; 13] = [
+    "sel slabs", "sel planes", "sel terrains", "sel stones", "sel sym lattices", "sel spheres", "sel tori", "sel cylinders", "sel cubes", "sel pyramids", "sel cones", "sel disks",
+    "sel squares",
+];
+const SELPAL_MENU: [&str; 9] = ["!Select Camera", "Select Meshes", "!Select Groups", "-", "Select Inverse", "Select All", "Select None", "-", "Alternate VCR Mode"];
 const NANO_MENU: [&str; 15] = ["Sky Only", "Full Scene", "Wireframe", "-", "Auto-Update", "-", "Current View", "Director's View", "Camera View", "From Top", "From Right", "From Front", "From Left", "From Back", "From Bottom"];
 const VIEW_MENU: [&str; 10] = ["Director's View", "Camera View", "From Top", "From Right", "From Front", "From Left", "From Back", "From Bottom", "-", "Reset Views"];
 const CAMERA_MENU: [&str; 8] = ["Center Scene", "Center Selection", "Eye-Level Camera", "-", "Camera >> Director", "Director >> Camera", "-", "Edit Current Camera..."];
