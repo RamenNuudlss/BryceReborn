@@ -98,6 +98,15 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
   that the bottom view was 25 off (REBORN_SUNLINK_NONIGHT). The same rule applies when the
   camera view's camera is turned. Those rays also show the real side views are drawn from a point 500 units
   out, not with parallel rays. REBORN_SUNLINK_WORLD: the sun stays where the import put it.
+* Control palette in the orthographic views. Bryce 3D.exe 0x409456..0x4095a6 sets the state
+  of six controls in a row (+0x1094..+0x10a8; 2 on one with three images, else 1): besides
+  the trackball and the crosses, the banking and field of view buttons show their second
+  picture (the white balls). The XZ cross's second picture is drawn before the YZ and XY
+  ones: it carries the neighbours' orange arrows in its upper corners, opaque, and real/views
+  shows the YZ and XY crosses' own grey lower arrows there. Pixels of the control area
+  (160..480, 384..520) more than 3 levels from real/views, each of the six views: 646 -> 0;
+  whole screen, top, right, front, left, back, bottom: 836, 683, 693, 1197, 1159, 1473 ->
+  176, 23, 33, 537, 499, 813 (what is left is wireframe). REBORN_CAMCTL_STATE1: as before.
 * The trackball and the three camera crosses follow Bryce 3D.exe's own arithmetic. Its control
   loop (0x407490, all four controls) polls the cursor, sends the document handler 0x415510 the
   move since the last poll and puts the cursor back on the press point (SetCursorPos), with the

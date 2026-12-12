@@ -992,7 +992,17 @@ impl Workspace {
             // Value-driven state images (Sky & Fog thumbnails, the view control's current view),
             // drawn the way the element draws itself (copy or alpha blend, per its imel).
             {
-                for (ei, e) in p.ui.elements.iter().enumerate() {
+                // The XZ cross goes down before the other two: its second picture carries the
+                // neighbours' orange arrows in its upper corners, opaque, and real/views shows the
+                // YZ and XY crosses' own grey lower arrows there in every orthographic view (in
+                // the file's order XZ came last and painted them orange, 458 px a view).
+                // REBORN_CAMCTL_STATE1: the file's order.
+                let mut order: Vec<usize> = (0..p.ui.elements.len()).collect();
+                if !reborn_core::envflag::flag("REBORN_CAMCTL_STATE1") {
+                    order.sort_by_key(|&i| p.ui.elements[i].name != "camera XZ control");
+                }
+                for ei in order {
+                    let e = &p.ui.elements[ei];
                     if let Some(&st) = self.states.get(&e.name) {
                         // An indicator without a state list (the time palette's "key") shows the image of
                         // its own name while set, and the palette's background otherwise.
@@ -1949,9 +1959,20 @@ impl App {
         }
         // In the orthographic views the three crosses change too: real duck's show their second
         // image, the pale glass ones, in all six (real/views). REBORN_VIEW_OLDCYCLE: unchanged.
-        for c in ["camera YZ control", "camera XY control", "camera XZ control"] {
+        // Bryce 3D.exe 0x409456..0x4095a6 sets the state of six controls in a row (+0x1094..
+        // +0x10a8): 2 on one with three images (0x1bc's count), else 1. So the three crosses
+        // and the banking and field of view buttons (two images each in the file) show their
+        // second, the white balls for the two buttons (real/views: 646 px of the control palette
+        // differed in every orthographic view before). REBORN_CAMCTL_STATE1: state 1 on the
+        // crosses only.
+        let st1 = reborn_core::envflag::flag("REBORN_CAMCTL_STATE1");
+        for c in ["camera YZ control", "camera XY control", "camera XZ control", "banking button", "field of view button"] {
+            let n = self.ws.palettes.iter().flat_map(|p| p.ui.elements.iter()).find(|e| e.name == c).map_or(0, |e| e.states.len());
+            if st1 && !c.starts_with("camera") {
+                continue;
+            }
             if self.view >= 1 && !reborn_core::envflag::flag("REBORN_CAMCTL_ALWAYS") && !reborn_core::envflag::flag("REBORN_VIEW_OLDCYCLE") {
-                self.ws.states.insert(c.into(), 1);
+                self.ws.states.insert(c.into(), if n == 3 && !st1 { 2 } else { 1 });
             } else {
                 self.ws.states.remove(c);
             }
