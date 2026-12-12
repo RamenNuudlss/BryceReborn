@@ -2090,6 +2090,20 @@ touches in the wireframe captures: exact 1 -> 52 of 69 (thelight), 0 -> 40 of 54
 of 45 (statue), mean error about 3.6 -> 2.5 there; the counts more than 3 off are unchanged.
 REBORN_FONT_NUDGEALL: as before.
 
+Outline text, contour start (real/gm3, real/gq: gdb on real Bryce hovering the Create palette,
+every glyph mask handed to BlastColor (call at 0x100898f5; mask struct +8 data, +0x10 row bytes,
++0x18 width, +0x1c height) and every AddQuad / AddLine call of the glyphs "o" and "C"): a contour
+whose first point is off-curve starts at the midpoint of its last and first points even when the
+last point is on-curve, and closes with a straight line from the last point to that start. Ours
+started at the first on-curve point (the TrueType shape). With the change, examples/glyphmask.rs
+reproduces the nine masks of "Fog Color" exactly (0 of 1066 pixels differ; before, 12 differed by
+up to 34 on the left / right extremes of o, g and C). Also ported, with no change to those masks:
+AddQuad's crossing arithmetic (0x10086030 / 0x100861c0: f32 coefficients normalised by 1/A, the
+constant stepped per line, roots kept for 0 < t <= 1; REBORN_FONT_QUADF64 solves in doubles as
+before). ScanAGlyphH / V (0x100863f0 / 0x10086800), the crossing sort (0x10086330) and _ftol were
+read and match the port. Pixels more than 3 off, wireframe captures: 34 40 56 32 64 405 52 -> 6 14
+25 6 39 383 16; Materials Lab screen 1657 -> 1627. REBORN_FONT_TTSTART: the TrueType start.
+
 ## Dialog edit fields are native EDIT controls (open)
 
 The values in Animation Setup's fields (and the other setup dialogs' edit fields) are not drawn by

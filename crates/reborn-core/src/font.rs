@@ -245,7 +245,13 @@ impl OutlineFont {
                         })
                         .collect()
                 };
+                let exact_quads = !old && std::env::var_os("REBORN_FONT_QUADF64").is_none();
                 for seg in segs {
+                    if exact_quads && seg.len() == 3 {
+                        axiom_quad(&seg, 0, &mut cols);
+                        axiom_quad(&seg, 1, &mut rows);
+                        continue;
+                    }
                     for k in 0..2 {
                         let (list, n) = if k == 0 { (&mut cols, w) } else { (&mut rows, h) };
                         let a: Vec<f32> = seg.iter().map(|p| p[k]).collect();
@@ -328,6 +334,40 @@ impl OutlineFont {
     }
 }
 
+/// One quadratic's crossings of every whole-number line of axis `k` (columns for 0, rows for 1),
+/// with Axiom's arithmetic (AddQuad 0x10087050 -> 0x10086030 / 0x100861c0): A = (a + b) - 2c and
+/// B = 2(c - a) in f32; the equation normalised by k = 1/A (f32) to t^2 + B't + C' with C' = a k
+/// for line 0, then stepped by -k per line in f32; roots only when B'^2 > 4C' (doubles), t =
+/// (-B' -+ sqrt(B'^2 - 4C')) / 2 stored as f32, kept for 0 < t <= 1; the other coordinate is
+/// (A' t + B'') t + a' with that axis' own A', B'' (f32 coefficients, evaluated in double, stored
+/// as f32). REBORN_FONT_QUADF64: solved in doubles for 0 < t < 1, as before.
+fn axiom_quad(seg: &[[f32; 2]], k: usize, list: &mut [Vec<f32>]) {
+    let o = 1 - k;
+    let (a, c, b) = (seg[0], seg[1], seg[2]);
+    let big_a = (a[k] + b[k]) - 2.0 * c[k];
+    let big_b = (c[k] - a[k]) * 2.0;
+    let (oa, ob, oc) = ((a[o] + b[o]) - 2.0 * c[o], (c[o] - a[o]) * 2.0, a[o]);
+    let kk = if big_a == 0.0 { 1.0f32 } else { 1.0 / big_a };
+    let bn = big_b * kk;
+    let mut cn = a[k] * kk;
+    for line in list.iter_mut() {
+        let bb = bn as f64 * bn as f64;
+        let c4 = cn as f64 * 4.0;
+        if bb > c4 {
+            let r = (bb - c4).sqrt();
+            let t1 = ((-(bn as f64) - r) * 0.5) as f32;
+            let t2 = ((r - bn as f64) * 0.5) as f32;
+            for t in [t1, t2] {
+                if t > 0.0 && t <= 1.0 {
+                    let t = t as f64;
+                    line.push((((0.0 * t + oa as f64) * t + ob as f64) * t + oc as f64) as f32);
+                }
+            }
+        }
+        cn -= kk;
+    }
+}
+
 /// A contour's segments, TrueType style: two points for a line, three for a quadratic.
 fn segments(pts: &[([f32; 2], bool)]) -> Vec<Vec<[f32; 2]>> {
     let n = pts.len();
@@ -335,12 +375,20 @@ fn segments(pts: &[([f32; 2], bool)]) -> Vec<Vec<[f32; 2]>> {
     if n < 2 {
         return out;
     }
-    let s = pts.iter().position(|p| p.1);
+    // Axiom (RasterizeGlyph 0x10089020, AddQuad / AddLine calls logged by real/glyphquad.sh on
+    // helvetica bold "o" and "C"): a contour whose first point is off-curve starts at the midpoint
+    // of its last and first points, even when the last one is on-curve, and closes with a line
+    // from the last point to that start. So the first curve runs start -> first point -> next
+    // midpoint, not last point -> first point -> midpoint as TrueType has it. The walk then goes
+    // from the first point. REBORN_FONT_TTSTART: start at the first on-curve point, as before.
+    let axiom = std::env::var_os("REBORN_FONT_TTSTART").is_none();
+    let s = if axiom { (pts[0].1).then_some(0) } else { pts.iter().position(|p| p.1) };
     let start = match s {
         Some(i) => pts[i].0,
+        None if axiom => mid(pts[n - 1].0, pts[0].0),
         None => mid(pts[0].0, pts[1].0),
     };
-    let first = s.unwrap_or(0);
+    let first = s.unwrap_or(if axiom { n - 1 } else { 0 });
     let mut cur = start;
     let mut ctrl: Option<[f32; 2]> = None;
     for k in 1..=n {

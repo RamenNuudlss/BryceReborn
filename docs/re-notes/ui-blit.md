@@ -284,7 +284,7 @@ loses one level (fact a).
   MultAGlyphH/V 0x100866E0/0x10086A60, AddLine 0x10086E30, AddQuad 0x10087050): only the
   pipeline is known, not the sampling. A generic area-coverage rasterizer at the fost size
   should be close but not bit-exact.
-* MSVCRT qsort tie order for equal eset priorities.
+* MSVCRT qsort tie order for equal eset priorities: done (ui.rs msvc_qsort, docs/ui.md "thelight's x = 891 column").
 * BlendTintedIVs / BlendTintedScaledAlphaIVs / BlendTiledIVs arithmetic (not read; no
   palette element seen with AutoTint or AutoTile set in the two palettes checked).
 * How State0 selects the ixim entry and when the exe changes opacity/state on hover.
