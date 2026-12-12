@@ -804,8 +804,13 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
     while it is on, and the selection is as it was afterwards. Ours against real/sp8 s2, s3,
     s5, s9, s11: 3, 0, 3, 0, 0 pixels. REBORN_NOSOLO. Not probed: a render, and clicks in the
     document, while it is on.
-  * Not done: Select Meshes' submenu (Select All Meshes, then each mesh by name; ours selects
-    all meshes), Alternate VCR Mode (the arrows then act differently, real/sp5 s20..s24, not
+  * Select Meshes opens a submenu when the pointer comes to it: Select All Meshes, a line,
+    then each mesh by name, flush against the menu's right edge with its top at the row's,
+    the row staying lit and marked by a 4 x 7 arrow (real/sp6 s7, s9). Choosing Mesh 1 gives
+    "Mesh 1" / "824 polygons", Select All Meshes "2 objects" / "2067 polygons", as real/sp9 s6
+    and s10 (ours 1 pixel off s6; status text and document the same on s10). The menus' text
+    itself is smoothed in ours and not in the Wine rig, about 2,600 pixels on this menu.
+  * Not done: Alternate VCR Mode (the arrows then act differently, real/sp5 s20..s24, not
     understood), the
     Families menu (real lists Default Family, Family 3, Family 17 for the duck), and the
     types ours does not tell apart on load: stones, symmetrical lattices and the four lights.
