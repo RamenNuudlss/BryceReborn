@@ -580,6 +580,11 @@ impl Workspace {
     /// the 12 px time readout 9 px down (open-calypsospacebase.png) and, with the rects from
     /// 0x4062F0, "Sphere" (12 px) and "Create" (22 px) on st-hover-sphere.png.
     fn draw_text(&self, px: &mut [[u8; 4]], pi: usize, elem: &str, s: &str, size: f32, r: reborn_core::ui::Rect) {
+        self.draw_text_clip(px, pi, elem, s, size, r, i32::MAX)
+    }
+
+    /// As draw_text, with nothing drawn at or below the palette row `below`.
+    fn draw_text_clip(&self, px: &mut [[u8; 4]], pi: usize, elem: &str, s: &str, size: f32, r: reborn_core::ui::Rect, below: i32) {
         let Some(p) = self.palettes.get(pi) else { return };
         let Some((_, style, flags)) = p.ui.texts.get(elem) else { return };
         let Some(st) = p.ui.styles.get(style) else { return };
@@ -611,7 +616,7 @@ impl Workspace {
                 font.draw(px, ws_w(), ws_h(), left - il, top - it, s, size, st.argb);
             } else {
                 // Axiom's own scan conversion (pixel centres on whole numbers, so 1/2 less).
-                font.draw_axiom(px, ws_w(), ws_h(), left - 0.5 - il, top - 0.5 - it, s, size, st.argb, [i32::MIN, i32::MIN, i32::MAX, i32::MAX]);
+                font.draw_axiom(px, ws_w(), ws_h(), left - 0.5 - il, top - 0.5 - it, s, size, st.argb, [i32::MIN, i32::MIN, i32::MAX, if below == i32::MAX { i32::MAX } else { p.y + below }]);
             }
             return;
         }
@@ -1099,8 +1104,14 @@ impl Workspace {
                 let shift = if reborn_core::envflag::flag("REBORN_INFO_NOSHIFT") || (help.is_some() && reborn_core::envflag::flag("REBORN_HELP_NOSHIFT")) { 0 } else { 1 };
                 let blank = help.is_none() && self.help_gone.as_ref() == Some(&self.info);
                 let none = Vec::new();
-                for (elem, txt, size, r) in self.help_lines(if blank { &none } else { help.as_ref().unwrap_or(&self.info) }) {
-                    self.draw_text(&mut px, 0, elem, &txt, size, reborn_core::ui::Rect { left: r.left + shift, right: r.right + shift, ..r });
+                // The top line stops where the bottom line's rect begins: real's "5 objects" and
+                // "2 objects" lack the lowest row of the j's tail (y 796, the bottom rect's top;
+                // real/marq s2, s5 and every wireframe capture of duck, 3 pixels each).
+                // REBORN_INFO_NOCLIP: the whole glyph, as before.
+                let lines = self.help_lines(if blank { &none } else { help.as_ref().unwrap_or(&self.info) });
+                let cut = if lines.len() == 2 && !reborn_core::envflag::flag("REBORN_INFO_NOCLIP") { lines[1].3.top } else { i32::MAX };
+                for (k, (elem, txt, size, r)) in lines.into_iter().enumerate() {
+                    self.draw_text_clip(&mut px, 0, elem, &txt, size, reborn_core::ui::Rect { left: r.left + shift, right: r.right + shift, ..r }, if k == 0 { cut } else { i32::MAX });
                 }
                 match (smpte, style, style.and_then(|st| self.fonts.get(&st.font))) {
                     (Some(ei), Some(st), Some(font)) if !reborn_core::envflag::flag("REBORN_UI_FLAT") => {

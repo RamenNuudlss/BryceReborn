@@ -682,6 +682,10 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
   * A selected plane has a flat box on its grid square, with handles and the chiclet column
     (land down for the plane 0.64 up): ours had none, 3,236 pixels off -> 0.
     REBORN_SELBOX_NOPLANE: none.
+* **Status text, top line.** It stops where the bottom line's rect begins: real's "5 objects"
+  and "2 objects" lack the lowest row of the j's tail (y 796). With it the duck captures above
+  (deselected, rectangle mid-drag and done, skull selected) are 0 pixels off, from 3 each.
+  REBORN_INFO_NOCLIP: the whole glyph.
 * **The kept render after an edit.** Real duck: render, Escape, select the skull, Delete,
   Escape shows the picture with the skull again, Escape the wireframe without it (real/escedit);
   ours at the three steps is 3, 4 and 3 pixels off. Loading a scene drops the kept picture.
