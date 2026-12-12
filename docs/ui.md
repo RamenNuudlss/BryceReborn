@@ -110,7 +110,11 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
     (dx, dy) = (-dy, -dx). The cross images carry those bytes (script hit:x,y prints them: XZ's
     side arrows 1, its near arrow 2, its middle 3; XY's upper and lower arrows 4). On the
     trackball Alt drops dy and Alt+Ctrl drops dx. REBORN_CAMCTL_NOZONE: both axes always.
-  Not done: hiding and re-centring the pointer, a Free camera whose pivot is not its own place,
+  * Pointer (loop 0x407490): hidden while the button is down and put back on the press point
+    after every move, so a drag never runs out of screen and the pointer reappears where it
+    went down. Not checked in a live window (scripted drags have no pointer).
+    REBORN_CAMCTL_POINTER: the pointer stays visible and travels.
+  Not done: a Free camera whose pivot is not its own place,
   and the camera mode of the director camera.
   REBORN_CAMCTL_OLD: the earlier orbit about the target and moves scaled by its distance.
 * Responsiveness (user report: dragging lagged). REBORN_* switches are read once
