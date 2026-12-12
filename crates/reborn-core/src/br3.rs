@@ -534,6 +534,10 @@ pub struct Import {
     pub path_lines: Vec<crate::wire::PathLine>,
     /// The other view's camera: the director when opened in camera view, else the camera.
     pub other_camera: Option<Camera>,
+    /// The six orthographic views' own cameras, in the view control's order: top, right, front, left,
+    /// back, bottom (the records of those names; duck's sit 500 units out along their axis with a
+    /// 10 degree field of view and their own pan and zoom). None where the file has no usable record.
+    pub view_cameras: Vec<Option<Camera>>,
     /// Sky & Fog palette colour chips: picker element name -> colours (0..1) filling it in equal
     /// parts. Mapped by matching a real-Bryce capture of oldcanyon (every colour distinct) and
     /// earth's st-tab-sky.png: shadow = ambient (424), fog (464), haze (444), cloud height (392),
@@ -3620,6 +3624,17 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
     };
     let usable = |c: &&BrCamera| c.pos.is_finite() && c.fwd.is_finite();
     let other_camera = other_idx.and_then(|k| cams.get(k)).filter(usable).map(&build);
+    let view_cameras: Vec<Option<Camera>> = ["top", "right", "front", "left", "back", "bottom"].iter().map(|n| {
+        let o = raw.iter().find(|o| o.class == "C3dBaseCamera" && o.data.len() >= 0x30c && o.name == *n)?;
+        let r = Rec { d: &o.data, le: best_endian(&o.data, camera_score) };
+        let (_, t) = r.placement();
+        let m = r.mat3(0x17c);
+        let c = BrCamera { ptr: o.ptr, rec: (m, t), pos: t, fwd: m.z_axis.normalize(), up: m.y_axis.normalize(), fov: r.f64(0x2d4) as f32, zoom: (r.f64(0x2fc) as f32, r.f64(0x304) as f32), pan: (r.f64(0x2ec) as f32, r.f64(0x2f4) as f32), hi: None };
+        if crate::envflag::flag("REBORN_CAMDEBUG") {
+            eprintln!("viewcam {n} at {:?} fwd {:?} up {:?} fov {} zoom {:?} pan {:?}", c.pos, c.fwd, c.up, c.fov, c.zoom, c.pan);
+        }
+        (c.pos.is_finite() && c.fwd.is_finite() && c.fov.is_finite() && c.fov > 1e-4).then(|| build(&c))
+    }).collect();
     let camera = match cams.get(pick).or(cams.first()) {
         Some(c) if usable(&c) => {
             notes.push(format!("camera {}/{} at {:.2}, looking {:.2}, up {:.2}, fov {:.1}°", pick, cams.len(), c.pos, c.fwd, c.up, c.fov.to_degrees()));
@@ -4050,7 +4065,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
         })
         .collect();
     let box_groups: Vec<u32> = box_tops.iter().map(|t| tops.iter().position(|x| x == t).map_or(0, |k| k as u32 + 1)).collect();
-    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub, wire_only, group_boxes, group_ticks, light_volumes, light_fit, wire_order, light_slots, origin_lines }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, in_director, camera_hidden: persp_flags.is_some_and(|f| f & 0x14 != 0) && !crate::envflag::flag("REBORN_CAMSHOWN"), path_lines: { let mut seen = std::collections::HashSet::new(); raw.iter().filter(|o| seen.insert(o.ptr) || crate::envflag::flag("REBORN_PATHDUP")).filter_map(|o| { let nodes = path_nodes.get(&o.ptr)?; Some(crate::wire::PathLine { points: (0..=40).map(|k| path_eval(nodes, (nodes.len() - 1) as f64 * k as f64 / 40.0)).collect(), nodes: nodes.len(), colour: family_colour(&o.data, record_le(&o.class, &o.data)) }) }).collect() }, other_camera, sky_chips, info, sky_widgets, object_groups, box_groups, object_chains, box_chains, group_names: raw.iter().filter(|o| o.class == "C3dGroupType").map(|o| (o.ptr, o.name.clone())).collect(), selected, selected_lights, locked, link_parent, camera_lights, key_times: KEY_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())), track_times: TRACK_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())) })
+    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub, wire_only, group_boxes, group_ticks, light_volumes, light_fit, wire_order, light_slots, origin_lines }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, in_director, camera_hidden: persp_flags.is_some_and(|f| f & 0x14 != 0) && !crate::envflag::flag("REBORN_CAMSHOWN"), path_lines: { let mut seen = std::collections::HashSet::new(); raw.iter().filter(|o| seen.insert(o.ptr) || crate::envflag::flag("REBORN_PATHDUP")).filter_map(|o| { let nodes = path_nodes.get(&o.ptr)?; Some(crate::wire::PathLine { points: (0..=40).map(|k| path_eval(nodes, (nodes.len() - 1) as f64 * k as f64 / 40.0)).collect(), nodes: nodes.len(), colour: family_colour(&o.data, record_le(&o.class, &o.data)) }) }).collect() }, other_camera, view_cameras, sky_chips, info, sky_widgets, object_groups, box_groups, object_chains, box_chains, group_names: raw.iter().filter(|o| o.class == "C3dGroupType").map(|o| (o.ptr, o.name.clone())).collect(), selected, selected_lights, locked, link_parent, camera_lights, key_times: KEY_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())), track_times: TRACK_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())) })
 }
 
 /// Terrain record: 900-byte header then an N×N grid of 16-bit heights.

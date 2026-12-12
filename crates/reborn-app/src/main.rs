@@ -1411,6 +1411,8 @@ struct App {
     /// The file's motion paths (`Import::path_lines`), drawn as ribbons in every wireframe view.
     path_lines: Vec<reborn_core::wire::PathLine>,
     other_cam: Option<reborn_core::scene::Camera>,
+    /// The file's six orthographic view cameras (Import::view_cameras).
+    view_cams: Vec<Option<reborn_core::scene::Camera>>,
     /// The status text's object and polygon counts (Import::info) less what the scene's own
     /// objects add (shape_polys), so edits update them: (objects, polygons).
     info_base: Option<(i64, i64)>,
@@ -1633,6 +1635,7 @@ impl App {
                 self.camera_hidden = imp.camera_hidden;
                 self.path_lines = imp.path_lines.clone();
                 self.other_cam = imp.other_camera.clone();
+                self.view_cams = imp.view_cameras.clone();
                 self.key_times = imp.key_times.clone();
                 self.track_times = imp.track_times.clone();
                 self.link_parent = imp.link_parent.clone();
@@ -1816,7 +1819,10 @@ impl App {
         // The view control shows the current view: "view control 0" is the camera view (the
         // original's look right after opening a scene).
         if let Some(e) = self.ws.palettes.first().and_then(|p| p.ui.elements.iter().find(|e| e.name == "view control")) {
-            let want = format!("view control {}", self.view_shown());
+            // The control's pictures follow its own order (real/views: top, right, front, left, back,
+            // bottom, then the director's chair). REBORN_VIEW_OLDCYCLE: our view number, as before.
+            let shown = self.view_shown();
+            let want = format!("view control {}", if reborn_core::envflag::flag("REBORN_VIEW_OLDCYCLE") { shown } else { [0, 1, 6, 3, 5, 4, 2, 7][shown] });
             if let Some(k) = e.states.iter().position(|s| *s == want) {
                 self.ws.states.insert("view control".into(), k);
             }
@@ -1830,6 +1836,15 @@ impl App {
             self.ws.states.insert("trackball control".into(), 1);
         } else {
             self.ws.states.remove("trackball control");
+        }
+        // In the orthographic views the three crosses change too: real duck's show their second
+        // image, the pale glass ones, in all six (real/views). REBORN_VIEW_OLDCYCLE: unchanged.
+        for c in ["camera YZ control", "camera XY control", "camera XZ control"] {
+            if self.view >= 1 && !reborn_core::envflag::flag("REBORN_CAMCTL_ALWAYS") && !reborn_core::envflag::flag("REBORN_VIEW_OLDCYCLE") {
+                self.ws.states.insert(c.into(), 1);
+            } else {
+                self.ws.states.remove(c);
+            }
         }
         // Nano preview: Bryce keeps an 80×60 render of the camera view up to date.
         // Nano preview options: sky only, and textures off (plain grey materials).
@@ -2630,35 +2645,68 @@ impl App {
         }
     }
 
-    /// Cycle the view control: camera view, then the orthographic top/bottom/front/back/left/right.
+    /// Switch between the camera and the director (the other perspective view).
+    fn set_director(&mut self, want: bool) {
+        if want == self.director || reborn_core::envflag::flag("REBORN_NODIRECTOR") {
+            return;
+        }
+        if let (Some(sc), Some(other)) = (self.scene_data.as_mut(), self.other_cam.take()) {
+            self.other_cam = Some(std::mem::replace(&mut sc.camera, other));
+            self.director = want;
+            self.doc_camera = None;
+            self.rendered = false;
+            self.refresh();
+        }
+    }
+
+    /// Cycle the view control as the original does (real/views, duck clicked seven times): camera
+    /// view, top, right, front, left, back, bottom, Director's View, and round again. Each
+    /// orthographic view is the file's own camera of that name (500 units out, a 10 degree field
+    /// of view, its own pan and zoom: duck's top view shows the ground grid 98 px wide, the others
+    /// 147 px), so it frames the scene as the original does. Without such a record: looking along
+    /// the axis at the scene's extent, as before. REBORN_VIEW_OLDCYCLE: the earlier order (top,
+    /// bottom, front, back, left, right, camera) with that fallback only.
     fn next_view(&mut self) {
         use reborn_core::glam::Vec3;
+        let old = reborn_core::envflag::flag("REBORN_VIEW_OLDCYCLE");
+        if !old && self.view == 0 && self.director {
+            self.set_director(false);
+            return;
+        }
         let Some(scene) = &mut self.scene_data else { return };
         if self.doc_camera.is_none() {
             self.doc_camera = Some(scene.camera.clone());
         }
-        self.view = (self.view + 1) % 7;
+        // self.view: 0 camera, 1 top, 2 bottom, 3 front, 4 back, 5 left, 6 right.
+        self.view = if old { (self.view + 1) % 7 } else { [1, 6, 0, 5, 2, 4, 3][self.view.min(6)] };
         let base = self.doc_camera.clone().unwrap();
         // Frame the scene: half-height from the extent of object origins.
         let ext = scene.objects.iter().filter_map(|o| o.xform.map(|x| x.origin.length())).fold(5.0f32, f32::max) * 1.2;
-        let (dir, up) = match self.view {
-            1 => (Vec3::NEG_Y, Vec3::NEG_Z),
-            2 => (Vec3::Y, Vec3::Z),
-            3 => (Vec3::Z, Vec3::Y),
-            4 => (Vec3::NEG_Z, Vec3::Y),
-            5 => (Vec3::X, Vec3::Y),
-            6 => (Vec3::NEG_X, Vec3::Y),
+        let (dir, up, slot) = match self.view {
+            1 => (Vec3::NEG_Y, Vec3::NEG_Z, 0),
+            2 => (Vec3::Y, Vec3::Z, 5),
+            3 => (Vec3::Z, Vec3::Y, 2),
+            4 => (Vec3::NEG_Z, Vec3::Y, 4),
+            5 => (Vec3::X, Vec3::Y, 3),
+            6 => (Vec3::NEG_X, Vec3::Y, 1),
             _ => {
                 scene.camera = base;
                 self.rendered = false;
-                self.refresh();
+                if !old && !self.director && self.other_cam.is_some() && !reborn_core::envflag::flag("REBORN_NODIRECTOR") {
+                    self.set_director(true);
+                } else {
+                    self.refresh();
+                }
                 return;
             }
         };
-        let mut cam = reborn_core::scene::Camera::look(-dir * 100.0, Vec3::ZERO, 60.0);
-        cam.up = Some(up);
-        cam.ortho = Some(ext);
-        scene.camera = cam;
+        let stored = if old { None } else { self.view_cams.get(slot).cloned().flatten() };
+        scene.camera = stored.unwrap_or_else(|| {
+            let mut cam = reborn_core::scene::Camera::look(-dir * 100.0, Vec3::ZERO, 60.0);
+            cam.up = Some(up);
+            cam.ortho = Some(ext);
+            cam
+        });
         self.rendered = false;
         self.refresh();
     }
@@ -5967,6 +6015,12 @@ impl App {
         if self.director && !self.camera_hidden && self.view == 0 {
             st.camera_obj = self.other_cam.clone();
         }
+        // The orthographic views show the camera as well (real/views: the blue camera and its dotted
+        // view pyramid in all six, though duck's camera record carries the "not drawn" bits
+        // that hide it in its own view). REBORN_VIEW_OLDCYCLE: not drawn, as before.
+        if self.view != 0 && !reborn_core::envflag::flag("REBORN_VIEW_OLDCYCLE") {
+            st.camera_obj = if self.director { self.other_cam.clone() } else { self.doc_camera.clone() };
+        }
         // The camera view draws its own camera too, unless the camera is hidden (see
         // `Import::camera_hidden`): its frame lies on the view's edges, so only its ground shadow
         // shows (real oldcanyon's dotted line across the bottom, real/camoc).  REBORN_WIRE_NOSELFCAM:
@@ -7866,7 +7920,7 @@ fn main() {
     }
     // Headless check: REBORN_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("REBORN_SNAPSHOT") {
-        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, director: false, camera_hidden: false, path_lines: Vec::new(), other_cam: None, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, play_mode: 0, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), file_chains: Vec::new(), box_chains: Vec::new(), ungrouped: Vec::new(), motion_cache: Default::default(), group_names: Default::default(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, family_nums: Default::default(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, director: false, camera_hidden: false, path_lines: Vec::new(), other_cam: None, view_cams: Vec::new(), info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, play_mode: 0, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), file_chains: Vec::new(), box_chains: Vec::new(), ungrouped: Vec::new(), motion_cache: Default::default(), group_names: Default::default(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, family_nums: Default::default(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
         app.render_doc();
         // REBORN_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
         if let Ok(script) = std::env::var("REBORN_SCRIPT") {
@@ -8389,7 +8443,7 @@ fn main() {
     }
     let el = EventLoop::new().expect("event loop");
     PROXY.set(std::sync::Mutex::new(el.create_proxy())).ok();
-    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, director: false, camera_hidden: false, path_lines: Vec::new(), other_cam: None, info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, play_mode: 0, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), file_chains: Vec::new(), box_chains: Vec::new(), ungrouped: Vec::new(), motion_cache: Default::default(), group_names: Default::default(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, family_nums: Default::default(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, director: false, camera_hidden: false, path_lines: Vec::new(), other_cam: None, view_cams: Vec::new(), info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, play_mode: 0, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), file_chains: Vec::new(), box_chains: Vec::new(), ungrouped: Vec::new(), motion_cache: Default::default(), group_names: Default::default(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, family_nums: Default::default(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
     el.run_app(&mut app).expect("run");
 }
 

@@ -112,8 +112,19 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
   separator). Ids below 100 are the Windows menus (File, Edit, Objects, Help); 1xx are the Mac
   copies. The bar appears when the cursor reaches the top edge, as in Bryce.
   The drawn bar (REBORN_DRAWNMENU, or off Windows) uses the public-domain font8x8 glyphs.
-* View control: clicking cycles camera view → top, bottom, front, back, left, right (orthographic;
-  Camera::ortho holds the half-height), then back to the document camera.
+* View control: clicking cycles camera view, top, right, front, left, back, bottom, Director's
+  View and round again, as real duck does (real/views, seven clicks). Each orthographic view is
+  the file's own camera record of that name ("top", "right", ...: 500 units out along its axis, a
+  10 degree field of view, its own pan and zoom; Import::view_cameras), so the framing is the
+  original's: against real/views at 1280 x 1024 the document differs by 173, 17, 16, 522, 481 and
+  810 pixels (off by more than 3) in the six views. The camera is drawn in them (the blue body
+  and dotted pyramid, also for duck's camera, whose record carries the "not drawn" bits), the
+  three crosses show their second, pale image and the control its own picture for the view.
+  A file without those records falls back to an orthographic look along the axis
+  (Camera::ortho). REBORN_VIEW_OLDCYCLE: the earlier order (top, bottom, front, back, left,
+  right) with that fallback and none of the above.
+  Not matched yet: the nano preview in these views (real's has no distance haze; ours is washed
+  out, all 4800 pixels differ) and Director's View's document (3726 pixels).
 * Nano preview: an 80×60 render of the current view in the control palette's preview box.
 * Status: at rest only the time readout shows under the control palette, as on the original.
 
