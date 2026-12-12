@@ -2082,6 +2082,14 @@ and 8-element selection sort leave them, which is neither file order nor reverse
 calypso, duck, lighttut, oldcanyon, statue, thelight): 46 52 68 44 76 417 64 -> 34 40 56 32 64 405
 52, the column fixed everywhere and nothing else moved. REBORN_UI_STABLESORT: the stable sort.
 
+Outline text, AddQuad (0x10087050): it nudges only the curve's two end points (stack arguments a
+and b, not the control point), and a curve whose second difference a - 2c + b is under 0.01 on
+either axis (0x1009d610) is sent to AddLine (0x10086cc0) as the straight line a-b. font.rs
+draw_axiom did both differently (every point nudged, every curve solved). Pixels the change
+touches in the wireframe captures: exact 1 -> 52 of 69 (thelight), 0 -> 40 of 54 (duck), 0 -> 33
+of 45 (statue), mean error about 3.6 -> 2.5 there; the counts more than 3 off are unchanged.
+REBORN_FONT_NUDGEALL: as before.
+
 ## Dialog edit fields are native EDIT controls (open)
 
 The values in Animation Setup's fields (and the other setup dialogs' edit fields) are not drawn by

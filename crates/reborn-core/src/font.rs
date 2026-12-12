@@ -211,8 +211,41 @@ impl OutlineFont {
             let mut rows: Vec<Vec<f32>> = vec![Vec::new(); h];
             let mut cols: Vec<Vec<f32>> = vec![Vec::new(); w];
             for cont in &conts {
-                let pts: Vec<([f32; 2], bool)> = cont.iter().map(|&(p, on)| ([nudge(p[0] - ox as f32), nudge(p[1] - oy as f32)], on)).collect();
-                for seg in segments(&pts) {
+                // AddQuad 0x10087050 nudges only its two end points (stack arguments a and b, not
+                // the control point c), and a curve whose second difference a - 2c + b is under
+                // 0.01 on either axis (0x1009d610) goes to AddLine 0x10086cc0 as the straight line
+                // a-b. AddLine nudges both ends. On the wireframe captures the pixels this changes
+                // go from 1 to 52 of 69 exact (thelight; duck 0 -> 40 of 54, statue 0 -> 33 of
+                // 45). REBORN_FONT_NUDGEALL: every point nudged and every curve solved, as before.
+                let old = std::env::var_os("REBORN_FONT_NUDGEALL").is_some();
+                let pts: Vec<([f32; 2], bool)> = if old {
+                    cont.iter().map(|&(p, on)| ([nudge(p[0] - ox as f32), nudge(p[1] - oy as f32)], on)).collect()
+                } else {
+                    cont.iter().map(|&(p, on)| ([p[0] - ox as f32, p[1] - oy as f32], on)).collect()
+                };
+                let segs: Vec<Vec<[f32; 2]>> = if old {
+                    segments(&pts)
+                } else {
+                    segments(&pts)
+                        .into_iter()
+                        .map(|seg| {
+                            let n = seg.len();
+                            let (a, b) = ([nudge(seg[0][0]), nudge(seg[0][1])], [nudge(seg[n - 1][0]), nudge(seg[n - 1][1])]);
+                            if n == 3 {
+                                let c = seg[1];
+                                let flat = |k: usize| ((a[k] + b[k]) - 2.0 * c[k]).abs() < 0.01;
+                                if flat(0) || flat(1) {
+                                    vec![a, b]
+                                } else {
+                                    vec![a, c, b]
+                                }
+                            } else {
+                                vec![a, b]
+                            }
+                        })
+                        .collect()
+                };
+                for seg in segs {
                     for k in 0..2 {
                         let (list, n) = if k == 0 { (&mut cols, w) } else { (&mut rows, h) };
                         let a: Vec<f32> = seg.iter().map(|p| p[k]).collect();
