@@ -2198,88 +2198,101 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             }
         }
     }
-    if style.paper && style.link.is_none() && !style.dragging && !crate::envflag::flag("REBORN_WIRE_NOHANDLES") {
-        // The selection's bounding box and handles (real duck scene, new sphere selected): faint box
-        // edges ((-12, -19, -19) on paper 222: (102, 32, 32) at opacity 0.1), a black 3 x 3 square
-        // on each of the eight corners and a 77 grey one on each face centre. REBORN_WIRE_NOHANDLES:
-        // none.
-        let sel_box = selection_box_with(scene, selected, as_box, &style.rest).or_else(|| style.sel_light.and_then(|k| scene.lights.get(k)).map(light_box));
-        if let Some(c) = sel_box {
-            // Real draws the box's twelve edges (0x5d4350, adds at 0x5d44ed..0x5d45d6) through the
-            // line-list add like any line, main pass only, in 0xb09090 (view +0x1cc at the add, gdb
-            // on real statue) depth-faded toward 0xcacaca. REBORN_WIRE_OLDSELBOX: (102, 32, 32) at
-            // 0.1, the earlier fit on duck.
-            let old_box = crate::envflag::flag("REBORN_WIRE_OLDSELBOX");
-            let bp = Pen { aa: pen.aa, alpha: 0.1, max: false, dash: 0 };
-            for a in 0..8usize {
-                for bit in [1usize, 2, 4] {
-                    if a & bit == 0 {
-                        let (mut wa, mut wb) = (c[a], c[a | bit]);
-                        // The box's edges take the list add's underground cut like any line:
-                        // real duck's skull nudged half a unit under the ground (real/keys2
-                        // s7) has no box edges below it. REBORN_SELBOX_UNDERGROUND: uncut.
-                        if style.hide_underground && !crate::envflag::flag("REBORN_SELBOX_UNDERGROUND") && !crate::envflag::flag("REBORN_WIRE_UNDERGROUND") {
-                            const Y0: f32 = -0.01;
-                            let (ya, yb) = (wa.y, wb.y);
-                            if ya < Y0 && yb < Y0 {
-                                continue;
-                            }
-                            if ya < Y0 {
-                                wa = wa.lerp(wb, (Y0 - ya) / (yb - ya));
-                            } else if yb < Y0 {
-                                wb = wb.lerp(wa, (Y0 - yb) / (ya - yb));
-                            }
-                        }
-                        if let Some((sa, sb)) = pr.segment(wa, wb) {
-                            if old_box {
-                                line(&mut px, w, h, bp, sa, sb, [102, 32, 32, 255]);
-                            } else {
-                                let mut col = [0xb0, 0x90, 0x90, 255];
-                                if let Some((near, k)) = fade {
-                                    let zm = ((wa - pr.pos).dot(pr.fwd) + (wb - pr.pos).dot(pr.fwd)) * 0.5;
-                                    let t = (((zm - near) * k * 256.0) as i32).clamp(0, 256);
-                                    for ch in 0..3 {
-                                        col[ch] = (col[ch] as i32 + ((202 - col[ch] as i32) * t >> 8)) as u8;
-                                    }
+    // A selected light's box and handles go down after the light itself, as an object's go
+    // down after the objects: real duck, a new radial light selected, has the 77 grey handles
+    // whole and the box edges over the light's red lines (real/sp14 s1: rows 501 and 552 read
+    // (77, 77, 77) where ours, drawing the light last, had red over them).
+    // REBORN_WIRE_LIGHTLAST: the light over its box and handles, as before.
+    let handles_late = style.sel_light.is_some() && selected.is_empty() && !crate::envflag::flag("REBORN_WIRE_LIGHTLAST");
+    macro_rules! handles {
+        () => {
+        if style.paper && style.link.is_none() && !style.dragging && !crate::envflag::flag("REBORN_WIRE_NOHANDLES") {
+            // The selection's bounding box and handles (real duck scene, new sphere selected): faint box
+            // edges ((-12, -19, -19) on paper 222: (102, 32, 32) at opacity 0.1), a black 3 x 3 square
+            // on each of the eight corners and a 77 grey one on each face centre. REBORN_WIRE_NOHANDLES:
+            // none.
+            let sel_box = selection_box_with(scene, selected, as_box, &style.rest).or_else(|| style.sel_light.and_then(|k| scene.lights.get(k)).map(light_box));
+            if let Some(c) = sel_box {
+                // Real draws the box's twelve edges (0x5d4350, adds at 0x5d44ed..0x5d45d6) through the
+                // line-list add like any line, main pass only, in 0xb09090 (view +0x1cc at the add, gdb
+                // on real statue) depth-faded toward 0xcacaca. REBORN_WIRE_OLDSELBOX: (102, 32, 32) at
+                // 0.1, the earlier fit on duck.
+                let old_box = crate::envflag::flag("REBORN_WIRE_OLDSELBOX");
+                let bp = Pen { aa: pen.aa, alpha: 0.1, max: false, dash: 0 };
+                for a in 0..8usize {
+                    for bit in [1usize, 2, 4] {
+                        if a & bit == 0 {
+                            let (mut wa, mut wb) = (c[a], c[a | bit]);
+                            // The box's edges take the list add's underground cut like any line:
+                            // real duck's skull nudged half a unit under the ground (real/keys2
+                            // s7) has no box edges below it. REBORN_SELBOX_UNDERGROUND: uncut.
+                            if style.hide_underground && !crate::envflag::flag("REBORN_SELBOX_UNDERGROUND") && !crate::envflag::flag("REBORN_WIRE_UNDERGROUND") {
+                                const Y0: f32 = -0.01;
+                                let (ya, yb) = (wa.y, wb.y);
+                                if ya < Y0 && yb < Y0 {
+                                    continue;
                                 }
-                                line(&mut px, w, h, pen, sa, sb, col);
+                                if ya < Y0 {
+                                    wa = wa.lerp(wb, (Y0 - ya) / (yb - ya));
+                                } else if yb < Y0 {
+                                    wb = wb.lerp(wa, (Y0 - yb) / (ya - yb));
+                                }
+                            }
+                            if let Some((sa, sb)) = pr.segment(wa, wb) {
+                                if old_box {
+                                    line(&mut px, w, h, bp, sa, sb, [102, 32, 32, 255]);
+                                } else {
+                                    let mut col = [0xb0, 0x90, 0x90, 255];
+                                    if let Some((near, k)) = fade {
+                                        let zm = ((wa - pr.pos).dot(pr.fwd) + (wb - pr.pos).dot(pr.fwd)) * 0.5;
+                                        let t = (((zm - near) * k * 256.0) as i32).clamp(0, 256);
+                                        for ch in 0..3 {
+                                            col[ch] = (col[ch] as i32 + ((202 - col[ch] as i32) * t >> 8)) as u8;
+                                        }
+                                    }
+                                    line(&mut px, w, h, pen, sa, sb, col);
+                                }
                             }
                         }
                     }
                 }
-            }
-            let solid = crate::envflag::flag("REBORN_WIRE_SOLIDHANDLES");
-            let mut dot = |p: Vec3, col: [u8; 4]| {
-                if let Some((x, y)) = pr.point(p) {
-                    // Real handles sit at floor + 1 of the projected point (all eight corners of the
-                    // duck scene's new ellipsoid; rounding to nearest misses four of them by one).
-                    let (x, y) = (x.floor() as i32 + 1, y.floor() as i32 + 1);
-                    // A handle under the ground is a ring: the four lower corners and the lower face
-                    // centre of new stones whose boxes dip 0.65 to 1.37 Bryce units below it
-                    // (real/stone6, 7: centre pixel untouched). REBORN_WIRE_SOLIDHANDLES: all solid.
-                    let ring = p.y < -1e-4 && !solid;
-                    for yy in y - 1..=y + 1 {
-                        for xx in x - 1..=x + 1 {
-                            if ring && xx == x && yy == y {
-                                continue;
-                            }
-                            if xx >= 0 && yy >= 0 && (xx as usize) < w && (yy as usize) < h {
-                                px[yy as usize * w + xx as usize] = col;
+                let solid = crate::envflag::flag("REBORN_WIRE_SOLIDHANDLES");
+                let mut dot = |p: Vec3, col: [u8; 4]| {
+                    if let Some((x, y)) = pr.point(p) {
+                        // Real handles sit at floor + 1 of the projected point (all eight corners of the
+                        // duck scene's new ellipsoid; rounding to nearest misses four of them by one).
+                        let (x, y) = (x.floor() as i32 + 1, y.floor() as i32 + 1);
+                        // A handle under the ground is a ring: the four lower corners and the lower face
+                        // centre of new stones whose boxes dip 0.65 to 1.37 Bryce units below it
+                        // (real/stone6, 7: centre pixel untouched). REBORN_WIRE_SOLIDHANDLES: all solid.
+                        let ring = p.y < -1e-4 && !solid;
+                        for yy in y - 1..=y + 1 {
+                            for xx in x - 1..=x + 1 {
+                                if ring && xx == x && yy == y {
+                                    continue;
+                                }
+                                if xx >= 0 && yy >= 0 && (xx as usize) < w && (yy as usize) < h {
+                                    px[yy as usize * w + xx as usize] = col;
+                                }
                             }
                         }
                     }
+                };
+                for (bit, rest) in [(1usize, [0usize, 2, 4, 6]), (2, [0, 1, 4, 5]), (4, [0, 1, 2, 3])] {
+                    for side in [0, bit] {
+                        let centre = rest.iter().map(|&r| c[r | side]).sum::<Vec3>() / 4.0;
+                        dot(centre, [77, 77, 77, 255]);
+                    }
                 }
-            };
-            for (bit, rest) in [(1usize, [0usize, 2, 4, 6]), (2, [0, 1, 4, 5]), (4, [0, 1, 2, 3])] {
-                for side in [0, bit] {
-                    let centre = rest.iter().map(|&r| c[r | side]).sum::<Vec3>() / 4.0;
-                    dot(centre, [77, 77, 77, 255]);
+                for p in c {
+                    dot(p, [0, 0, 0, 255]);
                 }
-            }
-            for p in c {
-                dot(p, [0, 0, 0, 255]);
             }
         }
+        };
+    }
+    if !handles_late {
+        handles!();
     }
     for path in paths {
         for seg in path.windows(2) {
@@ -2371,6 +2384,9 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             }
         }
         layer.next(usize::MAX, &mut px);
+    }
+    if handles_late {
+        handles!();
     }
     ON_PAPER.with(|o| o.set(false));
     px

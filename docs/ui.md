@@ -833,8 +833,7 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
     over gives Water Plane 1, Stone 1, Sphere 1, Radial Light 1, Water Plane 1 (s10..s14); the
     stone is not in the Select Meshes menu (s7). Replayed in ours the status text is the same
     in 10 of 13 steps (the other three read the stone's polygon count, which is random) and
-    the screen outside the stone and the preview is 0 to 184 pixels off (a selected radial
-    light's lines). Ours selects one light of a type, the first. REBORN_SELPAL_NOSTONE,
+    the screen outside the stone and the preview is 0 pixels off. Ours selects one light of a type, the first. REBORN_SELPAL_NOSTONE,
     REBORN_SELPAL_NOLIGHTS.
   * Not done: Select Camera and Select Groups (grey in every capture); stones and symmetrical
     lattices loaded from a file are not told apart from meshes.
@@ -860,13 +859,14 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
   A light made in the session also counts in the totals ("6 objects" / "2580 polygons" for
   the duck with one, real/sp14 s2), takes its turn with Tab where it was made (s4..s9), is
   selected by a click on it (s10) and deleted by Delete (s11), and while selected its ground
-  shadow is the selection's (s1: 1,133 pixels off before, 184 now). The 11 steps of real/sp14
-  replayed in ours: status text the same in all, the document 0 to 227 pixels off (a selected
-  radial light's own lines), where four steps were 7,000 to 23,000 off. Not done: several
+  shadow is the selection's and its box and handles are drawn over it, not under (s1: the
+  document 1,133 pixels off before, 0 now). The 11 steps of real/sp14 replayed in ours:
+  status text the same in all and the document 0 to 25 pixels off, where four steps were
+  7,000 to 23,000 off. Not done: several
   lights selected together; Shift+Tab on a light; a file's lights with Tab and Delete; the
   small preview with a new radial light is about 9 levels brighter than real's on the skull
   (352 pixels). REBORN_INFO_NOLIGHTCOUNT, REBORN_TAB_NOLIGHTS, REBORN_NOLIGHTPICK,
-  REBORN_NOLIGHTDELETE, REBORN_WIRE_LIGHTSHRED.
+  REBORN_NOLIGHTDELETE, REBORN_WIRE_LIGHTSHRED, REBORN_WIRE_LIGHTLAST.
 * **A cube's wireframe.** Drawn on the 3 x 3 x 3 lattice of its box: the twelve edges and a
   line across the middle of each face both ways, every one in two halves. gdb on real
   rendertut (real/cubeprobe): each of its 26 cubes (vtable 0x628528) adds 48 segments in one
