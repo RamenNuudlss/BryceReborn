@@ -1832,10 +1832,24 @@ impl App {
         if let Some(prev) = &self.sun_link {
             let (r0, u0, f0) = frame(prev);
             let turned = (r0 - r1).length() + (u0 - u1).length() + (f0 - f1).length() > 1e-6;
-            let sun = scene.sky.sun_dir;
+            // At night sun_dir is the moon's, opposite the sun.
+            let sun = if scene.sky.night > 0.0 { -scene.sky.sun_dir } else { scene.sky.sun_dir };
             let w = r1 * sun.dot(r0) + u1 * sun.dot(u0) + f1 * sun.dot(f0);
             if turned && w.is_finite() && w.length() > 0.1 {
                 scene.sky.sun_dir = w.normalize();
+                // A sun carried under the horizon brings the night with it, and back: gdb at the
+                // light loop 0x5e28b9 in real duck (real/skylight.sh), the sun's colour is
+                // (1, 1, 1) at 1.1255 in the top view and (0.1857, 0.1857, 0.2321) in the bottom
+                // view, where the camera-space sun (0.743, 0.557, -0.371) points down.
+                // REBORN_SUNLINK_NONIGHT: the day's light stays whatever the height.
+                if let (Some(day), false) = (scene.sky.day_sun_color, reborn_core::envflag::flag("REBORN_SUNLINK_NONIGHT")) {
+                    scene.sky.sun_color = day;
+                    scene.sky.night = 0.0;
+                    scene.sky.resolve_night();
+                    scene.sky.resolve_fill();
+                } else if scene.sky.night > 0.0 {
+                    scene.sky.sun_dir = -scene.sky.sun_dir;
+                }
             }
         }
         if r1.is_finite() && u1.is_finite() {

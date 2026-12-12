@@ -91,9 +91,12 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
   front view's ray from (0, 1, -500) along (-0.007, 0.009, 1.000) and the left view's from
   (-500, 1, 0) along (1.000, 0.009, 0.007) both return (0.0421, 0.0491, 0.6565). Summed mean
   channel difference of the 80x60 preview from real/views, before -> now, top, right, front,
-  left, back, bottom: 59 -> 0, 367 -> 0, 27 -> 0, 41 -> 0, 137 -> 0, 79 -> 25 (the bottom
-  view's ground is still lighter than real's). The same rule applies when the camera view's
-  camera is turned. Those rays also show the real side views are drawn from a point 500 units
+  left, back, bottom: 59 -> 0, 367 -> 0, 27 -> 0, 41 -> 0, 137 -> 0, 79 -> 0.5. A sun the
+  camera carries under the horizon brings the night with it (Sky::resolve_night, the importer's
+  own rule): gdb at the light loop 0x5e28b9 (real/skylight.sh) has the sun's colour (1, 1, 1)
+  in the top view and (0.1857, 0.1857, 0.2321) in the bottom view, both at 1.1255; without
+  that the bottom view was 25 off (REBORN_SUNLINK_NONIGHT). The same rule applies when the
+  camera view's camera is turned. Those rays also show the real side views are drawn from a point 500 units
   out, not with parallel rays. REBORN_SUNLINK_WORLD: the sun stays where the import put it.
 * The trackball and the three camera crosses follow Bryce 3D.exe's own arithmetic. Its control
   loop (0x407490, all four controls) polls the cursor, sends the document handler 0x415510 the

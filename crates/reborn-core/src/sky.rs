@@ -52,6 +52,8 @@ pub struct Sky {
     pub exact_clouds: Option<ExactClouds>,
     /// 0..1: how far the sun is below the horizon (Bryce then shows a night sky lit by the moon).
     pub night: f32,
+    /// The sun's colour by day, before resolve_night swapped in the night light (set at import).
+    pub day_sun_color: Option<Vec3>,
     /// The Sky & Fog palette's values as stored in the scene's sky record, for editing.
     pub raw: Option<SkyRaw>,
     /// Sky record flags (268). Bit 0x80 turns haze and fog on: Bryce zeroes their palette values
@@ -1010,12 +1012,55 @@ impl Default for Sky {
             noise: Noise::new(1999),
             bryce: None,
             night: 0.0,
+            day_sun_color: None,
             bryce_clouds: None,
         }
     }
 }
 
 impl Sky {
+    /// Night for a sun under the horizon. `sun_dir` is the sun's own direction and `sun_color`
+    /// its day colour on entry; true when night was set (the importer, and the app when Link Sun
+    /// to View carries the sun under the horizon with the camera).
+    pub fn resolve_night(&mut self) -> bool {
+        // Sun below the horizon: Bryce switches to night; the moon (opposite the sun) lights the scene.
+        if self.sun_dir.y < 0.0 && self.bryce.is_some_and(|b| b.mode != crate::sky::SkyMode::AtmosphereOff) && !crate::envflag::flag("REBORN_NONIGHT") {
+            let envk = |k: &str, d: f32| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+            self.night = (-self.sun_dir.y * envk("REBORN_NIGHTK", 4.0)).clamp(0.0, 1.0);
+            self.sun_dir = -self.sun_dir;
+            // Bryce lights the night with the dome's night colour C (sun +0xbb0 = sky +0x3dc, copied at
+            // 0x590222) at intensity 287/255: wetdune2's light loop (gdb at 0x5e28b9) has colour
+            // (0.2762, 0.2762, 0.3452) = C. The fitted half sun colour stays for REBORN_MOONK / non-exact skies.
+            let exact_night = self.bryce.filter(|_| !crate::envflag::flag("REBORN_MOONK")).map(|b| {
+                crate::sky::ExactDome::new(&b, -self.sun_dir, self.haze_color, self.sun_rec_a, self.sun_rec_b, (self.fog_height, self.fog_density_raw, self.fog_color)).night_light()
+            });
+            // The night colour does not depend on the sun's own colour: dockworld4's sun record colour is black
+            // and Bryce's light loop still has the sun object at colour (0.3349, 0.3349, 0.4186), I 1.1255
+            // (workdata/lightprobe.sh at (12.857, 4.526, 4.060)); on the ray (0.961599, −0.191990, 0.196131)
+            // Bryce's (0.1559, 0.0956, 0.0743) is our far lamp's (0.1095, 0.0671, 0.0486) plus base · N·L 0.253 ·
+            // 1.1255 · that colour. REBORN_NIGHTSUNCOL keeps "no moonlight under a black sun".
+            match exact_night {
+                Some(c) if self.sun_color != Vec3::ZERO || !crate::envflag::flag("REBORN_NIGHTSUNCOL") => self.sun_color = c * (287.0 / 255.0),
+                _ => self.sun_color *= envk("REBORN_MOONK", 0.5),
+            }
+            return true;
+        }
+        false
+    }
+
+    /// The fill light built from the dome colours where the sky's flags ask for it.
+    pub fn resolve_fill(&mut self) {
+        // Flag 0x100 without 8: Bryce builds the fill from the dome colours (fill_non8).
+        if let Some(b) = self.bryce.as_ref() {
+            if b.flags & 0x100 != 0 && b.flags & 8 == 0 && !crate::envflag::flag("REBORN_OLDFILL") && !crate::envflag::flag("REBORN_NOFILL") {
+                if let Some(f) = self.fill_non8() {
+                    self.fill = f;
+                    self.exact_fill = true;
+                }
+            }
+        }
+    }
+
     /// Colour seen looking along `dir` with nothing in the way.
     pub fn background(&self, origin: Vec3, dir: Vec3) -> Vec3 {
         if crate::envflag::flag("REBORN_SKYELEV") {
