@@ -690,9 +690,14 @@ fn selection_box_inner(scene: &Scene, selected: &[usize], as_box: &[usize], rest
     let mut boxes: Vec<[Vec3; 8]> = Vec::new();
     for &i in selected {
         let Some(o) = scene.objects.get(i) else { continue };
-        if matches!(o.shape, Shape::Plane { .. }) {
-            continue;
-        }
+        // A plane's box is its grid square, flat: real duck's Water Plane 1 selected alone
+        // (real/marq s7) has handles on the grid's four corners, its edge middles and centre,
+        // and the chiclet column at the right corner. REBORN_SELBOX_NOPLANE: no box, as before.
+        let plane = match o.shape {
+            Shape::Plane { y } if bryce && !crate::envflag::flag("REBORN_SELBOX_NOPLANE") => Some(y),
+            Shape::Plane { .. } => continue,
+            _ => None,
+        };
         let (m, t): (Mat3, Vec3) = match &o.xform {
             Some(x) => (x.to_local.inverse(), x.origin),
             None => (Mat3::IDENTITY, Vec3::ZERO),
@@ -704,7 +709,9 @@ fn selection_box_inner(scene: &Scene, selected: &[usize], as_box: &[usize], rest
         // the 240 x 180 view, where the heights' span puts it at (117, 88)). REBORN_SELBOX_FIT:
         // the heights' span.
         let unit = bryce && matches!(o.shape, Shape::Terrain(_)) && !crate::envflag::flag("REBORN_SELBOX_FIT");
-        if as_box.contains(&i) || unit {
+        if let Some(y) = plane {
+            (lo, hi) = (Vec3::new(-5.0, y, -5.0), Vec3::new(5.0, y, 5.0));
+        } else if as_box.contains(&i) || unit {
             (lo, hi) = (Vec3::splat(-0.5), Vec3::splat(0.5));
         } else if let Some(rb) = match &o.shape {
             // A mesh's box is the one stored in its record, not the span of its vertices: real

@@ -657,6 +657,22 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
   * The same three on the other selection captures, whole screen: oldcanyon's terrain
     (real/akoldsel) 2,549 -> 383, arrangingobjectscompleted's umbrella group (real/sel2)
     17,434 -> 11.
+* **Selection rectangle** (real duck, real/marq and marq2; ours had none). A press on empty
+  space in the wireframe and a drag draw a rectangle that inverts the pixels under its
+  one-pixel outline (33 on paper 222, 45 on 210); the selection stays until the button comes
+  up, then the objects whose box centres lie inside become the selection. From (400, 330): to
+  (900, 700) the skull and the water plane ("2 objects" / "1244 polygons"), to (1000, 500) the
+  skull alone (its centre projects to (629, 493)), to (1000, 470), (470, 400) and (430, 780)
+  nothing. A click without a drag selects nothing. Whole screen against real, pixels more than
+  3 levels off: mid-drag 3, after each of the five 1 to 4. REBORN_NOMARQUEE: a press on
+  empty space deselects at once. Shift held during the drag was not captured.
+  * Objects of different families selected together show a (0, 1, 0) family swatch.
+    REBORN_FAMILY_FIRST: the first object's colour.
+  * Shift-click on a selected object takes it out of the selection (the skull, leaving
+    "Water Plane 1" / "1 polygons"), as ours did.
+  * A selected plane has a flat box on its grid square, with handles and the chiclet column
+    (land down for the plane 0.64 up): ours had none, 3,236 pixels off -> 0.
+    REBORN_SELBOX_NOPLANE: none.
 * **The kept render after an edit.** Real duck: render, Escape, select the skull, Delete,
   Escape shows the picture with the skull again, Escape the wireframe without it (real/escedit);
   ours at the three steps is 3, 4 and 3 pixels off. Loading a scene drops the kept picture.
