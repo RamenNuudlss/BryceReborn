@@ -2510,7 +2510,20 @@ impl App {
         let (dx, dy, dw, dh) = doc_rect();
         let (u, v) = ((x - dx) as f32 / dw as f32 * 2.0 - 1.0, 1.0 - (y - dy) as f32 / dh as f32 * 2.0);
         let ray = scene.camera.ray(u, v, dw as f32 / dh as f32);
-        let surf = scene.intersect(&ray);
+        let mut surf = scene.intersect(&ray);
+        // In Solo mode what is not shown cannot be clicked: real duck with only a new sphere
+        // shown, a click at (700, 400), on the hidden skull, deselects (real/sp12 s4).
+        // REBORN_SOLO_PICKALL: everything can, as before.
+        let shown = self.solo.as_ref().filter(|_| !reborn_core::envflag::flag("REBORN_SOLO_PICKALL"));
+        if let Some(shown) = shown {
+            let mut only = scene.clone();
+            let keep: Vec<usize> = (0..scene.objects.len()).filter(|i| shown.contains(i)).collect();
+            only.objects = keep.iter().map(|&i| scene.objects[i].clone()).collect();
+            surf = only.intersect(&ray).map(|mut h| {
+                h.obj = keep[h.obj];
+                h
+            });
+        }
         let mut hit = surf.map(|h| h.obj);
         // A group is picked by its bounding box: real arrangingobjectscompleted, a click at screen
         // (760, 590), inside the umbrella group's box but 6 pixels off the pole and over the
@@ -2522,6 +2535,9 @@ impl App {
             for (b, &g) in scene.wire_only[first..].iter().zip(self.box_groups.iter()) {
                 let (Some(x), true) = (&b.xform, g != 0) else { continue };
                 let Some(member) = self.file_groups.iter().position(|&f| f == g) else { continue };
+                if shown.is_some_and(|s| !s.contains(&member)) {
+                    continue;
+                }
                 let (o, d) = (x.to_local * (ray.o - x.origin), x.to_local * ray.d);
                 let (mut t0, mut t1) = (0.0f32, f32::MAX);
                 for k in 0..3 {
@@ -6267,6 +6283,12 @@ impl App {
                 continue;
             }
             sc.objects.remove(i);
+            // Solo mode stays on with what is left of its objects: real, both spheres shown,
+            // one deleted, the other is still the only thing drawn (real/sp12 s10).
+            if let Some(shown) = &mut self.solo {
+                shown.retain(|&v| v != i);
+                shown.iter_mut().for_each(|v| if *v > i { *v -= 1 });
+            }
             sc.light_volumes.retain(|&v| v != i);
             sc.light_volumes.iter_mut().for_each(|v| if *v > i { *v -= 1 });
             sc.light_slots.retain(|&(_, v)| v != i);

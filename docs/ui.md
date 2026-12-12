@@ -819,6 +819,10 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
     each (with the new objects' line colour below). Assumed: that Tab and these arrows
     share one counter, and that the selection's family is what is current. REBORN_NOALTVCR.
   * The small arrows do nothing while several objects are selected (real/sp11 s9).
+  * In Solo mode what is hidden cannot be clicked (a click on the hidden skull deselects,
+    real/sp12 s4), Tab still steps and Delete removes the selection while the mode stays on
+    with what is left (s9, s10). The 11 steps of real/sp12 replayed in ours are 0 to 6 pixels
+    off (31,000 to 49,000 in three of them before). REBORN_SOLO_PICKALL.
   * The Families icon opens a menu of the families in use, the camera's among them: "Default
     Family", "Family 3", "Family 17" for the duck, the same box height as real/sp3 s6 (3
     pixels wider, the font). Choosing one selects its objects: Default Family with two cubes
