@@ -831,6 +831,10 @@ impl Layer {
 }
 
 /// Local-space outline segments of a shape (our local frames; see scene.rs).
+/// Which of a cube's axes the lattice's u and w are (see `outline_n`): bit 0 swaps x and z,
+/// bit 1 turns u, bit 2 turns w.
+const CUBE_MAP: u8 = 0;
+
 fn outline(shape: &Shape) -> Vec<(Vec3, Vec3)> {
     outline_n(shape, 32)
 }
@@ -993,35 +997,51 @@ fn outline_n(shape: &Shape, N: usize) -> Vec<(Vec3, Vec3)> {
                 }
             }
         }
+        Shape::Cube { min, max } if crate::envflag::flag("REBORN_WIRE_CUBE_PLAIN") => {
+            s.extend(box_edges(*min, *max));
+        }
+        // A cube is drawn on the 3 x 3 x 3 lattice of its box: the twelve edges and a line across
+        // the middle of each face both ways, every one in two halves. gdb on real rendertut
+        // (real/cubeprobe, each of its cubes, vtable 0x628528, 48 segments), in lattice
+        // coordinates (u, v, w) with v down: the 3 x 3 grid of the face w = -1 (row by row: the
+        // two segments along u, then the three along v to the next row), the ring of eight at
+        // w = 0, the grid of the face w = 1, then the eight segments along w from -1 to 0 and the
+        // eight from 0 to 1. Real duck with a cube from the Create palette shows the same lines
+        // (real/sp5 s1, real/sp4 s7). Ours drew the twelve edges whole.
+        // REBORN_WIRE_CUBE_PLAIN: that, as before. REBORN_WIRE_CUBEMAP=<0..7>: which of the box's
+        // axes u and w are and their senses (measuring).
         Shape::Cube { min, max } => {
             let (a, b) = (*min, *max);
-            let p = |i: u8| Vec3::new(if i & 1 != 0 { b.x } else { a.x }, if i & 2 != 0 { b.y } else { a.y }, if i & 4 != 0 { b.z } else { a.z });
-            for i in 0..8u8 {
-                for bit in [1u8, 2, 4] {
-                    if i & bit == 0 {
-                        s.push((p(i), p(i | bit)));
+            let map = std::env::var("REBORN_WIRE_CUBEMAP").ok().and_then(|v| v.parse::<u8>().ok()).unwrap_or(CUBE_MAP);
+            let at = |u: i32, v: i32, w: i32| {
+                let f = |lo: f32, hi: f32, k: i32| lo + (hi - lo) * (k + 1) as f32 * 0.5;
+                let (su, sw) = (if map & 2 != 0 { -u } else { u }, if map & 4 != 0 { -w } else { w });
+                let (x, z) = if map & 1 != 0 { (sw, su) } else { (su, sw) };
+                Vec3::new(f(a.x, b.x, x), f(a.y, b.y, -v), f(a.z, b.z, z))
+            };
+            let ring = [(-1, -1), (0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0)];
+            let rim = [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)];
+            for w in [-1, 0, 1] {
+                if w == 0 {
+                    for k in 0..8 {
+                        let (p, q) = (ring[k], ring[(k + 1) % 8]);
+                        s.push((at(p.0, p.1, 0), at(q.0, q.1, 0)));
+                    }
+                    continue;
+                }
+                for v in [-1, 0, 1] {
+                    s.push((at(-1, v, w), at(0, v, w)));
+                    s.push((at(0, v, w), at(1, v, w)));
+                    if v < 1 {
+                        for u in [-1, 0, 1] {
+                            s.push((at(u, v, w), at(u, v + 1, w)));
+                        }
                     }
                 }
             }
-            // A cube has a line across the middle of each face both ways. Real duck with a cube
-            // from the Create palette, selected and not (real/sp5 s1, real/sp4 s7); and real
-            // rendertut under gdb adds 48 segments for each of its 28 cubes (vtable 0x628528;
-            // tlprobe, real/cubeprobe): the 12 edges and the 12 face lines, each in two halves,
-            // where a group's box (0x628d30) adds 12. REBORN_WIRE_CUBE_PLAIN: the edges only, as
-            // before.
-            if !crate::envflag::flag("REBORN_WIRE_CUBE_PLAIN") {
-                let m = (a + b) * 0.5;
-                for x in [a.x, b.x] {
-                    s.push((Vec3::new(x, a.y, m.z), Vec3::new(x, b.y, m.z)));
-                    s.push((Vec3::new(x, m.y, a.z), Vec3::new(x, m.y, b.z)));
-                }
-                for y in [a.y, b.y] {
-                    s.push((Vec3::new(a.x, y, m.z), Vec3::new(b.x, y, m.z)));
-                    s.push((Vec3::new(m.x, y, a.z), Vec3::new(m.x, y, b.z)));
-                }
-                for z in [a.z, b.z] {
-                    s.push((Vec3::new(a.x, m.y, z), Vec3::new(b.x, m.y, z)));
-                    s.push((Vec3::new(m.x, a.y, z), Vec3::new(m.x, b.y, z)));
+            for w in [-1, 0] {
+                for (u, v) in rim {
+                    s.push((at(u, v, w), at(u, v, w + 1)));
                 }
             }
         }

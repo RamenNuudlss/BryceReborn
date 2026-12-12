@@ -809,12 +809,15 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
     understood), the
     Families menu (real lists Default Family, Family 3, Family 17 for the duck), and the
     types ours does not tell apart on load: stones, symmetrical lattices and the four lights.
-* **A cube's wireframe.** Twelve edges and a line across the middle of each face both ways.
-  gdb on real rendertut (real/cubeprobe): each of its cubes (vtable 0x628528) adds 48
-  segments, the points all on the 3 x 3 x 3 lattice of the box, where a group's box (0x628d30)
-  adds 12. Ours drew the edges only. With the lines: a new cube selected 318 pixels off
-  real/sp5 s1, two new cubes unselected beside a sphere 898 (2,385 before), three new cubes
-  395 (1,844); the city scene 11,047 (11,873), blurred mean 0.484 (0.562);
+* **A cube's wireframe.** Drawn on the 3 x 3 x 3 lattice of its box: the twelve edges and a
+  line across the middle of each face both ways, every one in two halves. gdb on real
+  rendertut (real/cubeprobe): each of its 26 cubes (vtable 0x628528) adds 48 segments in one
+  order (the grid of one face, the ring round the middle, the grid of the opposite face, then
+  the sixteen between), where a group's box (0x628d30) adds 12. Ours drew the twelve edges
+  whole. Now a new cube selected and three new cubes are 0 pixels off real/sp5 s1 and s3 (2,149
+  and 1,844 before; with the lines whole 318 and 395, the halves end on other pixels); two new
+  cubes unselected beside a new sphere 580 (2,385), what is left being points where the
+  sphere's lines cross; the city scene 8,142 (11,873);
   arrangingobjectscompleted, calypso and lighttut as before. Group boxes and objects drawn as
   their box keep the twelve edges. REBORN_WIRE_CUBE_PLAIN.
 * **Other plain keys.** m turns the whole screen black in the Wine rig and it stays
