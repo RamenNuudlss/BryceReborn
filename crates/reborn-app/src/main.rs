@@ -2652,6 +2652,12 @@ impl App {
             if self.scene_data.is_none() {
                 self.create("ground plane");
             }
+            // The new light is the selection: real duck, a radial light made while a new stone
+            // is selected, shows the light selected and the stone in its family colour
+            // (real/sp13 s2). Ours left the stone selected. REBORN_LIGHT_KEEPSEL: as before.
+            if !reborn_core::envflag::flag("REBORN_LIGHT_KEEPSEL") {
+                self.set_selection(Vec::new());
+            }
             let scene = self.scene_data.as_mut().unwrap();
             // Bryce places new lights above the origin, white, intensity 5.
             // Spotlights start pointing straight down, as in Bryce.
@@ -2671,7 +2677,18 @@ impl App {
             // REBORN_LIGHT_SAMEY: all at y 3, as before.
             let y = if matches!(kind, reborn_core::scene::LightKind::SquareSpot | reborn_core::scene::LightKind::Parallel) && !reborn_core::envflag::flag("REBORN_LIGHT_SAMEY") { 3.25 } else { 3.0 };
             self.sel_light = Some(scene.lights.len());
-            scene.lights.push(reborn_core::scene::Light { name: String::new(), no_shadow: false, position: Vec3::new(0.0, y, 0.0), color: Vec3::ONE, intensity: if parallel.is_some() && !reborn_core::scene::parallel_columns() { 0.5 } else { 5.0 }, cone, parallel, softness: 0.0, falloff: if parallel.is_some() && reborn_core::scene::parallel_columns() { 3 } else { 1 }, gel: None, visible: None, apex: None, mat: None, mat_frame: (reborn_core::glam::Mat3::IDENTITY, Vec3::ZERO), wire: None, wire_hidden: false, kind, edge: [0.0; 2] });
+            // Named as the original names it, numbered like new objects: a new radial light in
+            // real duck reads "Radial Light 1" / "256 polygons" (real/sp13 s2); the other three
+            // names are docwindow.dat's (scene.rs, LightKind). Ours left the name empty and
+            // showed the scene's counts. REBORN_LIGHT_NONAME: empty, as before.
+            let label = match kind {
+                reborn_core::scene::LightKind::Radial => "Radial Light",
+                reborn_core::scene::LightKind::Spot => "Spotlight",
+                reborn_core::scene::LightKind::SquareSpot => "Square Spotlight",
+                reborn_core::scene::LightKind::Parallel => "Parallel Light",
+            };
+            let lname = if reborn_core::envflag::flag("REBORN_LIGHT_NONAME") { String::new() } else { format!("{label} {}", scene.lights.iter().filter(|l| l.name.starts_with(label)).count() + 1) };
+            scene.lights.push(reborn_core::scene::Light { name: lname, no_shadow: false, position: Vec3::new(0.0, y, 0.0), color: Vec3::ONE, intensity: if parallel.is_some() && !reborn_core::scene::parallel_columns() { 0.5 } else { 5.0 }, cone, parallel, softness: 0.0, falloff: if parallel.is_some() && reborn_core::scene::parallel_columns() { 3 } else { 1 }, gel: None, visible: None, apex: None, mat: None, mat_frame: (reborn_core::glam::Mat3::IDENTITY, Vec3::ZERO), wire: None, wire_hidden: false, kind, edge: [0.0; 2] });
             self.rendered = false;
             self.refresh();
             return true;
@@ -2746,7 +2763,9 @@ impl App {
                 if reborn_core::envflag::flag("REBORN_OLDSTONE") {
                     (Shape::Mesh(std::sync::Arc::new(reborn_core::mesh::stone(seed))), Vec3::splat(2.0))
                 } else {
-                    let (m, size, at) = reborn_core::mesh::stone_placed(seed);
+                    let (mut m, size, at) = reborn_core::mesh::stone_placed(seed);
+                    // Marked as a stone for the selection palette (`sel_type_of`).
+                    m.primitive = Some("stone");
                     stone_at = Some(at);
                     (Shape::Mesh(std::sync::Arc::new(m)), size)
                 }
@@ -6267,6 +6286,13 @@ impl App {
         }
         self.selected = v.first().copied();
         self.also = v.into_iter().skip(1).collect();
+        // Any change of selection drops a selected light: real, a new radial light and then
+        // Next in the selection palette, which selects the water plane, leaves the light
+        // yellow and stays so after (real/sp13 s10..s12). Ours kept it and showed it selected
+        // again whenever no object was. REBORN_LIGHT_STICKY: kept, as before.
+        if !reborn_core::envflag::flag("REBORN_LIGHT_STICKY") {
+            self.sel_light = None;
+        }
     }
 
     fn delete_selected(&mut self) {
@@ -7308,8 +7334,10 @@ impl App {
     }
 
     /// Which of the selection palette's types object `i` is (an index into `SEL_TYPES`), from
-    /// the shape it loaded as. Stones, symmetrical lattices and the lights are not told apart
-    /// yet and have none; nor have meshes, which the palette has no icon for.
+    /// the shape it loaded as. A stone made in the session is one (real: the Stones icon selects
+    /// a new stone, which the Select Meshes menu does not list, real/sp13 s4, s7); stones and
+    /// symmetrical lattices from a file are not told apart yet and have none; nor have meshes,
+    /// which the palette has no icon for. The lights are types 13..16 (`light_type`).
     fn sel_type_of(&self, i: usize) -> Option<usize> {
         use reborn_core::scene::Shape;
         let o = self.scene_data.as_ref()?.objects.get(i)?;
@@ -7322,6 +7350,7 @@ impl App {
             Shape::Torus { .. } => 6,
             Shape::Cylinder => 7,
             Shape::Cube { .. } => 8,
+            Shape::Mesh(m) if m.primitive == Some("stone") && !reborn_core::envflag::flag("REBORN_SELPAL_NOSTONE") => 3,
             Shape::Mesh(m) if m.primitive == Some("C3dPyramid") => 9,
             Shape::Cone => 10,
             Shape::Disk => 11,
@@ -7369,6 +7398,33 @@ impl App {
         rec.or_else(|| family::COLOURS.iter().position(|k| *k == c).map(|k| k as u32)).unwrap_or(0)
     }
 
+    /// A light's type in the selection palette: 13 radial, 14 spotlight, 15 square spotlight,
+    /// 16 parallel, the icons after Squares.
+    fn light_type(l: &reborn_core::scene::Light) -> usize {
+        use reborn_core::scene::LightKind as K;
+        match l.kind {
+            K::Radial => 13,
+            K::Spot => 14,
+            K::SquareSpot => 15,
+            K::Parallel => 16,
+        }
+    }
+
+    /// The lights of type `t`. REBORN_SELPAL_NOLIGHTS: none, as before.
+    fn sel_lights_of(&self, t: usize) -> Vec<usize> {
+        if reborn_core::envflag::flag("REBORN_SELPAL_NOLIGHTS") {
+            return Vec::new();
+        }
+        self.scene_data.as_ref().map_or(Vec::new(), |s| s.lights.iter().enumerate().filter(|(_, l)| Self::light_type(l) == t).map(|(k, _)| k).collect())
+    }
+
+    /// Select light `k` alone (ours holds one selected light at a time).
+    fn select_light(&mut self, k: usize) {
+        self.set_selection(Vec::new());
+        self.sel_light = Some(k);
+        self.refresh();
+    }
+
     fn sel_objects_of(&self, t: usize) -> Vec<usize> {
         let n = self.scene_data.as_ref().map_or(0, |s| s.objects.len());
         (0..n).filter(|&i| self.sel_type_of(i) == Some(t)).collect()
@@ -7379,7 +7435,13 @@ impl App {
     /// "2 objects" / "512 polygons", Cubes "2 objects" / "12 polygons" (real/sp4 s5, s6), Infinite
     /// Planes the water plane (real/sp3 s2); Stones and Volumetric Slabs, of which it has none,
     /// change nothing (real/sp2 s2, s3).
+    /// The light icons do the same for lights: Radial Lights selects a new radial light
+    /// (real/sp13 s5). Ours selects the first light of the type only.
     fn select_type(&mut self, t: usize) -> bool {
+        if let (Some(&k), false) = (self.sel_lights_of(t).first(), self.rendered) {
+            self.select_light(k);
+            return true;
+        }
         let v = self.sel_objects_of(t);
         if v.is_empty() || self.rendered {
             return false;
@@ -7397,7 +7459,10 @@ impl App {
     /// (real/sp3 s11, real/sp2 s5).
     fn step_type(&mut self, dir: i32) -> bool {
         let n = self.scene_data.as_ref().map_or(0, |s| s.objects.len());
-        let mut present: Vec<usize> = (0..n).filter_map(|i| self.sel_type_of(i)).collect();
+        // Lights are types too: real duck with a stone and a radial light added, Next over
+        // and over: Water Plane 1, Stone 1, Sphere 1, Radial Light 1, Water Plane 1
+        // (real/sp13 s10..s14).
+        let mut present: Vec<usize> = (0..n).filter_map(|i| self.sel_type_of(i)).chain((13..17).filter(|&t| !self.sel_lights_of(t).is_empty())).collect();
         present.sort_unstable();
         present.dedup();
         if present.is_empty() || self.rendered {
@@ -7406,13 +7471,18 @@ impl App {
         // What is current is the selection's type, not a counter of the palette's own: after
         // Next has given Water Plane 1, Tab (which selects Sphere 1) and Next give Cube 1, where
         // a counter would give Sphere 1 (real/sp7 s3..s5; so s8 and s10).
-        let cur = self.sel_all().into_iter().find_map(|i| self.sel_type_of(i));
+        let lit = self.sel_light.filter(|_| self.selected.is_none()).and_then(|k| self.scene_data.as_ref()?.lights.get(k)).map(Self::light_type);
+        let cur = self.sel_all().into_iter().find_map(|i| self.sel_type_of(i)).or(lit);
         let len = present.len() as i32;
         let k = match cur.and_then(|c| present.iter().position(|&t| t == c)) {
             Some(k) => (k as i32 + dir).rem_euclid(len),
             None if dir > 0 => 0,
             None => len - 1,
         } as usize;
+        if let Some(&l) = self.sel_lights_of(present[k]).first() {
+            self.select_light(l);
+            return true;
+        }
         let Some(&first) = self.sel_objects_of(present[k]).first() else { return false };
         self.set_selection(vec![first]);
         self.refresh();
@@ -10158,9 +10228,9 @@ thread_local! {
 /// The palette option menus' fixed items, as the real program lists them.
 /// The selection palette's object types in the order of its icons (timepalette.dat, the
 /// children of "selection container"); the four lights that follow are not handled yet.
-const SEL_TYPES: [&str; 13] = [
+const SEL_TYPES: [&str; 17] = [
     "sel slabs", "sel planes", "sel terrains", "sel stones", "sel sym lattices", "sel spheres", "sel tori", "sel cylinders", "sel cubes", "sel pyramids", "sel cones", "sel disks",
-    "sel squares",
+    "sel squares", "sel radial lights", "sel spotlights", "sel square spotlights", "sel parallel lights",
 ];
 /// A family's name as the original shows it: "Default Family" for 0, "Family N + 1" after
 /// (family.rs).

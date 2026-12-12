@@ -828,8 +828,16 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
     pixels wider, the font). Choosing one selects its objects: Default Family with two cubes
     added reads "5 objects" / "2335 polygons" as real/sp10 s5. Choosing the camera's family
     does nothing in ours, which cannot select the camera.
-  * Not done: Select Camera and Select Groups (grey in every capture), and the types ours
-    does not tell apart on load: stones, symmetrical lattices and the four lights.
+  * Stones and lights are types too (real/sp13: a stone and a radial light added to the duck).
+    The Stones icon selects the new stone, Radial Lights the light (s4, s5); Next over and
+    over gives Water Plane 1, Stone 1, Sphere 1, Radial Light 1, Water Plane 1 (s10..s14); the
+    stone is not in the Select Meshes menu (s7). Replayed in ours the status text is the same
+    in 10 of 13 steps (the other three read the stone's polygon count, which is random) and
+    the screen outside the stone and the preview is 0 to 184 pixels off (a selected radial
+    light's lines). Ours selects one light of a type, the first. REBORN_SELPAL_NOSTONE,
+    REBORN_SELPAL_NOLIGHTS.
+  * Not done: Select Camera and Select Groups (grey in every capture); stones and symmetrical
+    lattices loaded from a file are not told apart from meshes.
 * **The land chiclet of several objects.** It goes by the first selected object in the
   scene's order, not by the lowest point of them all. Real duck: a new cube on the ground
   selected with a second one raised four Page Ups has none, where the raised one alone has it
@@ -843,6 +851,12 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
   cross: the sphere over two unselected cubes was 580 pixels off (real/sp4 s7) and is 0; three
   Alternate VCR steps were 48, 45, 55 and are 0, and at a threshold of 1 level 2,294 pixels
   became 1. REBORN_NEW_WIRE90.
+* **A new light.** It becomes the selection (real/sp13 s2: made while a stone was selected,
+  the light is selected and the stone is not; ours kept the stone), it is named "Radial Light
+  1" and so on and the status text reads its name over its polygon count (ours had no name and
+  showed the scene's counts), and selecting anything else deselects it (s10..s12; ours showed
+  it selected again whenever no object was). REBORN_LIGHT_KEEPSEL, REBORN_LIGHT_NONAME,
+  REBORN_LIGHT_STICKY.
 * **A cube's wireframe.** Drawn on the 3 x 3 x 3 lattice of its box: the twelve edges and a
   line across the middle of each face both ways, every one in two halves. gdb on real
   rendertut (real/cubeprobe): each of its 26 cubes (vtable 0x628528) adds 48 segments in one
