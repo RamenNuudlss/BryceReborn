@@ -2057,7 +2057,11 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                 let c0 = if (LIGHT_STROKE..CAMERA_STROKE).contains(i) { light_base(i - LIGHT_STROKE) } else { base[si] };
                 let mut sc = if *i == CAMERA_STROKE {
                     [0xa1, 0xa3, 0xd2, 255]
-                } else if selected.contains(i) && *i < nobj {
+                // A selected light's shadow is the selection's too: under a new radial light
+                // in real duck the paper drops by (13, 22.5, 23) (real/sp14 s1), where the
+                // selection red faded like a family colour gave (1, 17, 18).
+                // REBORN_WIRE_LIGHTSHRED: that, as before.
+                } else if (selected.contains(i) && *i < nobj) || (style.sel_light.is_some_and(|k| *i == LIGHT_STROKE + k) && !crate::envflag::flag("REBORN_WIRE_LIGHTSHRED")) {
                     [0xb0, 0x90, 0x90, c0[3]]
                 } else {
                     let mut o = c0;

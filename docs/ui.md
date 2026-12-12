@@ -857,6 +857,16 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
   showed the scene's counts), and selecting anything else deselects it (s10..s12; ours showed
   it selected again whenever no object was). REBORN_LIGHT_KEEPSEL, REBORN_LIGHT_NONAME,
   REBORN_LIGHT_STICKY.
+  A light made in the session also counts in the totals ("6 objects" / "2580 polygons" for
+  the duck with one, real/sp14 s2), takes its turn with Tab where it was made (s4..s9), is
+  selected by a click on it (s10) and deleted by Delete (s11), and while selected its ground
+  shadow is the selection's (s1: 1,133 pixels off before, 184 now). The 11 steps of real/sp14
+  replayed in ours: status text the same in all, the document 0 to 227 pixels off (a selected
+  radial light's own lines), where four steps were 7,000 to 23,000 off. Not done: several
+  lights selected together; Shift+Tab on a light; a file's lights with Tab and Delete; the
+  small preview with a new radial light is about 9 levels brighter than real's on the skull
+  (352 pixels). REBORN_INFO_NOLIGHTCOUNT, REBORN_TAB_NOLIGHTS, REBORN_NOLIGHTPICK,
+  REBORN_NOLIGHTDELETE, REBORN_WIRE_LIGHTSHRED.
 * **A cube's wireframe.** Drawn on the 3 x 3 x 3 lattice of its box: the twelve edges and a
   line across the middle of each face both ways, every one in two halves. gdb on real
   rendertut (real/cubeprobe): each of its 26 cubes (vtable 0x628528) adds 48 segments in one
