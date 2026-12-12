@@ -797,13 +797,26 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
     steps of real/sp4 give the same status text at every step. REBORN_NOSELPAL.
   * The triangle opens Select Camera (grey), Select Meshes, Select Groups (grey), Select
     Inverse, Select All, Select None, Alternate VCR Mode: the same box as real/sp3 s4.
+  * Solo Selection (the ball between the arrows) shows only what is selected at the click,
+    with its shadow, in the wireframe and in the small preview, until clicked again; with
+    nothing selected only the horizon is left and the preview is the sky. The ball is then the
+    picture "solo mode" (red). It stays on through the palette toggle, the arrows do nothing
+    while it is on, and the selection is as it was afterwards. Ours against real/sp8 s2, s3,
+    s5, s9, s11: 3, 0, 3, 0, 0 pixels. REBORN_NOSOLO. Not probed: a render, and clicks in the
+    document, while it is on.
   * Not done: Select Meshes' submenu (Select All Meshes, then each mesh by name; ours selects
     all meshes), Alternate VCR Mode (the arrows then act differently, real/sp5 s20..s24, not
-    understood), Solo Selection (real hides everything but the selection, real/sp3 s8), the
+    understood), the
     Families menu (real lists Default Family, Family 3, Family 17 for the duck), and the
     types ours does not tell apart on load: stones, symmetrical lattices and the four lights.
-  * Open: a cube made from the Create palette is drawn in real with a line across the middle
-    of each face (real/sp4 s2); ours draws the 12 edges, about 2,200 pixels off.
+* **A cube's wireframe.** Twelve edges and a line across the middle of each face both ways.
+  gdb on real rendertut (real/cubeprobe): each of its cubes (vtable 0x628528) adds 48
+  segments, the points all on the 3 x 3 x 3 lattice of the box, where a group's box (0x628d30)
+  adds 12. Ours drew the edges only. With the lines: a new cube selected 318 pixels off
+  real/sp5 s1, two new cubes unselected beside a sphere 898 (2,385 before), three new cubes
+  395 (1,844); the city scene 11,047 (11,873), blurred mean 0.484 (0.562);
+  arrangingobjectscompleted, calypso and lighttut as before. Group boxes and objects drawn as
+  their box keep the twelve edges. REBORN_WIRE_CUBE_PLAIN.
 * **Other plain keys.** m turns the whole screen black in the Wine rig and it stays
   so (real/pk2 s14, pk5), so what it does is not known. a to h, j, k, l, q, r, t to z, 5 to 0,
   `=` and space change nothing on a selected skull.

@@ -835,6 +835,21 @@ fn outline(shape: &Shape) -> Vec<(Vec3, Vec3)> {
     outline_n(shape, 32)
 }
 
+/// The twelve edges of the box from `a` to `b` (an object drawn as its box; a cube itself has
+/// face lines too, see `outline_n`).
+fn box_edges(a: Vec3, b: Vec3) -> Vec<(Vec3, Vec3)> {
+    let p = |i: u8| Vec3::new(if i & 1 != 0 { b.x } else { a.x }, if i & 2 != 0 { b.y } else { a.y }, if i & 4 != 0 { b.z } else { a.z });
+    let mut s = Vec::new();
+    for i in 0..8u8 {
+        for bit in [1u8, 2, 4] {
+            if i & bit == 0 {
+                s.push((p(i), p(i | bit)));
+            }
+        }
+    }
+    s
+}
+
 /// `shape`'s wire outline with round primitives drawn in `N` steps: 32 for objects loaded from a
 /// file, 16 for objects made in this session (see WireStyle::half_res).
 #[allow(non_snake_case)]
@@ -986,6 +1001,27 @@ fn outline_n(shape: &Shape, N: usize) -> Vec<(Vec3, Vec3)> {
                     if i & bit == 0 {
                         s.push((p(i), p(i | bit)));
                     }
+                }
+            }
+            // A cube has a line across the middle of each face both ways. Real duck with a cube
+            // from the Create palette, selected and not (real/sp5 s1, real/sp4 s7); and real
+            // rendertut under gdb adds 48 segments for each of its 28 cubes (vtable 0x628528;
+            // tlprobe, real/cubeprobe): the 12 edges and the 12 face lines, each in two halves,
+            // where a group's box (0x628d30) adds 12. REBORN_WIRE_CUBE_PLAIN: the edges only, as
+            // before.
+            if !crate::envflag::flag("REBORN_WIRE_CUBE_PLAIN") {
+                let m = (a + b) * 0.5;
+                for x in [a.x, b.x] {
+                    s.push((Vec3::new(x, a.y, m.z), Vec3::new(x, b.y, m.z)));
+                    s.push((Vec3::new(x, m.y, a.z), Vec3::new(x, m.y, b.z)));
+                }
+                for y in [a.y, b.y] {
+                    s.push((Vec3::new(a.x, y, m.z), Vec3::new(b.x, y, m.z)));
+                    s.push((Vec3::new(m.x, y, a.z), Vec3::new(m.x, y, b.z)));
+                }
+                for z in [a.z, b.z] {
+                    s.push((Vec3::new(a.x, m.y, z), Vec3::new(b.x, m.y, z)));
+                    s.push((Vec3::new(m.x, a.y, z), Vec3::new(m.x, b.y, z)));
                 }
             }
         }
@@ -1750,7 +1786,14 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         // (32: full detail).
         let underground_cut = !crate::envflag::flag("REBORN_WIRE_UNDERGROUND");
         let dragn = (style.dragging || style.link.is_some()).then(|| std::env::var("REBORN_WIRE_DRAGN").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(8));
-        let mut edges = if as_box.contains(&i) { outline(&Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) }) } else if let Some(n) = dragn.filter(|n| *n < 32) { outline_n(&o.shape, n) } else if style.half_res.contains(&i) && !crate::envflag::flag("REBORN_WIRE_NOHALF") { outline_n(&o.shape, 16) } else { outline(&o.shape) };
+        let mut edges = if as_box.contains(&i) { box_edges(Vec3::splat(-0.5), Vec3::splat(0.5)) } else if let Some(n) = dragn.filter(|n| *n < 32) { outline_n(&o.shape, n) } else if style.half_res.contains(&i) && !crate::envflag::flag("REBORN_WIRE_NOHALF") { outline_n(&o.shape, 16) } else { outline(&o.shape) };
+        // A group's box is its twelve edges, without a cube's face lines (12 segments for each
+        // group, vtable 0x628d30, where a cube adds 48: gdb on real rendertut, real/cubeprobe).
+        if i >= scene.objects.len() + scene.wire_only.len().saturating_sub(scene.group_boxes) {
+            if let Shape::Cube { min, max } = &o.shape {
+                edges = box_edges(*min, *max);
+            }
+        }
         // Corner triangles on a group's box (Bryce's group wire 0x54f1e0, when 0x54d210 holds; see
         // br3 `group_has_ticks`): at each corner the points 0.15 (0x628f08) of the way along its
         // three edges, joined. gdb on real arrangingobjectscompleted: 24 segments after the 12 edges,
