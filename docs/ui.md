@@ -105,9 +105,13 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
   * Under Wine with xdotool the cursor is not put back, so every poll sees the same offset again
     and the camera drifts while the button is held (real/tball); that is the test rig, not the
     program.
-  Not done: the hit zones of the control images (alpha byte 1..4: zone 1 drops dy, zones 2 and 4
-  drop dx), Alt and Alt+Ctrl on the trackball, hiding and re-centring the pointer, a Free
-  camera whose pivot is not its own place, and the camera mode of the director camera.
+  * Zones (loop 0x40784f, jump table 0x407c6c): the alpha byte of the control's image under the
+    press, 1 drops dy, 2 and 4 drop dx, 3 and 0 keep both; the YZ cross in zone 2 then takes
+    (dx, dy) = (-dy, -dx). The cross images carry those bytes (script hit:x,y prints them: XZ's
+    side arrows 1, its near arrow 2, its middle 3; XY's upper and lower arrows 4). On the
+    trackball Alt drops dy and Alt+Ctrl drops dx. REBORN_CAMCTL_NOZONE: both axes always.
+  Not done: hiding and re-centring the pointer, a Free camera whose pivot is not its own place,
+  and the camera mode of the director camera.
   REBORN_CAMCTL_OLD: the earlier orbit about the target and moves scaled by its distance.
 * Responsiveness (user report: dragging lagged). REBORN_* switches are read once
   (reborn-core::envflag): checking them per pixel made opening oldcanyon with its render take
