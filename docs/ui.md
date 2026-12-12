@@ -50,10 +50,16 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
   right; the area is tiled with docwindow.dat's "paper". The render is centred in a 1 px grey
   128 frame.
 * Opening a scene renders it, as the original does (REBORN_OPEN_WIREFRAME opens in wireframe).
-* The time guide: line from 14 px into the guide to 34 px short of its end; 100 px per second,
-  less when the animation would not fit; recorded span green to the duration with a 5 px end
-  cap; ticks every 25 px, white at alpha 127; the scrubber's left edge 14 px left of the current
-  time. On earth.br3 the original's ticks sit 2 px further right (not explained yet).
+* The time guide: line from 14 px into the guide to 34 px short of its end; always 0.01 s per
+  pixel (Bryce 3D.exe +0x1d4, only the zoom handler 0x44fe70 changes it). It scrolls rather than
+  fits (0x44e341): a current time past the visible span moves the start to time - span, one
+  before it moves the start to it. Recorded span green, clamped to the line, with the 5 px end cap
+  only when the duration's end is in view (0x451de0). Ticks every 25 px (0.25 s), white at alpha
+  127, the first at 25 - ftol(start / scale) mod 25 (0x451c00): this is why earth's and statue's
+  ticks sat 2 px right (start 5.48 s). The scrubber's centre is ftol(t / scale + 16) - scroll,
+  clamped to 14..466 with the overflow kept as scroll (0x4512e0). All read live on statue (start
+  5.48, span 4.52, clamp 14/466, scroll 550; probe tgprobe.sh). REBORN_GUIDE_FIT restores the
+  fitted guide. The labs' own guides (matlab.rs draw_guide) still fit.
 * The menu bar is a real Windows menu bar (muda), shown while the cursor is at the top edge of
   the screen; the workspace does not move. Shortcuts come from the item's flag word (bytes
   34–35): 0x10 has a key, 0x20 Ctrl, 0x40/0x80 Alt, 0x100 Shift, 0x02 greyed, as Bryce 3D.exe

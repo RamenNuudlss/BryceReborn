@@ -322,6 +322,10 @@ struct Workspace {
     guide_time: (f32, f64),
     /// Pixels per second on the time guide (set by time_guide).
     guide_scale: f32,
+    /// The time guide's scroll state as the original keeps it on the time palette: the start
+    /// time of the visible span (+0x148) and the scrubber's pixel scroll (+0x1d8).
+    guide_start: f64,
+    guide_scrub: i32,
     /// Bryce's palette fonts from Data/system.dat, by name.
     fonts: std::collections::HashMap<String, reborn_core::font::OutlineFont>,
 }
@@ -341,7 +345,7 @@ impl Workspace {
         let tabs = ["editpalette.dat", "skyfogpalette.dat"].iter().filter_map(|f| UiFile::load(&data.join(f)).ok()).collect();
         let menus = reborn_core::ui::load_menus(&data.join("menus.dat")).unwrap_or_default();
         let docwin = UiFile::load(&data.join("docwindow.dat")).ok();
-        let mut ws = Workspace { palettes, menus, menubar: false, open_menu: None, menu_hover: None, tabs, doc: None, chiclets: Vec::new(), nano: None, status: Vec::new(), info: Vec::new(), hover: None, pointer: None, pressed_part: None, pressed: None, help_gone: None, part_since: None, alt: false, tools: (false, false), hover_since: None, hover_ms: None, options_on: ["plop render mode".to_string(), "hide underground shadows".to_string()].into_iter().collect(), states: Default::default(), chips: Vec::new(), widgets: Vec::new(), docwin, guide_time: (0.0, 0.0), guide_scale: 100.0, fonts: Default::default() };
+        let mut ws = Workspace { palettes, menus, menubar: false, open_menu: None, menu_hover: None, tabs, doc: None, chiclets: Vec::new(), nano: None, status: Vec::new(), info: Vec::new(), hover: None, pointer: None, pressed_part: None, pressed: None, help_gone: None, part_since: None, alt: false, tools: (false, false), hover_since: None, hover_ms: None, options_on: ["plop render mode".to_string(), "hide underground shadows".to_string()].into_iter().collect(), states: Default::default(), chips: Vec::new(), widgets: Vec::new(), docwin, guide_time: (0.0, 0.0), guide_scale: 100.0, guide_start: 0.0, guide_scrub: 0, fonts: Default::default() };
         for n in ["helvetica", "helvetica bold"] {
             if let Some(f) = reborn_core::font::OutlineFont::load(&data.join("system.dat"), n) {
                 ws.fonts.insert(n.to_string(), f);
@@ -378,7 +382,8 @@ impl Workspace {
         self.time_guide();
     }
 
-    /// The time guide as the original draws it (measured on workdata/ui/open-calypsospacebase.png,
+    /// The time guide as the original draws it (see docs/ui.md for the scrolling rules read from
+    /// the exe; first measured on workdata/ui/open-calypsospacebase.png,
     /// 3.07 s, and open-earth.png, 10.04 s opened at 10 s): the guide line runs from 14 px into
     /// the guide to 34 px short of its right end; time maps at 100 px per second, or less when
     /// the animation would not fit (earth: 452 px for 10.04 s, 45 px/s); the recorded span is
@@ -393,6 +398,77 @@ impl Workspace {
         use reborn_core::ui::Rect;
         let r = |l: i32, t: i32, w: i32, h: i32| Rect { top: t, left: l, bottom: t + h, right: l + w };
         let (gl, gt, len) = (tg.left + 14, tg.top + 9, (tg.width() - 48).max(1));
+        if std::env::var_os("REBORN_GUIDE_FIT").is_some() {
+            return self.time_guide_fit(dur, t, tg, gl, gt, len);
+        }
+        // Bryce 3D.exe keeps 0.01 s per pixel (float, +0x1d4, set at 0x44c5e2; only the zoom
+        // handler 0x44fe70 changes it) and scrolls instead of fitting. 0x44e341: the visible span
+        // is width * scale (+0x150); a current time past its end moves the start (+0x148) to
+        // time - span, one before the start moves the start to it, never below 0. Read live on
+        // statue (10 s, opened at 10 s): start 5.48, span 4.52, scale 0.0099999998.
+        let spp = 0.01f32 as f64;
+        let span = len as f64 * spp;
+        let mut start = self.guide_start;
+        if t > start + span {
+            start = t - span;
+        } else if t < start {
+            start = t;
+        }
+        let start = start.max(0.0);
+        self.guide_start = start;
+        self.guide_scale = 100.0;
+        let ftol = |v: f64| v as i32;
+        // 0x451de0: recorded/working spans in pixels from the start, clamped to the line; the
+        // right cap (left = right - ftol(5 * 0.5)) only when the duration's end is in view.
+        let endpx = ftol((dur.max(0.0) as f64 - start) / spp);
+        let right = endpx.clamp(0, len);
+        let left = ftol((0.0 - start) / spp).clamp(0, len);
+        // 0x4512e0: the scrubber's centre is ftol(time / scale + 16 - scroll), clamped to the
+        // line (14..466 on the guide, read live) with the overflow added to the scroll (+0x1d8);
+        // its left is the centre - 16.
+        let (lo, hi) = (gl - tg.left, gl - tg.left + len);
+        let mut c = ftol(t / spp + 16.0) - self.guide_scrub;
+        if c > hi || c < lo {
+            let lim = if c > hi { hi } else { lo };
+            self.guide_scrub += c - lim;
+            c = lim;
+        }
+        let Some(p) = self.palettes.get_mut(2) else { return };
+        let o = &mut p.ui.overrides;
+        o.insert("guide line".into(), r(gl, gt, len, 5));
+        o.insert("guide recorded".into(), r(gl + left, gt + 1, right - left, 4));
+        o.insert("guide working".into(), r(gl + left, gt + 1, right - left, 4));
+        // Hidden by moving it off the palette (the overrides have no hide state).
+        if endpx <= right - left {
+            o.insert("guide working cap right".into(), r(gl + right - 2, gt, 5, 5));
+        } else {
+            o.insert("guide working cap right".into(), r(-100, -100, 0, 0));
+        }
+        o.insert("ticker mark".into(), r(gl, gt, len, 5));
+        o.insert("scrubber".into(), r(tg.left + c - 16, tg.top + 7, 32, 13));
+        // 0x451c00: tick spacing = tick seconds (0.25 in this mode, 0x515ac0) / scale; the first
+        // tick at spacing - ftol(start / scale) mod spacing, then first + k * spacing (truncated).
+        let step = 0.25 / spp;
+        let istep = ftol(step).max(1);
+        let first = istep - ftol(start / spp) % istep;
+        let mut ticks = Image { w: len as usize, h: 5, px: vec![[0, 0, 0, 0]; len as usize * 5] };
+        let mut pos = first as f64;
+        while (pos as i32) < len {
+            let c = pos as usize;
+            for y in 0..5 {
+                ticks.px[y * ticks.w + c] = [255, 255, 255, 127];
+            }
+            pos += step;
+        }
+        p.ui.images.insert("ticker mark".into(), std::sync::Arc::new(ticks));
+        p.place();
+    }
+
+    /// REBORN_GUIDE_FIT: the earlier fitted guide (up to 100 px/s, the duration squeezed into
+    /// the line, no scrolling).
+    fn time_guide_fit(&mut self, dur: f32, t: f64, tg: reborn_core::ui::Rect, gl: i32, gt: i32, len: i32) {
+        use reborn_core::ui::Rect;
+        let r = |l: i32, t: i32, w: i32, h: i32| Rect { top: t, left: l, bottom: t + h, right: l + w };
         let s = if dur > 0.0 { (len as f32 / dur).min(100.0) } else { 100.0 };
         self.guide_scale = s;
         let Some(p) = self.palettes.get_mut(2) else { return };
