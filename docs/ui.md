@@ -169,6 +169,15 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
   Not done: a Free camera whose pivot is not its own place,
   and the camera mode of the director camera.
   REBORN_CAMCTL_OLD: the earlier orbit about the target and moves scaled by its distance.
+* A camera-control drag takes the mouse's own movement (raw motion events) while the pointer is
+  held at the press point, and falls back to the pointer's positions when none arrives.
+  An absolute pointer (remote control, tablet) cannot be held: its next report is its true
+  place again, the whole way from the press point, so the camera raced (user report). It is
+  recognised by raw "movements" that are screen positions on 0..65535 (the user's session
+  logged 3559,31651 then 3585,31651 ...), or by the pointer reporting its old place right
+  after being put back; from then on the pointer stays visible and camera drags follow it
+  as it travels. REBORN_CAMCTL_POSDELTA: positions only. REBORN_CAMCTL_POINTER: never hidden
+  or held. REBORN_CAMLOG: print each step.
 * Responsiveness (user report: dragging lagged). REBORN_* switches are read once
   (reborn-core::envflag): checking them per pixel made opening oldcanyon with its render take
   2.9 s, now 0.6 s with identical pixels. During a drag only the newest cursor move is handled per

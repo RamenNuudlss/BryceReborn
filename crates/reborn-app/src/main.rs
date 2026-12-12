@@ -1486,6 +1486,15 @@ struct App {
     /// Where the pointer was pressed on a camera control (window pixels): it is hidden and put
     /// back there after every move for as long as the drag lasts.
     cam_anchor: Option<(f64, f64)>,
+    /// The mouse's own movement during such a drag, not yet spent (device_event), and whether
+    /// any has arrived in this drag.
+    cam_raw: (f64, f64),
+    cam_raw_seen: bool,
+    /// The pointer reports absolute positions (a remote-control or tablet pointer): it cannot be
+    /// held at the press point, so camera drags follow it as it travels (device_event).
+    abs_pointer: bool,
+    /// Where the pointer was (workspace) before it was last put back to the press point.
+    cam_prewarp: Option<(i32, i32)>,
     /// The file's six orthographic view cameras (Import::view_cameras).
     view_cams: Vec<Option<reborn_core::scene::Camera>>,
     /// The status text's object and polygon counts (Import::info) less what the scene's own
@@ -7595,9 +7604,67 @@ impl App {
     }
 }
 
+impl App {
+    /// The pointer turned out to be absolute: it is shown again and left where it is, and this
+    /// and later camera drags follow its positions without putting it back. Putting it back
+    /// does not hold with such a pointer (its next report is its true place again, the whole
+    /// way from the press point), which is what made the camera race.
+    fn absolute_pointer(&mut self) {
+        self.abs_pointer = true;
+        self.cam_raw_seen = false;
+        self.cam_prewarp = None;
+        if self.cam_anchor.take().is_some() {
+            if let Some(w) = &self.window {
+                w.set_cursor_visible(true);
+            }
+        }
+        if let Some((k, _)) = self.drag {
+            self.drag = Some((k, self.ws_cursor()));
+        }
+        eprintln!("bryce-reborn: absolute pointer, camera drags follow its position");
+    }
+}
+
 impl ApplicationHandler for App {
     fn user_event(&mut self, el: &ActiveEventLoop, _: ()) {
         self.native_commands(el);
+    }
+
+    /// While the pointer is hidden and held at the press point for a camera-control drag, the
+    /// drag takes the mouse's own movement. The pointer's positions cannot serve: a position
+    /// reported after the pointer was put back but read before it is still measured from the
+    /// press point, so one movement was counted several times and the camera raced (user
+    /// report). The original polls the pointer in its own loop (0x407490) and has no such
+    /// queue. REBORN_CAMCTL_POSDELTA: the pointer's positions, as before.
+    fn device_event(&mut self, _: &ActiveEventLoop, _: winit::event::DeviceId, ev: winit::event::DeviceEvent) {
+        let winit::event::DeviceEvent::MouseMotion { delta } = ev else { return };
+        if self.cam_anchor.is_none() || reborn_core::envflag::flag("REBORN_CAMCTL_POSDELTA") {
+            return;
+        }
+        let Some(((pi, ei), _)) = self.drag else { return };
+        // An absolute pointer reports where it is on a 0..65535 screen, not how far it moved
+        // (user's session, REBORN_CAMLOG: "3559,31651", "3585,31651", ...): no drag step is
+        // that long, so the pointer is taken as absolute from here on.
+        if delta.0 >= 0.0 && delta.1 >= 0.0 && (delta.0 > 1000.0 || delta.1 > 1000.0) {
+            self.absolute_pointer();
+            return;
+        }
+        self.cam_raw_seen = true;
+        self.cam_raw = (self.cam_raw.0 + delta.0, self.cam_raw.1 + delta.1);
+        let (dx, dy) = (self.cam_raw.0.trunc() as i32, self.cam_raw.1.trunc() as i32);
+        if dx == 0 && dy == 0 {
+            return;
+        }
+        self.cam_raw = (self.cam_raw.0 - dx as f64, self.cam_raw.1 - dy as f64);
+        let name = self.ws.palettes[pi].ui.elements[ei].name.clone();
+        if reborn_core::envflag::flag("REBORN_CAMLOG") {
+            eprintln!("bryce-reborn: camera drag {name} {dx},{dy}");
+        }
+        let (dx, dy) = self.camera_zone(&name, dx, dy);
+        self.drag_camera(&name, dx, dy);
+        if let Some(w) = &self.window {
+            w.request_redraw();
+        }
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
@@ -8076,7 +8143,30 @@ impl ApplicationHandler for App {
                     }
                 }
                 if let Some(((pi, ei), last)) = self.drag {
+                    // A camera drag fed by the mouse's own movement (device_event): the pointer's
+                    // position only says it has left the press point, so it is put back.
+                    if let (Some(a), true) = (self.cam_anchor, self.cam_raw_seen) {
+                        if self.cursor != a {
+                            if let Some(w) = &self.window {
+                                if w.set_cursor_position(winit::dpi::PhysicalPosition::new(a.0, a.1)).is_ok() {
+                                    self.cursor = a;
+                                }
+                            }
+                        }
+                        self.drag = Some(((pi, ei), to_ws(a.0, a.1)));
+                        return;
+                    }
                     let now = self.ws_cursor();
+                    // Put back to the press point, the pointer reports its old place again: an
+                    // absolute pointer that sends no raw motion. This step is dropped.
+                    if let (Some(a), Some(pw)) = (self.cam_anchor, self.cam_prewarp.take()) {
+                        let a = to_ws(a.0, a.1);
+                        let d = |p: (i32, i32), q: (i32, i32)| (p.0 - q.0).abs().max((p.1 - q.1).abs());
+                        if d(now, a) > 16 && d(now, pw) * 2 < d(now, a) {
+                            self.absolute_pointer();
+                            return;
+                        }
+                    }
                     let name = self.ws.palettes[pi].ui.elements[ei].name.clone();
                     self.drag = Some(((pi, ei), now));
                     if name == "scrubber" {
@@ -8099,10 +8189,14 @@ impl ApplicationHandler for App {
                         return;
                     }
                     if !self.drag_edit(&name, now.0 - last.0, now.1 - last.1, self.ws.pressed_part.map_or(0, |p| p.2), self.modifiers.alt_key()) {
+                        if reborn_core::envflag::flag("REBORN_CAMLOG") {
+                            eprintln!("bryce-reborn: camera drag (pointer) {name} {},{}", now.0 - last.0, now.1 - last.1);
+                        }
                         let (dx, dy) = self.camera_zone(&name, now.0 - last.0, now.1 - last.1);
                         self.drag_camera(&name, dx, dy);
                         if let (Some(a), Some(w)) = (self.cam_anchor, &self.window) {
                             if (now.0, now.1) != to_ws(a.0, a.1) && w.set_cursor_position(winit::dpi::PhysicalPosition::new(a.0, a.1)).is_ok() {
+                                self.cam_prewarp = Some(now);
                                 self.cursor = a;
                                 self.drag = Some(((pi, ei), to_ws(a.0, a.1)));
                             }
@@ -8244,10 +8338,13 @@ impl ApplicationHandler for App {
                     // drag never runs out of screen and the pointer reappears where it went
                     // down. REBORN_CAMCTL_POINTER: the pointer stays visible and travels.
                     let cam = CAMERA_CONTROLS.contains(&self.ws.palettes[h.0].ui.elements[h.1].name.as_str());
-                    if cam && !self.camera_controls_off() && SCRIPT_CURSOR.with(|c| c.get()).is_none() && !reborn_core::envflag::flag("REBORN_CAMCTL_POINTER") && !reborn_core::envflag::flag("REBORN_CAMCTL_OLD") {
+                    if cam && !self.abs_pointer && !self.camera_controls_off() && SCRIPT_CURSOR.with(|c| c.get()).is_none() && !reborn_core::envflag::flag("REBORN_CAMCTL_POINTER") && !reborn_core::envflag::flag("REBORN_CAMCTL_OLD") {
                         if let Some(w) = &self.window {
                             w.set_cursor_visible(false);
                             self.cam_anchor = Some(self.cursor);
+                            self.cam_raw = (0.0, 0.0);
+                            self.cam_raw_seen = false;
+                            self.cam_prewarp = None;
                         }
                     }
                     self.ws.pressed = Some(h);
@@ -8547,7 +8644,7 @@ fn main() {
     }
     // Headless check: REBORN_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("REBORN_SNAPSHOT") {
-        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, director: false, camera_hidden: false, path_lines: Vec::new(), other_cam: None, hires: None, hires_rx: None, hires_gen: 0, hires_want: (0, 0), hires_due: None, cam_zone: 0, marquee: None, bitmap: None, stale: false, sun_link: None, cam_anchor: None, view_cams: Vec::new(), info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, play_mode: 0, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), file_chains: Vec::new(), box_chains: Vec::new(), ungrouped: Vec::new(), motion_cache: Default::default(), group_names: Default::default(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, family_nums: Default::default(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, director: false, camera_hidden: false, path_lines: Vec::new(), other_cam: None, hires: None, hires_rx: None, hires_gen: 0, hires_want: (0, 0), hires_due: None, cam_zone: 0, cam_raw: (0.0, 0.0), cam_raw_seen: false, abs_pointer: false, cam_prewarp: None, marquee: None, bitmap: None, stale: false, sun_link: None, cam_anchor: None, view_cams: Vec::new(), info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, play_mode: 0, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), file_chains: Vec::new(), box_chains: Vec::new(), ungrouped: Vec::new(), motion_cache: Default::default(), group_names: Default::default(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, family_nums: Default::default(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
         app.render_doc();
         // REBORN_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
         if let Ok(script) = std::env::var("REBORN_SCRIPT") {
@@ -9096,7 +9193,7 @@ fn main() {
     }
     let el = EventLoop::new().expect("event loop");
     PROXY.set(std::sync::Mutex::new(el.create_proxy())).ok();
-    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, director: false, camera_hidden: false, path_lines: Vec::new(), other_cam: None, hires: None, hires_rx: None, hires_gen: 0, hires_want: (0, 0), hires_due: None, cam_zone: 0, marquee: None, bitmap: None, stale: false, sun_link: None, cam_anchor: None, view_cams: Vec::new(), info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, play_mode: 0, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), file_chains: Vec::new(), box_chains: Vec::new(), ungrouped: Vec::new(), motion_cache: Default::default(), group_names: Default::default(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, family_nums: Default::default(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, director: false, camera_hidden: false, path_lines: Vec::new(), other_cam: None, hires: None, hires_rx: None, hires_gen: 0, hires_want: (0, 0), hires_due: None, cam_zone: 0, cam_raw: (0.0, 0.0), cam_raw_seen: false, abs_pointer: false, cam_prewarp: None, marquee: None, bitmap: None, stale: false, sun_link: None, cam_anchor: None, view_cams: Vec::new(), info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, play_mode: 0, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), file_chains: Vec::new(), box_chains: Vec::new(), ungrouped: Vec::new(), motion_cache: Default::default(), group_names: Default::default(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, family_nums: Default::default(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
     el.run_app(&mut app).expect("run");
 }
 
