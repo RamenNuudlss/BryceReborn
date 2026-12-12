@@ -532,6 +532,10 @@ pub struct Import {
     /// Bryce 3D.exe 0x418160: 0x2000 Trackball, 0x4000 Center to Selection, 0x8000 Tripod,
     /// 0x10000 Free.
     pub camera_flags: Option<u32>,
+    /// The perspective camera's family number (record word 0x1dc, as an object's): real duck's
+    /// Families menu lists "Family 17" beside the families of its four objects (real/sp3 s6),
+    /// and the camera's word is 16.
+    pub camera_family: Option<u32>,
     /// Every C3dPath's line, sampled at 41 even steps of the path parameter (node units, 0 to
     /// nodes - 1; see `path_eval`), with its node count and family colour. Real statue's camera
     /// path (gdb, real/ltstat) is drawn through 41 such points as a ribbon (see wire::path_ribbon).
@@ -2588,6 +2592,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
     let animated = 0;
     let mut directors: Vec<BrCamera> = Vec::new();
     let mut persp_flags: Option<u32> = None;
+    let mut persp_family: Option<u32> = None;
     for o in &raw {
         match o.class.as_str() {
             "C3dBaseCamera" if o.data.len() >= 0x30c && std::env::var("REBORN_CAMNAME").map_or(o.name.starts_with('*') || o.name == "perspective" || o.name == "director", |n| n == "*" || o.name == n) => {
@@ -2625,6 +2630,10 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                 if (o.name == "perspective" || o.name == "*perspective") && persp_flags.is_none() {
                     let b = [o.data[0x10c], o.data[0x10d], o.data[0x10e], o.data[0x10f]];
                     persp_flags = Some(if r.le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) });
+                    if let Some(b) = o.data.get(0x1dc..0x1e0) {
+                        let b: [u8; 4] = b.try_into().unwrap();
+                        persp_family = Some(if r.le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) });
+                    }
                 }
                 if o.name == "director" {
                     directors.push(cam);
@@ -4043,7 +4052,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
         })
         .collect();
     let box_groups: Vec<u32> = box_tops.iter().map(|t| tops.iter().position(|x| x == t).map_or(0, |k| k as u32 + 1)).collect();
-    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub, wire_only, group_boxes, group_ticks, light_volumes, light_fit, wire_order, light_slots, origin_lines }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, in_director, camera_flags: persp_flags, camera_hidden: persp_flags.is_some_and(|f| f & 0x14 != 0) && !crate::envflag::flag("REBORN_CAMSHOWN"), path_lines: { let mut seen = std::collections::HashSet::new(); raw.iter().filter(|o| seen.insert(o.ptr) || crate::envflag::flag("REBORN_PATHDUP")).filter_map(|o| { let nodes = path_nodes.get(&o.ptr)?; Some(crate::wire::PathLine { points: (0..=40).map(|k| path_eval(nodes, (nodes.len() - 1) as f64 * k as f64 / 40.0)).collect(), nodes: nodes.len(), colour: family_colour(&o.data, record_le(&o.class, &o.data)) }) }).collect() }, other_camera, view_cameras, sky_chips, info, sky_widgets, object_groups, box_groups, object_chains, box_chains, group_names: raw.iter().filter(|o| o.class == "C3dGroupType").map(|o| (o.ptr, o.name.clone())).collect(), selected, selected_lights, locked, link_parent, camera_lights, key_times: KEY_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())), track_times: TRACK_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())) })
+    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub, wire_only, group_boxes, group_ticks, light_volumes, light_fit, wire_order, light_slots, origin_lines }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, in_director, camera_flags: persp_flags, camera_family: persp_family, camera_hidden: persp_flags.is_some_and(|f| f & 0x14 != 0) && !crate::envflag::flag("REBORN_CAMSHOWN"), path_lines: { let mut seen = std::collections::HashSet::new(); raw.iter().filter(|o| seen.insert(o.ptr) || crate::envflag::flag("REBORN_PATHDUP")).filter_map(|o| { let nodes = path_nodes.get(&o.ptr)?; Some(crate::wire::PathLine { points: (0..=40).map(|k| path_eval(nodes, (nodes.len() - 1) as f64 * k as f64 / 40.0)).collect(), nodes: nodes.len(), colour: family_colour(&o.data, record_le(&o.class, &o.data)) }) }).collect() }, other_camera, view_cameras, sky_chips, info, sky_widgets, object_groups, box_groups, object_chains, box_chains, group_names: raw.iter().filter(|o| o.class == "C3dGroupType").map(|o| (o.ptr, o.name.clone())).collect(), selected, selected_lights, locked, link_parent, camera_lights, key_times: KEY_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())), track_times: TRACK_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())) })
 }
 
 /// Terrain record: 900-byte header then an N×N grid of 16-bit heights.

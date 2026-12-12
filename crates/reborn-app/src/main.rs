@@ -1573,6 +1573,8 @@ struct App {
     director: bool,
     /// The file's camera object is hidden (`Import::camera_hidden`): no view draws it.
     camera_hidden: bool,
+    /// The loaded camera's family number (see br3 `Import::camera_family`).
+    camera_family: Option<u32>,
     /// The file's motion paths (`Import::path_lines`), drawn as ribbons in every wireframe view.
     path_lines: Vec<reborn_core::wire::PathLine>,
     other_cam: Option<reborn_core::scene::Camera>,
@@ -1664,6 +1666,8 @@ struct App {
     link_parent: Vec<Option<usize>>,
     /// The Tab key's place among the objects (see tab_select).
     tab_cursor: usize,
+    /// Alternate VCR Mode of the selection palette is ticked (see `step_all`).
+    alt_vcr: bool,
     /// Solo Selection is on: the objects that were selected when it was turned on, the only
     /// ones shown (see `toggle_solo`).
     solo: Option<Vec<usize>>,
@@ -1843,6 +1847,7 @@ impl App {
                     }
                 }
                 self.camera_hidden = imp.camera_hidden;
+                self.camera_family = imp.camera_family;
                 // The camera's trackball mode comes with the file (duck 0x28010044: Free).
                 // REBORN_CAMCTL_OLD: Trackball whatever the file says, as before.
                 self.sun_link = None;
@@ -2372,6 +2377,16 @@ impl App {
             }
         }
         let low = corners.iter().map(|c| c.y).fold(f32::MAX, f32::min);
+        // With several objects selected the land chiclet goes by the first of them in the
+        // scene's order, not by the lowest point of them all. Real duck: a new cube on the
+        // ground with a second one raised four Page Ups has none, where the raised one alone
+        // has it (real/sp11 s8, s6); both meshes, the sphere and two new cubes on the ground
+        // have it (real/sp10 s5), the first being Mesh 1, off the ground.
+        // REBORN_LAND_UNION: the lowest point of the whole selection, as before.
+        let low = match (light.is_none() && sel.len() > 1 && !reborn_core::envflag::flag("REBORN_LAND_UNION")).then(|| sel.iter().copied().min()).flatten() {
+            Some(first) => reborn_core::wire::selection_box_with(scene, &[first], &self.as_box, &self.rest_boxes()).map_or(low, |c| c.iter().map(|c| c.y).fold(f32::MAX, f32::min)),
+            None => low,
+        };
         // Real shows no land chiclet for new stones whose boxes reach 0.65, 0.85 and 1.37 Bryce
         // units under the ground (real/stone4, 7, 2), and one for two taller stones whose depth
         // was not read. The 1.5 unit tolerance is an assumption inside that evidence.
@@ -4076,6 +4091,16 @@ impl App {
             // While Solo Selection is on the arrows do nothing: Next twice on a solo skull leaves
             // it as it is (real/sp8 s6, s7).
             "sel next object" | "sel prev object" | "sel last object" | "sel first object" if self.solo.is_some() => false,
+            // Alternate VCR Mode: the large arrows step through the objects, the small ones
+            // through the families (see `step_all`). REBORN_NOALTVCR: as without it.
+            "sel next object" | "sel prev object" if self.alt_vcr && !reborn_core::envflag::flag("REBORN_NOSELPAL") && !reborn_core::envflag::flag("REBORN_NOALTVCR") => {
+                self.step_all(if name == "sel next object" { 1 } else { -1 });
+                false
+            }
+            "sel last object" | "sel first object" if self.alt_vcr && !reborn_core::envflag::flag("REBORN_NOSELPAL") && !reborn_core::envflag::flag("REBORN_NOALTVCR") => {
+                self.step_family(if name == "sel last object" { 1 } else { -1 });
+                false
+            }
             "sel next object" | "sel prev object" if !reborn_core::envflag::flag("REBORN_NOSELPAL") => {
                 self.step_type(if name == "sel next object" { 1 } else { -1 });
                 false
@@ -4270,9 +4295,23 @@ impl App {
             "materials options" => (vec!["Edit 2D Pict Textures...".into(), "Edit 3D Solid Textures...".into()], Vec::new()),
             // The selection palette's triangle. Real duck (real/sp3 s4, real/sp6 s9): Select
             // Camera and Select Groups grey, Select Meshes with a submenu ("Select All Meshes",
-            // a line, then each mesh by name; see `submenu_items`). Alternate VCR Mode is not
-            // understood yet and does nothing.
-            "sel pal options" if !reborn_core::envflag::flag("REBORN_NOSELPAL") => (SELPAL_MENU.iter().map(|s| s.to_string()).collect(), Vec::new()),
+            // a line, then each mesh by name; see `submenu_items`). Alternate VCR Mode is ticked
+            // while it is on (real/sp10 s22; see `step_all`).
+            "sel pal options" if !reborn_core::envflag::flag("REBORN_NOSELPAL") => (SELPAL_MENU.iter().map(|s| s.to_string()).collect(), if self.alt_vcr { vec![8] } else { Vec::new() }),
+            // The selection palette's Families icon lists the families the scene's objects are
+            // in, by number: real duck "Default Family", "Family 3", "Family 17" (real/sp3 s6).
+            "sel families" if !reborn_core::envflag::flag("REBORN_NOSELPAL") => {
+                let n = self.scene_data.as_ref().map_or(0, |s| s.objects.len());
+                // The camera counts too (duck's is in Family 17); ours cannot select it yet, so
+                // choosing a family that holds only the camera changes nothing.
+                let mut nums: Vec<u32> = (0..n).map(|i| self.family_num(i)).chain(self.camera_family).collect();
+                nums.sort_unstable();
+                nums.dedup();
+                if nums.is_empty() {
+                    return None;
+                }
+                (nums.into_iter().map(family_name).collect(), Vec::new())
+            }
             "resize options" => space(0, "Unscale", &["Flip X", "Flip Y", "Flip Z", "-"]),
             "rotate options" => space(1, "Unrotate", &[]),
             "reposition options" => space(2, "Unreposition", &[]),
@@ -4390,7 +4429,15 @@ impl App {
                     _ => return false,
                 }
             }
+            "sel families" => {
+                let n = self.scene_data.as_ref().map_or(0, |s| s.objects.len());
+                let v: Vec<usize> = (0..n).filter(|&i| family_name(self.family_num(i)) == item).collect();
+                if !v.is_empty() {
+                    self.set_selection(v);
+                }
+            }
             "sel pal options" => match item {
+                "Alternate VCR Mode" => self.alt_vcr = !self.alt_vcr,
                 "Select Inverse" => {
                     self.command_core("invs");
                 }
@@ -7276,6 +7323,25 @@ impl App {
         self.refresh();
     }
 
+    /// Object `i`'s family number (0 the default): the one chosen for its colour in the family
+    /// dialog this session, else its record's (word 0x1dc) while the colour is still the
+    /// record's, else the dialog colour's place, else 0.
+    fn family_num(&self, i: usize) -> u32 {
+        let Some(c) = self.scene_data.as_ref().and_then(|s| s.objects.get(i)).and_then(|o| o.wire) else { return 0 };
+        if let Some(n) = self.family_nums.get(&c) {
+            return *n;
+        }
+        let rec = self.source.as_ref().and_then(|(data, srcs)| {
+            let s = srcs.get(i)?.as_ref()?;
+            let rec = data.get(s.record..s.record + 0x1e4)?;
+            (reborn_core::br3::family_colour(rec, s.le) == Some(c)).then(|| {
+                let b: [u8; 4] = rec[0x1dc..0x1e0].try_into().unwrap();
+                if s.le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
+            })
+        });
+        rec.or_else(|| family::COLOURS.iter().position(|k| *k == c).map(|k| k as u32)).unwrap_or(0)
+    }
+
     fn sel_objects_of(&self, t: usize) -> Vec<usize> {
         let n = self.scene_data.as_ref().map_or(0, |s| s.objects.len());
         (0..n).filter(|&i| self.sel_type_of(i) == Some(t)).collect()
@@ -7328,8 +7394,12 @@ impl App {
 
     /// The small arrows step through the objects of the current type, round again. Real, on
     /// Cube 1 of three: Last gives Cube 2, Cube 3, Cube 1, then First Cube 3, Cube 2 (real/sp5
-    /// s8..s12); with one object of the type nothing changes (real/sp2 s8, s9).
+    /// s8..s12); with one object of the type nothing changes (real/sp2 s8, s9), nor with
+    /// several objects selected (both of two cubes, real/sp11 s9).
     fn step_object(&mut self, dir: i32) -> bool {
+        if self.sel_all().len() != 1 {
+            return false;
+        }
         let Some(cur) = self.sel_all().into_iter().find(|&i| self.sel_type_of(i).is_some()) else { return false };
         let v = self.sel_objects_of(self.sel_type_of(cur).unwrap_or(0));
         let Some(k) = v.iter().position(|&i| i == cur) else { return false };
@@ -7338,6 +7408,50 @@ impl App {
         }
         let next = v[(k as i32 + dir).rem_euclid(v.len() as i32) as usize];
         self.set_selection(vec![next]);
+        self.refresh();
+        true
+    }
+
+    /// Alternate VCR Mode, large arrows: one object at a time, in the scene's order and round
+    /// again, by a counter that starts on the first object and steps before it selects. Real
+    /// duck with two cubes added, Next seven times after the mode is ticked: Sphere 1, Water
+    /// Plane 1, Mesh 2, Cube 1, Cube 2, Mesh 1, Sphere 1, then Previous: Mesh 1, Cube 2
+    /// (real/sp10 s8..s16; real/sp5 s21, s22). That is the Tab key's order and start
+    /// (`tab_select`); that the two share one counter is an assumption.
+    fn step_all(&mut self, dir: i32) -> bool {
+        let n = self.scene_data.as_ref().map_or(0, |s| s.objects.len());
+        if n == 0 || self.rendered {
+            return false;
+        }
+        self.tab_cursor = (self.tab_cursor as i32 + dir).rem_euclid(n as i32) as usize;
+        self.set_selection(vec![self.tab_cursor]);
+        self.refresh();
+        true
+    }
+
+    /// Alternate VCR Mode, small arrows: every object of the next family, round again. Real,
+    /// on Cube 2 (Default Family): Last gives Water Plane 1 (the only object of Family 3), then
+    /// "5 objects" / "2335 polygons" (the Default Family: both meshes, the sphere, two cubes),
+    /// then Water Plane 1; First the same two in turn (real/sp10 s17..s21; real/sp5 s23, s24).
+    /// The camera's family is not among them. That the selection's family is what is current
+    /// is an assumption (it fits the captures, as a counter of the palette's own would).
+    fn step_family(&mut self, dir: i32) -> bool {
+        let n = self.scene_data.as_ref().map_or(0, |s| s.objects.len());
+        let mut fams: Vec<u32> = (0..n).map(|i| self.family_num(i)).collect();
+        fams.sort_unstable();
+        fams.dedup();
+        if fams.is_empty() || self.rendered {
+            return false;
+        }
+        let cur = self.sel_all().first().map(|&i| self.family_num(i));
+        let len = fams.len() as i32;
+        let k = match cur.and_then(|c| fams.iter().position(|&f| f == c)) {
+            Some(k) => (k as i32 + dir).rem_euclid(len),
+            None if dir > 0 => 0,
+            None => len - 1,
+        } as usize;
+        let v: Vec<usize> = (0..n).filter(|&i| self.family_num(i) == fams[k]).collect();
+        self.set_selection(v);
         self.refresh();
         true
     }
@@ -9315,7 +9429,7 @@ fn main() {
     }
     // Headless check: REBORN_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("REBORN_SNAPSHOT") {
-        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, director: false, camera_hidden: false, path_lines: Vec::new(), other_cam: None, hires: None, hires_rx: None, hires_gen: 0, hires_want: (0, 0), hires_due: None, cam_zone: 0, cam_raw: (0.0, 0.0), cam_raw_seen: false, abs_pointer: false, cam_prewarp: None, tab_cursor: 0, solo: None, popup_sub: None, marquee: None, marquee_xor: false, drag_depth: None, info_hold: None, bitmap: None, stale: false, sun_link: None, cam_anchor: None, view_cams: Vec::new(), info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, play_mode: 0, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), file_chains: Vec::new(), box_chains: Vec::new(), ungrouped: Vec::new(), motion_cache: Default::default(), group_names: Default::default(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, family_nums: Default::default(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, director: false, camera_hidden: false, camera_family: None, path_lines: Vec::new(), other_cam: None, hires: None, hires_rx: None, hires_gen: 0, hires_want: (0, 0), hires_due: None, cam_zone: 0, cam_raw: (0.0, 0.0), cam_raw_seen: false, abs_pointer: false, cam_prewarp: None, tab_cursor: 0, alt_vcr: false, solo: None, popup_sub: None, marquee: None, marquee_xor: false, drag_depth: None, info_hold: None, bitmap: None, stale: false, sun_link: None, cam_anchor: None, view_cams: Vec::new(), info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, play_mode: 0, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), file_chains: Vec::new(), box_chains: Vec::new(), ungrouped: Vec::new(), motion_cache: Default::default(), group_names: Default::default(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, family_nums: Default::default(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
         app.render_doc();
         // REBORN_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
         if let Ok(script) = std::env::var("REBORN_SCRIPT") {
@@ -9889,7 +10003,7 @@ fn main() {
     }
     let el = EventLoop::new().expect("event loop");
     PROXY.set(std::sync::Mutex::new(el.create_proxy())).ok();
-    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, director: false, camera_hidden: false, path_lines: Vec::new(), other_cam: None, hires: None, hires_rx: None, hires_gen: 0, hires_want: (0, 0), hires_due: None, cam_zone: 0, cam_raw: (0.0, 0.0), cam_raw_seen: false, abs_pointer: false, cam_prewarp: None, tab_cursor: 0, solo: None, popup_sub: None, marquee: None, marquee_xor: false, drag_depth: None, info_hold: None, bitmap: None, stale: false, sun_link: None, cam_anchor: None, view_cams: Vec::new(), info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, play_mode: 0, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), file_chains: Vec::new(), box_chains: Vec::new(), ungrouped: Vec::new(), motion_cache: Default::default(), group_names: Default::default(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, family_nums: Default::default(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, director: false, camera_hidden: false, camera_family: None, path_lines: Vec::new(), other_cam: None, hires: None, hires_rx: None, hires_gen: 0, hires_want: (0, 0), hires_due: None, cam_zone: 0, cam_raw: (0.0, 0.0), cam_raw_seen: false, abs_pointer: false, cam_prewarp: None, tab_cursor: 0, alt_vcr: false, solo: None, popup_sub: None, marquee: None, marquee_xor: false, drag_depth: None, info_hold: None, bitmap: None, stale: false, sun_link: None, cam_anchor: None, view_cams: Vec::new(), info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, play_mode: 0, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), file_chains: Vec::new(), box_chains: Vec::new(), ungrouped: Vec::new(), motion_cache: Default::default(), group_names: Default::default(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, family_nums: Default::default(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
     el.run_app(&mut app).expect("run");
 }
 
@@ -10021,6 +10135,11 @@ const SEL_TYPES: [&str; 13] = [
     "sel slabs", "sel planes", "sel terrains", "sel stones", "sel sym lattices", "sel spheres", "sel tori", "sel cylinders", "sel cubes", "sel pyramids", "sel cones", "sel disks",
     "sel squares",
 ];
+/// A family's name as the original shows it: "Default Family" for 0, "Family N + 1" after
+/// (family.rs).
+fn family_name(n: u32) -> String {
+    if n == 0 { "Default Family".into() } else { format!("Family {}", n + 1) }
+}
 const SELPAL_MENU: [&str; 9] = ["!Select Camera", "Select Meshes>", "!Select Groups", "-", "Select Inverse", "Select All", "Select None", "-", "Alternate VCR Mode"];
 const NANO_MENU: [&str; 15] = ["Sky Only", "Full Scene", "Wireframe", "-", "Auto-Update", "-", "Current View", "Director's View", "Camera View", "From Top", "From Right", "From Front", "From Left", "From Back", "From Bottom"];
 const VIEW_MENU: [&str; 10] = ["Director's View", "Camera View", "From Top", "From Right", "From Front", "From Left", "From Back", "From Bottom", "-", "Reset Views"];

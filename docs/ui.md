@@ -810,10 +810,28 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
     "Mesh 1" / "824 polygons", Select All Meshes "2 objects" / "2067 polygons", as real/sp9 s6
     and s10 (ours 1 pixel off s6; status text and document the same on s10). The menus' text
     itself is smoothed in ours and not in the Wine rig, about 2,600 pixels on this menu.
-  * Not done: Alternate VCR Mode (the arrows then act differently, real/sp5 s20..s24, not
-    understood), the
-    Families menu (real lists Default Family, Family 3, Family 17 for the duck), and the
-    types ours does not tell apart on load: stones, symmetrical lattices and the four lights.
+  * Alternate VCR Mode (ticked in the menu while on, real/sp10 s22): the large arrows step
+    through every object in the scene's order and round again, starting as the Tab key does
+    (Sphere 1, Water Plane 1, Mesh 2, Cube 1, Cube 2, Mesh 1, Sphere 1 in real/sp10 s8..s14);
+    the small arrows step through the families, selecting all of each (Water Plane 1, then
+    "5 objects" / "2335 polygons", and so on, s17..s21). Replayed in ours the 17 arrow steps of
+    real/sp10 give the same status text every time; the document is 0 to 55 pixels off (points
+    where two new cubes in one place cross other lines). Assumed: that Tab and these arrows
+    share one counter, and that the selection's family is what is current. REBORN_NOALTVCR.
+  * The small arrows do nothing while several objects are selected (real/sp11 s9).
+  * The Families icon opens a menu of the families in use, the camera's among them: "Default
+    Family", "Family 3", "Family 17" for the duck, the same box height as real/sp3 s6 (3
+    pixels wider, the font). Choosing one selects its objects: Default Family with two cubes
+    added reads "5 objects" / "2335 polygons" as real/sp10 s5. Choosing the camera's family
+    does nothing in ours, which cannot select the camera.
+  * Not done: Select Camera and Select Groups (grey in every capture), and the types ours
+    does not tell apart on load: stones, symmetrical lattices and the four lights.
+* **The land chiclet of several objects.** It goes by the first selected object in the
+  scene's order, not by the lowest point of them all. Real duck: a new cube on the ground
+  selected with a second one raised four Page Ups has none, where the raised one alone has it
+  (real/sp11 s8, s6; ours 0 pixels off both); both meshes, the sphere and two new cubes on the
+  ground have it (real/sp10 s5: 211 pixels off before, 0 now). Six earlier selections of
+  several objects draw the same as before. REBORN_LAND_UNION.
 * **A cube's wireframe.** Drawn on the 3 x 3 x 3 lattice of its box: the twelve edges and a
   line across the middle of each face both ways, every one in two halves. gdb on real
   rendertut (real/cubeprobe): each of its 26 cubes (vtable 0x628528) adds 48 segments in one
