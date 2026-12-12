@@ -544,7 +544,13 @@ fn light_outline(l: &crate::scene::Light) -> Vec<(Vec3, Vec3)> {
                 s.push((apex, base[k]));
                 s.push((base[k], base[(k + 1) % 4]));
             }
-            s.push((apex, bottom));
+            // The axis starts at the light's centre, a third of the way down the box, as the
+            // other lights' do, not at the apex: real duck, a new square spotlight selected
+            // (real/spot_s s2), has bare paper on the centre line from the apex at screen
+            // y 491 down to 540 and the line from 541 on. REBORN_WIRE_SQAXIS_APEX: from the
+            // apex, as before.
+            let from = if crate::envflag::flag("REBORN_WIRE_SQAXIS_APEX") { apex } else { Vec3::new(0.0, 1.0 / 6.0, 0.0) };
+            s.push((from, bottom));
         } else {
             let top = base.map(|p| Vec3::new(p.x, 0.5, p.z));
             for k in 0..4 {

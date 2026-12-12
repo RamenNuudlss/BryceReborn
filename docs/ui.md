@@ -863,9 +863,13 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
   document 1,133 pixels off before, 0 now). The 11 steps of real/sp14 replayed in ours:
   status text the same in all and the document 0 to 25 pixels off, where four steps were
   7,000 to 23,000 off. Not done: several
-  lights selected together; Shift+Tab on a light; a file's lights with Tab and Delete; the
-  small preview with a new radial light is about 9 levels brighter than real's on the skull
-  (352 pixels). REBORN_INFO_NOLIGHTCOUNT, REBORN_TAB_NOLIGHTS, REBORN_NOLIGHTPICK,
+  lights selected together; Shift+Tab on a light; a file's lights with Tab and Delete.
+  A new light's falloff is the one the original saves (record flags 0x1100 for radial, spot
+  and parallel lights: real/rad_s, spot_s, par_s); with the old one the small preview was
+  352 pixels off after a new radial light and is 0 now. REBORN_LIGHT_FALLOFF1.
+  A square spotlight's axis line starts at the light's centre, a third of the way down its
+  box, not at the apex (real/spot_s s2 and real/pl_sq s1: the document 98 pixels off in both
+  before, 0 now). REBORN_WIRE_SQAXIS_APEX. REBORN_INFO_NOLIGHTCOUNT, REBORN_TAB_NOLIGHTS, REBORN_NOLIGHTPICK,
   REBORN_NOLIGHTDELETE, REBORN_WIRE_LIGHTSHRED, REBORN_WIRE_LIGHTLAST.
 * **A cube's wireframe.** Drawn on the 3 x 3 x 3 lattice of its box: the twelve edges and a
   line across the middle of each face both ways, every one in two halves. gdb on real

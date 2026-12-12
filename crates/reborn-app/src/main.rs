@@ -2747,6 +2747,13 @@ impl App {
             // duck (fitprobe8.sh) has them at (0, 3.25, 0), radial and spotlights at (0, 3, 0).
             // REBORN_LIGHT_SAMEY: all at y 3, as before.
             let y = if matches!(kind, reborn_core::scene::LightKind::SquareSpot | reborn_core::scene::LightKind::Parallel) && !reborn_core::envflag::flag("REBORN_LIGHT_SAMEY") { 3.25 } else { 3.0 };
+            // Every new light has the record flags 0x1100, which load as falloff 3: real duck
+            // saved with a new radial light and with a new spotlight (real/rad_s, spot_s), as
+            // with a parallel one (real/par_s). The saved radial scene opened in ours is the
+            // original's screen to the pixel, where a radial light made in ours with falloff 1
+            // left the small preview 352 pixels off (about 9 levels brighter on the skull).
+            // REBORN_LIGHT_FALLOFF1: falloff 1 for all but parallel lights, as before.
+            let new_falloff = if reborn_core::envflag::flag("REBORN_LIGHT_FALLOFF1") && !(parallel.is_some() && reborn_core::scene::parallel_columns()) { 1 } else { 3 };
             self.light_pos.resize(scene.lights.len(), None);
             self.light_pos.push(Some(scene.objects.len()));
             self.sel_light = Some(scene.lights.len());
@@ -2761,7 +2768,7 @@ impl App {
                 reborn_core::scene::LightKind::Parallel => "Parallel Light",
             };
             let lname = if reborn_core::envflag::flag("REBORN_LIGHT_NONAME") { String::new() } else { format!("{label} {}", scene.lights.iter().filter(|l| l.name.starts_with(label)).count() + 1) };
-            scene.lights.push(reborn_core::scene::Light { name: lname, no_shadow: false, position: Vec3::new(0.0, y, 0.0), color: Vec3::ONE, intensity: if parallel.is_some() && !reborn_core::scene::parallel_columns() { 0.5 } else { 5.0 }, cone, parallel, softness: 0.0, falloff: if parallel.is_some() && reborn_core::scene::parallel_columns() { 3 } else { 1 }, gel: None, visible: None, apex: None, mat: None, mat_frame: (reborn_core::glam::Mat3::IDENTITY, Vec3::ZERO), wire: None, wire_hidden: false, kind, edge: [0.0; 2] });
+            scene.lights.push(reborn_core::scene::Light { name: lname, no_shadow: false, position: Vec3::new(0.0, y, 0.0), color: Vec3::ONE, intensity: if parallel.is_some() && !reborn_core::scene::parallel_columns() { 0.5 } else { 5.0 }, cone, parallel, softness: 0.0, falloff: new_falloff, gel: None, visible: None, apex: None, mat: None, mat_frame: (reborn_core::glam::Mat3::IDENTITY, Vec3::ZERO), wire: None, wire_hidden: false, kind, edge: [0.0; 2] });
             self.rendered = false;
             self.refresh();
             return true;
