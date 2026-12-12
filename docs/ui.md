@@ -77,6 +77,10 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
   changes. It keeps the document's vertical framing and shows more to the sides. The wireframe
   still shows the document's own 4:3 frame. REBORN_RENDER_DOCRES: the document-size render
   only. Snapshots, REBORN_SCREEN and the modern interface are unchanged.
+* Dragging a group in the document moves its box with it (the boxes are wire-only objects from
+  the file; they stayed behind while the members moved, user report). Checked on
+  arrangingobjectscompleted's umbrella group. REBORN_DRAG_STATICBOX: left behind, as before. The
+  Edit palette's resize, rotate and reposition tools do not move a group's box yet.
 * Responsiveness (user report: dragging lagged). REBORN_* switches are read once
   (reborn-core::envflag): checking them per pixel made opening oldcanyon with its render take
   2.9 s, now 0.6 s with identical pixels. During a drag only the newest cursor move is handled per

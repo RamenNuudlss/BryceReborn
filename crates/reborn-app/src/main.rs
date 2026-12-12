@@ -6312,6 +6312,11 @@ impl App {
             r.o + r.d * (depth / r.d.dot(fwd).max(1e-6))
         };
         let d = at(x, y) - at(lx, ly);
+        // The boxes of the groups being moved (wire-only objects from the file) go with their
+        // members: they stayed where the file had them while the group moved (user report).
+        // REBORN_DRAG_STATICBOX: left behind, as before.
+        let nobj = scene.objects.len();
+        let boxes: Vec<usize> = if reborn_core::envflag::flag("REBORN_DRAG_STATICBOX") { Vec::new() } else { self.wire_sel().into_iter().filter(|&i| i >= nobj).map(|i| i - nobj).collect() };
         if !moved {
             // A move changes neither the file's tracks nor the keys the motion paths come from
             // (motion_path), so their cache outlives this checkpoint: rebuilding one re-reads the
@@ -6325,6 +6330,14 @@ impl App {
         }
         for i in sel {
             self.move_by(i, d);
+        }
+        if let Some(sc) = self.scene_data.as_mut() {
+            for k in boxes {
+                if let Some(bx) = sc.wire_only.get_mut(k).and_then(|b| b.xform.as_mut()) {
+                    bx.origin += d;
+                    bx.hi = None;
+                }
+            }
         }
         self.obj_drag = Some(((x, y), true));
         self.rendered = false;
