@@ -2836,7 +2836,12 @@ impl App {
             ),
             // A new stone comes in the family colour (126, 0, 57), "Family 21", where every other
             // new object is the default grey (eight real captures, real/new_stone and stone2..8).
-            wire: stone_at.map(|_| [126, 0, 57]),
+            // Anything else is in the Default Family, whose colour is (85, 85, 85), not the
+            // (90, 90, 90) ours drew objects without a colour in: where two new cubes' lines
+            // lie over the duck's paper, solving real's pixels for the line colour gives 85.1
+            // in each channel (quartiles 84.7..86.2, about 1,500 pixels a channel; real/sp10
+            // s8). REBORN_NEW_WIRE90: no colour, as before.
+            wire: stone_at.map(|_| [126, 0, 57]).or((!reborn_core::envflag::flag("REBORN_NEW_WIRE90")).then_some([85, 85, 85])),
         });
         // A new stone wears a random material from Bryce's Rocks&Stones.mat library: two real stones
         // in one session (real/labstone, labstone3 lab dumps) carried the textures "Stormy19" and

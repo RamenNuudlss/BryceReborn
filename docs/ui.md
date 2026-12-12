@@ -815,8 +815,8 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
     (Sphere 1, Water Plane 1, Mesh 2, Cube 1, Cube 2, Mesh 1, Sphere 1 in real/sp10 s8..s14);
     the small arrows step through the families, selecting all of each (Water Plane 1, then
     "5 objects" / "2335 polygons", and so on, s17..s21). Replayed in ours the 17 arrow steps of
-    real/sp10 give the same status text every time; the document is 0 to 55 pixels off (points
-    where two new cubes in one place cross other lines). Assumed: that Tab and these arrows
+    real/sp10 give the same status text every time, and the whole screen is 0 pixels off in
+    each (with the new objects' line colour below). Assumed: that Tab and these arrows
     share one counter, and that the selection's family is what is current. REBORN_NOALTVCR.
   * The small arrows do nothing while several objects are selected (real/sp11 s9).
   * The Families icon opens a menu of the families in use, the camera's among them: "Default
@@ -832,6 +832,13 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
   (real/sp11 s8, s6; ours 0 pixels off both); both meshes, the sphere and two new cubes on the
   ground have it (real/sp10 s5: 211 pixels off before, 0 now). Six earlier selections of
   several objects draw the same as before. REBORN_LAND_UNION.
+* **A new object's line colour.** New objects are in the Default Family and drawn in its
+  (85, 85, 85); ours drew them in (90, 90, 90). Solving real's pixels for the colour where two
+  new cubes' lines lie over the duck's paper gives 85.1 in each channel (real/sp10 s8). One
+  stroke differs by 2.5 levels, under the comparison's threshold, so it only showed where lines
+  cross: the sphere over two unselected cubes was 580 pixels off (real/sp4 s7) and is 0; three
+  Alternate VCR steps were 48, 45, 55 and are 0, and at a threshold of 1 level 2,294 pixels
+  became 1. REBORN_NEW_WIRE90.
 * **A cube's wireframe.** Drawn on the 3 x 3 x 3 lattice of its box: the twelve edges and a
   line across the middle of each face both ways, every one in two halves. gdb on real
   rendertut (real/cubeprobe): each of its 26 cubes (vtable 0x628528) adds 48 segments in one
