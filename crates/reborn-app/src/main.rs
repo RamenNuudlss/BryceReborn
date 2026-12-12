@@ -78,6 +78,23 @@ fn set_layout(screen: Option<(usize, usize)>, doc: Option<(usize, usize)>) {
         (l.sw, l.sh, l.ox, l.oy) = (l.aw + 160, l.ah + 118, 0, 0);
         return;
     }
+    // In a real window the view area takes the room the window has beyond the workspace, so the
+    // interface reaches the window's edges instead of sitting between black bars (user report,
+    // 16:9 screen); the document stays its own size, centred on the paper, as it is whenever the
+    // area is larger than it. The original kept the area at the document's size. REBORN_NOFILL:
+    // as the original.
+    if FILL_AREA.load(std::sync::atomic::Ordering::Relaxed) || reborn_core::envflag::flag("REBORN_FILL") {
+        l.aw = l.aw.max(l.sw.saturating_sub(160));
+        // The workspace starts at the window's top edge: the menu bar drops over it when the
+        // cursor reaches the top, as it does on the original at a screen its interface fills.
+        // A 19-row strip left clear for the bar showed as a black band (user report).
+        // REBORN_FILL_MENUGAP: keep the strip.
+        let gap = if reborn_core::envflag::flag("REBORN_FILL_MENUGAP") { 19 } else { 0 };
+        l.ah = l.ah.max(l.sh.saturating_sub(118 + gap));
+        l.ox = ((l.sw as i32 - (l.aw as i32 + 160)) / 2).max(0);
+        l.oy = (l.sh as i32 - (l.ah as i32 + 118)).clamp(0, gap as i32);
+        return;
+    }
     l.ox = ((l.sw as i32 - (l.aw as i32 + 160)) / 2).max(0);
     l.oy = ((l.sh as i32 - (l.ah as i32 + 118)) / 2 + 19).max(0);
 }
@@ -88,6 +105,10 @@ fn set_layout(screen: Option<(usize, usize)>, doc: Option<(usize, usize)>) {
 /// workspace scaled smoothly to fit. Set by the "modern_ui" preference, REBORN_MODERN=1/0, or
 /// F11 at run time.
 static MODERN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the classic view area grows to fill the window (see set_layout); set when a real
+/// window opens, never for snapshots or REBORN_SCREEN.
+static FILL_AREA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn modern() -> bool {
     MODERN.load(std::sync::atomic::Ordering::Relaxed)
@@ -110,23 +131,64 @@ fn to_ws(x: f64, y: f64) -> (i32, i32) {
     (((x + c - dx) / k).floor() as i32, ((y + c - dy) / k).floor() as i32 + native_menu::offset())
 }
 
-/// Device pixels per interface pixel (whole numbers only, so the art stays sharp).
-/// Window pixels per interface pixel in the classic interface: the largest whole multiple at
-/// which the workspace (the view area plus its 160 x 118 frame, and the 19 px the original
-/// leaves for the menu bar above and below) still fits the screen, so it fills a large
-/// monitor sharply instead of sitting 1:1 in the middle (user report: 800 x 617 on a
-/// 2560 x 1440 screen; now 2x). Not the original's behaviour, which drew 1:1 at the
-/// 1024 x 768 its era used. It also cuts the per-frame work by k squared. REBORN_PIXSCALE_DPI
-/// restores the earlier rule: the display scale factor, rounded.
-fn pixel_scale(win: &Window) -> usize {
+/// Window pixels per interface pixel in the classic interface: the scale at which the
+/// workspace (the view area plus its 160 x 118 frame, and the 19 px the original leaves for the
+/// menu bar above and below) just fills the window, whatever its size (user reports: the
+/// 640 x 478 workspace sat small in the middle of a 2560 x 1440 screen at 1:1, and still did at a
+/// whole 2x). A scale within 2% of a whole number is that number, drawn pixel for pixel; others
+/// are drawn with sharp-edged filtering (scale_frame). Not the original's behaviour, which drew
+/// 1:1 at the 640 x 480 to 1024 x 768 of its era. REBORN_PIXSCALE_WHOLE: the largest whole
+/// multiple that fits. REBORN_PIXSCALE_DPI: the display scale factor, rounded (the first rule).
+fn pixel_scale(win: &Window) -> f64 {
     if reborn_core::envflag::flag("REBORN_PIXSCALE_DPI") {
-        return (win.scale_factor().round() as usize).max(1);
+        return win.scale_factor().round().max(1.0);
     }
     let size = win.inner_size();
     let l = lay();
-    let fit_w = size.width as usize / (l.aw + 160).max(1);
-    let fit_h = size.height as usize / (l.ah + 118 + 38).max(1);
-    fit_w.min(fit_h).max(1)
+    // From the document's own area, not the filled one (set_layout), which depends on this scale.
+    let (aw, ah) = (l.dw.max(480), l.dh.max(360));
+    let k = (size.width as f64 / (aw + 160) as f64).min(size.height as f64 / (ah + 118 + 38) as f64);
+    if reborn_core::envflag::flag("REBORN_PIXSCALE_WHOLE") {
+        return k.floor().max(1.0);
+    }
+    let k = k.max(0.25);
+    if k >= 1.0 && (k - k.round()).abs() < 0.02 { k.round() } else { k }
+}
+
+/// The classic frame drawn k window pixels per interface pixel for a k that is not whole: each
+/// window pixel takes the interface pixel under its centre, blending with the neighbour only
+/// within half a window pixel of the border between two (so the art keeps hard pixel edges
+/// without the uneven columns of nearest sampling). `off` rows at the frame's top are skipped
+/// (the native menu bar's).
+fn scale_frame(frame: &[[u8; 4]], fw: usize, fh: usize, off: usize, buf: &mut [u32], ww: usize, k: f64) {
+    use reborn_core::rayon::prelude::*;
+    let tap = |d: usize, n: usize| {
+        let f = ((d as f64 + 0.5) / k - 0.5).max(0.0);
+        let i0 = (f as usize).min(n - 1);
+        let t = ((f - f.floor() - 0.5) * k + 0.5).clamp(0.0, 1.0);
+        (i0, (i0 + 1).min(n - 1), (t * 256.0) as u32)
+    };
+    let xs: Vec<(usize, usize, u32)> = (0..ww).map(|x| tap(x, fw)).collect();
+    buf.par_chunks_mut(ww).enumerate().for_each(|(y, row)| {
+        let (y0, y1, ty) = tap(y, fh.saturating_sub(off).max(1));
+        let (r0, r1) = (&frame[(y0 + off).min(fh - 1) * fw..], &frame[(y1 + off).min(fh - 1) * fw..]);
+        for (px, &(x0, x1, tx)) in row.iter_mut().zip(&xs) {
+            let mut o = 0u32;
+            for c in 0..3 {
+                let a = r0[x0][c] as u32 * (256 - tx) + r0[x1][c] as u32 * tx;
+                let b = r1[x0][c] as u32 * (256 - tx) + r1[x1][c] as u32 * tx;
+                o = o << 8 | (a * (256 - ty) + b * ty + 32768) >> 16;
+            }
+            *px = o;
+        }
+    });
+}
+
+/// Whether the classic interface takes the whole screen with no title bar, as the original did.
+/// Off by default: the window is a normal maximized one, so it can be minimized, resized and
+/// closed (user report). Alt+Enter switches and saves the choice; REBORN_FULLSCREEN forces it.
+fn classic_fullscreen(prefs: &Prefs) -> bool {
+    prefs.fullscreen || reborn_core::envflag::flag("REBORN_FULLSCREEN")
 }
 
 /// Screen size: every drawing buffer is this big.
@@ -1719,6 +1781,28 @@ impl App {
             self.ws.states.insert("key".into(), lit as usize);
         }
         self.sync_sky_states();
+        // The importer keeps the file's camera in doubles (Camera::hi) and rays are cast from that.
+        // Once the camera is moved in the app (trackball, crosses, centre on selection, ...) those
+        // doubles are the old pose: the render kept showing the file's view whatever the wireframe
+        // showed (user report: a new stone never appeared in the render). The doubles are dropped
+        // as soon as they stop matching the camera. REBORN_CAM_KEEPHI: keep them, as before.
+        if let Some(sc) = self.scene_data.as_mut().filter(|_| !reborn_core::envflag::flag("REBORN_CAM_KEEPHI")) {
+            let c = &mut sc.camera;
+            if let Some(h) = c.hi {
+                let fwd = (c.target - c.position).normalize_or_zero();
+                let stale = (h.pos.as_vec3() - c.position).length() > 1e-4 * (1.0 + c.position.length())
+                    || h.fwd.as_vec3().dot(fwd) < 0.999_999
+                    || c.up.is_some_and(|u| h.up.as_vec3().normalize_or_zero().dot(u.normalize_or_zero()) < 0.999_999)
+                    || (h.fov.to_degrees() as f32 - c.fov_deg).abs() > 1e-3
+                    || c.ortho.is_some();
+                if stale {
+                    if reborn_core::envflag::flag("REBORN_CAMDEBUG") {
+                        eprintln!("bryce-reborn: camera moved, file doubles dropped");
+                    }
+                    c.hi = None;
+                }
+            }
+        }
         let Some(scene) = &self.scene_data else { return };
         let _ = scene;
         // Real Bryce at rest shows the object and polygon counts above the time readout
@@ -6580,13 +6664,13 @@ impl App {
     /// moves and clicks before its first redraw, and they were hit-tested against the default
     /// 1024 x 768 layout, so they missed (live test: play did nothing until something redrew).
     /// REBORN_LAYOUT_ONDRAW: only on redraw, as before.
-    fn sync_layout(&mut self, window: &Window) -> (usize, usize, (usize, usize)) {
+    fn sync_layout(&mut self, window: &Window) -> (f64, usize, (usize, usize)) {
         let size = window.inner_size();
         let k = pixel_scale(window);
-        *VIEW.lock().unwrap() = (k as f64, 0.0, 0.0);
-        native_menu::track_client(window.inner_position().map(|p| p.y).unwrap_or(0), k as i32);
+        *VIEW.lock().unwrap() = (k, 0.0, 0.0);
+        native_menu::track_client(window.inner_position().map(|p| p.y).unwrap_or(0), k);
         let off = native_menu::offset().max(0) as usize;
-        let want = ((size.width as usize / k).max(1), (size.height as usize / k).max(1) + off);
+        let want = (((size.width as f64 / k).ceil() as usize).max(1), ((size.height as f64 / k).ceil() as usize).max(1) + off);
         if (lay().sw, lay().sh) != want {
             set_layout(Some(want), None);
             self.ws.relayout();
@@ -6619,12 +6703,17 @@ impl App {
         let Ok(mut buf) = surface.buffer_mut() else { return };
         let (ww, wh) = (size.width as usize, size.height as usize);
         let (fw, fh) = want;
-        for y in 0..wh {
-            let sy = (y / k + off).min(fh - 1);
-            for x in 0..ww {
-                let p = frame[sy * fw + (x / k).min(fw - 1)];
-                buf[y * ww + x] = (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32;
+        if k.fract() == 0.0 {
+            let k = k as usize;
+            for y in 0..wh {
+                let sy = (y / k + off).min(fh - 1);
+                for x in 0..ww {
+                    let p = frame[sy * fw + (x / k).min(fw - 1)];
+                    buf[y * ww + x] = (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32;
+                }
             }
+        } else {
+            scale_frame(&frame, fw, fh, off, &mut buf, ww, k);
         }
         let t2 = t0.elapsed();
         buf.present().ok();
@@ -6707,6 +6796,27 @@ impl App {
         buf.present().ok();
     }
 
+    /// Alt+Enter: switch the classic interface between a normal maximized window and the whole
+    /// screen with no title bar, as the original ran (saved as a preference).
+    fn toggle_fullscreen(&mut self) {
+        if modern() {
+            return;
+        }
+        self.prefs.fullscreen = !self.prefs.fullscreen;
+        if std::env::var("REBORN_SNAPSHOT").is_err() {
+            self.prefs.save();
+        }
+        if let Some(win) = self.window.clone() {
+            if self.prefs.fullscreen {
+                win.set_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
+            } else {
+                win.set_fullscreen(None);
+                win.set_maximized(true);
+            }
+            win.request_redraw();
+        }
+    }
+
     /// F11: switch between the classic and the modern interface (saved as a preference).
     fn toggle_modern(&mut self) {
         let on = !modern();
@@ -6723,8 +6833,12 @@ impl App {
                 let _ = win.request_inner_size(LogicalSize::new((lay().aw + 160) as f64, (lay().ah + 118) as f64));
                 let top = win.inner_position().map(|p| p.y).unwrap_or(0);
                 native_menu::set_shown(true, top);
-            } else if !reborn_core::envflag::flag("REBORN_SCREEN") {
-                win.set_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
+            } else if std::env::var_os("REBORN_SCREEN").is_none() {
+                if classic_fullscreen(&self.prefs) {
+                    win.set_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
+                } else {
+                    win.set_maximized(true);
+                }
             }
             native_menu::OFFSET.store(0, std::sync::atomic::Ordering::Relaxed);
             set_layout(None, None);
@@ -6869,7 +6983,13 @@ impl ApplicationHandler for App {
         // Bryce takes over the whole screen (no title bar); REBORN_SCREEN=WxH opens a plain window
         // of that size instead.
         let attrs = Window::default_attributes().with_title("Bryce Reborn").with_inner_size(LogicalSize::new(ws_w() as f64, ws_h() as f64));
-        let attrs = if reborn_core::envflag::flag("REBORN_SCREEN") || modern() { attrs } else { attrs.with_fullscreen(Some(winit::window::Fullscreen::Borderless(None))) };
+        let attrs = if std::env::var_os("REBORN_SCREEN").is_some() || modern() {
+            attrs
+        } else if classic_fullscreen(&self.prefs) {
+            attrs.with_fullscreen(Some(winit::window::Fullscreen::Borderless(None)))
+        } else {
+            attrs.with_maximized(true)
+        };
         let window = Rc::new(el.create_window(attrs).expect("window"));
         {
             use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -6888,6 +7008,9 @@ impl ApplicationHandler for App {
                     }
                 }
             }
+        }
+        if std::env::var_os("REBORN_SCREEN").is_none() && !reborn_core::envflag::flag("REBORN_NOFILL") {
+            FILL_AREA.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         let ctx = softbuffer::Context::new(window.clone()).expect("softbuffer");
         self.surface = Some(softbuffer::Surface::new(&ctx, window.clone()).expect("surface"));
@@ -7224,6 +7347,7 @@ impl ApplicationHandler for App {
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 use winit::keyboard::{Key, NamedKey};
                 match &event.logical_key {
+                    Key::Named(NamedKey::Enter) if self.modifiers.alt_key() => self.toggle_fullscreen(),
                     Key::Named(NamedKey::Escape) if self.tedit.is_some() => self.close_tedit(false),
                     Key::Named(NamedKey::Enter) if self.tedit.is_some() => self.close_tedit(true),
                     Key::Named(NamedKey::Escape) if self.matlab.is_some() => self.close_matlab(false),
@@ -7275,7 +7399,7 @@ impl ApplicationHandler for App {
                 if native_menu::active() && !modern() {
                     if let Some(win) = self.window.clone() {
                         let top = win.inner_position().map(|p| p.y).unwrap_or(0);
-                        let k = pixel_scale(&win) as f64;
+                        let k = pixel_scale(&win);
                         if !native_menu::shown() && position.y <= 0.5 {
                             native_menu::set_shown(true, top);
                             win.request_redraw();
@@ -8309,6 +8433,8 @@ struct Prefs {
     render_share: u32,
     /// The modern interface (see `modern`); off by default, F11 switches.
     modern_ui: bool,
+    /// The classic interface on the whole screen with no title bar (see `classic_fullscreen`).
+    fullscreen: bool,
 }
 
 /// Render threads for a share (percent) of the cores.
@@ -8337,6 +8463,7 @@ impl Prefs {
                 Some(("last_scene", v)) if !v.is_empty() => p.last_scene = Some(v.to_string()),
                 Some(("render_share", v)) => p.render_share = v.parse().unwrap_or(100),
                 Some(("modern_ui", v)) => p.modern_ui = v == "1",
+                Some(("fullscreen", v)) => p.fullscreen = v == "1",
                 _ => {}
             }
         }
@@ -8346,8 +8473,8 @@ impl Prefs {
     fn save(&self) {
         let b = |v: bool| if v { "1" } else { "0" };
         let t = format!(
-            "reopen_last={}\nimage_with_scene={}\ncreate_in_view={}\ncopy_sky={}\nlast_scene={}\nrender_share={}\nmodern_ui={}\n",
-            b(self.reopen_last), b(self.image_with_scene), b(self.create_in_view), b(self.copy_sky), self.last_scene.clone().unwrap_or_default(), self.render_share, b(self.modern_ui)
+            "reopen_last={}\nimage_with_scene={}\ncreate_in_view={}\ncopy_sky={}\nlast_scene={}\nrender_share={}\nmodern_ui={}\nfullscreen={}\n",
+            b(self.reopen_last), b(self.image_with_scene), b(self.create_in_view), b(self.copy_sky), self.last_scene.clone().unwrap_or_default(), self.render_share, b(self.modern_ui), b(self.fullscreen)
         );
         let p = Self::path();
         if let Some(d) = p.parent() {

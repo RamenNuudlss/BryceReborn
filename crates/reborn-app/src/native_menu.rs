@@ -111,11 +111,11 @@ mod imp {
     }
 
     /// Update OFFSET from where the client area is now (device pixels) and the pixel scale.
-    pub fn track_client(client_y: i32, scale: i32) {
+    pub fn track_client(client_y: i32, scale: f64) {
         NATIVE.with(|n| {
             let b = n.borrow();
             let Some(n) = b.as_ref() else { return };
-            let off = if n.shown { n.base_y.map(|b| (client_y - b) / scale.max(1)).unwrap_or(0) } else { 0 };
+            let off = if n.shown { n.base_y.map(|b| ((client_y - b) as f64 / scale.max(0.01)).round() as i32).unwrap_or(0) } else { 0 };
             OFFSET.store(off.max(0), Ordering::Relaxed);
         });
     }
@@ -197,7 +197,7 @@ mod imp {
         false
     }
     pub fn set_shown(_: bool, _: i32) {}
-    pub fn track_client(_: i32, _: i32) {}
+    pub fn track_client(_: i32, _: f64) {}
     pub fn set_waker(_: impl Fn() + Send + Sync + 'static) {}
     pub fn take_pending() -> Vec<String> {
         Vec::new()

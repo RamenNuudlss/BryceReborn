@@ -50,9 +50,20 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
   right; the area is tiled with docwindow.dat's "paper". The render is centred in a 1 px grey
   128 frame.
 * Opening a scene renders it, as the original does (REBORN_OPEN_WIREFRAME opens in wireframe).
-* Screen fit (not the original's behaviour, user report): the classic interface is drawn at the
-  largest whole multiple of its pixels that fits the screen (2x for the 800 x 617 workspace on
-  2560 x 1440). REBORN_PIXSCALE_DPI: the display scale factor, rounded, as before.
+* Screen fit (not the original's behaviour, which centres its workspace on black; user
+  reports: tiny on 2560 x 1440, then "doesn't fit", then black bars). The classic interface opens
+  in a maximized window with the normal title bar (Alt+Enter or the `fullscreen` pref or
+  REBORN_FULLSCREEN: borderless full screen). Its pixels are scaled by one factor, the largest at
+  which the document's own workspace fits the window, whole within 2 % (crisp sharp-bilinear
+  otherwise; REBORN_PIXSCALE_WHOLE: whole multiples only, REBORN_PIXSCALE_DPI: the display scale
+  factor). The view area then grows to fill what is left of the window, as it does for a larger
+  document, and starts at the window's top edge: the menu bar drops over it (REBORN_NOFILL: the
+  workspace at its own size, centred; REBORN_FILL_MENUGAP: 19 rows kept clear for the bar;
+  REBORN_FILL: fill in a REBORN_SCREEN snapshot too).
+* Rendering after moving the camera (user report: a render kept showing the file's view, so a new
+  stone placed in the moved view never appeared). Rays are cast from the file's camera doubles
+  (Camera::hi); they are dropped once the camera no longer matches them. None of the ten wf_
+  scenes drops them on opening. REBORN_CAM_KEEPHI: keep them.
 * Responsiveness (user report: dragging lagged). REBORN_* switches are read once
   (reborn-core::envflag): checking them per pixel made opening oldcanyon with its render take
   2.9 s, now 0.6 s with identical pixels. During a drag only the newest cursor move is handled per
