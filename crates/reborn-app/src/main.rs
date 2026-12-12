@@ -1647,6 +1647,11 @@ impl App {
                     }
                 }
                 self.camera_hidden = imp.camera_hidden;
+                // The camera's trackball mode comes with the file (duck 0x28010044: Free).
+                // REBORN_CAMCTL_OLD: Trackball whatever the file says, as before.
+                if let (Some(f), false) = (imp.camera_flags, reborn_core::envflag::flag("REBORN_CAMCTL_OLD")) {
+                    self.cam_mode = if f & 0x8000 != 0 { 2 } else if f & 0x10000 != 0 { 3 } else if f & 0x4000 != 0 { 1 } else { 0 };
+                }
                 self.path_lines = imp.path_lines.clone();
                 self.other_cam = imp.other_camera.clone();
                 self.view_cams = imp.view_cameras.clone();
@@ -1903,6 +1908,21 @@ impl App {
             &nscene
         } else {
             scene
+        };
+        // The orthographic views' preview has no haze (real/views, duck: the skull at full
+        // contrast against a flat deep blue sky in the four side views, where a camera 500 units
+        // out would see it through haze). REBORN_ORTHO_HAZE: haze kept.
+        let nhz;
+        let nsrc = if self.view >= 1 && !reborn_core::envflag::flag("REBORN_ORTHO_HAZE") {
+            let mut c = nsrc.clone();
+            c.sky.haze_density = 0.0;
+            if let Some(d) = &mut c.sky.bryce {
+                d.haze_amount = 0.0;
+            }
+            nhz = c;
+            &nhz
+        } else {
+            nsrc
         };
         if nano_now {
             let nrgb = nsrc.nano_preview(80.0 / 60.0);
@@ -2523,6 +2543,11 @@ impl App {
         }
         // Locked objects (Attributes) don't move.
         let sel: Vec<usize> = self.sel_all().into_iter().filter(|i| !self.obj_flags.get(i).is_some_and(|f| f[1])).collect();
+        // The boxes of whole groups in the selection (wire-only objects) take the same change as
+        // their members; they stayed as the file had them (see obj_move). REBORN_DRAG_STATICBOX:
+        // left as they are.
+        let nobj = self.scene_data.as_ref().map_or(0, |s| s.objects.len());
+        let boxes: Vec<usize> = if reborn_core::envflag::flag("REBORN_DRAG_STATICBOX") { Vec::new() } else { self.wire_sel().into_iter().filter(|&i| i >= nobj).map(|i| i - nobj).collect() };
         let Some(scene) = &mut self.scene_data else { return false };
         let place = |o: &reborn_core::scene::Object| match &o.xform {
             Some(x) => (x.to_local.inverse(), x.origin),
@@ -2538,10 +2563,8 @@ impl App {
         let cam = scene.camera.clone();
         let acc = self.edit_acc;
         self.edit_acc += dx;
-        for &i in &sel {
-            let obj = &mut scene.objects[i];
-            let (m, t) = place(obj);
-            let (m, t) = match el {
+        let apply = |m: Mat3, t: Vec3| -> (Mat3, Vec3) {
+            match el {
                 "resize" if part >= 1 => {
                     // One hundredth of the size at mouse down a pixel (REBORN_EDIT_RATE).
                     let rate: f32 = std::env::var("REBORN_EDIT_RATE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.01);
@@ -2588,9 +2611,22 @@ impl App {
                     let k = 0.002 * (cam.position - c).length().max(1.0);
                     (m, t + right * (dx as f32 * k) - flat * (dy as f32 * k))
                 }
-            };
+            }
+        };
+        for &i in &sel {
+            let obj = &mut scene.objects[i];
+            let (m, t) = place(obj);
+            let (m, t) = apply(m, t);
             if let Some(x) = Xform::from_world(m, t) {
                 obj.xform = Some(x);
+            }
+        }
+        for k in boxes {
+            let Some(b) = scene.wire_only.get_mut(k) else { continue };
+            let (m, t) = place(b);
+            let (m, t) = apply(m, t);
+            if let Some(x) = Xform::from_world(m, t) {
+                b.xform = Some(x);
             }
         }
         // Linked children follow their parents.
@@ -2612,52 +2648,109 @@ impl App {
     }
 
     /// Camera tools on the control palette: trackball orbits, the cross controls move the camera.
+    /// The point the trackball turns the camera about, None for the camera's own place, and the
+    /// angle a pixel. Bryce 3D.exe 0x41578b: on each press the pivot is set for the camera's mode
+    /// (set by 0x418160): Trackball, the centre of the box around every object (0x416d90);
+    /// Center to Selection, the centre of the selection's box (0x416af0); Tripod, the camera
+    /// itself, at half the angle. Free keeps the pivot the camera has: its record's second
+    /// translation, which is the camera's own place when the first is zero (duck); a free
+    /// camera with an offset pivot turns in place here, which is not matched.
+    fn trackball_pivot(&self) -> (Option<reborn_core::glam::Vec3>, f32) {
+        use reborn_core::glam::Vec3;
+        let Some(sc) = &self.scene_data else { return (None, 0.01) };
+        let centre = |ids: &mut dyn Iterator<Item = usize>| -> Option<Vec3> {
+            let (mut a, mut b) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+            for i in ids {
+                let Some(o) = sc.objects.get(i) else { continue };
+                let (lo, hi) = Self::world_box(o);
+                a = a.min(lo);
+                b = b.max(hi);
+            }
+            (a.is_finite() && b.is_finite()).then(|| (a + b) * 0.5)
+        };
+        match self.cam_mode {
+            0 => (centre(&mut (0..sc.objects.len())), 0.01),
+            1 => (centre(&mut self.sel_all().into_iter()).or_else(|| centre(&mut (0..sc.objects.len()))), 0.01),
+            2 => (None, 0.005),
+            _ => (None, 0.01),
+        }
+    }
+
     fn drag_camera(&mut self, el: &str, dx: i32, dy: i32) {
+        self.drag_camera_f(el, dx as f32, dy as f32)
+    }
+
+    fn drag_camera_f(&mut self, el: &str, dx: f32, dy: f32) {
         use reborn_core::glam::{Mat3, Vec3};
         if CAMERA_CONTROLS.contains(&el) && self.camera_controls_off() {
             return;
         }
+        // REBORN_CAMCTL_OLD: the earlier steps (an orbit about the target and moves scaled by the
+        // target's distance, both the other way round).
+        let old = reborn_core::envflag::flag("REBORN_CAMCTL_OLD");
+        let (pivot, turn) = self.trackball_pivot();
         let Some(scene) = &mut self.scene_data else { return };
         let cam = &mut scene.camera;
         let fwd = (cam.target - cam.position).normalize();
         let right = Vec3::Y.cross(fwd).normalize();
         let up = fwd.cross(right);
         let k = 0.05 * (cam.target - cam.position).length().max(1.0);
+        // Bryce 3D.exe 0x415510 (the document's handler for the drag messages the control loop
+        // 0x407490 sends, one per poll, with the cursor's move since the last): a cross moves the
+        // camera 0.02 units a pixel (the double at 0x6217b0) along its own axes, XZ by
+        // -dx right + dy forward (0x415e89), XY by -dx right + dy up (0x41616d), YZ by
+        // dy up - dx forward (0x416439); nothing of the scene's size or the camera's distance
+        // enters. real/tball agrees on the directions (duck: XZ dragged right slides the scene
+        // right, XY dragged down slides it down, YZ dragged right backs the camera off).
+        let step = 0.02;
         match el {
+            "trackball control" if !old => {
+                // 0x415d3f: yaw += k dx, pitch += k dy with k = 0.01 (0x6217a8), 0.005 in tripod
+                // mode (0x6217a0), no clamp; 0x52e6d0 rebuilds the camera's matrix and keeps its
+                // pivot, so the whole camera turns about that point (see trackball_pivot).
+                let p = pivot.unwrap_or(cam.position);
+                let rot = Mat3::from_rotation_y(dx * turn) * Mat3::from_axis_angle(right, dy * turn);
+                let (off, dir) = (cam.position - p, cam.target - cam.position);
+                cam.position = p + rot * off;
+                cam.target = cam.position + rot * dir;
+                if let Some(u) = cam.up {
+                    cam.up = Some(rot * u);
+                }
+            }
             "trackball control" => {
                 // Orbit the camera around its target.
                 let off = cam.position - cam.target;
-                let rot = Mat3::from_rotation_y(-dx as f32 * 0.01) * Mat3::from_axis_angle(right, -dy as f32 * 0.01);
+                let rot = Mat3::from_rotation_y(-dx * 0.01) * Mat3::from_axis_angle(right, -dy * 0.01);
                 cam.position = cam.target + rot * off;
             }
             "camera XY control" => {
-                let d = right * (dx as f32 * k * 0.05) - up * (dy as f32 * k * 0.05);
+                let d = if old { right * (dx * k * 0.05) - up * (dy * k * 0.05) } else { up * (dy * step) - right * (dx * step) };
                 cam.position += d;
                 cam.target += d;
             }
             "camera XZ control" => {
-                let d = right * (dx as f32 * k * 0.05) - fwd * (dy as f32 * k * 0.05);
+                let d = if old { right * (dx * k * 0.05) - fwd * (dy * k * 0.05) } else { fwd * (dy * step) - right * (dx * step) };
                 cam.position += d;
                 cam.target += d;
             }
             "banking button" => {
                 // Bank: roll the camera's up vector about the view direction.
                 let u = cam.up.unwrap_or(up);
-                cam.up = Some(Mat3::from_axis_angle(fwd, dx as f32 * 0.01) * u);
+                cam.up = Some(Mat3::from_axis_angle(fwd, dx * 0.01) * u);
             }
             "field of view button" => {
-                cam.fov_deg = (cam.fov_deg + dx as f32 * 0.25).clamp(1.0, 179.0);
+                cam.fov_deg = (cam.fov_deg + dx * 0.25).clamp(1.0, 179.0);
             }
             "fly through control" => {
                 // Fly: up/down moves along the view, left/right turns.
-                let d = -fwd * (dy as f32 * k * 0.05);
-                let rot = Mat3::from_rotation_y(-dx as f32 * 0.005);
+                let d = -fwd * (dy * k * 0.05);
+                let rot = Mat3::from_rotation_y(-dx * 0.005);
                 let off = cam.target - cam.position;
                 cam.position += d;
                 cam.target = cam.position + rot * off;
             }
             "camera YZ control" => {
-                let d = fwd * (dx as f32 * k * 0.05) - Vec3::Y * (dy as f32 * k * 0.05);
+                let d = if old { fwd * (dx * k * 0.05) - Vec3::Y * (dy * k * 0.05) } else { up * (dy * step) - fwd * (dx * step) };
                 cam.position += d;
                 cam.target += d;
             }
@@ -6074,8 +6167,10 @@ impl App {
         let sh: Vec<f32> = std::env::var("REBORN_WIRE_SHADOW").ok().map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_default();
         st.shadow_alpha = sh.first().copied().unwrap_or(0.1);
         st.shadow_y = sh.get(1).copied().unwrap_or(0.0);
-        // Director's View shows the camera (real/dir1).
-        if self.director && !self.camera_hidden && self.view == 0 {
+        // Director's View shows the camera (real/dir1), also when its record carries the "not
+        // drawn" bits (real/views s7, duck: the camera's dotted view pyramid crosses the
+        // document). REBORN_VIEW_OLDCYCLE: a hidden camera stays hidden here.
+        if self.director && (!self.camera_hidden || !reborn_core::envflag::flag("REBORN_VIEW_OLDCYCLE")) && self.view == 0 {
             st.camera_obj = self.other_cam.clone();
         }
         // The orthographic views show the camera as well (real/views: the blue camera and its dotted
@@ -8156,6 +8251,20 @@ fn main() {
                     "pick" if nums.len() == 2 => app.pick(nums[0], nums[1]),
                     "orbit" if nums.len() == 2 => app.drag_camera("trackball control", nums[0], nums[1]),
                     "pan" if nums.len() == 2 => app.drag_camera("camera XY control", nums[0], nums[1]),
+                    // hit:x,y prints the palette element at a workspace point.
+                    "hit" if nums.len() == 2 => {
+                        let h = app.ws.element_at(nums[0], nums[1]).map(|(pi, ei)| app.ws.palettes[pi].ui.elements[ei].name.clone());
+                        eprintln!("bryce-reborn: hit {},{} {:?}", nums[0], nums[1], h);
+                    }
+                    // camdrag:<control>,<dx>,<dy>: that camera control dragged by dx, dy pixels.
+                    "camdrag" => {
+                        let mut it = arg.split(',');
+                        let name = it.next().unwrap_or("").to_string();
+                        let v: Vec<i32> = it.filter_map(|t| t.trim().parse().ok()).collect();
+                        if v.len() == 2 {
+                            app.drag_camera(&name, v[0], v[1]);
+                        }
+                    }
                     "time" => app.set_time(arg.parse().unwrap_or(0.0)),
                     // trclick:x,y: a press and release in the Advanced Motion Lab (lab coordinates).
                     "trclick" if nums.len() == 2 && app.timeroom.is_some() => {

@@ -80,7 +80,35 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
 * Dragging a group in the document moves its box with it (the boxes are wire-only objects from
   the file; they stayed behind while the members moved, user report). Checked on
   arrangingobjectscompleted's umbrella group. REBORN_DRAG_STATICBOX: left behind, as before. The
-  Edit palette's resize, rotate and reposition tools do not move a group's box yet.
+  Edit palette's resize, rotate and reposition tools give the box the same change as the members
+  (same scene: rotate, reposition and resize in turn, box and members stay together).
+* The nano preview in the orthographic views is rendered without haze (real/views, duck: the
+  skull at full contrast in the four side views). Mean level difference from the real preview,
+  with haze and without, views top, right, front, left, back, bottom: 88 -> 20, 148 -> 122,
+  91 -> 9, 83 -> 14, 105 -> 46, 26 -> 26. Still open: the real sky is one flat deep blue in every
+  side view (ours brightens toward the sun: right and back), and the real bottom view is a flat
+  dark purple. REBORN_ORTHO_HAZE: haze kept, as before.
+* The trackball and the three camera crosses follow Bryce 3D.exe's own arithmetic. Its control
+  loop (0x407490, all four controls) polls the cursor, sends the document handler 0x415510 the
+  move since the last poll and puts the cursor back on the press point (SetCursorPos), with the
+  pointer hidden; no clock enters.
+  * Crosses: 0.02 units a pixel (0x6217b0) along the camera's axes, whatever the scene's size:
+    XZ -dx right + dy forward, XY -dx right + dy up, YZ dy up - dx forward. Checked on duck: the
+    real XZ cross moved the saved camera 0.98 units sideways (49 steps) and left the ground grid
+    at 14..587, 325..439; ours after camdrag:camera XZ control,49,0 is 14..587, 325..439.
+  * Trackball: yaw and pitch change 0.01 rad a pixel (0x6217a8), 0.005 in Tripod mode
+    (0x6217a0), no clamp, the camera turning about a pivot set on the press by its mode
+    (0x41578b): Trackball, the centre of the box round every object; Center to Selection, the
+    selection's box; Tripod and Free (duck), the camera's own place. The mode is read from the
+    camera's flag word (0x2000, 0x4000, 0x8000, 0x10000). Dragged right the scene goes left,
+    dragged down the horizon rises (real/tball; 4 steps move duck's grid 30 px, ours 30).
+  * Under Wine with xdotool the cursor is not put back, so every poll sees the same offset again
+    and the camera drifts while the button is held (real/tball); that is the test rig, not the
+    program.
+  Not done: the hit zones of the control images (alpha byte 1..4: zone 1 drops dy, zones 2 and 4
+  drop dx), Alt and Alt+Ctrl on the trackball, hiding and re-centring the pointer, a Free
+  camera whose pivot is not its own place, and the camera mode of the director camera.
+  REBORN_CAMCTL_OLD: the earlier orbit about the target and moves scaled by its distance.
 * Responsiveness (user report: dragging lagged). REBORN_* switches are read once
   (reborn-core::envflag): checking them per pixel made opening oldcanyon with its render take
   2.9 s, now 0.6 s with identical pixels. During a drag only the newest cursor move is handled per
@@ -140,8 +168,9 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
   A file without those records falls back to an orthographic look along the axis
   (Camera::ortho). REBORN_VIEW_OLDCYCLE: the earlier order (top, bottom, front, back, left,
   right) with that fallback and none of the above.
-  Not matched yet: the nano preview in these views (real's has no distance haze; ours is washed
-  out, all 4800 pixels differ) and Director's View's document (3726 pixels).
+  Director's View draws the camera even when its record carries the "not drawn" bits (real/views
+  s7, duck: its dotted view pyramid crosses the document): 3726 pixels off by more than 3 -> 0.
+  Not matched yet: the nano preview in these views (see the nano preview bullet below).
 * Nano preview: an 80×60 render of the current view in the control palette's preview box.
 * Status: at rest only the time readout shows under the control palette, as on the original.
 
