@@ -7662,16 +7662,63 @@ fn time_get_time() -> u32 {
     unsafe { timeGetTime() }
 }
 
+/// The Bryce 3D folder when REBORN_BRYCE is not set (started by a double click, the exe used to
+/// close at once: user report "won't even launch"): the first folder holding "Data" among a
+/// "Bryce 3D", "Bryce3D" or "workdata/Bryce3D" folder beside the program or beside any folder
+/// above it, those folders themselves, and the usual install places.
+fn find_bryce() -> Option<std::path::PathBuf> {
+    let ok = |p: &std::path::Path| p.join("Data").is_dir();
+    let mut tries: Vec<std::path::PathBuf> = Vec::new();
+    let starts = [std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())), std::env::current_dir().ok()];
+    for start in starts.into_iter().flatten() {
+        for dir in start.ancestors() {
+            tries.push(dir.to_path_buf());
+            for sub in ["Bryce 3D", "Bryce3D", "workdata/Bryce3D"] {
+                tries.push(dir.join(sub));
+            }
+        }
+    }
+    for root in ["C:\\Program Files\\Bryce 3D", "C:\\Program Files (x86)\\Bryce 3D", "C:\\Bryce 3D", "C:\\Bryce3D"] {
+        tries.push(root.into());
+    }
+    tries.into_iter().find(|p| ok(p) && (p.join("Bryce 3D.exe").is_file() || p.join("Data").join("docwindow.dat").is_file()))
+}
+
+/// A plain message window (a double-clicked program has no console to read).
+#[cfg(windows)]
+fn message_box(title: &str, text: &str) {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn MessageBoxW(hwnd: *mut std::ffi::c_void, text: *const u16, caption: *const u16, kind: u32) -> i32;
+    }
+    let w = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let (t, c) = (w(text), w(title));
+    unsafe { MessageBoxW(std::ptr::null_mut(), t.as_ptr(), c.as_ptr(), 0x30) };
+}
+
+#[cfg(not(windows))]
+fn message_box(_title: &str, _text: &str) {}
+
 #[cfg(not(windows))]
 fn time_get_time() -> u32 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u32)
 }
 
 fn main() {
-    let bryce = std::env::var("REBORN_BRYCE").map(std::path::PathBuf::from).unwrap_or_else(|_| {
-        eprintln!("bryce-reborn: set REBORN_BRYCE to your Bryce 3D folder (the one with Bryce 3D.exe and Data)");
+    let bryce = std::env::var("REBORN_BRYCE").map(std::path::PathBuf::from).ok().or_else(find_bryce).unwrap_or_else(|| {
+        let msg = "Bryce Reborn needs the files of your Bryce 3D installation and could not find them.\n\nSet the REBORN_BRYCE environment variable to your Bryce 3D folder (the one with \"Bryce 3D.exe\" and \"Data\" in it), or put that folder next to this program, then start it again.";
+        eprintln!("bryce-reborn: {msg}");
+        message_box("Bryce Reborn", msg);
         std::process::exit(2)
     });
+    // reborn-core reads REBORN_BRYCE itself (the noise tables, the sky): give it the folder found.
+    // Nothing else runs yet, so changing the environment here is safe.
+    if std::env::var_os("REBORN_BRYCE").is_none() {
+        #[allow(unused_unsafe)]
+        unsafe {
+            std::env::set_var("REBORN_BRYCE", &bryce);
+        }
+    }
     RNG_SEED.get_or_init(|| std::env::var("REBORN_RNG_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or_else(time_get_time));
     let ws = Workspace::load(&bryce);
     // Interface style: REBORN_MODERN=1/0 wins over the saved preference.
