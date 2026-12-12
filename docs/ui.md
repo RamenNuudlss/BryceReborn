@@ -63,7 +63,10 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
 * Rendering after moving the camera (user report: a render kept showing the file's view, so a new
   stone placed in the moved view never appeared). Rays are cast from the file's camera doubles
   (Camera::hi); they are dropped once the camera no longer matches them. None of the ten wf_
-  scenes drops them on opening. REBORN_CAM_KEEPHI: keep them.
+  scenes drops them on opening. The zoom and 2D pan tools count as moves.
+  REBORN_CAM_KEEPHI: keep them. Objects carry their placement in doubles the same way (Xform::hi);
+  a dragged object rendered where the file had it until those are dropped too
+  (REBORN_XFORM_KEEPHI: keep them).
 * Responsiveness (user report: dragging lagged). REBORN_* switches are read once
   (reborn-core::envflag): checking them per pixel made opening oldcanyon with its render take
   2.9 s, now 0.6 s with identical pixels. During a drag only the newest cursor move is handled per

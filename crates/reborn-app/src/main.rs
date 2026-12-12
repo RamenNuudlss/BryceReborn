@@ -1810,6 +1810,24 @@ impl App {
                 }
             }
         }
+        // Objects carry their placement in doubles too (Xform::hi) and the tracer uses those. Moving
+        // an object in the app changes only the single-precision placement, so the render put it
+        // back where the file had it (user report: the skull dragged out of view came back in the
+        // render). Dropped likewise once they stop matching. REBORN_XFORM_KEEPHI: kept, as before.
+        if let Some(sc) = self.scene_data.as_mut().filter(|_| !reborn_core::envflag::flag("REBORN_XFORM_KEEPHI")) {
+            for o in &mut sc.objects {
+                let Some(x) = &mut o.xform else { continue };
+                let Some((m, t)) = x.hi else { continue };
+                let scale = x.to_local.to_cols_array().iter().fold(0.0f32, |a, v| a.max(v.abs()));
+                let stale = (t.as_vec3() - x.origin).length() > 1e-4 * (1.0 + x.origin.length()) || !m.as_mat3().abs_diff_eq(x.to_local, 1e-4 * scale.max(1e-6));
+                if stale {
+                    if reborn_core::envflag::flag("REBORN_CAMDEBUG") {
+                        eprintln!("bryce-reborn: {} moved, file doubles dropped", o.name);
+                    }
+                    x.hi = None;
+                }
+            }
+        }
         let Some(scene) = &self.scene_data else { return };
         let _ = scene;
         // Real Bryce at rest shows the object and polygon counts above the time readout
