@@ -6183,6 +6183,11 @@ impl App {
         if let Some(s) = self.undo.pop() {
             self.redo.push(self.snapshot());
             self.restore(s);
+        } else if !reborn_core::envflag::flag("REBORN_UNDO_NOINFO") {
+            // With nothing to undo the status text still comes back: real duck's skull after
+            // the role keys (no undo steps, text empty), Ctrl+Z shows "Mesh 2 / 1243 polygons"
+            // again and changes nothing else (real/pk8 s7). REBORN_UNDO_NOINFO: nothing.
+            self.refresh();
         }
     }
 
@@ -6876,6 +6881,90 @@ impl App {
         }
         self.nudge(axis * if self.modifiers.shift_key() { 1.0 } else { 0.5 });
         true
+    }
+
+    /// The main window has the keyboard: no menu, popup, room or dialog is up (the nudge, Tab
+    /// and view keys act only then).
+    fn main_keys(&self) -> bool {
+        self.popup.is_none() && self.overlay.is_none() && self.ws.open_menu.is_none() && self.matlab.is_none() && self.skyedit.is_none() && self.skylib.is_none() && self.objlib.is_none() && self.timeroom.is_none() && self.family.is_none() && self.tedit.is_none() && self.picture.is_none()
+    }
+
+    /// The view keys: 1 the camera view, 2 from top, 3 from right, 4 from front, ` Director's
+    /// View. Real duck, each key pressed in turn from a fresh document (real/pk1): 1 leaves
+    /// the camera view up, 2, 3 and 4 show the top, right and front views, 5 to 0 nothing, `
+    /// Director's View; of the letters a to l only i acts (not taken here). REBORN_NOVIEWKEYS:
+    /// no view keys, as before.
+    fn plain_key(&mut self, c: &str) -> bool {
+        if reborn_core::envflag::flag("REBORN_NOVIEWKEYS") {
+            return false;
+        }
+        let target = match c {
+            "1" => 0,
+            "2" => 1,
+            "3" => 6,
+            "4" => 3,
+            "`" => 7,
+            // The boolean role keys, for a selection: n Negative, i Intersect, p Positive,
+            // o Neutral. Real duck's skull (real/pk2, pk3, pk6, pk7, pk8): n draws it dotted,
+            // i dashed, p and o solid; the Attributes dialog opened after p shows Positive, after
+            // i then o Neutral. A second n changes nothing (no toggle), the status text is
+            // empty after each, and they are no undo steps: Ctrl+Z after n, n, i, p, i leaves
+            // the dashes and brings the text back. REBORN_NOROLEKEYS: no role keys.
+            "n" | "i" | "p" | "o" if !reborn_core::envflag::flag("REBORN_NOROLEKEYS") => {
+                use reborn_core::scene::Role;
+                let sel = self.sel_all();
+                if sel.is_empty() || self.rendered {
+                    return false;
+                }
+                let role = match c {
+                    "n" => Some(Role::Negative),
+                    "i" => Some(Role::Intersect),
+                    "p" => Some(Role::Positive),
+                    _ => None,
+                };
+                self.pad();
+                if let Some(sc) = &mut self.scene_data {
+                    for &i in &sel {
+                        let ag = self.groups.get(i).copied().unwrap_or(0);
+                        if let Some(o) = sc.objects.get_mut(i) {
+                            let g = if ag != 0 { 1_000_000 + ag } else { o.csg.map_or(0, |(g, _)| g) };
+                            o.csg = role.map(|r| (g, r));
+                        }
+                    }
+                }
+                self.refresh();
+                self.ws.info = Vec::new();
+                return true;
+            }
+            // - and + are the zoom out and zoom in buttons: real duck's top view grid is 98,
+            // 66, 44 px wide after 2, -, - and 66, 98 after +, + again (real/pk4), about the
+            // view's centre, the front and camera views alike; = alone does nothing.
+            "-" | "+" => {
+                self.palette_action(if c == "-" { "zoom out" } else { "zoom in" }, 0, 0, false);
+                // The status text is empty after it (every capture has a view key before, which
+                // empties it; that the zoom key alone empties it too is taken from the other
+                // keys). REBORN_VIEWKEY_INFO: the text kept.
+                if !reborn_core::envflag::flag("REBORN_VIEWKEY_INFO") {
+                    self.ws.info = Vec::new();
+                }
+                return true;
+            }
+            _ => return false,
+        };
+        self.view_key(target);
+        true
+    }
+
+    fn view_key(&mut self, target: usize) {
+        self.show_view(target);
+        // The status text is empty after a view key, also when the view was up already (1 on
+        // a fresh duck: only the text goes). REBORN_VIEWKEY_INFO: kept.
+        if !reborn_core::envflag::flag("REBORN_VIEWKEY_INFO") {
+            self.ws.info = Vec::new();
+        }
+        if let Some(w) = &self.window {
+            w.request_redraw();
+        }
     }
 
     /// Tab steps a counter through the objects, in object order and around, and selects the
@@ -8262,8 +8351,9 @@ impl ApplicationHandler for App {
                     Key::Named(NamedKey::Enter) if self.matlab.is_some() => self.close_matlab(true),
                     Key::Named(NamedKey::Escape) if self.popup.is_none() && self.overlay.is_none() && self.ws.open_menu.is_none() && !reborn_core::envflag::flag("REBORN_NOESCTOGGLE") => self.toggle_render(),
                     Key::Named(NamedKey::F11) => self.toggle_modern(),
-                    Key::Named(k) if self.popup.is_none() && self.overlay.is_none() && self.ws.open_menu.is_none() && self.nudge_key(k) => {}
-                    Key::Named(NamedKey::Tab) if self.popup.is_none() && self.overlay.is_none() && self.ws.open_menu.is_none() && !self.modifiers.control_key() && !self.modifiers.alt_key() && self.tab_select(self.modifiers.shift_key()) => {}
+                    Key::Named(k) if self.main_keys() && self.nudge_key(k) => {}
+                    Key::Named(NamedKey::Tab) if self.main_keys() && !self.modifiers.control_key() && !self.modifiers.alt_key() && self.tab_select(self.modifiers.shift_key()) => {}
+                    Key::Character(c) if self.main_keys() && !self.modifiers.control_key() && !self.modifiers.alt_key() && self.plain_key(c.as_str()) => {}
                     Key::Character(c) if self.modifiers.control_key() || self.modifiers.alt_key() => {
                         // Match the whole key equivalent as menus.dat gives it (Ctrl/Alt/Shift + key).
                         let (m, ch) = (self.modifiers, c.chars().next().unwrap_or(' ').to_ascii_uppercase());
@@ -9365,6 +9455,12 @@ fn main() {
                         app.update_doc();
                     }
                     "esc" => app.toggle_render(),
+                    // plainkey:<character> — a plain key in the main window (plus for "+").
+                    "plainkey" => {
+                        app.plain_key(if arg == "plus" { "+" } else { arg });
+                    }
+                    // viewkey:<0 camera, 1 top, 6 right, 3 front, 7 director> — a view key.
+                    "viewkey" => app.view_key(nums.first().copied().unwrap_or(0) as usize),
                     // tabsel / shifttabsel — the Tab key in the main window.
                     "tabsel" => {
                         app.tab_select(false);

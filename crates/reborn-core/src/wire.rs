@@ -1916,6 +1916,19 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         // 0.24 / 1.68 against 0.40 / 1.81 at -0.5 and 0.40 / 1.85 at 0.5), opacity 0.1 (0.15: 0.27 /
         // 1.72; none: 0.34 / 1.99). REBORN_WIRE_SHADOW=<alpha>[,<ground y>] in the app; 0 hides them.
         let sp = Pen { aa: pen.aa, alpha: style.shadow_alpha, max: false, dash: 0 };
+        // A dotted or dashed object's shadow is dotted or dashed like it (real duck's skull after
+        // the n and i keys, real/pk8 s2, s4). REBORN_WIRE_SHSOLID: solid, as before.
+        let sh_dash = |i: usize| -> u8 {
+            if i >= scene.objects.len() || crate::envflag::flag("REBORN_WIRE_SHSOLID") {
+                return 0;
+            }
+            let grouped = crate::envflag::flag("REBORN_WIRE_ROLEGROUPED");
+            match scene.objects[i].csg {
+                Some((g, crate::scene::Role::Negative)) if (g != 0 || !grouped) && !crate::envflag::flag("REBORN_WIRE_NEGSOLID") => 2,
+                Some((g, crate::scene::Role::Intersect)) if g != 0 || !grouped => std::env::var("REBORN_WIRE_ISECTMASK").ok().and_then(|v| v.parse().ok()).filter(|m: &u8| *m >= 4 || *m == 0).unwrap_or(4),
+                _ => 0,
+            }
+        };
         let g = style.shadow_y;
         let below = !crate::envflag::flag("REBORN_WIRE_SHBELOW");
         // The selection's shadow is darker and builds up to a flat tone: the box-edge colour
@@ -2003,7 +2016,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                     }
                 }
                 if let Some((sa, sb)) = pr.segment_z(fa, fb) {
-                    layer.line(&mut px, Pen { alpha: pen.alpha * sc[3] as f32 / 255.0, dash: if *i == CAMERA_STROKE { 1 } else { 0 }, ..pen }, sa, sb, [sc[0], sc[1], sc[2], 255]);
+                    layer.line(&mut px, Pen { alpha: pen.alpha * sc[3] as f32 / 255.0, dash: if *i == CAMERA_STROKE { 1 } else { sh_dash(*i) }, ..pen }, sa, sb, [sc[0], sc[1], sc[2], 255]);
                 }
                 continue;
             }
@@ -2030,13 +2043,13 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                         if selsh.is_empty() {
                             selsh = vec![[0u8; 4]; w * h];
                         }
-                        line(&mut selsh, w, h, Pen { alpha: st * c[3] as f32 / 255.0, ..sp }, sa, sb, [102, 32, 32, 255]);
+                        line(&mut selsh, w, h, Pen { alpha: st * c[3] as f32 / 255.0, dash: sh_dash(*i), ..sp }, sa, sb, [102, 32, 32, 255]);
                     }
                     // The camera's shadow is dotted like the camera and bluish: real/dir1 drops
                     // paper 222 to about (199, 200, 216) on every other pixel, which (60, 60, 180)
                     // at 0.15 gives (fitted on that one line).
                     None if *i == CAMERA_STROKE => layer.line(&mut px, Pen { alpha: 0.15, dash: 1, ..sp }, sa, sb, [60, 60, 180, 255]),
-                    None => layer.line(&mut px, Pen { alpha: sp.alpha * c[3] as f32 / 255.0, ..sp }, sa, sb, [c[0], c[1], c[2], 255]),
+                    None => layer.line(&mut px, Pen { alpha: sp.alpha * c[3] as f32 / 255.0, dash: sh_dash(*i), ..sp }, sa, sb, [c[0], c[1], c[2], 255]),
                 }
             }
         }
@@ -2053,14 +2066,18 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
     // start (real/olib: Boolean Lesson #3's negative cube, on both its horizontal and vertical
     // edges; its positive sphere stays solid). REBORN_WIRE_NEGSOLID: solid like the rest.
     let neg_dash = !crate::envflag::flag("REBORN_WIRE_NEGSOLID");
-    let negative = |i: usize| neg_dash && i < nobj && scene.objects[i].csg.is_some_and(|(g, r)| g != 0 && r == crate::scene::Role::Negative);
+    // The dashes follow the role, in a group or not: real duck's skull, ungrouped, is dotted
+    // after the n key and dashed after i (real/pk3 s2, pk2 s10). (A file's ungrouped object
+    // has no role in ours, see br3.) REBORN_WIRE_ROLEGROUPED: only in a group, as before.
+    let grouped_only = crate::envflag::flag("REBORN_WIRE_ROLEGROUPED");
+    let negative = |i: usize| neg_dash && i < nobj && scene.objects[i].csg.is_some_and(|(g, r)| (g != 0 || !grouped_only) && r == crate::scene::Role::Negative);
     // Intersect members (word 0x110 bit 0x20) are dashed by the rasteriser's mask: real thelight's
     // Sphere 2 (0x10000060) leaves its body pixels out wherever the count still to go has bit 2
     // set, four on and four off from each segment's end. Mask 4 against none / 2 / 8 / 16 on that
     // capture: blurred 0.269 against 0.423 / 0.330 / 0.364 / 0.419, pixels off by over 20 421
     // against 4126 / 5808 / 4783 / 4199. REBORN_WIRE_ISECTMASK=<mask> tries another (0: solid).
     let isect_mask: u8 = std::env::var("REBORN_WIRE_ISECTMASK").ok().and_then(|v| v.parse().ok()).unwrap_or(4);
-    let intersect = |i: usize| isect_mask >= 4 && i < nobj && scene.objects[i].csg.is_some_and(|(g, r)| g != 0 && r == crate::scene::Role::Intersect);
+    let intersect = |i: usize| isect_mask >= 4 && i < nobj && scene.objects[i].csg.is_some_and(|(g, r)| (g != 0 || !grouped_only) && r == crate::scene::Role::Intersect);
     if crate::envflag::flag("REBORN_WIRE_ORDERDUMP") {
         let mut seq: Vec<(usize, usize)> = Vec::new();
         for s in &strokes {

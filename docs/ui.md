@@ -752,6 +752,36 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
     Mesh 1) with the Water Plane, with both meshes, and everything selected show none; Mesh 2
     with the Water Plane and Mesh 2 with Mesh 1 (the parent) show it. Select All against
     real: 270 pixels off -> 0. REBORN_GROUP_LINKED: shown.
+* **View keys** (ours had none; real duck, every digit, `-`, `=`, `` ` ``, space and the
+  letters a to m pressed in turn from a fresh document, real/pk1, pk2). 1 is the camera view,
+  2 from top, 3 from right, 4 from front, `` ` `` Director's View; 5 to 0, `=` and space do
+  nothing. The status text is empty after a view key, also when that view was up already.
+  Whole screen against real, pixels more than 3 levels off: 1 623, 2 91, 3 11, 4 14,
+  `` ` `` 3. Open in the first: after 1 real has a faint line (197, 197, 208) two rows high
+  across the document at y 338, which is not there before the key and not in ours.
+  REBORN_NOVIEWKEYS: none. REBORN_VIEWKEY_INFO: the text kept.
+* **Zoom keys.** `-` and `+` are the zoom out and zoom in buttons, 1.5 times a press about
+  the view's centre: real duck's top view grid is 98, 66, 44 px wide after 2, `-`, `-`, then
+  66 and 98 after `+` twice; the front and camera views alike (real/pk4). `=` alone does
+  nothing. Against real: camera view 0 and 0; front 8; top 338, 141, 334, 603 (line
+  differences of that view). The status text is empty after them in every capture, each of
+  which has a view key first; that the zoom key empties it by itself is assumed.
+* **Boolean role keys**, for a selection: n Negative, i Intersect, p Positive, o Neutral
+  (real duck's skull, real/pk2, pk3, pk6, pk7, pk8). n draws it dotted and i dashed, shadow
+  included, in a group or not; p and o solid. The Attributes dialog opened after p shows
+  Positive, after i then o Neutral. A second n changes nothing, the status text is empty
+  after each, and they are no undo steps: Ctrl+Z after n, n, i, p, i leaves the dashes and
+  only brings the status text back (ours does the same when there is nothing to undo;
+  REBORN_UNDO_NOINFO). Against real: n 0, n n i 0, p 0, i 0, then Ctrl+Z 0, o 0 pixels.
+  REBORN_NOROLEKEYS: none. REBORN_WIRE_ROLEGROUPED: dashes only for group members;
+  REBORN_WIRE_SHSOLID: solid shadows, both as before. A file's ungrouped object with a role
+  still loads without it in ours (open).
+* **Other plain keys.** s swaps the time palette for the selection palette (real/pk3 s7),
+  which ours does not have yet. m turns the whole screen black in the Wine rig and it stays
+  so (real/pk2 s14, pk5), so what it does is not known. a to h, j, k, l, q, r, t to z, 5 to 0,
+  `=` and space change nothing on a selected skull.
+  The nudge, Tab, view, zoom and role keys act only while no menu, popup, room or dialog is
+  up.
 * **Status text, top line.** It stops where the bottom line's rect begins: real's "5 objects"
   and "2 objects" lack the lowest row of the j's tail (y 796). With it the duck captures above
   (deselected, rectangle mid-drag and done, skull selected) are 0 pixels off, from 3 each.
