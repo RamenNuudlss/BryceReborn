@@ -85,9 +85,16 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
 * The nano preview in the orthographic views is rendered without haze (real/views, duck: the
   skull at full contrast in the four side views). Mean level difference from the real preview,
   with haze and without, views top, right, front, left, back, bottom: 88 -> 20, 148 -> 122,
-  91 -> 9, 83 -> 14, 105 -> 46, 26 -> 26. Still open: the real sky is one flat deep blue in every
-  side view (ours brightens toward the sun: right and back), and the real bottom view is a flat
-  dark purple. REBORN_ORTHO_HAZE: haze kept, as before.
+  91 -> 9, 83 -> 14, 105 -> 46, 26 -> 26. REBORN_ORTHO_HAZE: haze kept, as before.
+* Link Sun to View (sky flag 0x200) turns the sun with the camera in use, not only with the
+  file's camera at import. gdb at the dome call 0x5e4667 in real duck (real/skyray.sh): the
+  front view's ray from (0, 1, -500) along (-0.007, 0.009, 1.000) and the left view's from
+  (-500, 1, 0) along (1.000, 0.009, 0.007) both return (0.0421, 0.0491, 0.6565). Summed mean
+  channel difference of the 80x60 preview from real/views, before -> now, top, right, front,
+  left, back, bottom: 59 -> 0, 367 -> 0, 27 -> 0, 41 -> 0, 137 -> 0, 79 -> 25 (the bottom
+  view's ground is still lighter than real's). The same rule applies when the camera view's
+  camera is turned. Those rays also show the real side views are drawn from a point 500 units
+  out, not with parallel rays. REBORN_SUNLINK_WORLD: the sun stays where the import put it.
 * The trackball and the three camera crosses follow Bryce 3D.exe's own arithmetic. Its control
   loop (0x407490, all four controls) polls the cursor, sends the document handler 0x415510 the
   move since the last poll and puts the cursor back on the press point (SetCursorPos), with the
