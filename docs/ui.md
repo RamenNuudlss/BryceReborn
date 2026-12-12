@@ -129,6 +129,13 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
     ("12%s", exe 0x22d7f0): "shot" / "640 x 480", in both views; the text area is then
     pixel-exact. REBORN_INFO_NORENDER: the object and polygon counts as in wireframe.
   * Whole screen after the render, pixels more than 3 levels off: camera view 5, front view 87.
+  * Escape in the main window switches between wireframe and render, both ways (real/esc:
+    render, Escape, wireframe, Escape, the same picture; ours after render;esc is 4 pixels
+    from real's wireframe and after render;esc;esc 5 from its picture). The original puts its
+    finished bitmap back; ours renders the scene as it now is. REBORN_NOESCTOGGLE: no toggle.
+  * A click on the finished render does nothing (real/crender2: the picture stays, and after
+    Escape nothing is selected; the same click in wireframe selects Mesh 2).
+    REBORN_RENDER_CLICKPICK: it picks and drops to wireframe, as before.
 * The trackball and the three camera crosses follow Bryce 3D.exe's own arithmetic. Its control
   loop (0x407490, all four controls) polls the cursor, sends the document handler 0x415510 the
   move since the last poll and puts the cursor back on the press point (SetCursorPos), with the

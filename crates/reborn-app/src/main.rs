@@ -1874,6 +1874,22 @@ impl App {
         }
     }
 
+    /// Escape in the main window switches between the wireframe and the render, both ways
+    /// (real/esc, duck: render, Escape, wireframe, Escape, the same picture again, with or
+    /// without a click on the picture in between). The original puts its finished bitmap back;
+    /// ours renders the scene as it now is, the same picture while nothing has changed.
+    /// REBORN_NOESCTOGGLE: Escape does nothing here, as before.
+    fn toggle_render(&mut self) {
+        if self.scene_data.is_none() {
+            return;
+        }
+        self.rendered = !self.rendered;
+        if !self.rendered {
+            self.drop_hires();
+        }
+        self.refresh();
+    }
+
     /// The document: the render (as after opening a scene or pressing a render button) or the
     /// wireframe (after any edit).
     fn update_doc(&mut self) {
@@ -7861,6 +7877,7 @@ impl ApplicationHandler for App {
                     Key::Named(NamedKey::Enter) if self.tedit.is_some() => self.close_tedit(true),
                     Key::Named(NamedKey::Escape) if self.matlab.is_some() => self.close_matlab(false),
                     Key::Named(NamedKey::Enter) if self.matlab.is_some() => self.close_matlab(true),
+                    Key::Named(NamedKey::Escape) if self.popup.is_none() && self.overlay.is_none() && self.ws.open_menu.is_none() && !reborn_core::envflag::flag("REBORN_NOESCTOGGLE") => self.toggle_render(),
                     Key::Named(NamedKey::F11) => self.toggle_modern(),
                     Key::Character(c) if self.modifiers.control_key() || self.modifiers.alt_key() => {
                         // Match the whole key equivalent as menus.dat gives it (Ctrl/Alt/Shift + key).
@@ -8062,6 +8079,13 @@ impl ApplicationHandler for App {
                         None => {
                             // A press on the selection keeps it, whatever is in front (real/drag1:
                             // the new sphere inside the duck's head stays selected and moves).
+                            // A click on the finished render does nothing: real duck keeps the
+                            // picture and, back in wireframe after Escape, has nothing selected
+                            // (real/crender2: the same click then selects Mesh 2).
+                            // REBORN_RENDER_CLICKPICK: it picks and drops to wireframe, as before.
+                            if self.rendered && !reborn_core::envflag::flag("REBORN_RENDER_CLICKPICK") {
+                                return;
+                            }
                             if self.modifiers.shift_key() || !self.on_selection(cx, cy) {
                                 self.pick_add(cx, cy, self.modifiers.shift_key());
                             }
@@ -8914,6 +8938,7 @@ fn main() {
                         app.rendered = true;
                         app.update_doc();
                     }
+                    "esc" => app.toggle_render(),
                     "menu" => {
                         app.ws.menubar = true;
                         app.ws.open_menu = nums.first().map(|&n| n as usize);
