@@ -2113,7 +2113,22 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             for a in 0..8usize {
                 for bit in [1usize, 2, 4] {
                     if a & bit == 0 {
-                        let (wa, wb) = (c[a], c[a | bit]);
+                        let (mut wa, mut wb) = (c[a], c[a | bit]);
+                        // The box's edges take the list add's underground cut like any line:
+                        // real duck's skull nudged half a unit under the ground (real/keys2
+                        // s7) has no box edges below it. REBORN_SELBOX_UNDERGROUND: uncut.
+                        if style.hide_underground && !crate::envflag::flag("REBORN_SELBOX_UNDERGROUND") && !crate::envflag::flag("REBORN_WIRE_UNDERGROUND") {
+                            const Y0: f32 = -0.01;
+                            let (ya, yb) = (wa.y, wb.y);
+                            if ya < Y0 && yb < Y0 {
+                                continue;
+                            }
+                            if ya < Y0 {
+                                wa = wa.lerp(wb, (Y0 - ya) / (yb - ya));
+                            } else if yb < Y0 {
+                                wb = wb.lerp(wa, (Y0 - yb) / (ya - yb));
+                            }
+                        }
                         if let Some((sa, sb)) = pr.segment(wa, wb) {
                             if old_box {
                                 line(&mut px, w, h, bp, sa, sb, [102, 32, 32, 255]);

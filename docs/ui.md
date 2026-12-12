@@ -696,6 +696,19 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
   * Whole screen: mid-drag 34,077 pixels more than 3 levels off -> 9,060, let go 47,087 ->
     11,535 (document mean difference 0.22 and 0.27 levels). What is left is the skull's lines
     a fraction of a pixel apart; a drag depth 0.5% either way doubles it. Open.
+* **Nudge keys** (real duck's skull selected, real/keys and keys2; ours had none). The arrow
+  keys and Page Up / Page Down move the selection half a unit along the world axes: Right +X,
+  Left -X, Up +Z, Down -Z, Page Up +Y, Page Down -Y; Shift+Right a whole unit, Alt+Right the
+  plain half, Ctrl+Right nothing. Each is one undo step (Ctrl+Z after Right, Up takes back
+  the Up). The status text is empty after a nudge and back after Undo. Whole screen against
+  real, pixels more than 3 levels off: Right 0, Right Up 0, then Undo 0; Left 0, Down 0,
+  Page Up 8, Page Down twice 0, Shift+Right 0, Alt+Right 0. REBORN_NONUDGE: no nudge keys.
+  REBORN_NUDGE_INFO: the status text kept. Shift with the other keys and Alt with them were
+  not captured and follow Right.
+* **Selection box under the ground.** Its edges take the underground cut like any line (the
+  skull nudged half a unit down: 1,611 pixels off -> 0). The same cut takes oldcanyon's
+  selected terrain (real/akoldsel) from 383 to 15 and leaves the umbrella group (real/sel2) at
+  8. REBORN_SELBOX_UNDERGROUND: uncut.
 * **Status text, top line.** It stops where the bottom line's rect begins: real's "5 objects"
   and "2 objects" lack the lowest row of the j's tail (y 796). With it the duck captures above
   (deselected, rectangle mid-drag and done, skull selected) are 0 pixels off, from 3 each.

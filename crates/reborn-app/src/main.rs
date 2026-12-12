@@ -6775,6 +6775,62 @@ impl App {
         self.refresh();
     }
 
+    /// Move the selection by a world offset in one undoable step (the arrow keys).
+    fn nudge(&mut self, d: Vec3) {
+        let sel = self.sel_all();
+        let Some(scene) = &self.scene_data else { return };
+        if sel.is_empty() || self.rendered {
+            return;
+        }
+        let nobj = scene.objects.len();
+        let boxes: Vec<usize> = self.wire_sel().into_iter().filter(|&i| i >= nobj).map(|i| i - nobj).collect();
+        self.checkpoint();
+        for i in sel {
+            self.move_by(i, d);
+        }
+        if let Some(sc) = self.scene_data.as_mut() {
+            for k in boxes {
+                if let Some(bx) = sc.wire_only.get_mut(k).and_then(|b| b.xform.as_mut()) {
+                    bx.origin += d;
+                    bx.hi = None;
+                }
+            }
+        }
+        if self.auto_key {
+            self.key_selected(true);
+        }
+        self.apply_links();
+        self.refresh();
+        // The status text is empty after a nudge (real/keys s2, s3: only the time code is left;
+        // Undo brings "Mesh 2" / "1243 polygons" back). REBORN_NUDGE_INFO: kept.
+        if !reborn_core::envflag::flag("REBORN_NUDGE_INFO") {
+            self.ws.info = Vec::new();
+        }
+    }
+
+    /// The arrow keys and Page Up / Page Down move the selection half a unit along the world
+    /// axes: Right +X, Left -X, Up +Z, Down -Z, Page Up +Y, Page Down -Y; with Shift a whole
+    /// unit; with Ctrl nothing. Real duck's skull (real/keys, keys2): ours with these steps
+    /// has every visible handle on real's after Right, Up, Left, Down, Page Up, Page Down
+    /// twice and Shift+Right. REBORN_NONUDGE: the keys do nothing, as before.
+    fn nudge_key(&mut self, k: &winit::keyboard::NamedKey) -> bool {
+        use winit::keyboard::NamedKey;
+        let axis = match k {
+            NamedKey::ArrowRight => Vec3::X,
+            NamedKey::ArrowLeft => -Vec3::X,
+            NamedKey::ArrowUp => Vec3::Z,
+            NamedKey::ArrowDown => -Vec3::Z,
+            NamedKey::PageUp => Vec3::Y,
+            NamedKey::PageDown => -Vec3::Y,
+            _ => return false,
+        };
+        if self.modifiers.control_key() || self.rendered || self.sel_all().is_empty() || reborn_core::envflag::flag("REBORN_NONUDGE") {
+            return false;
+        }
+        self.nudge(axis * if self.modifiers.shift_key() { 1.0 } else { 0.5 });
+        true
+    }
+
     fn obj_drop(&mut self) {
         if let Some((_, true)) = self.obj_drag.take() {
             if self.auto_key {
@@ -8126,6 +8182,7 @@ impl ApplicationHandler for App {
                     Key::Named(NamedKey::Enter) if self.matlab.is_some() => self.close_matlab(true),
                     Key::Named(NamedKey::Escape) if self.popup.is_none() && self.overlay.is_none() && self.ws.open_menu.is_none() && !reborn_core::envflag::flag("REBORN_NOESCTOGGLE") => self.toggle_render(),
                     Key::Named(NamedKey::F11) => self.toggle_modern(),
+                    Key::Named(k) if self.popup.is_none() && self.overlay.is_none() && self.ws.open_menu.is_none() && self.nudge_key(k) => {}
                     Key::Character(c) if self.modifiers.control_key() || self.modifiers.alt_key() => {
                         // Match the whole key equivalent as menus.dat gives it (Ctrl/Alt/Shift + key).
                         let (m, ch) = (self.modifiers, c.chars().next().unwrap_or(' ').to_ascii_uppercase());
@@ -9227,6 +9284,8 @@ fn main() {
                         app.update_doc();
                     }
                     "esc" => app.toggle_render(),
+                    // nudge:x,y,z — move the selection by thousandths of a unit.
+                    "nudge" if nums.len() == 3 => app.nudge(Vec3::new(nums[0] as f32, nums[1] as f32, nums[2] as f32) / 1000.0),
                     // marquee:x0,y0,x1,y1 — press on the document at (x0, y0), drag to (x1, y1)
                     // and let go; marqueehold: the same without letting go.
                     "marquee" | "marqueehold" | "shiftmarquee" if nums.len() == 4 => {
