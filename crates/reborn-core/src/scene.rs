@@ -1107,6 +1107,15 @@ impl Light {
         }
         match (self.apex, self.cone) {
             (Some(a), Some((_, false))) if !crate::envflag::flag("REBORN_OLDBEAM") => self.beam(p - a),
+            // A square spotlight's beam is its pyramid from the apex, half as wide as it is far
+            // down the axis, with a hard edge: real duck with a new one (real/sq_s s1) has the
+            // lit pixels of the small preview at full strength up to the edge (red +41 .. +59
+            // on the outermost ones), where ours faded over the outer fifth (+7 .. +22 there).
+            // No softness is read for these lights. REBORN_SQBEAM_SOFT: the faded edge.
+            (Some(a), Some((to_local, true))) if !crate::envflag::flag("REBORN_OLDBEAM") && !crate::envflag::flag("REBORN_SQBEAM_SOFT") => {
+                let l = to_local * (p - a);
+                if -l.y > 1e-6 && l.x.abs().max(l.z.abs()) <= -0.5 * l.y { 1.0 } else { 0.0 }
+            }
             _ => self.beam(d),
         }
     }

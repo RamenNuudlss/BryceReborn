@@ -886,7 +886,23 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
   352 pixels off after a new radial light and is 0 now. REBORN_LIGHT_FALLOFF1.
   A square spotlight's axis line starts at the light's centre, a third of the way down its
   box, not at the apex (real/spot_s s2 and real/pl_sq s1: the document 98 pixels off in both
-  before, 0 now). REBORN_WIRE_SQAXIS_APEX. REBORN_INFO_NOLIGHTCOUNT, REBORN_TAB_NOLIGHTS, REBORN_NOLIGHTPICK,
+  before, 0 now). REBORN_WIRE_SQAXIS_APEX.
+  A new spotlight's beam is shaped from its cone's apex, one unit above the light, as a
+  spotlight read from a file is (real/spot_s: the saved record is the identity at (0, 3, 0),
+  softness 0; ours shaped a new one's beam from the light itself and lit a smaller patch:
+  the small preview 12 pixels off, 0 now). REBORN_SPOT_NOAPEX.
+  A square spotlight is in the file's class registry as "C3dPyrLightType" (real/sq_s and
+  real/spot_s, the duck saved with a new one), a name ours did not know, so such a light was
+  not read at all; it is read now. REBORN_NOPYRLIGHT. Its apex is (0, 0.5, 0) in its record
+  frame (twice the identity for a new one), the light itself at the record's centre, and the
+  beam is the pyramid from the apex, half as wide as it is far down the axis, with a hard
+  edge: real/sq_s s1 lights the same 28 pixels of the small preview at full strength up to
+  the edge, each about a fifth brighter than a light at the apex gives (1 / (d + 1) at 3.25
+  and 4.25 units). A new one in ours is held the same way. The saved file opened in ours, a
+  new square spotlight made in ours, and a spotlight and a square spotlight together
+  (real/spot_s s2) are the original's whole screen to the pixel (the preview was 25 to 56
+  pixels off). REBORN_PYRAPEX1, REBORN_PYR_APEXPOS, REBORN_SQBEAM_SOFT, REBORN_SQSPOT_CENTRE.
+  REBORN_INFO_NOLIGHTCOUNT, REBORN_TAB_NOLIGHTS, REBORN_NOLIGHTPICK,
   REBORN_NOLIGHTDELETE, REBORN_WIRE_LIGHTSHRED, REBORN_WIRE_LIGHTLAST.
 * **A cube's wireframe.** Drawn on the 3 x 3 x 3 lattice of its box: the twelve edges and a
   line across the middle of each face both ways, every one in two halves. gdb on real
@@ -1241,7 +1257,8 @@ scene (blurred mean difference over the document, `wfscore.py`).
   the cube's top centre to its bottom corners and the axis from the apex. Both in the light colour,
   with the light chiclets. Mean difference from real over the light: 5.8 -> 2.9 (square spotlight),
   5.6 -> 2.7 (parallel). An imported C3dCubeLight is drawn and boxed as a parallel light (it still
-  renders as before), and C3dPyramidLight records are now imported, as square spotlights.
+  renders as before), and C3dPyramidLight records are now imported, as square spotlights
+  (in a file the class is named "C3dPyrLightType": see "A new light" in the selection notes).
   REBORN_WIRE_OLDSQUARE: as before (a square spotlight as a spotlight, a parallel light as a star);
   REBORN_LIGHT_SAMEY: new ones at y 3.
 - Parallel light rendering. Bryce's cube light beam (0x543380, vtable slot 0x1b4) lights a point

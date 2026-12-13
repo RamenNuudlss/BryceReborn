@@ -313,6 +313,12 @@ impl Composite {
     pub fn objects(&self) -> Vec<RawObject> {
         let mut out = Vec::new();
         for (class, _, list) in self.classes() {
+            // A square spotlight's class is in the file's registry as "C3dPyrLightType": real
+            // duck saved with a new one (real/sq_s, and real/spot_s beside a C3dConeLight) has
+            // that entry with the one record "Square Spotlight 1". Read under the name the rest
+            // of this file knows the class by. Before, such a light was not read at all.
+            // REBORN_NOPYRLIGHT: left unread, as before.
+            let class = if class == "C3dPyrLightType" && !crate::envflag::flag("REBORN_NOPYRLIGHT") { "C3dPyramidLight".to_string() } else { class };
             let lb = self.block(list);
             for e in lb.chunks_exact(60) {
                 let (ia, ib) = (be32(e, 4), be32(e, 8));
@@ -3183,7 +3189,14 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                     // local -Y, in a square column (Light::column).
                     let par = o.class == "C3dParallelLight" || (o.class == "C3dCubeLight" && crate::scene::parallel_columns());
                     let spot = !par && o.class != "C3dSphereLight" && mw.determinant().abs() > 1e-9;
-                    let apex: f32 = std::env::var("REBORN_SPOTAPEX").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0);
+                    // A square spotlight's apex is (0, 0.5, 0) in its record frame, the top of its
+                    // pyramid (see `pyramid_light_points`), where a cone light's is (0, 1, 0) in a
+                    // frame half the size. Real duck saved with a new square spotlight (real/sq_s:
+                    // twice the identity at (0, 3.25, 0)) and opened in ours: the small preview 56
+                    // pixels off the original's with the light a whole unit up the matrix, at
+                    // y 5.25. REBORN_PYRAPEX1: (0, 1, 0), as before.
+                    let apex0 = if o.class == "C3dPyramidLight" && !crate::envflag::flag("REBORN_PYRAPEX1") { 0.5 } else { 1.0 };
+                    let apex: f32 = std::env::var("REBORN_SPOTAPEX").ok().and_then(|v| v.parse().ok()).unwrap_or(apex0);
                     let pos = if spot { centre + mw * Vec3::new(0.0, apex, 0.0) } else { centre };
                     centres.insert(o.ptr, centre);
                     let cone = spot.then(|| (mw.inverse(), o.class == "C3dCubeLight" || o.class == "C3dPyramidLight"));
@@ -3250,7 +3263,13 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                             if v.is_finite() && (0.0..100.0).contains(&v) { v } else { 0.0 }
                         } else { 0.0 };
                         // Bryce lights a cone from the object's centre and shapes the beam from the apex.
-                        let centre_pos = spot && o.class == "C3dConeLight" && !crate::envflag::flag("REBORN_SPOTAPEXPOS") && !crate::envflag::flag("REBORN_OLDBEAM");
+                        // A square spotlight likewise: real duck with a new one (real/sq_s s1) lights
+                        // the same 28 pixels of the small preview as ours with the beam from the apex,
+                        // each about a fifth brighter than ours lit from the apex and as bright as
+                        // ours lit from the centre (1 / (d + 1) at 3.25 and 4.25 units: 0.81).
+                        // REBORN_PYR_APEXPOS: lit from the apex, as before.
+                        let pyr_centre = o.class == "C3dPyramidLight" && !crate::envflag::flag("REBORN_PYR_APEXPOS");
+                        let centre_pos = spot && (o.class == "C3dConeLight" || pyr_centre) && !crate::envflag::flag("REBORN_SPOTAPEXPOS") && !crate::envflag::flag("REBORN_OLDBEAM");
                         let (position, apex_w) = if centre_pos { (centre, Some(pos)) } else { (pos, None) };
                         // Light objects whose material has flag 0x400 are light-scattering volumes the tracer
                         // marches (0x5e9f20, >2000 calls in movingsmoker and pendulum). movingsmoker shows no

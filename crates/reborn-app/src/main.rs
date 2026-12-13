@@ -2769,6 +2769,20 @@ impl App {
             // left the small preview 352 pixels off (about 9 levels brighter on the skull).
             // REBORN_LIGHT_FALLOFF1: falloff 1 for all but parallel lights, as before.
             let new_falloff = if reborn_core::envflag::flag("REBORN_LIGHT_FALLOFF1") && !(parallel.is_some() && reborn_core::scene::parallel_columns()) { 1 } else { 3 };
+            // A new spotlight's beam is shaped from its cone's apex, one unit above the light's
+            // centre, as a spotlight read from a file is (br3.rs: the light at the record's
+            // centre, the beam from centre + matrix * (0, 1, 0)). Real duck saved with a new
+            // spotlight (real/spot_s) holds the identity at (0, 3, 0), softness 0, and opened in
+            // ours it is the original's screen to the pixel; one made in ours, its beam shaped
+            // from the centre, lit a smaller patch of the small preview (12 pixels off).
+            // REBORN_SPOT_NOAPEX: from the centre, as before.
+            let new_apex = (kind == reborn_core::scene::LightKind::Spot && !reborn_core::envflag::flag("REBORN_SPOT_NOAPEX")).then(|| Vec3::new(0.0, y + 1.0, 0.0));
+            // A new square spotlight is held as one read from a file is: twice the identity at
+            // its centre, the beam shaped from the pyramid's apex one unit above (real/sq_s, the
+            // record the original saves for it; see br3.rs and `Light::beam_at`). Ours shaped
+            // it from the centre, with a soft edge. REBORN_SQSPOT_CENTRE: as before.
+            let sq_apex = kind == reborn_core::scene::LightKind::SquareSpot && reborn_core::wire::square_lights() && !reborn_core::envflag::flag("REBORN_SQSPOT_CENTRE");
+            let cone = if sq_apex { Some((Mat3::from_diagonal(Vec3::splat(0.5)), true)) } else { cone };
             self.light_pos.resize(scene.lights.len(), None);
             self.light_pos.push(Some(scene.objects.len()));
             self.sel_light = Some(scene.lights.len());
@@ -2783,7 +2797,7 @@ impl App {
                 reborn_core::scene::LightKind::Parallel => "Parallel Light",
             };
             let lname = if reborn_core::envflag::flag("REBORN_LIGHT_NONAME") { String::new() } else { format!("{label} {}", scene.lights.iter().filter(|l| l.name.starts_with(label)).count() + 1) };
-            scene.lights.push(reborn_core::scene::Light { name: lname, no_shadow: false, position: Vec3::new(0.0, y, 0.0), color: Vec3::ONE, intensity: if parallel.is_some() && !reborn_core::scene::parallel_columns() { 0.5 } else { 5.0 }, cone, parallel, softness: 0.0, falloff: new_falloff, gel: None, visible: None, apex: None, mat: None, mat_frame: (reborn_core::glam::Mat3::IDENTITY, Vec3::ZERO), wire: None, wire_hidden: false, kind, edge: [0.0; 2] });
+            scene.lights.push(reborn_core::scene::Light { name: lname, no_shadow: false, position: Vec3::new(0.0, y, 0.0), color: Vec3::ONE, intensity: if parallel.is_some() && !reborn_core::scene::parallel_columns() { 0.5 } else { 5.0 }, cone, parallel, softness: 0.0, falloff: new_falloff, gel: None, visible: None, apex: if sq_apex { Some(Vec3::new(0.0, y + 1.0, 0.0)) } else { new_apex }, mat: None, mat_frame: if sq_apex { (Mat3::from_diagonal(Vec3::splat(2.0)), Vec3::new(0.0, y, 0.0)) } else { (reborn_core::glam::Mat3::IDENTITY, Vec3::ZERO) }, wire: None, wire_hidden: false, kind, edge: [0.0; 2] });
             self.rendered = false;
             self.refresh();
             return true;
