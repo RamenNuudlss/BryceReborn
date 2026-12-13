@@ -4301,6 +4301,28 @@ impl App {
             // it is confirmed (real/nd_sph3; `close_form`). REBORN_NEWDOC_NOSETUP: made at
             // once, as before.
             "ndoc" if reborn_core::envflag::flag("REBORN_NEWDOC_NOSETUP") => self.make_new_document(),
+            // File > New first asks "Do you want to save your changes?": saverevert.dat's "save
+            // changes" elements on 236 grey, centred, each button its "normal" picture (Save's is
+            // the dark one)
+            // (real/nd_sph/s1.png; it asks on a scene just opened and untouched too,
+            // real/nd_clean). Cancel leaves everything as it was (real/nd_prompt/s2.png equals
+            // s0), Save writes the scene and goes on to Document Setup (s4, saved.br3), Don't
+            // Save goes on without (real/nd_sph2). "ndoc2" is the step after the question.
+            // REBORN_NEWDOC_NOPROMPT: no question, as before.
+            "ndoc" if !reborn_core::envflag::flag("REBORN_NEWDOC_NOPROMPT") => {
+                self.form = form::Form::open_on(&self.bryce, "saverevert.dat", &[], &[], &[], &["revert"], [236, 236, 236, 255]).and_then(|mut f| {
+                    for (e, i) in [("save", "save normal"), ("save cancel", "cancel normal"), ("dont save", "dont save normal")] {
+                        f.pictures.push((e.into(), f.image(i)?.clone()));
+                    }
+                    f.set_buttons("save", "save cancel");
+                    f.actions.push("dont save".into());
+                    Some(("savechg".to_string(), f))
+                });
+                if self.form.is_none() {
+                    return self.command_core("ndoc2");
+                }
+                self.refresh();
+            }
             "rndr" | "crnd" => {
                 self.rendered = true;
                 self.render_doc();
@@ -4368,8 +4390,9 @@ impl App {
                 }
             }
             "dupl" => self.duplicate_selected(),
-            "dset" | "ndoc" => {
-                let new = cmd == "ndoc";
+            "dset" | "ndoc" | "ndoc2" => {
+                let new = cmd != "dset";
+                let cmd = if new { "ndoc" } else { cmd };
                 let doc_res = if new { (640, 480) } else { self.doc_res };
                 let (w, h) = (doc_res.0 as f32, doc_res.1 as f32);
                 let g = gcd(doc_res.0, doc_res.1).max(1) as f32;
@@ -6290,6 +6313,11 @@ impl App {
         let Some((cmd, f)) = self.form.as_mut() else { return };
         let Some(a) = f.fired.take() else { return };
         let up = f.fired_y < 0.5;
+        if cmd == "savechg" && a == "dont save" {
+            self.form = None;
+            self.command_core("ndoc2");
+            return;
+        }
         if matches!(cmd.as_str(), "objlib" | "matlib" | "skylib") && matches!(a.as_str(), "add" | "delete" | "import" | "export") {
             let lib = cmd.clone();
             self.lib_button(&lib, &a);
@@ -6365,6 +6393,15 @@ impl App {
     /// OK / Cancel on a setup dialog.
     fn close_form(&mut self, ok: bool) {
         let Some((cmd, f)) = self.form.take() else { return };
+        // The save question before File > New (`command_core` "ndoc").
+        if cmd == "savechg" {
+            if ok {
+                self.save();
+                self.command_core("ndoc2");
+            }
+            self.refresh();
+            return;
+        }
         // Add Preset / Delete over a library: back to the library, changed on OK.
         if let Some((kind, lib)) = cmd.split_once(' ').filter(|(k, _)| *k == "addpreset" || *k == "delpreset") {
             let lib = lib.to_string();

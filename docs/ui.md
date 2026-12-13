@@ -242,8 +242,24 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
     box against 17,465: shadow, field digits, list text), and the original's two dialogs
     differ from each other as ours' two do (7,296 against 7,336). After OK: the 544 pixels
     above. REBORN_NEWDOC_NOSETUP: the new document at once, as before.
-    Not done: the template's unlisted records stay in the file (537 KB against 154 KB);
-    the original first asks "Do you want to save your changes?" (real/nd_sph), ours does not.
+    Not done: the template's unlisted records stay in the file (537 KB against 154 KB).
+    Before Document Setup the original asks "Do you want to save your changes?"
+    (real/nd_sph/s1.png), on a scene just opened and untouched too (real/nd_clean: no key
+    or click before Ctrl+N). It is saverevert.dat's "save changes" elements on 236 grey,
+    259 x 50 at (511, 487) on the 1280 x 1024 screen, each button its "normal" picture
+    (Save's is the dark one). Cancel leaves the screen as it was (real/nd_prompt/s2.png
+    equals s0, 0 pixels); Save writes the scene and goes on to Document Setup (s4;
+    saved.br3 differs from the file opened); Don't Save goes on without (real/nd_sph2).
+    Ours now asks the same: the panel against the original 0 differing pixels in its
+    259 x 50; after Cancel 0 pixels against the untouched screen; Save and Don't Save both
+    reach the same Document Setup (0 pixels between them), Save having written the scene
+    (ours saves beside the original file, as File > Save does). Whole screen with the
+    question up: 1,614 pixels more than 3 levels off, 76 more than 16, all in the drop
+    shadow: on this 50 px panel the original's shadow right of the panel holds 0.58 down
+    to the panel's bottom and then drops to 0.40 within 5 px, where ours' blurred box
+    peaks at 0.51 and falls smoothly (the same unexplained sharp far end as on the larger
+    dialogs). Whether the original also asks on a new document nobody touched is not
+    checked. REBORN_NEWDOC_NOPROMPT: no question, as before.
   * Dragging the trackball orbits the camera; the XY, XZ and YZ cross controls move it.
   * REBORN_SCRIPT ("create:sphere;pick:460,320;orbit:40,0;pan:5,5;tab:2;render") drives these
     steps headless together with REBORN_SNAPSHOT.

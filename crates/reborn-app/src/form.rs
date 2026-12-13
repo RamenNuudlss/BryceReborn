@@ -224,6 +224,13 @@ impl Form {
         self.ui.styles.get(name).map(|s| (s.font.clone(), s.size))
     }
 
+    /// Name the elements that confirm and dismiss the dialog, where the file does not call
+    /// them "ok" and "cancel" (saverevert.dat: "save", "save cancel").
+    pub fn set_buttons(&mut self, ok: &str, cancel: &str) {
+        self.ok = ok.into();
+        self.cancel = cancel.into();
+    }
+
     /// An element's rect (left, top, right, bottom).
     pub fn elem_rect(&self, name: &str) -> Option<(i32, i32, i32, i32)> {
         self.rect(name)
