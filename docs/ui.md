@@ -1029,8 +1029,12 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
     as in the other menus) and 74 on the icon, which stays drawn pressed while the menu is
     open. New slabs are saved from a plane's record under the class C3dSlab and the root
     tag 'slab' (`br3write::add_slab`).
-    Not known: how long the icon must be held. Under Wine a 0.05 s press makes the plane
-    and presses of 0.15 s and longer open the menu (real/sl_t); ours opens it after 0.1 s.
+    The icon must be held ten ticks of a sixtieth of a second: 0x40b910 times the press with
+    timeGetTime() x 3 / 50 and loops while fewer than 10 ticks have passed, making the plane
+    if the button is let go in the loop and opening the menu otherwise (gdb: the menu's
+    CreatePopupMenu is reached from 0x40b9cd, real/hbt). 150 to 167 ms by where the press
+    falls in a tick; ours waited 100 ms. Press lengths under Wine do not show it (0.15 s
+    opened the menu once, 0.13 to 0.16 s did not in another run, real/hold3, hold4).
     REBORN_NOSLABMENU (a press makes the plane at once, as before), REBORN_PLANE_HOLD_MS,
     REBORN_NOSLABSAVE, REBORN_SLAB_POLYS6, REBORN_WIRE_SLABTOPGRID. Script:
     `create:water slab`, `planemenu:water plane` then `popup:Volume`.
@@ -1140,7 +1144,10 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
     texture. A stone's goes the same way (ours new against ours reopened: 0 pixels, 1,444
     in the small preview before); the original picked another stone in that file, so that
     one is not compared in the original. REBORN_NOPRESETSAVE: as before;
-    REBORN_PRESET_LOG says what was written.
+    REBORN_PRESET_LOG says what was written. Record by record (`tailrecs`), ours' file and
+    the original's for the same new water plane: the five tracks byte for byte the same
+    (240, 228, 216, 216, 240 bytes), the plane record and the material differing in their
+    pointers only, the texture in the nine words the original fills on loading.
   - **A new object's preset textures are placed on it.** The importer places a file's
     textures in the object's frame (`Material::place_textures`); a new plane or stone kept
     the preset's unplaced. The original's small preview of a new water plane is the same

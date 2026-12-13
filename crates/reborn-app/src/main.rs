@@ -2851,8 +2851,23 @@ impl App {
         }
     }
 
-    fn plane_hold_time() -> std::time::Duration {
-        std::time::Duration::from_millis(std::env::var("REBORN_PLANE_HOLD_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(100))
+    /// When a plane icon pressed at `press` opens its menu. Bryce 3D.exe 0x40b910 (gdb: the
+    /// menu's CreatePopupMenu at 0x4fc6ce is reached from 0x40b9cd, real/hbt) starts a tick
+    /// timer at the press, ticks being timeGetTime() x 3 / 50 (sixtieths of a second, whole),
+    /// and loops while fewer than 10 have passed (0x40b980, 0x40b9a5: cmp eax, 0xa): the
+    /// button let go in the loop makes the plane (0x40ba28), the tenth tick opens the menu
+    /// (0x40ba90). So between 150 and 167 ms, by where the press falls in a tick; the clock
+    /// here counts from the program's start, the original's from the system's.
+    /// REBORN_PLANE_HOLD_MS=<ms>: a fixed time (ours was 100).
+    fn plane_hold_due(press: std::time::Instant) -> std::time::Instant {
+        if let Some(ms) = std::env::var("REBORN_PLANE_HOLD_MS").ok().and_then(|v| v.parse().ok()) {
+            return press + std::time::Duration::from_millis(ms);
+        }
+        static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        let epoch = *EPOCH.get_or_init(|| press - std::time::Duration::from_millis(1000));
+        let ms0 = press.saturating_duration_since(epoch).as_millis() as u64;
+        let tick = ms0 * 3 / 50 + 10;
+        epoch + std::time::Duration::from_millis((tick * 50).div_ceil(3))
     }
 
     fn create(&mut self, name: &str) -> bool {
@@ -9164,7 +9179,7 @@ impl App {
         self.flush_move(el);
         self.native_commands(el);
         if let Some((name, t, x, y)) = self.plane_hold.clone() {
-            let due = t + Self::plane_hold_time();
+            let due = Self::plane_hold_due(t);
             if due <= std::time::Instant::now() {
                 self.plane_hold = None;
                 self.plane_menu_icon = self.ws.pressed;
