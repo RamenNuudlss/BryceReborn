@@ -880,7 +880,18 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
   (real/ml5 s5: the box's faint edge crosses the lights' yellow; 105 pixels before).
   REBORN_LIGHT_SINGLE, REBORN_SELA_NOLIGHTS, REBORN_WIRE_HANDLES_SELLIGHT.
   Not done: moving, resizing and the other edits do not reach the lights of such a
-  selection; Shift and a click on a light; a file's lights with Tab, Select All and Delete.
+  selection; Shift and a click on a light.
+  A file's lights behave the same. Real duck saved with a spotlight and a square spotlight
+  and opened again (real/fl1): Tab over and over gives Sphere 1, Water Plane 1, Mesh 2,
+  Spotlight 1, Square Spotlight 1, Mesh 1 (s1..s6), the lights where their records stand
+  among the objects'; Select All reads "6 objects" / "2362 polygons" with both red (s10) and
+  Delete then leaves "1 objects" / "0 polygons" (s11). The eleven steps replayed in ours are
+  0 pixels off over the whole screen (steps 4 to 7, 10 and 11 were 3,900 to 18,900 off). A
+  deleted file light's record leaves the file at the next save: that scene with Spotlight 1
+  deleted in ours and saved opens in the original with the square spotlight alone, and its
+  five Tab steps there and in ours are 0 pixels apart (real/fl3). A file's light with a lit
+  volume object is not deleted. Not done: the save does not write a light's selected bit.
+  REBORN_FILELIGHTS_FIXED.
   A new light's falloff is the one the original saves (record flags 0x1100 for radial, spot
   and parallel lights: real/rad_s, spot_s, par_s); with the old one the small preview was
   352 pixels off after a new radial light and is 0 now. REBORN_LIGHT_FALLOFF1.
