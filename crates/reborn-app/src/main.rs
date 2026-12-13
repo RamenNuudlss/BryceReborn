@@ -3573,6 +3573,33 @@ impl App {
                 None => eprintln!("bryce-reborn: can't save {} yet (no object of its kind in the file to copy)", o.name),
             }
         }
+        // Lights made in the session: each a copy of a light of its class from this file or
+        // the library, filled in after the file is laid out (`br3::save_new_light`). Before,
+        // they were left out of the file: the duck with a new radial light, saved and opened
+        // again, had none. A square spotlight is class "C3dPyrLightType" in a file.
+        // REBORN_NOLIGHTSAVE: left out, as before.
+        let mut added_lights: Vec<(usize, u32)> = Vec::new();
+        if !reborn_core::envflag::flag("REBORN_NOLIGHTSAVE") {
+            for (k, l) in scene.lights.iter().enumerate() {
+                let made = fresh || (self.light_file.get(k).copied().flatten().is_none() && self.light_pos.get(k).copied().flatten().is_some());
+                if !made {
+                    continue;
+                }
+                let class = match l.kind {
+                    reborn_core::scene::LightKind::Radial => "C3dSphereLight",
+                    reborn_core::scene::LightKind::Spot => "C3dConeLight",
+                    reborn_core::scene::LightKind::SquareSpot => "C3dPyrLightType",
+                    reborn_core::scene::LightKind::Parallel => "C3dCubeLight",
+                };
+                match reborn_core::br3write::add_object_from(&mut w, Some(&library), class, &l.name) {
+                    Some(ib) => {
+                        reborn_core::br3write::new_light_material(&mut w, ib);
+                        added_lights.push((k, ib));
+                    }
+                    None => eprintln!("bryce-reborn: can't save {} yet (no light of its kind in the file or library to copy)", l.name),
+                }
+            }
+        }
         // Groups made in Bryce Reborn: each becomes a C3dGroupType with its own object list. Only
         // top-level members can move into one (objects already in a file group stay where they are).
         {
@@ -3631,7 +3658,25 @@ impl App {
                 }
             }
         }
-        let data = w.serialize();
+        let mut data = w.serialize();
+        let light_selected = |k: usize| (self.sel_light == Some(k) && self.selected.is_none()) || self.more_lights.contains(&k);
+        if let Ok(comp) = br3::Composite::parse(data.clone()) {
+            for &(k, ib) in &added_lights {
+                if let Some((off, len)) = comp.block_range(ib) {
+                    br3::save_new_light(&mut data, off, len, &scene.lights[k], light_selected(k) && !reborn_core::envflag::flag("REBORN_NOFILESEL"));
+                }
+            }
+            // A file's light is saved selected or not as it is now (the same bit as an
+            // object's). REBORN_NOFILESEL: left as read.
+            if !fresh && !reborn_core::envflag::flag("REBORN_NOFILESEL") && !reborn_core::envflag::flag("REBORN_NOLIGHTSAVE") {
+                for k in 0..scene.lights.len() {
+                    let Some((off, len)) = self.light_file.get(k).copied().flatten().and_then(|b| comp.block_range(b)) else { continue };
+                    if let Some(le) = data.get(off..off + len).and_then(br3::record_endian) {
+                        br3::put_selected_bit(&mut data, off, le, light_selected(k));
+                    }
+                }
+            }
+        }
         // Re-import to locate the new records, then write every placement and material.
         let imp = match br3::import(data.clone()) {
             Ok(i) => i,
@@ -3662,6 +3707,11 @@ impl App {
             }
         }
         let mut out = br3::save_edits(&data, &srcs, &scene.objects);
+        for &(k, ib) in &added_lights {
+            if let Some(tr) = imp.light_blocks.iter().position(|&b| b == ib).and_then(|j| imp.light_tracks.get(j)) {
+                br3::save_light_keys(&mut out, tr, reborn_core::wire::light_record(&scene.lights[k]).1);
+            }
+        }
         let edits: Vec<_> = edits_old.iter().map(|(i, m)| (*i, m, &scene.objects[*i].material)).collect();
         br3::save_materials(&mut out, &data, &srcs, &edits);
         // Family colours that differ from the record's go back with their family number: the one

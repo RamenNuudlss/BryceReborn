@@ -890,8 +890,23 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
   deleted file light's record leaves the file at the next save: that scene with Spotlight 1
   deleted in ours and saved opens in the original with the square spotlight alone, and its
   five Tab steps there and in ours are 0 pixels apart (real/fl3). A file's light with a lit
-  volume object is not deleted. Not done: the save does not write a light's selected bit.
-  REBORN_FILELIGHTS_FIXED.
+  volume object is not deleted. REBORN_FILELIGHTS_FIXED.
+  Lights made in the session are saved. Before, they were left out of the file: the duck with
+  a new radial light, saved and opened again, had none. Each is written as a copy of a light
+  of its class from the file or the Bryce folder's scenes, with the fields and the material
+  the original gives a new one (`br3::save_new_light`, `br3write::new_light_material`: read
+  from real/rad_s, spot_s, sq_s and par_s, the duck saved by the original with each kind).
+  The duck with a new radial light, spotlight or parallel light saved from ours opens in ours
+  as it was (0 pixels) and in the original as the original's own screen after making that
+  light, but for one pixel of the small preview (real/fo_rad, fo_spot, fo_par against
+  real/rad_s, spot_s, par_s s1). A light's selected bit is written too. A new square
+  spotlight is saved only when the file or the library has one to copy (the sample scenes
+  have none): a message says so. A light edited in the Light Lab is saved with a new light's
+  falloff word. REBORN_NOLIGHTSAVE.
+  The file writer no longer moves the document-settings block when records are added: with
+  it moved, the original opened any scene saved from ours with a new object or light in a
+  small 640 x 480 layout (real/fo_sph; real/fo_sph2 with the block left in place opens as
+  usual, the new sphere there, 47 pixels from ours). REBORN_DOCMOVE.
   A new light's falloff is the one the original saves (record flags 0x1100 for radial, spot
   and parallel lights: real/rad_s, spot_s, par_s); with the old one the small preview was
   352 pixels off after a new radial light and is 0 now. REBORN_LIGHT_FALLOFF1.

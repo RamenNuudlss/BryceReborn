@@ -478,6 +478,68 @@ pub fn put_group_selected_bit(d: &mut [u8], on: bool) {
     }
 }
 
+/// Make the record at `r` (`len` bytes: a copy of another light of its class, from
+/// `br3write::add_object_from`) a light made in the app, as the original saves a new one. Real
+/// duck saved with a new radial light, spotlight, square spotlight and parallel light
+/// (real/rad_s, spot_s, sq_s, par_s) holds, in each: word 0x108 = 1; 0x10c = 0x08000040 (radial)
+/// or 0x14000040 (the others) with bit 0 while selected; 0x110 = 0x1100; the matrix at 0x11c
+/// the identity (radial, spot) or twice it (square spot, parallel), zero at 0x164, the identity
+/// at 0x17c and the light's centre at 0x1c4; family 3 at 0x1dc and its yellow (252, 239, 7) at
+/// 0x1e0; zeros from 0x200; 1 at 0x280, the colour as three floats, the intensity (5.0) and 1.0
+/// as doubles at 0x290 and 0x298; zeros to 0x340, the end of a radial light's record; the
+/// others have 1 at 0x340 and zeros after it.
+pub fn save_new_light(out: &mut [u8], r: usize, len: usize, l: &crate::scene::Light, selected: bool) {
+    let Some(le) = out.get(r..r + len).and_then(record_endian) else { return };
+    if len < 0x340 {
+        return;
+    }
+    let put = |out: &mut [u8], o: usize, v: u32| out[r + o..r + o + 4].copy_from_slice(&if le { v.to_le_bytes() } else { v.to_be_bytes() });
+    put(out, 0x108, 1);
+    put(out, 0x10c, if l.kind == crate::scene::LightKind::Radial { 0x0800_0040 } else { 0x1400_0040 } | selected as u32);
+    put(out, 0x110, 0x1100);
+    let (mw, c) = crate::wire::light_record(l);
+    for (i, col) in [mw.x_axis, mw.y_axis, mw.z_axis].iter().enumerate() {
+        for j in 0..3 {
+            put_f64(out, r + 0x11c + 24 * i + 8 * j, col[j] as f64, le);
+            put_f64(out, r + 0x17c + 24 * i + 8 * j, if i == j { 1.0 } else { 0.0 }, le);
+        }
+    }
+    for j in 0..3 {
+        put_f64(out, r + 0x164 + 8 * j, 0.0, le);
+        put_f64(out, r + 0x1c4 + 8 * j, c[j] as f64, le);
+    }
+    let w = l.wire.unwrap_or([252, 239, 7]);
+    put(out, 0x1dc, 3);
+    put(out, 0x1e0, (w[0] as u32) << 16 | (w[1] as u32) << 8 | w[2] as u32);
+    out[r + 0x200..r + 0x280].fill(0);
+    put(out, 0x280, 1);
+    for j in 0..3 {
+        put_f32(out, r + 0x284 + 4 * j, l.color[j], le);
+    }
+    put_f64(out, r + 0x290, l.intensity as f64, le);
+    put_f64(out, r + 0x298, 1.0, le);
+    out[r + 0x2a0..r + len].fill(0);
+    if len >= 0x344 {
+        put(out, 0x340, 1);
+    }
+}
+
+/// The copied tracks of a light written by `save_new_light`: every key of its position track
+/// the light's centre, of its scale track 1 and of its orientation track no turn, as
+/// `save_edits` writes an object's.
+pub fn save_light_keys(out: &mut [u8], tracks: &[Option<(Vec<usize>, bool)>; 3], centre: Vec3) {
+    let q = rows_quat(Mat3::IDENTITY);
+    for (k, t) in tracks.iter().enumerate() {
+        for (off, le) in t.iter().flat_map(|(v, le)| v.iter().map(move |o| (*o, *le))) {
+            match k {
+                0 => (0..3).for_each(|j| put_f64(out, off + 8 * j, centre[j] as f64, le)),
+                1 => (0..4).for_each(|j| put_f64(out, off + 8 * j, q[j] as f64, le)),
+                _ => (0..3).for_each(|j| put_f64(out, off + 8 * j, 1.0, le)),
+            }
+        }
+    }
+}
+
 /// Set or clear the saved-selection bit of the record at `r` in a file (see `selected_bit`).
 pub fn put_selected_bit(out: &mut [u8], r: usize, le: bool, on: bool) {
     let Some(b) = out.get(r + 0x10c..r + 0x110) else { return };
@@ -590,6 +652,9 @@ pub struct Import {
     /// the objects in the file's order, where Tab finds it), and its record's block.
     pub light_order: Vec<usize>,
     pub light_blocks: Vec<u32>,
+    /// Each light's position, orientation and scale tracks' key offsets, where every key holds
+    /// the same value (as `SaveInfo` has them for objects).
+    pub light_tracks: Vec<[Option<(Vec<usize>, bool)>; 3]>,
     /// Objects saved Locked (`locked_bit`).
     pub locked: Vec<usize>,
     /// Key times of each object's placement tracks by block id (SaveInfo::block); the animated
@@ -1730,7 +1795,7 @@ fn put_f32(b: &mut [u8], o: usize, v: f32, le: bool) {
 }
 
 /// Byte order of a non-track record, using the best evidence for its class.
-fn record_le(class: &str, d: &[u8]) -> bool {
+pub(crate) fn record_le(class: &str, d: &[u8]) -> bool {
     match class {
         "C3dBaseSky" => best_endian(d, sky_score),
         "C3dBaseCamera" => best_endian(d, camera_score),
@@ -2509,6 +2574,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
     let mut selected_lights: Vec<usize> = Vec::new();
     let mut light_order: Vec<usize> = Vec::new();
     let mut light_blocks: Vec<u32> = Vec::new();
+    let mut light_tracks: Vec<[Option<(Vec<usize>, bool)>; 3]> = Vec::new();
     let mut cams: Vec<BrCamera> = Vec::new();
     // World centre of every placed object, by runtime pointer (targets of tracking links).
     let mut centres: HashMap<u32, Vec3> = HashMap::new();
@@ -3351,6 +3417,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                         light_ptrs.push(o.ptr);
                         light_order.push(objects.len());
                         light_blocks.push(o.id);
+                        light_tracks.push(obj_tracks.get(&o.id).cloned().unwrap_or([None, None, None]));
                         lights.push(crate::scene::Light { name: o.name.clone(), no_shadow, position, color, intensity, cone, parallel, softness, falloff, gel: None, visible, apex: apex_w, mat: light_mat, mat_frame: (mw, centre), wire: family_colour(&o.data, le),
                             // Every light is drawn: gdb at 0x5d322b on real statue (segprobe.sh) has both of
                             // its cone lights (words 0x110 0x1104) add their 13 segments in the visible pass.
@@ -4079,7 +4146,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
         })
         .collect();
     let box_groups: Vec<u32> = box_tops.iter().map(|t| tops.iter().position(|x| x == t).map_or(0, |k| k as u32 + 1)).collect();
-    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub, wire_only, group_boxes, group_ticks, light_volumes, light_fit, wire_order, light_slots, origin_lines }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, in_director, camera_flags: persp_flags, camera_family: persp_family, camera_hidden: persp_flags.is_some_and(|f| f & 0x14 != 0) && !crate::envflag::flag("REBORN_CAMSHOWN"), path_lines: { let mut seen = std::collections::HashSet::new(); raw.iter().filter(|o| seen.insert(o.ptr) || crate::envflag::flag("REBORN_PATHDUP")).filter_map(|o| { let nodes = path_nodes.get(&o.ptr)?; Some(crate::wire::PathLine { points: (0..=40).map(|k| path_eval(nodes, (nodes.len() - 1) as f64 * k as f64 / 40.0)).collect(), nodes: nodes.len(), colour: family_colour(&o.data, record_le(&o.class, &o.data)) }) }).collect() }, other_camera, view_cameras, sky_chips, info, sky_widgets, object_groups, box_groups, object_chains, box_chains, group_names: raw.iter().filter(|o| o.class == "C3dGroupType").map(|o| (o.ptr, o.name.clone())).collect(), selected, selected_lights, light_order, light_blocks, locked, link_parent, camera_lights, key_times: KEY_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())), track_times: TRACK_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())) })
+    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, jitter_grid: comp.sample_word() == 2, csg_sub, wire_only, group_boxes, group_ticks, light_volumes, light_fit, wire_order, light_slots, origin_lines }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, in_director, camera_flags: persp_flags, camera_family: persp_family, camera_hidden: persp_flags.is_some_and(|f| f & 0x14 != 0) && !crate::envflag::flag("REBORN_CAMSHOWN"), path_lines: { let mut seen = std::collections::HashSet::new(); raw.iter().filter(|o| seen.insert(o.ptr) || crate::envflag::flag("REBORN_PATHDUP")).filter_map(|o| { let nodes = path_nodes.get(&o.ptr)?; Some(crate::wire::PathLine { points: (0..=40).map(|k| path_eval(nodes, (nodes.len() - 1) as f64 * k as f64 / 40.0)).collect(), nodes: nodes.len(), colour: family_colour(&o.data, record_le(&o.class, &o.data)) }) }).collect() }, other_camera, view_cameras, sky_chips, info, sky_widgets, object_groups, box_groups, object_chains, box_chains, group_names: raw.iter().filter(|o| o.class == "C3dGroupType").map(|o| (o.ptr, o.name.clone())).collect(), selected, selected_lights, light_order, light_blocks, light_tracks, locked, link_parent, camera_lights, key_times: KEY_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())), track_times: TRACK_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())) })
 }
 
 /// Terrain record: 900-byte header then an N×N grid of 16-bit heights.

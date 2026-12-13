@@ -381,7 +381,10 @@ falloff still have to be decoded and calibrated.
 * **Header.**
   * 0x24c: table bytes (12 × capacity)
   * 0x260: id capacity (128 × tables)
-  * 0x264: last id (always the 416-byte document block in Bryce's files)
+  * 0x264: last id (always the 416-byte document block in Bryce's files; Bryce does not find
+    the document block through it: a file from ours with records added and that block moved up
+    to the new last id opens in a small 640 x 480 layout, with the block left at its old id
+    it opens as usual: real/fo_sph, fo_sph2. The writer no longer moves it; REBORN_DOCMOVE)
   * 0x268: 128 (entries per table)
 * **Class-list entries** (60 bytes):
   * bytes 0–12: ptr, header id, record id

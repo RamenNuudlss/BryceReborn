@@ -131,9 +131,14 @@ impl Writer {
 
     /// Serialise: header, then tables and blocks in layout order, with offsets filled in.
     pub fn serialize(&self) -> Vec<u8> {
-        // Bryce reads the document-settings block at the header's "last id": when new ids were
-        // allocated above it, move that block up to stay last.
-        if !crate::envflag::flag("REBORN_NODOCMOVE") {
+        // The document-settings block stays where it is when new ids are allocated above it.
+        // Real Bryce 3D opening the duck saved from ours with a new sphere: with the block
+        // moved up to the new last id (as Bryce's own files have it last) it lays the whole
+        // interface out small, 640 x 480 with a reduced document, as if it had no document
+        // settings (real/fo_sph, fo_rad, fo_spot, fo_par); with the block left at its id the
+        // layout is the usual one and the new sphere is there (real/fo_sph2).
+        // REBORN_DOCMOVE: moved up to stay last, as before.
+        if crate::envflag::flag("REBORN_DOCMOVE") && !crate::envflag::flag("REBORN_NODOCMOVE") {
             let last = be32(&self.header, 0x264);
             if self.allocated > last && self.blocks.contains_key(&last) {
                 let mut w2 = Writer { header: self.header.clone(), blocks: self.blocks.clone(), used: self.used.clone(), order: self.order.clone(), ntables: self.ntables, allocated: self.allocated, anchor: None };
@@ -498,6 +503,43 @@ pub fn add_object_from(w: &mut Writer, library: Option<&[Writer]>, class: &str, 
     w.put_block(root.ib, &rl);
     w.set_list_count(&root, n + 1);
     Some(ib)
+}
+
+/// Make the material of the light whose record is block `light` a new light's. Real duck saved
+/// with a new radial light and with a new spotlight (real/rad_s, spot_s) has the same 976-byte
+/// C3dBaseMaterial for both: words 0 and 4 = 1, 0x108 = 1, 0x10c = 0x10004; the colours at
+/// 0x12c, 0x164, 0x19c and 0x20c white and the one at 0x1d4 (0.8, 0.8, 0.8); the values 1.0 at
+/// 0x244, 0.1965 (0x3e49374c) at 0x26c and 0.5 at 0x2bc; 1.0 at 0x368, 0x36c, 0x370, 0x374 and
+/// 0x37c and 0.75 at 0x380; nothing else from 0x108 on. A light's colour is multiplied by its
+/// material's (br3.rs), so a copy of another light's material tinted the new one.
+pub fn new_light_material(w: &mut Writer, light: u32) -> bool {
+    let rec = w.block(light).to_vec();
+    let Some(le) = crate::br3::record_endian(&rec) else { return false };
+    if rec.len() < OBJ_MATERIAL + 4 {
+        return false;
+    }
+    let p = if le { le32(&rec, OBJ_MATERIAL) } else { be32(&rec, OBJ_MATERIAL) };
+    let Some(mi) = w.instances().get("C3dBaseMaterial").and_then(|v| v.iter().find(|i| i.ptr == p).copied()) else { return false };
+    let mut m = w.block(mi.ib).to_vec();
+    if m.len() < 0x384 {
+        return false;
+    }
+    let mle = crate::br3::record_le("C3dBaseMaterial", &m);
+    let put = |m: &mut [u8], o: usize, v: u32| m[o..o + 4].copy_from_slice(&if mle { v.to_le_bytes() } else { v.to_be_bytes() });
+    m[0x108..].fill(0);
+    for (o, v) in [(0x0, 1), (0x4, 1), (0x108, 1), (0x10c, 0x10004)] {
+        put(&mut m, o, v);
+    }
+    let one = 1.0f32.to_bits();
+    for o in [0x12c, 0x164, 0x19c, 0x20c] {
+        (0..3).for_each(|j| put(&mut m, o + 4 * j, one));
+    }
+    (0..3).for_each(|j| put(&mut m, 0x1d4 + 4 * j, 0.8f32.to_bits()));
+    for (o, v) in [(0x244, one), (0x26c, 0x3e49374c), (0x2bc, 0.5f32.to_bits()), (0x368, one), (0x36c, one), (0x370, one), (0x374, one), (0x37c, one), (0x380, 0.75f32.to_bits())] {
+        put(&mut m, o, v);
+    }
+    w.put_block(mi.ib, &m);
+    true
 }
 
 /// Group the top-level objects whose records are blocks `members` under a new C3dGroupType named
