@@ -2919,6 +2919,14 @@ is white already. form.rs now fills each field's rect white before its text
 pixels more than 3 levels off in the dialog: 1,400 -> 383 (any difference 1,786 -> 768); what is
 left is the digits themselves (the Windows font against wine's) and OK / Cancel (86).
 
+OK and Cancel: Document Setup's "ok normal" / "cancel normal" pictures hold their glyph already
+over the strip's grey 113, with an alpha plane beside it (e.g. 139,139,139 alpha 106), and their
+imels are at full opacity without UseAlpha (1.0, flags 0x7800), which Axiom copies (BlendIVs).
+Ours blended them by that alpha again, thinning the edges (123 where real has 139). Copied now:
+the bottom strip against the original 155 differing pixels -> 0; the whole dialog 768 -> 613, all
+of them in the four fields' digits. Animation Setup's buttons (imel weight 0) are drawn as before
+and were exact already. REBORN_FORM_OKBLEND: blended always.
+
 ## Live mouse test, second pass (2026-12-11)
 
 - **A stuck drawn menu.** With the native bar hidden, a click on the top 14 rows opened our drawn

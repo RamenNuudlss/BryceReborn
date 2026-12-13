@@ -154,7 +154,18 @@ impl Form {
         for (b, face) in [(&ok, "ok normal"), (&cancel, "cancel normal")] {
             if let (Some(e), Some(i)) = (ui.elements.iter().find(|e| &e.name == b), ui.images.get(face)) {
                 if !ui.images.contains_key(b.as_str()) {
-                    blit(&mut bg.px, bg.w, bg.h, i, e.rect.left, e.rect.top);
+                    // An imel at full opacity without UseAlpha (flags bit 8) copies its picture
+                    // (Axiom BlendIVs, `ui::blit_k`): Document Setup's OK and Cancel (1.0, 0x7800)
+                    // carry their own grey 113 under soft edges, and blending them by their alpha
+                    // again thinned the edges (real 139 / 167 / 161 where ours had 123 / 163 /
+                    // 151). Other files' buttons (Animation Setup: weight 0) are drawn as before,
+                    // where they already match. REBORN_FORM_OKBLEND: blended always.
+                    let copy = e.imel.is_some_and(|(o, f)| f & 0x100 == 0 && reborn_core::ui::opacity_weight(o) == 256) && !reborn_core::envflag::flag("REBORN_FORM_OKBLEND");
+                    if copy {
+                        reborn_core::ui::blit_alpha(&mut bg.px, bg.w, bg.h, i, e.rect.left, e.rect.top, reborn_core::ui::OPAQUE);
+                    } else {
+                        blit(&mut bg.px, bg.w, bg.h, i, e.rect.left, e.rect.top);
+                    }
                 }
             }
         }
