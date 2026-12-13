@@ -144,9 +144,10 @@ impl Attrs {
         }
         let old = reborn_core::envflag::flag("REBORN_ATTR_OLDTEXT");
         // "Absolute Coordinates" beside the menu triangle, greyed (real: 114 px of bold text ending
-        // at x 198 of the dialog).
+        // at x 198 of the dialog). Its ink is 191: the 151 full-ink pixels of real/attr s2 are
+        // 191 where the 200 used before put 200 (REBORN_ATTR_ABS200: 200).
         if let (false, Some(r)) = (old, self.rect("hierarchy text")) {
-            ftext(px, [ox + r.0, oy + r.1, ox + 200, oy + r.3], "Absolute Coordinates", "helvetica bold", 11.0, 0xffc8c8c8, 0x20);
+            ftext(px, [ox + r.0, oy + r.1, ox + 200, oy + r.3], "Absolute Coordinates", "helvetica bold", 11.0, if reborn_core::envflag::flag("REBORN_ATTR_ABS200") { 0xffc8c8c8 } else { 0xffbfbfbf }, 0x20);
         }
         // Fields are white with small centred text; the name is selected when the dialog opens.
         if let Some(r) = self.rect("object name") {

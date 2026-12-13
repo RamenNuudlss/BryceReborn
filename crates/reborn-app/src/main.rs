@@ -1136,7 +1136,15 @@ impl Workspace {
             }
             for (name, cx, cy, fam) in &self.chiclets {
                 if let Some(i) = self.docwin.as_ref().and_then(|d| d.images.get(&format!("{name} chiclet"))) {
-                    blit(&mut px, sw, sh, i, *cx, *cy);
+                    // A chiclet's opaque pixels show the picture's own values: composing the five
+                    // of a new ellipsoid in order over the view, the original's column (real/attr
+                    // s1, 1,139 pixels) differs in 9 pixels this way and in 217 with the packed
+                    // blend, which takes a level off wherever alpha is 255. REBORN_CHIC_BLEND: that.
+                    if reborn_core::envflag::flag("REBORN_CHIC_BLEND") {
+                        blit(&mut px, sw, sh, i, *cx, *cy);
+                    } else {
+                        reborn_core::ui::blit_exact255(&mut px, sw, sh, i, *cx, *cy);
+                    }
                 }
                 if *name == "family" {
                     // The family colour fills the 8 x 8 swatch at (3, 3) (85 grey for the default
@@ -8679,11 +8687,33 @@ impl App {
             }
             lab.draw(&mut px, ws_w(), ws_h(), lab_x(), lab_y(), &|p, x, y, s, c| text(p, x, y, s, c), &|p, r, s, f, size, argb, flags| self.ws.ftext(p, r, s, f, size, argb, flags));
         }
+        // The chiclet a popup hangs off wears a white frame while the popup is up: 10 x 10, one
+        // pixel wide, 2 px inside the chiclet's corner (real/attr and real/fam, s2 against s1:
+        // those 36 pixels are all that changes outside the popup and its shadow, pointer parked
+        // away). REBORN_CHIC_NOFRAME: none.
+        let frame = |px: &mut [[u8; 4]], name: &str| {
+            if reborn_core::envflag::flag("REBORN_CHIC_NOFRAME") {
+                return;
+            }
+            if let Some(c) = self.ws.chiclets.iter().find(|c| c.0 == name) {
+                for i in 0..10 {
+                    for (x, y) in [(c.1 + 2 + i, c.2 + 2), (c.1 + 2 + i, c.2 + 11), (c.1 + 2, c.2 + 2 + i), (c.1 + 11, c.2 + 2 + i)] {
+                        if x >= 0 && y >= 0 && x < ws_w() as i32 && y < ws_h() as i32 {
+                            px[y as usize * ws_w() + x as usize] = [255, 255, 255, 255];
+                        }
+                    }
+                }
+            }
+        };
         if let Some((f, x, y)) = &self.family {
+            frame(&mut px, "family");
             drop_shadow(&self.bryce, &mut px, ws_w(), ws_h(), (*x, *y, family::W, family::H));
             f.draw(&mut px, ws_w(), ws_h(), *x, *y, &|p, r, s, f, size, argb, flags| self.ws.ftext(p, r, s, f, size, argb, flags));
         }
         if let Some(a) = &self.attrs {
+            if ATTR_AT.lock().is_ok_and(|g| g.is_some()) {
+                frame(&mut px, "attr");
+            }
             drop_shadow(&self.bryce, &mut px, ws_w(), ws_h(), (attr_x(), attr_y(), attrs::W, attrs::H));
             a.draw(&mut px, ws_w(), ws_h(), attr_x(), attr_y(), &|p, x, y, s, c| text(p, x, y, s, c), &|p, r, s, f, size, argb, flags| self.ws.ftext(p, r, s, f, size, argb, flags));
         }

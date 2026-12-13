@@ -704,6 +704,19 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
   its top (real/selplain, duck's skull selected, one capture; REBORN_CHIC_TOP2: 2). Column
   mean difference from real 1.8. The anchor corner rests on one capture. REBORN_NOCHICLETS hides
   them.
+  Their opaque pixels are the pictures' own values (copied, not put through the packed blend
+  that takes a level off at alpha 255): on a new ellipsoid's five chiclets (real/attr s1,
+  1,139 pixels) 217 pixels differed by one level before and 9 do now, at translucent edges
+  over wire lines. REBORN_CHIC_BLEND: as before.
+  While the Object Attributes or Family popup opened from a chiclet is up, that chiclet wears
+  a white frame, 10 x 10 and one pixel wide, 2 px inside its corner (real/attr and real/fam:
+  with the pointer parked away, those 36 pixels are all that changes outside the popup and
+  its shadow). REBORN_CHIC_NOFRAME: none. Both popups' shadows follow the dialogs' rule (see
+  the drop shadow notes): against the original no pixel of either shadow margin is more than
+  3 levels off. Whole screen against the original, pixels over 3 levels: new ellipsoid 0
+  (any difference 2,158 -> 1,950), Family popup 279 -> 243 (its caption's system font),
+  Object Attributes 1,428 -> 951 (field digits and the name's selection), of which 477 were
+  the "Absolute Coordinates" label, whose ink is 191 and was drawn 200 (REBORN_ATTR_ABS200).
 * **A selected mesh** (real duck, the skull picked at screen (660, 560), real/selplain; whole
   screen 22,761 pixels more than 3 levels off before):
   * The selection's red is 0xff0000 before the depth fade (gdb at the rasteriser 0x5e1490,
