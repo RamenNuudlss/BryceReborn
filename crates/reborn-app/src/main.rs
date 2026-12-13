@@ -745,8 +745,16 @@ impl Workspace {
         // (real/asetpen, breakpoint at Axiom 0x1008a1ff); their values do not. Those keep the
         // generic rasterizer and pen below.
         if !reborn_core::envflag::flag("REBORN_TEXT_OLDRASTER") && flags & 0x8000_0000 == 0 {
-            let (il, it, ir, _) = f.ink_box(s, size);
+            let (il, it, ir, ib) = f.ink_box(s, size);
             let iw = ir - il;
+            // Flag 0x4000_0000 (ours): the ink box centred in the rect's height, its height taken
+            // up to a whole pixel (the dialogs' rows and titles, form.rs). Measured on
+            // real/dset_duck/s1.png from the stems' first and last rows: the render-resolution
+            // rows (rect 15 high, ink 8.78) have their ink's top 3.01 px below the rect's top,
+            // the title (16 high, ink 11.8) 1.98: (15 - 9) / 2 and (16 - 12) / 2. draw_axiom's
+            // baseline is half a pixel above the drawn one (the old rows: 10.55 given, 11.06
+            // drawn), hence the 0.5.
+            let top = if flags & 0x4000_0000 != 0 { r[1] as f32 + ((r[3] - r[1]) as f32 - (ib - it).ceil()) / 2.0 - 0.5 } else { r[1] as f32 };
             let centre = flags & 0x80 != 0 && (flags & 0x50 != 0 || flags & 0x20 == 0 || reborn_core::envflag::flag("REBORN_TEXT_CENTRE80"));
             let x0 = if centre {
                 r[0] as f32 + ((r[2] - r[0]) as f32 - iw) / 2.0
@@ -756,7 +764,7 @@ impl Workspace {
                 r[0] as f32
             }
             .floor();
-            f.draw_axiom(px, ws_w(), ws_h(), x0 - il, r[1] as f32 - it, s, size, argb, [i32::MIN, i32::MIN, i32::MAX, i32::MAX]);
+            f.draw_axiom(px, ws_w(), ws_h(), x0 - il, top - it, s, size, argb, [i32::MIN, i32::MIN, i32::MAX, i32::MAX]);
             return true;
         }
         let x = if flags & 0x80 != 0 {

@@ -2793,6 +2793,21 @@ the preview fit.
   text in real: with Animation Setup open (real/asetpen.sh, breakpoint on COutlineFont::Draw)
   only "Current" reaches Draw, so the fields (ftext flag 0x8000_0000, ours) keep the generic
   rasterizer. What real draws them with is not identified.
+  Dialog rows and titles are centred in their rect's height, not top-aligned. Measured on
+  real/dset_duck/s1.png from the first and last rows of the stems: the render-resolution
+  rows (rect 15 high, size 12, ink 8.78 high) have their ink's top 3.01 px below the rect's
+  top, the title (16 high, size 16, ink 11.8) 1.98 px; that is (15 - 9) / 2 and
+  (16 - 12) / 2, the ink's height taken up to a whole pixel (`ftext` flag 0x4000_0000).
+  Ours had the rows' ink 2 px down and the title's on the rect's top (half a pixel and a
+  pixel and a half high). Against the original with the same title ("shot"): title 346
+  differing pixels -> 0; rows 3,270 -> 316, none more than 3 levels (3,024 before); whole
+  dialog more than 3 levels 4,765 -> 1,400 (what is left is the edit fields and OK / Cancel).
+  Which labels centre is inferred from three: ixtx flags with bits 0 and 1 and none of 0x1c
+  (the rows' 0x63, the title's 0xa3); Animation Setup's "Current" (0xfc) is exact with its
+  ink's top on the rect's and stays so (613 pixels there before and after, all in the
+  fields). REBORN_FORM_ROWTOP2 and REBORN_FORM_LABELTOP: as before.
+  The on row's text is 149 grey on its black bar in real (stems 149 on 0; the other rows
+  105 on 233), not the ee grey drawn before (REBORN_FORM_ROWWHITE=ffeeeeee).
 
 - **View memory dots from the file.** The control palette's eight dots light ("view dot full") for
   the memories a scene file stores (br3 `Composite::memory_views`): root object list slots 8..15

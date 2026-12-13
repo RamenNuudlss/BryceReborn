@@ -562,18 +562,25 @@ impl Form {
                     }
                 }
                 if let Some(st) = style {
-                    let white = std::env::var("REBORN_FORM_ROWWHITE").ok().and_then(|v| u32::from_str_radix(&v, 16).ok()).unwrap_or(0xffee_eeee);
+                    // The on row's text is 149 grey on the black bar (real/dset_duck/s1.png, row
+                    // "1 : 0.50": stems 149, 149, 149 on 0; the other rows 105 on 233). It was
+                    // drawn ee grey here: REBORN_FORM_ROWWHITE=ffeeeeee.
+                    let white = std::env::var("REBORN_FORM_ROWWHITE").ok().and_then(|v| u32::from_str_radix(&v, 16).ok()).unwrap_or(0xff95_9595);
                     let argb = if on { white } else { st.argb };
-                    // On-row text peaks at 236 on the real capture (not 255): ee grey.
                     // Glyphs y 198..206 / x 26..241 on the real "render res 0" row (20,195-248,210).
                     // Right edge 3 px in: with ftext's ink-box placement (ink 3 px inside the
                     // rect) the sizes column fits real/dset_duck/s1.png best there (mean error over
                     // the column 11.8 -> 5.0; 4 px in fitted the old advance-width pen).
                     // REBORN_FORM_ROWRIGHT4 keeps 4.
                     let rin = if reborn_core::envflag::flag("REBORN_FORM_ROWRIGHT4") { 4 } else { 3 };
-                    let t = [rr[0] + 5, rr[1] + 2, rr[2] - rin, rr[3] + 2];
-                    ft(px, t, ixtx.map_or("", |x| x.0.as_str()), &st.font, st.size, argb, 0);
-                    ft(px, t, l, &st.font, st.size, argb, 0x20);
+                    // The text's ink is centred in the row's height (`ftext` flag 0x4000_0000):
+                    // on the real capture every row's ink sits 0.53 to 0.57 px
+                    // below a whole-pixel top 2 px down (centroids of both columns, seven rows;
+                    // the "1" stems cover 0.95 of their first row and 0.57 of their last, ours
+                    // 0.44 and 0.07). REBORN_FORM_ROWTOP2: the ink's top 2 px down, as before.
+                    let (t, v) = if reborn_core::envflag::flag("REBORN_FORM_ROWTOP2") { ([rr[0] + 5, rr[1] + 2, rr[2] - rin, rr[3] + 2], 0) } else { ([rr[0] + 5, rr[1], rr[2] - rin, rr[3]], 0x4000_0000) };
+                    ft(px, t, ixtx.map_or("", |x| x.0.as_str()), &st.font, st.size, argb, v);
+                    ft(px, t, l, &st.font, st.size, argb, 0x20 | v);
                 }
                 continue;
             }
@@ -581,6 +588,13 @@ impl Form {
             // labels (doc title 0xa3 centred; "text mode" 0xfc and the rows' 0x63 left).
             let centre = ixtx.map_or(0, |t| if t.2 & 0xc0 == 0x80 { 0x80 } else { 0 });
             let centre = if reborn_core::envflag::flag("REBORN_FORM_LEFTLABEL") { 0 } else { centre };
+            // Centred in the rect's height as the rows are, where the ixtx flags have bits 0 and
+            // 1 and none of 0x1c: the real Document Setup title (0xa3; baseline 13.48 px below
+            // its rect's top, ours 12.0 with the ink's top on the rect's) and the rows (0x63)
+            // are; Animation Setup's "Current" (0xfc) is exact with its ink's top on the rect's.
+            // Inferred from those three. REBORN_FORM_LABELTOP: all as before.
+            let mid = ixtx.is_some_and(|t| t.2 & 0x1f == 3) && !reborn_core::envflag::flag("REBORN_FORM_LABELTOP");
+            let centre = centre | if mid { 0x4000_0000 } else { 0 };
             match style {
                 Some(st) if ft(px, rr, l, &st.font, st.size, st.argb, centre) => {}
                 _ => text(px, rr[0] + 16, rr[1] + (r.3 - r.1 - 8) / 2, l, [40, 40, 40, 255]),
