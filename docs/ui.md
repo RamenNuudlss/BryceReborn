@@ -1031,11 +1031,37 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
     tag 'slab' (`br3write::add_slab`).
     Not known: how long the icon must be held. Under Wine a 0.05 s press makes the plane
     and presses of 0.15 s and longer open the menu (real/sl_t); ours opens it after 0.1 s.
-    In the saved record ours keeps the size in the second matrix and the height in single
-    precision, as for the planes.
     REBORN_NOSLABMENU (a press makes the plane at once, as before), REBORN_PLANE_HOLD_MS,
     REBORN_NOSLABSAVE, REBORN_SLAB_POLYS6, REBORN_WIRE_SLABTOPGRID. Script:
     `create:water slab`, `planemenu:water plane` then `popup:Volume`.
+  * **A new object is saved as the original saves it.** In the original's own saves of the
+    duck with one new object (real/ns_*, sv_*: 25 kinds) the record's first matrix holds the
+    whole shape, the second is the identity and the centre is a double (a plane's height
+    1.0000012512588885), with a position key of the centre, a scale key of ones and an
+    orientation key (0, 0, 0, 1). Ours kept the copied record's first matrix, put the rest
+    in the second and wrote single precision (a water plane: first matrix 1, second
+    0.40000003576278687, height 1.2512589364632731e-06 for a slab's 1.251258888515885e-06).
+    While a new object is still as it was made, ours now writes the original's values
+    (`br3::save_as_made`; the table in `App::create`, with the rounding the original's
+    quarter turns leave, e.g. -1.0347278589506459e-13): for all 25 kinds the twelve doubles
+    of each matrix and centre equal the original's (`$TEMP/ui/madecmp.sh`), and ours' save
+    opened again in ours against the new object is 0 pixels (the water and cloud planes and
+    slabs differ in the small preview alone). Moved, turned or resized objects are saved
+    as before. Not covered: a plain sphere and an ellipsoid (no capture) and a stone's
+    centre (single precision). REBORN_NEWREC_M2: as before.
+  * **A 2D disk is class "C3dCircle".** The original's saves of a new 2D disk have that
+    class and the root tag 'circ' (real/ns_hdk, ns_vdk). Ours looked for a "C3dDisk", which
+    no file has: the original's disks were left out when its files were opened (ours
+    opening real/ns_hdk and ns_vdk against ours' own new disk: 660 and 548 pixels, now 0),
+    and ours' disks were saved as flattened cylinders. REBORN_NOCIRCLE.
+  * **Pyramids, 2D faces and 2D disks are saved from any plain primitive's record.** The
+    original's new sphere, cube, cone, cylinder, plane, slab, pyramid, 2D face and 2D disk
+    have the same 640-byte record but for name, pointers, matrices and family words; the
+    class and the root tag tell them apart (`br3write::add_primitive`). Before, "can't save
+    Pyramid 1 yet" left a new pyramid out of the duck. Ours' saves of a new pyramid, a
+    stretched pyramid, a flat and a standing 2D disk and a squashed sphere, opened in the
+    original against the original's own: 1 pixel on the whole screen each, 0 in the
+    document and the status text (real/fo_made_*). REBORN_NOPRIMFROM.
   * **A new terrain is the original's own.** Its generator (Bryce 3D.exe 0x555800, 0x555b70
     and five helpers) is ported from the disassembly (`terrain::HeightField::bryce_new`): an
     8 x 8 grid of the C library's rand(), doubled four times with noise that grows with

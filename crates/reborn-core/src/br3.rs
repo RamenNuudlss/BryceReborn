@@ -2146,7 +2146,7 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
     (out, applied)
 }
 
-const PLACED: &[&str] = &["C3dTorusType", "C3dSphere", "C3dCube", "C3dSlab", "C3dCylinder", "C3dCone", "C3dPlane", "C3dHeightField", "C3dTriMeshType2", "C3dSquare", "C3dDisk", "C3dPyramid"];
+const PLACED: &[&str] = &["C3dTorusType", "C3dSphere", "C3dCube", "C3dSlab", "C3dCylinder", "C3dCone", "C3dPlane", "C3dHeightField", "C3dTriMeshType2", "C3dSquare", "C3dDisk", "C3dCircle", "C3dPyramid"];
 
 /// Build a renderable scene from a .br3 file.
 /// A group's box in its own frame, Bryce's way (0x54fb70): its direct children's boxes (an object
@@ -3114,8 +3114,13 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                     "C3dPlane" => Shape::Plane { y: 0.0 },
                     // 2D faces: a square / disc in the local y = 0 plane (size not yet checked in Bryce).
                     "C3dSquare" if !crate::envflag::flag("REBORN_NOSQUARE") => Shape::Square,
-                    "C3dDisk" if !crate::envflag::flag("REBORN_NOSQUARE") => Shape::Disk,
-                    "C3dSquare" | "C3dDisk" => continue,
+                    // The original's 2D disk is class "C3dCircle" (its save of the duck with a new
+                    // one, real/ns_hdk, ns_vdk; root-list tag 'circ'). Ours looked for a
+                    // "C3dDisk", which no file has, so the original's disks were left out.
+                    // REBORN_NOCIRCLE: left out, as before.
+                    "C3dCircle" if crate::envflag::flag("REBORN_NOCIRCLE") => continue,
+                    "C3dDisk" | "C3dCircle" if !crate::envflag::flag("REBORN_NOSQUARE") => Shape::Disk,
+                    "C3dSquare" | "C3dDisk" | "C3dCircle" => continue,
                     "C3dTriMeshType2" => {
                         let Some(mesh) = trimesh(&r) else {
                             *skipped.entry("C3dTriMeshType2 (bad layout)".into()).or_default() += 1;
@@ -3716,7 +3721,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                 "C3dCone" | "C3dCylinder" | "C3dConeLight" | "C3dCylinderLight" => 32,
                 "C3dCube" | "C3dPyramid" | "C3dCubeLight" | "C3dPyramidLight" => 6,
                 "C3dSlab" => 2,
-                "C3dPlane" | "C3dSquare" | "C3dDisk" | "C3dPath" => 1,
+                "C3dPlane" | "C3dSquare" | "C3dDisk" | "C3dCircle" | "C3dPath" => 1,
                 "C3dSunLight" | "C3dGroupType" => 0,
                 // 2·side² (0x551620: two triangles per grid cell, side from the grid image).
                 "C3dHeightField" => record_endian(&o.data).and_then(|le| heightfield(&Rec { d: &o.data, le })).map_or(0, |f| 2 * (f.res as u64).pow(2)),
@@ -4731,6 +4736,41 @@ pub fn save_edits(source: &[u8], sources: &[Option<SaveInfo>], objects: &[Object
         }
     }
     out
+}
+
+/// A new object's record as the original writes one: every new object of the Create palette
+/// has its whole shape matrix in the first matrix (0x11c), nothing at 0x164, the identity
+/// in the second (0x17c) and its centre at 0x1c4, with a position key of the centre, a scale
+/// key of ones and an orientation key (0, 0, 0, 1) (real/ns_*: 30 saves of the duck with one
+/// new object each). `save_edits` keeps a copied record's first matrix and puts the rest in
+/// the second, in single precision.
+pub fn save_as_made(out: &mut [u8], s: &SaveInfo, m1: &[f64; 9], t2: &[f64; 3]) {
+    if s.group.is_some() || s.record + 0x1dc > out.len() {
+        return;
+    }
+    for k in 0..9 {
+        put_f64(out, s.record + 0x11c + 8 * k, m1[k], s.le);
+        put_f64(out, s.record + 0x17c + 8 * k, if k % 4 == 0 { 1.0 } else { 0.0 }, s.le);
+    }
+    for j in 0..3 {
+        put_f64(out, s.record + 0x164 + 8 * j, 0.0, s.le);
+        put_f64(out, s.record + 0x1c4 + 8 * j, t2[j], s.le);
+    }
+    for (off, le) in s.position.iter().flat_map(|(v, le)| v.iter().map(move |o| (*o, *le))) {
+        for j in 0..3 {
+            put_f64(out, off + 8 * j, t2[j], le);
+        }
+    }
+    for (off, le) in s.scale.iter().flat_map(|(v, le)| v.iter().map(move |o| (*o, *le))) {
+        for j in 0..3 {
+            put_f64(out, off + 8 * j, 1.0, le);
+        }
+    }
+    for (off, le) in s.orient.iter().flat_map(|(v, le)| v.iter().map(move |o| (*o, *le))) {
+        for j in 0..4 {
+            put_f64(out, off + 8 * j, if j == 3 { 1.0 } else { 0.0 }, le);
+        }
+    }
 }
 
 #[cfg(test)]

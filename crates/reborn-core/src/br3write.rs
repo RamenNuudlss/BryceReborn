@@ -309,7 +309,7 @@ pub fn class_for(shape: &crate::scene::Shape) -> Option<&'static str> {
         Shape::Cone => "C3dCone",
         Shape::Torus { .. } => "C3dTorusType",
         Shape::Plane { .. } => "C3dPlane",
-        Shape::Disk => "C3dDisk",
+        Shape::Disk => "C3dCircle",
         Shape::Square => "C3dSquare",
         // A copied height-field record gets the object's own grid written in afterwards.
         Shape::Terrain(_) => "C3dHeightField",
@@ -406,6 +406,30 @@ pub fn add_object(w: &mut Writer, class: &str, name: &str) -> Option<u32> {
 
 pub fn add_object_from(w: &mut Writer, library: Option<&[Writer]>, class: &str, name: &str) -> Option<u32> {
     add_object_as(w, library, class, name, None)
+}
+
+/// A new plain primitive of a class neither this file nor the library has an object of,
+/// written from another plain primitive's record. The original's new sphere, cube, cone,
+/// cylinder, plane, slab, pyramid, 2D face and 2D disk have the same 640-byte record but for
+/// name, pointers, matrices and the family words (real/ns_cub, ns_ssp, ns_con, ns_cyl,
+/// ns_gn2, ns_pyr, ns_hfa, ns_hdk, sv_gnd compared word by word); what tells them apart is
+/// the class and the root-list tag ('sphr', 'cube', 'cone', 'cylr', 'plne', 'slab', 'pyra',
+/// 'sqre', 'circ'). Before, a new pyramid was left out of the file ("can't save Pyramid 1
+/// yet") and a 2D disk went in as a flattened cylinder. REBORN_NOPRIMFROM: as before.
+pub fn add_primitive(w: &mut Writer, library: Option<&[Writer]>, class: &str, name: &str) -> Option<u32> {
+    const KINDS: [(&str, [u8; 4]); 9] = [
+        ("C3dSphere", *b"sphr"), ("C3dCube", *b"cube"), ("C3dCone", *b"cone"), ("C3dCylinder", *b"cylr"), ("C3dPlane", *b"plne"),
+        ("C3dSlab", *b"slab"), ("C3dPyramid", *b"pyra"), ("C3dSquare", *b"sqre"), ("C3dCircle", *b"circ"),
+    ];
+    if let Some(ib) = add_object_from(w, library, class, name) {
+        return Some(ib);
+    }
+    let tag = KINDS.iter().find(|(c, _)| *c == class)?.1;
+    if crate::envflag::flag("REBORN_NOPRIMFROM") {
+        return None;
+    }
+    let from = KINDS.iter().map(|(c, _)| *c).find(|c| *c != class && w.instances().get(*c).is_some_and(|v| v.iter().any(|i| w.block(i.ib).len() == 640)))?;
+    add_object_as(w, library, from, name, Some((class, tag)))
 }
 
 /// A new slab, written from a plane's record: the original's own new slab and new plane from
@@ -845,7 +869,7 @@ mod tests {
 pub fn strip_scene(w: &mut Writer) {
     const GONE: &[&str] = &[
         "C3dTorusType", "C3dSphere", "C3dCube", "C3dSlab", "C3dCylinder", "C3dCone", "C3dPlane", "C3dHeightField", "C3dTriMeshType2",
-        "C3dSphereLight", "C3dConeLight", "C3dCubeLight", "C3dParallelLight", "C3dGroupType", "C3dObjList", "C3dPyramid", "C3dDisk", "C3dSquare",
+        "C3dSphereLight", "C3dConeLight", "C3dCubeLight", "C3dParallelLight", "C3dGroupType", "C3dObjList", "C3dPyramid", "C3dDisk", "C3dCircle", "C3dSquare",
     ];
     let inst = w.instances();
     // Root list keeps only the cameras.
