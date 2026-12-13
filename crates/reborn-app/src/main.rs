@@ -2409,7 +2409,9 @@ impl App {
         // is gone (s5). REBORN_EDIT_SINGLE: only for one object, as before.
         let meshes = sel.len() > 1 && !reborn_core::envflag::flag("REBORN_EDIT_SINGLE") && !reborn_core::envflag::flag("REBORN_NOMESHEDIT") && sel.iter().all(|&i| scene.objects.get(i).is_some_and(|o| matches!(o.shape, Shape::Mesh(_))));
         let meshes = (meshes && ml.is_empty()) || (sel.is_empty() && !ml.is_empty());
-        if meshes || light.is_some() || (sel.len() == 1 && ml.is_empty() && first.is_some_and(|o| matches!(o.shape, Shape::Terrain(_) | Shape::Torus { .. }) || (matches!(o.shape, Shape::Mesh(_)) && !reborn_core::envflag::flag("REBORN_NOMESHEDIT")))) {
+        if meshes || light.is_some() || (sel.len() == 1 && ml.is_empty() && first.is_some_and(|o| matches!(o.shape, Shape::Terrain(_) | Shape::Torus { .. }) || (matches!(&o.shape, Shape::Mesh(m) if m.primitive != Some("C3dPyramid") || reborn_core::envflag::flag("REBORN_PYR_EDIT")) && !reborn_core::envflag::flag("REBORN_NOMESHEDIT")))) {
+            // (A pyramid has no Edit button: the duck with a new pyramid selected shows A,
+            // the family, link, target and M only, real/nw_pyr s1. REBORN_PYR_EDIT: shown.)
             names.push("edit");
         }
         let g = sel.first().and_then(|&i| self.groups.get(i)).copied().unwrap_or(0);
@@ -2851,6 +2853,8 @@ impl App {
                 // REBORN_TORUS=<ring>,<tube> and REBORN_TORUS_ROT=none|z for other shapes.
                 (Shape::Torus { ring: t.first().copied().unwrap_or(0.375), tube: t.get(1).copied().unwrap_or(0.125) }, Vec3::splat(2.0))
             }
+            // The palette's "tuboid" is a cylinder lying along x (real/ns_lcy: "Cylinder 1").
+            "tuboid" if !reborn_core::envflag::flag("REBORN_NEW_OLDSHAPES") => (Shape::Cylinder, Vec3::splat(2.0)),
             "tuboid" => (Shape::Torus { ring: 0.4, tube: 0.1 }, Vec3::splat(2.0)),
             "ground plane" | "water plane" | "cloud plane" => (Shape::Plane { y: 0.0 }, Vec3::ONE),
             "terrain" => {
@@ -2903,18 +2907,13 @@ impl App {
                 (Shape::Mesh(std::sync::Arc::new(reborn_core::mesh::sym_lattice(&field))), Vec3::new(8.0, 3.0, 8.0))
             }
             "pyramid" | "squashed pyramid" | "stretched pyramid" => {
-                // Square pyramid in the unit cube.
-                let v = vec![Vec3::new(-0.5, -0.5, -0.5), Vec3::new(0.5, -0.5, -0.5), Vec3::new(0.5, -0.5, 0.5), Vec3::new(-0.5, -0.5, 0.5), Vec3::new(0.0, 0.5, 0.0)];
-                let faces = [[0u32, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4], [0, 2, 1], [0, 3, 2]];
-                let tris = faces.iter().map(|f| reborn_core::mesh::Tri { v: *f, n: [u32::MAX; 3], uv: [-1; 3], flat: false, fnorm: None }).collect();
+                // Square pyramid in the unit cube (`mesh::pyramid`).
                 let sc = match name {
                     "squashed pyramid" => Vec3::new(2.0, 1.0, 2.0),
                     "stretched pyramid" => Vec3::new(2.0, 4.0, 2.0),
                     _ => Vec3::splat(2.0),
                 };
-                let mut m = reborn_core::mesh::MeshShape::new(v, Vec::new(), Vec::new(), tris);
-                m.primitive = Some("C3dPyramid");
-                (Shape::Mesh(std::sync::Arc::new(m)), sc)
+                (Shape::Mesh(std::sync::Arc::new(reborn_core::mesh::pyramid(0.5))), sc)
             }
             _ => return false,
         };
@@ -2927,6 +2926,42 @@ impl App {
             sc.camera.fov_horizontal = true;
             self.scene_data = Some(sc);
         }
+        // The stretched, squashed and lying variants as the original makes them: the columns of
+        // the new record's first matrix and its centre's height, read from the duck saved by
+        // the original right after each Create click (real/ns_ssp, ns_lcy, ns_tcy, ns_scy,
+        // ns_tcu, ns_scu, ns_tpy, ns_spy, ns_tco, ns_sco; the second matrix is the identity in
+        // each). A sphere, cylinder or cone is 2 across at a unit matrix, a cube or pyramid 1.
+        // So the squashed sphere is 2 x 1 x 2 with its poles along z, the "tuboid" a cylinder
+        // 4 long along x and 0.5 thick, the stretched cylinder 2 x 4 x 1, the squashed one
+        // 2 x 0.5 x 2, the stretched cube and pyramid 1 x 4 x 2, the brickoid 0.5 x 0.5 x 2,
+        // the squashed pyramid 2 x 0.5 x 2, the stretched cone 1 x 4 x 2 and the squashed
+        // cone 4 long lying along z, 1 across. Before, each was the plain shape scaled
+        // (2, 1, 2) or (2, 4, 2) ((4, 2, 2) for the cubes) and the tuboid a thin torus.
+        // REBORN_NEW_OLDSHAPES: as before.
+        let exact: Option<([[f32; 3]; 3], f32)> = if reborn_core::envflag::flag("REBORN_NEW_OLDSHAPES") {
+            None
+        } else {
+            let d = |x: f32, y: f32, z: f32| [[x, 0.0, 0.0], [0.0, y, 0.0], [0.0, 0.0, z]];
+            match name {
+                "squashed sphere" => Some(([[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 0.5, 0.0]], 0.5)),
+                // (With the rounding the original's turn leaves in it: its box dips 2.07e-13
+                // under the ground, which makes its lower handles rings; `wire.rs`.)
+                "tuboid" => Some(([[-2.586_819_6e-14, 0.25, 0.0], [-2.0, -2.069_455_7e-13, 0.0], [0.0, 0.0, 0.25]], 0.25)),
+                "stretched cylinder" => Some((d(1.0, 2.0, 0.5), 2.0)),
+                "squashed cylinder" => Some((d(1.0, 0.25, 1.0), 0.25)),
+                "stretched cube" => Some((d(1.0, 4.0, 2.0), 2.0)),
+                "brickoid" => Some((d(0.5, 0.5, 2.0), 0.25)),
+                "stretched pyramid" => Some((d(1.0, 4.0, 2.0), 2.0)),
+                "squashed pyramid" => Some((d(2.0, 0.5, 2.0), 0.25)),
+                "stretched cone" => Some((d(0.5, 2.0, 1.0), 2.0)),
+                "squashed cone" => Some(([[0.5, 0.0, 0.0], [0.0, 0.0, -2.0], [0.0, 0.5, 0.0]], 0.5)),
+                _ => None,
+            }
+        };
+        let exact_m = exact.map(|(c, _)| {
+            let f = if matches!(name, "stretched cube" | "brickoid" | "stretched pyramid" | "squashed pyramid") { 1.0 } else { 2.0 };
+            Mat3::from_cols(Vec3::from(c[0]), Vec3::from(c[1]), Vec3::from(c[2])) * f
+        });
         let scene = self.scene_data.as_mut().unwrap();
         let y = match name {
             "2d Hdisk" | "2d Hface" => 0.01,
@@ -2944,6 +2979,7 @@ impl App {
             },
             _ => scale.y * 0.5,
         };
+        let y = exact.map_or(y, |e| e.1);
         // Bryce names a new object after its class: a new ellipsoid in the duck scene, which has one
         // sphere, is "Sphere 2" (real Object Attributes capture). REBORN_OLDNAMES: the palette name.
         // Likewise "Pyramid 1", "Cone 1" and "Cylinder 1" (real captures real/new_*); the variants of
@@ -2957,6 +2993,7 @@ impl App {
                 "cone" | "squashed cone" | "stretched cone" => "Cone",
                 "pyramid" | "squashed pyramid" | "stretched pyramid" => "Pyramid",
                 "cube" | "brickoid" | "stretched cube" => "Cube",
+                "tuboid" if exact.is_some() => "Cylinder",
                 "torus" | "tuboid" => "Torus",
                 // "Stone 1" in the real status line and Object Attributes (real/stone2..8).
                 "stone" => "Stone",
@@ -2983,7 +3020,9 @@ impl App {
             // REBORN_NEWMAT_MATTE keeps the earlier matte 0.5.
             material: if reborn_core::envflag::flag("REBORN_NEWMAT_MATTE") { reborn_core::material::Material::matte(Vec3::splat(0.5)) } else { matlab::MatLab::lab_default() },
             xform: Xform::from_world(
-                if name.starts_with("2d V") || name == "2d pict" {
+                if let Some(m) = exact_m {
+                    m
+                } else if name.starts_with("2d V") || name == "2d pict" {
                     Mat3::from_rotation_x(std::f32::consts::FRAC_PI_2) * Mat3::from_diagonal(scale)
                 } else if name == "torus" {
                     match std::env::var("REBORN_TORUS_ROT").as_deref() {

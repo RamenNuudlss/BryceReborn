@@ -783,7 +783,14 @@ fn selection_box_inner(scene: &Scene, selected: &[usize], as_box: &[usize], rest
                 continue;
             }
         }
-        boxes.push(std::array::from_fn(|c| m * Vec3::new(if c & 1 == 0 { lo.x } else { hi.x }, if c & 2 == 0 { lo.y } else { hi.y }, if c & 4 == 0 { lo.z } else { hi.z }) + t));
+        // The corners' heights in doubles: the lying cylinder's 0.25 - 0.25 - 2.07e-13 is lost
+        // in single precision, and with it which handles are under the ground (see the rings).
+        boxes.push(std::array::from_fn(|c| {
+            let q = Vec3::new(if c & 1 == 0 { lo.x } else { hi.x }, if c & 2 == 0 { lo.y } else { hi.y }, if c & 4 == 0 { lo.z } else { hi.z });
+            let mut p = m * q + t;
+            p.y = (m.x_axis.y as f64 * q.x as f64 + m.y_axis.y as f64 * q.y as f64 + m.z_axis.y as f64 * q.z as f64 + t.y as f64) as f32;
+            p
+        }));
     }
     // One object's box is world-aligned too, around its turned box: the turned oldcanyon terrain
     // above shows corner handles at (91, 92) and (91, 108) and side face handles at (11, 99) and
@@ -1284,6 +1291,15 @@ fn outline_n(shape: &Shape, N: usize) -> Vec<(Vec3, Vec3)> {
             }
         }
         Shape::Mesh(m) => {
+            // A pyramid primitive is its eight edges: the base square, then each base corner to
+            // the apex (gdb on the original, pyrprobeA/B.sh, real/pyr_segA and pyr_segB: the
+            // same eight segments selected or not). As a mesh it had the base's diagonal too
+            // and every edge twice. REBORN_WIRE_PYRMESH: as a mesh.
+            if m.primitive == Some("C3dPyramid") && m.verts.len() == 5 && !crate::envflag::flag("REBORN_WIRE_PYRMESH") {
+                (0..4).for_each(|k| s.push((m.verts[k], m.verts[(k + 1) % 4])));
+                (0..4).for_each(|k| s.push((m.verts[k], m.verts[4])));
+                return s;
+            }
             // Bryce draws every k-th triangle from the first, k = triangles / N (integer). Real captures
             // single out one stride each: duck Mesh 2 (1243) 4, statue (5476) 17, thelight (20088) 65
             // (wireobjs precision 0.76, 0.92, 0.88 against about 0.65 for neighbouring strides, and
@@ -2328,7 +2344,14 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                         // A handle under the ground is a ring: the four lower corners and the lower face
                         // centre of new stones whose boxes dip 0.65 to 1.37 Bryce units below it
                         // (real/stone6, 7: centre pixel untouched). REBORN_WIRE_SOLIDHANDLES: all solid.
-                        let ring = p.y < -1e-4 && !solid;
+                        // Any depth counts: the original's lying cylinder (the palette's "tuboid")
+                        // has its box 2.07e-13 under the ground, from the rounding in its turned
+                        // matrix (real/ns_lcy: -2.0694557179012918e-13 in the first matrix), and
+                        // its four lower corners and lower face centre are rings (real/nw_tub
+                        // s1), while a new cube's, at 0 exactly, are solid, and become rings once
+                        // it is nudged down (real/hol1). REBORN_WIRE_RING1E4: only from 0.0001
+                        // under, as before.
+                        let ring = p.y < if crate::envflag::flag("REBORN_WIRE_RING1E4") { -1e-4 } else { 0.0 } && !solid;
                         for yy in y - 1..=y + 1 {
                             for xx in x - 1..=x + 1 {
                                 if ring && xx == x && yy == y {

@@ -48,6 +48,19 @@ struct Node {
 
 const LEAF: usize = 4;
 
+/// Bryce's pyramid primitive (class C3dPyramid) as a mesh: a square base at -h and the apex at
+/// +h over its middle. The base corners come in the order the original draws them (gdb,
+/// pyrprobeA.sh on the duck saved by the original with a new pyramid, real/pyr_segA: the
+/// base (-1, 0, 1), (1, 0, 1), (1, 0, -1), (-1, 0, -1), then each corner to the apex).
+pub fn pyramid(h: f32) -> MeshShape {
+    let v = vec![Vec3::new(-h, -h, h), Vec3::new(h, -h, h), Vec3::new(h, -h, -h), Vec3::new(-h, -h, -h), Vec3::new(0.0, h, 0.0)];
+    let faces = [[0u32, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4], [0, 2, 1], [0, 3, 2]];
+    let tris = faces.iter().map(|f| Tri { v: *f, n: [u32::MAX; 3], uv: [-1; 3], flat: false, fnorm: None }).collect();
+    let mut m = MeshShape::new(v, Vec::new(), Vec::new(), tris);
+    m.primitive = Some("C3dPyramid");
+    m
+}
+
 impl MeshShape {
     pub fn new(verts: Vec<Vec3>, normals: Vec<Vec3>, uvs: Vec<Vec2>, tris: Vec<Tri>) -> Self {
         let mut m = MeshShape { verts, verts64: Vec::new(), rec_bounds: None, normals, uvs, tris, primitive: None, nodes: Vec::new(), order: Vec::new() };

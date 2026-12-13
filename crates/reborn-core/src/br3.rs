@@ -2138,7 +2138,7 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
     (out, applied)
 }
 
-const PLACED: &[&str] = &["C3dTorusType", "C3dSphere", "C3dCube", "C3dSlab", "C3dCylinder", "C3dCone", "C3dPlane", "C3dHeightField", "C3dTriMeshType2", "C3dSquare", "C3dDisk"];
+const PLACED: &[&str] = &["C3dTorusType", "C3dSphere", "C3dCube", "C3dSlab", "C3dCylinder", "C3dCone", "C3dPlane", "C3dHeightField", "C3dTriMeshType2", "C3dSquare", "C3dDisk", "C3dPyramid"];
 
 /// Build a renderable scene from a .br3 file.
 /// A group's box in its own frame, Bryce's way (0x54fb70): its direct children's boxes (an object
@@ -3079,6 +3079,12 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                     }
                     "C3dCylinder" => Shape::Cylinder,
                     "C3dCone" => Shape::Cone,
+                    // A pyramid spans what a cube does, +-0.25 of its record rows: the original's
+                    // new one has the first matrix 2 x identity and is 2 x 2 x 2 with its centre
+                    // at y = 1 (real/ns_pyr; base corners at +-1, apex at 2: real/pyr_segA).
+                    // Before, pyramids in files were left out. REBORN_NOPYRAMID: left out.
+                    "C3dPyramid" if crate::envflag::flag("REBORN_NOPYRAMID") => continue,
+                    "C3dPyramid" => Shape::Mesh(std::sync::Arc::new(crate::mesh::pyramid(0.25))),
                     "C3dTorusType" => {
                         // Tube and ring radii at 0x284/0x28c (they sum to 4 in every sample). Times 0.5
                         // so that, with the 2-unit cube scale above, the outer radius is 4 object units.

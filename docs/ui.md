@@ -944,6 +944,32 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
   alike), as ours already drew them. The duck with a new torus: ours against the original
   0 pixels (was 4,495); the original's saved file opened, and then deselected: 0 pixels
   both. REBORN_WIRE_TORUS=16,32,32: the fitted lattice.
+* **Every Create-palette primitive is the original's.** Each of sixteen icons clicked in the
+  duck, the original against ours on the whole screen (`$TEMP/ui/newsweep.sh`, real/nw_*):
+  sphere, ellipsoid, cylinder, cube and cone were 0 pixels; now all sixteen are. Before:
+  squashed sphere 4,740, "tuboid" 11,448, stretched / squashed cylinder 13,952 / 3,443,
+  stretched cube 9,720, brickoid 7,538, pyramid 1,779, stretched / squashed pyramid 9,614 /
+  3,887, stretched / squashed cone 12,686 / 9,392.
+  * The variants' sizes and turns are the new record's first matrix in the duck saved by the
+    original right after the click (`$TEMP/ui/newsave.sh`, real/ns_*): squashed sphere
+    2 x 1 x 2 with its poles along z; "tuboid" a cylinder ("Cylinder 1") 4 long along x and
+    0.5 thick, not a torus; stretched cylinder 2 x 4 x 1; squashed cylinder 2 x 0.5 x 2;
+    stretched cube and stretched pyramid 1 x 4 x 2; brickoid 0.5 x 0.5 x 2; squashed pyramid
+    2 x 0.5 x 2; stretched cone 1 x 4 x 2; squashed cone 4 long lying along z and 1 across.
+    REBORN_NEW_OLDSHAPES: the old (2, 1, 2) / (2, 4, 2) scalings and the torus.
+  * A pyramid is a primitive of its own: its wire is eight edges, the base square and each
+    corner to the apex (gdb, pyrprobeA/B.sh, real/pyr_segA, pyr_segB), not a mesh's triangles
+    (which added the base's diagonal and drew every edge twice); it has no Edit button; and
+    pyramids in files (class C3dPyramid, spanning what a cube does) are read: before they
+    were left out. The duck saved by the original with a new pyramid, opened in both: 0
+    pixels selected and deselected (was 4,886). REBORN_WIRE_PYRMESH, REBORN_PYR_EDIT,
+    REBORN_NOPYRAMID.
+  * A handle is a ring whenever it is under the ground at all, not only from 0.0001 under:
+    the lying cylinder's box dips 2.07e-13 below it (the rounding in its turned matrix, kept
+    in ours) and its lower handles are rings; a new cube's, at 0 exactly, are solid and turn
+    into rings when it is nudged down (real/hol1). REBORN_WIRE_RING1E4.
+  Not done: a new object is still saved with the template's first matrix and its own
+  placement in the second, where the original keeps the creation matrix in the first.
   A new light's falloff is the one the original saves (record flags 0x1100 for radial, spot
   and parallel lights: real/rad_s, spot_s, par_s); with the old one the small preview was
   352 pixels off after a new radial light and is 0 now. REBORN_LIGHT_FALLOFF1.
