@@ -331,7 +331,15 @@ fn ensure_class(w: &mut Writer, class: &str) -> Option<u32> {
         return Some(l);
     }
     let mut reg = w.block(REGISTRY_BLOCK).to_vec();
-    let slot = (0..reg.len() / 32).find(|&k| reg[32 * k] == 0)?;
+    // A full registry grows by 32 entries, as a class list does (`Writer::add_instance`).
+    let slot = match (0..reg.len() / 32).find(|&k| reg[32 * k] == 0) {
+        Some(k) => k,
+        None => {
+            let k = reg.len() / 32;
+            reg.extend(std::iter::repeat(0).take(32 * 32));
+            k
+        }
+    };
     // Registry pairs are (meta, list) on consecutive ids; the list holds 32 empty 60-byte slots.
     let mut meta = w.alloc_id();
     if meta % 2 == 1 {
@@ -996,6 +1004,100 @@ pub fn strip_scene(w: &mut Writer) {
         w.put_block(list, &lb);
     }
     let _ = inst;
+}
+
+/// The original's new document, built in a copy of `template` (any scene file: it gives the
+/// container and the two cloud textures). File > New in the original, saved at once
+/// (real/nd_save/newdoc.br3), holds 73 records: the sky with its 35 tracks, the sun with 3,
+/// sixteen cameras (perspective, the six sides, director and eight memory dots; the perspective
+/// camera with its nine tracks), and a ground plane "Plane 1" with its material and five tracks,
+/// a root list of the cameras then the plane, and a 640 x 480 document block. Their values are
+/// in `newdoc_table` (made by the example `newdocgen`); pointers are given anew here. Everything
+/// the template had of those classes, and its shapes, lights and groups, leaves the lists.
+pub fn default_document(template: &Writer) -> Option<Writer> {
+    use crate::newdoc_table::{DOC, DOC_LEN, RECS, ROOT};
+    let mut w = Writer::new(template.serialize())?;
+    strip_scene(&mut w);
+    // The cloud textures, by name, before anything is added.
+    let textures: HashMap<String, u32> = w
+        .instances()
+        .get("C3dTexture")
+        .into_iter()
+        .flatten()
+        .map(|i| {
+            let e = &w.block(i.list)[i.at..i.at + 60];
+            (String::from_utf8_lossy(e[12..40].split(|&b| b == 0).next().unwrap_or(&[])).into_owned(), i.ptr)
+        })
+        .collect();
+    let mut next = w.instances().values().flatten().map(|i| i.ptr).max().unwrap_or(0x100000).max(0x100000) + 0x100;
+    // The template's own records of these classes leave their lists.
+    let mine: std::collections::HashSet<&str> = RECS.iter().map(|r| r.class).collect();
+    for (class, list) in w.classes() {
+        if mine.contains(class.as_str()) {
+            let n = w.block(list).len();
+            w.put_block(list, &vec![0u8; n]);
+            w.bump_count(list, i32::MIN / 2);
+        }
+    }
+    let ptrs: Vec<u32> = RECS
+        .iter()
+        .map(|_| {
+            next += 0x100;
+            next
+        })
+        .collect();
+    for (k, r) in RECS.iter().enumerate() {
+        let mut d = vec![0u8; r.len];
+        for &(o, v) in r.words {
+            d[o as usize..o as usize + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        for &(o, t) in r.ptrs {
+            d[o as usize..o as usize + 4].copy_from_slice(&ptrs[t as usize].to_le_bytes());
+        }
+        for &(o, name) in r.tex {
+            d[o as usize..o as usize + 4].copy_from_slice(&textures.get(name).copied().unwrap_or(0).to_le_bytes());
+        }
+        let mut entry = vec![0u8; 60];
+        entry[12..].copy_from_slice(&r.entry);
+        let name = String::from_utf8_lossy(r.entry[..28].split(|&b| b == 0).next().unwrap_or(&[])).into_owned();
+        if add_instance_like(&mut w, r.class, &entry, ptrs[k], d, Some(&name)).is_none() {
+            eprintln!("default_document: no room for record {k} ({})", r.class);
+            return None;
+        }
+    }
+    let Some(root) = w.instances().get("C3dRootObjList").and_then(|v| v.first().copied()) else {
+        eprintln!("default_document: the template has no root list");
+        return None;
+    };
+    let mut out = Vec::with_capacity(12 + 16 * ROOT.len());
+    for v in [1u32, 1, ROOT.len() as u32] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    for (tags, k) in ROOT {
+        out.extend_from_slice(tags);
+        out.extend_from_slice(&ptrs[*k as usize].to_le_bytes());
+        out.extend_from_slice(&[0; 4]);
+    }
+    w.put_block(root.ib, &out);
+    w.set_list_count(&root, ROOT.len() as u32);
+    // The document block, in the byte order the template keeps it in.
+    let doc = w.blocks.iter().find_map(|(&id, d)| {
+        if !(64..=416).contains(&d.len()) {
+            return None;
+        }
+        [false, true].into_iter().find(|&le| {
+            let rd = |o: usize| if le { le32(d, o) } else { be32(d, o) };
+            rd(56) & !0x6000 == 0x3bf && (16..=8192).contains(&rd(0)) && (16..=8192).contains(&rd(4))
+        }).map(|le| (id, le))
+    });
+    if let Some((id, le)) = doc {
+        let mut d = vec![0u8; DOC_LEN];
+        for &(o, v) in DOC {
+            d[o as usize..o as usize + 4].copy_from_slice(&if le { v.to_le_bytes() } else { v.to_be_bytes() });
+        }
+        w.put_block(id, &d);
+    }
+    Some(w)
 }
 
 /// Scene files to borrow object templates from: REBORN_TEMPLATES, else the "scenes" folders next

@@ -7,6 +7,7 @@ pub mod axiom_rng;
 pub mod br3;
 pub mod envflag;
 pub mod br3write;
+pub mod newdoc_table;
 pub mod material;
 pub mod mesh;
 pub mod import;

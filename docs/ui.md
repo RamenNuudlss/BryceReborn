@@ -216,8 +216,27 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
   * Clicking in the doc view selects the object under the cursor (drawn red).
   * The create buttons add primitives at the origin, resting on the ground: sphere, ellipsoid,
     squashed sphere, cube, brickoid, cylinder, cone and their variants, torus, tuboid, and the
-    ground, water and cloud planes. A new document uses Bryce's factory camera, at (-10, 3, 10)
-    looking level toward the origin.
+    ground, water and cloud planes.
+  * **New document.** File > New in the original, saved at once (real/nd_save/newdoc.br3,
+    154,280 bytes), holds 73 records: the sky with its 35 tracks, the sun with 3, sixteen
+    cameras (perspective, the six sides, director, eight memory dots; the perspective one
+    with nine tracks), a ground plane "Plane 1" with a material and five tracks, the two
+    cloud textures, a root list of the cameras then the plane, and a 640 x 480 document
+    block (0x3bf, 15 frames a second). Ours had emptied a scene from the user's folder and
+    kept that scene's sky, cameras and size, with no ground: 393,272 pixels from the
+    original's new document on screen (real/nd_save/n1). `br3write::default_document` now
+    builds the original's: the records' non-zero words are in `newdoc_table.rs` (made by
+    the example `newdocgen` from that file; about 890 values), pointers are given anew, the
+    cloud textures and the container come from the user's scene, whose own records of those
+    classes leave the lists. Ours' new document on screen is ours opening the original's
+    file to the pixel, and 544 pixels from the original's own screen (258 of them by one
+    level); with a sphere added 1,990 (1,581 by one level, 309 by more than 3). The original
+    opening ours' saved new document against its own, and after adding a sphere to each
+    (real/ndo_ours, ndo_own): 0 pixels on the whole screen.
+    Not done: the template's unlisted records stay in the file (537 KB against 154 KB);
+    the original's File > New first asks whether to save and then opens Document Setup
+    (real/nd_sph, nd_sph2), which ours' does not check here. REBORN_NEWDOC_STRIP: the
+    emptied scene, as before.
   * Dragging the trackball orbits the camera; the XY, XZ and YZ cross controls move it.
   * REBORN_SCRIPT ("create:sphere;pick:460,320;orbit:40,0;pan:5,5;tab:2;render") drives these
     steps headless together with REBORN_SNAPSHOT.

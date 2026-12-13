@@ -1910,8 +1910,17 @@ impl App {
             eprintln!("bryce-reborn: no Bryce scenes found to start a new document from (set REBORN_TEMPLATES); using a built-in empty scene that can't be saved");
             return;
         };
-        let Some(mut w) = reborn_core::br3write::Writer::new(t.serialize()) else { return };
-        reborn_core::br3write::strip_scene(&mut w);
+        // REBORN_NEWDOC_STRIP: the template scene emptied, with its own sky and cameras, as
+        // before (see `br3write::default_document`).
+        let built = if reborn_core::envflag::flag("REBORN_NEWDOC_STRIP") { None } else { reborn_core::br3write::default_document(t) };
+        let w = match built {
+            Some(w) => w,
+            None => {
+                let Some(mut w) = reborn_core::br3write::Writer::new(t.serialize()) else { return };
+                reborn_core::br3write::strip_scene(&mut w);
+                w
+            }
+        };
         self.scene = None;
         self.load_bytes(w.serialize());
         self.deleted.clear();
