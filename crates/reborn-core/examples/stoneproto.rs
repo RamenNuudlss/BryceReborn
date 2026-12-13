@@ -34,7 +34,10 @@ fn main() {
             let same_v = m.verts64.len() == nv && m.verts64.iter().zip(&saved).filter(|(p, q)| p.to_array() == **q).count() == nv;
             let worst = m.verts64.iter().zip(&saved).map(|(p, q)| (0..3).map(|k| (p.to_array()[k] - q[k]).abs()).fold(0.0, f64::max)).fold(0.0, f64::max);
             let same_f = m.tris.len() == nf && m.tris.iter().zip(&faces).all(|(t, q)| t.v == *q);
-            println!("type {ty} seg {seg}: {} vertices {} faces; vertices equal {same_v} (worst {worst:.3e}), faces equal {same_f}, place {at:?}", m.verts64.len(), m.tris.len());
+            let sn: Vec<[f64; 3]> = (0..nn).map(|i| [f(0x35c + 24 * (nv + i)), f(0x35c + 24 * (nv + i) + 8), f(0x35c + 24 * (nv + i) + 16)]).collect();
+            let nworst = m.normals.iter().zip(&sn).map(|(p, q)| (0..3).map(|k| (p.to_array()[k] as f64 - q[k]).abs()).fold(0.0, f64::max)).fold(0.0, f64::max);
+            let same_n = m.normals.len() == nn && nworst < 1e-6 && m.tris.len() == nf && (0..nf).all(|k| (0..3).all(|c| m.tris[k].n[c] as usize == u(fo + 76 * k + 12 + 4 * c)));
+            println!("type {ty} seg {seg}: {} vertices {} faces; vertices equal {same_v} (worst {worst:.3e}), faces equal {same_f}, {} normals equal {same_n} (worst {nworst:.2e}), place {at:?}", m.verts64.len(), m.tris.len(), m.normals.len());
         }
     }
 }

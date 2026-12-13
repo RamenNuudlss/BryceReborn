@@ -3885,6 +3885,17 @@ impl App {
                 }
             }
         }
+        // New stones: their own mesh written into the copied mesh record.
+        for &(i, ib) in &added {
+            if let reborn_core::scene::Shape::Mesh(m) = &scene.objects[i].shape {
+                if m.primitive == Some("stone") {
+                    let old = w.block(ib).to_vec();
+                    if let Some(rec) = br3::record_endian(&old).and_then(|le| br3::stone_record(&old, le, m)) {
+                        w.put_block(ib, &rec);
+                    }
+                }
+            }
+        }
         // Edited terrains: rebuild their height-field records.
         for (i, o) in scene.objects.iter().enumerate() {
             let (Some(k), reborn_core::scene::Shape::Terrain(t)) = (links[i], &o.shape) else { continue };

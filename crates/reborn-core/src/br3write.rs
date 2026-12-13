@@ -312,6 +312,10 @@ pub fn class_for(shape: &crate::scene::Shape) -> Option<&'static str> {
         // A copied height-field record gets the object's own grid written in afterwards.
         Shape::Terrain(_) => "C3dHeightField",
         Shape::Mesh(m) if m.primitive == Some("C3dPyramid") => "C3dPyramid",
+        // A stone made in the session: a copied mesh record gets the stone's own vertices,
+        // normals and faces written in afterwards (`br3::stone_record`).
+        // REBORN_NOSTONESAVE: not saved, as before.
+        Shape::Mesh(m) if m.primitive == Some("stone") && !m.normals.is_empty() && m.tris.iter().all(|t| t.n.iter().all(|&n| (n as usize) < m.normals.len())) && !crate::envflag::flag("REBORN_NOSTONESAVE") => "C3dTriMeshType2",
         _ => return None,
     })
 }

@@ -1055,10 +1055,21 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
     from the start time, as the original's does, so which stone a session gets differs as it
     does there; REBORN_STONE_SHAPE=<type>,<segments> replays one. Before, a lump of ours of
     320 polygons. REBORN_STONE_OURS.
-  Not done: a new stone's normals (the original stores 98 for the 73 vertices: creases) are
-  not the original's, so its render is not compared. A new stone is not saved at all yet
-  ("can't save Stone 1 yet": no mesh record is written for a mesh made in the session), as
-  before this change.
+  * **A new stone's normals and its saved record are the original's.** Each corner's normal
+    is the mean, not made unit, of the unit normals of the faces round its vertex within 85
+    degrees of its own face (the stone builder passes 85.0 to 0x5be340 at 0x5c0651; all 2,454
+    corners of two of the original's stones are that mean): ours makes the same 98 and 411
+    normals with the same index in every face (`stoneproto`). A new stone is now saved, as a
+    C3dTriMeshType2 record built round another mesh's header (`br3::stone_record`: first
+    matrix 2, word 0x110 = 0x02040000, counts, the 1 % wider box, vertices, normals, 76-byte
+    faces): ours' saved stone opened in the original against the original's own new stone
+    is 0 pixels in the document and the status text (1,619 in the small preview, which the
+    opened file renders with the stone in it); vertices and normals in the file within
+    2.9e-8 of the original's record (the normals pass through single precision), box and
+    family words equal. Before, "can't save Stone 1 yet" and the stone was left out of the
+    file. REBORN_NOSTONESAVE.
+  Not done: a new stone's render is not compared with the original's; its material preset
+  is saved through the template's material.
   Not done: the small preview of the water and cloud presets is not the original's pixel
   for pixel (the waves' bump and the cloud's streaks: the renderer, not the palette); a new
   plane's preset material is saved through the template's material, without its textures.

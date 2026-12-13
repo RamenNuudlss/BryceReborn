@@ -3,7 +3,7 @@
 Ported as `mesh::bryce_stone` / `bryce_stone_of` and checked with
 `cargo run -p reborn-core --example stoneproto -- <saved.br3>` against five first stones of
 sessions of the original (real/ns_sto, st_1 .. st_4): faces equal, vertices equal to 2.2e-16,
-t2 equal. Not ported: the normals (finishing steps below).
+t2 equal, and the normals (count, values to single precision, index in every face).
 
 ## Command 0x41a140
 
@@ -64,11 +64,21 @@ Displacement `0x5c1840(seed, b, n, a)`:
 
 Finishing, from 0x5c0514: the vertices' box (`0x4128b0`, `0x5ca740` per vertex), widened by
 1 % of its size each way (`0x5c3820(0.01)`: the record's box at 0x294), then `0x5be0c0`,
-`0x5bec00`, `0x5be340`, `0x5bf110` (not read: normals; the vertices and faces are not changed
-by them). The command then places the stone at (0, -2 box.lo.y, 0) less the vertices' box
+`0x5bec00`, `0x5be340(85.0)` (0x5c0651 pushes the double 85), `0x5bf110`. These were not read;
+the vertices and faces are not changed by them, and the normals they leave follow from the
+saved records: each face corner's normal is the mean, not made unit, of the unit normals
+(b - a) x (c - a) of the faces round its vertex that lie within 85 degrees of the corner's
+own face (all 2,454 corners of real/ns_sto and st_1; the widest taken in at 84.91 degrees,
+the nearest left out at 85.09); corners of one vertex with the same set share a normal, and
+normals are numbered as the faces' corners first need them. The command then places the stone at (0, -2 box.lo.y, 0) less the vertices' box
 centre, under a first matrix of 2.
 
 ## The saved record (real/ns_sto, "Stone 1")
 
 C3dTriMeshType2, 15756 bytes: 73 vertices, 98 normals, 142 faces of 76 bytes; M1 = 2 I,
 M2 = I, t2 = (0.01355021438596049, 0.6360870194882333, 0.055286382301805825).
+Word 0x110 = 0x02040000 (0 on the duck's skull), family 0x14 and colour 0x7e0039 at 0x1dc and
+0x1e0, 2 at 0x280, the counts at 0x284, 0x288, 0x28c, the box at 0x294. Faces: three vertex
+indices, three normal indices, three texture-coordinate indices (whatever was in memory:
+there are no texture coordinates), the face's unit normal as three doubles, then 2, 2, 2, 1.
+Written by ours as `br3::stone_record`.

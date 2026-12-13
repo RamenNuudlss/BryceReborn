@@ -4946,6 +4946,66 @@ pub fn heightfield_record(old: &[u8], le: bool, f: &HeightField) -> Vec<u8> {
     out
 }
 
+/// A new stone's mesh record, built round the first 0x35c bytes of another mesh's record `old`
+/// (byte order `le`). The original's own (real/ns_sto, st_1: C3dTriMeshType2 "Stone 1") has
+/// word 0x110 = 0x02040000, the first matrix 2 x identity with nothing at 0x164, the counts of
+/// vertices, normals and faces at 0x284, 0x288 and 0x28c, the box at 0x294 (1 % wider each
+/// way than the vertices'), then the vertices and the normals as doubles, no texture
+/// coordinates, and a 76-byte record a face: three vertex indices, three normal indices,
+/// three texture-coordinate indices (left as they were in memory there; 0 here), the face's
+/// unit normal (b - a) x (c - a) as doubles, the words 2, 2, 2 and 1.
+pub fn stone_record(old: &[u8], le: bool, m: &crate::mesh::MeshShape) -> Option<Vec<u8>> {
+    if old.len() < 0x35c {
+        return None;
+    }
+    let mut out = old[..0x35c].to_vec();
+    let w32 = |o: &mut Vec<u8>, at: usize, v: u32| o[at..at + 4].copy_from_slice(&if le { v.to_le_bytes() } else { v.to_be_bytes() });
+    let p32 = |o: &mut Vec<u8>, v: u32| o.extend_from_slice(&if le { v.to_le_bytes() } else { v.to_be_bytes() });
+    let pd = |o: &mut Vec<u8>, v: f64| o.extend_from_slice(&if le { v.to_le_bytes() } else { v.to_be_bytes() });
+    let verts: Vec<glam::DVec3> = if m.verts64.len() == m.verts.len() { m.verts64.clone() } else { m.verts.iter().map(|p| p.as_dvec3()).collect() };
+    w32(&mut out, 0x110, 0x0204_0000);
+    for k in 0..9 {
+        put_f64(&mut out, 0x11c + 8 * k, if k % 4 == 0 { 2.0 } else { 0.0 }, le);
+    }
+    for k in 0..3 {
+        put_f64(&mut out, 0x164 + 8 * k, 0.0, le);
+    }
+    w32(&mut out, 0x284, verts.len() as u32);
+    w32(&mut out, 0x288, m.normals.len() as u32);
+    w32(&mut out, 0x28c, m.tris.len() as u32);
+    let (lo, hi) = verts.iter().fold((glam::DVec3::splat(f64::MAX), glam::DVec3::splat(f64::MIN)), |(a, b), p| (a.min(*p), b.max(*p)));
+    let pad = (hi - lo) * 0.01;
+    for (k, v) in (lo - pad).to_array().into_iter().chain((hi + pad).to_array()).enumerate() {
+        put_f64(&mut out, 0x294 + 8 * k, v, le);
+    }
+    for p in &verts {
+        for v in p.to_array() {
+            pd(&mut out, v);
+        }
+    }
+    for p in &m.normals {
+        for v in p.to_array() {
+            pd(&mut out, v as f64);
+        }
+    }
+    for t in &m.tris {
+        for i in t.v.iter().chain(&t.n) {
+            p32(&mut out, *i);
+        }
+        for _ in 0..3 {
+            p32(&mut out, 0);
+        }
+        let (a, b, c) = (verts[t.v[0] as usize], verts[t.v[1] as usize], verts[t.v[2] as usize]);
+        for v in (b - a).cross(c - a).normalize().to_array() {
+            pd(&mut out, v);
+        }
+        for v in [2, 2, 2, 1] {
+            p32(&mut out, v);
+        }
+    }
+    Some(out)
+}
+
 /// The height entry of a new lattice's first matrix in the original's saved record (real/ns_sym).
 pub const LATTICE_M1Y: f64 = 1.5259019568319286e-05;
 

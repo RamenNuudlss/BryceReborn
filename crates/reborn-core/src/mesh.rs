@@ -613,8 +613,41 @@ pub fn bryce_stone_of(ty: u32, seg: i32, rand: &mut dyn FnMut() -> u32, pm: &cra
     let (size, mid) = (hi - lo, (lo + hi) * 0.5);
     let (blo, bhi) = (lo - size * 0.01, hi + size * 0.01);
     let at = DVec3::new(0.0, -2.0 * blo.y, 0.0) - mid;
-    let tris = tris.iter().map(|t| Tri { v: *t, n: [u32::MAX; 3], uv: [-1; 3], flat: false, fnorm: None }).collect();
-    let mut m = MeshShape::new(v.iter().map(|p| p.as_vec3()).collect(), Vec::new(), Vec::new(), tris);
+    // The normals (0x5be340 with 85.0, pushed at 0x5c0651): each corner's is the mean, not made
+    // unit, of the unit normals (b - a) x (c - a) of the faces round its vertex that lie
+    // within 85 degrees of the corner's own face; corners of a vertex with the same faces
+    // share one, and the normals are numbered as the faces' corners first need them. Read
+    // off the saved records: all 2,454 corners of real/ns_sto and real/st_1 are that mean, the
+    // widest face taken in at 84.91 degrees and the nearest left out at 85.09.
+    let fnorm: Vec<DVec3> = tris.iter().map(|t| (v[t[1] as usize] - v[t[0] as usize]).cross(v[t[2] as usize] - v[t[0] as usize]).normalize()).collect();
+    let mut round: Vec<Vec<u32>> = vec![Vec::new(); v.len()];
+    for (k, t) in tris.iter().enumerate() {
+        for &i in t {
+            round[i as usize].push(k as u32);
+        }
+    }
+    let crease = 85.0f64.to_radians().cos();
+    let mut normals: Vec<DVec3> = Vec::new();
+    let mut have: Vec<Vec<(Vec<u32>, u32)>> = vec![Vec::new(); v.len()];
+    let mut nidx: Vec<[u32; 3]> = Vec::with_capacity(tris.len());
+    for (k, t) in tris.iter().enumerate() {
+        let mut ni = [0u32; 3];
+        for (c, &i) in t.iter().enumerate() {
+            let set: Vec<u32> = round[i as usize].iter().copied().filter(|&g| g as usize == k || fnorm[k].dot(fnorm[g as usize]) > crease).collect();
+            ni[c] = match have[i as usize].iter().find(|(s, _)| *s == set) {
+                Some(&(_, n)) => n,
+                None => {
+                    let n = normals.len() as u32;
+                    normals.push(set.iter().map(|&g| fnorm[g as usize]).sum::<DVec3>() / set.len() as f64);
+                    have[i as usize].push((set, n));
+                    n
+                }
+            };
+        }
+        nidx.push(ni);
+    }
+    let tris = tris.iter().zip(&nidx).zip(&fnorm).map(|((t, n), f)| Tri { v: *t, n: *n, uv: [-1; 3], flat: false, fnorm: Some(f.as_vec3()) }).collect();
+    let mut m = MeshShape::new(v.iter().map(|p| p.as_vec3()).collect(), normals.iter().map(|p| p.as_vec3()).collect(), Vec::new(), tris);
     m.verts64 = v;
     m.rec_bounds = Some((blo.as_vec3(), bhi.as_vec3()));
     Some((m, Vec3::splat(2.0), at.as_vec3()))
@@ -635,6 +668,7 @@ mod bryce_stone_tests {
             };
             let (m, scale, p) = super::bryce_stone_of(ty, seg, &mut rand, pm).unwrap();
             assert_eq!((m.verts.len(), m.tris.len()), (nv, nf));
+            assert_eq!(m.normals.len(), if ty == 1 { 98 } else { 411 });
             assert_eq!(scale, glam::Vec3::splat(2.0));
             for k in 0..3 {
                 assert!((p.to_array()[k] as f64 - at[k]).abs() < 1e-6, "type {ty}: place {p:?}");
