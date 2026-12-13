@@ -1915,6 +1915,18 @@ impl App {
         NEW_BLANK.store(false, std::sync::atomic::Ordering::Relaxed);
         let Some(path) = self.scene.clone() else {
             self.new_document();
+            // Started without a scene, the original's document is 480 x 360 on every screen
+            // size tried (800 x 600, 1024 x 768, 1280 x 1024, 1600 x 1200: real/nofile*), is
+            // white after Escape, and New and Open ask nothing (real/nofile s1, s3, s5): a
+            // new, unchanged document. REBORN_START_640: 640 x 480, rendered by Escape and
+            // counted as changed, as before.
+            if !reborn_core::envflag::flag("REBORN_START_640") {
+                self.doc_res = (480, 360);
+                set_layout(None, Some(self.doc_res));
+                self.ws.relayout();
+                NEW_BLANK.store(true, std::sync::atomic::Ordering::Relaxed);
+                UNCHANGED.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             return;
         };
         match std::fs::read(&path) {

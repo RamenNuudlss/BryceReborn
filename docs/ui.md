@@ -308,6 +308,14 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
     (real duck, Ctrl+S: only the time code left, real/closebtn s3; whole screen 963 -> 1
     pixels over 16 levels); in the render view the name and size stay (real/dirty_a s1).
     REBORN_SAVE_INFO: the text kept.
+    Started without a scene, the original's document is 480 x 360 whatever the screen (800 x
+    600, 1024 x 768, 1280 x 1024 and 1600 x 1200 tried, real/nofile*; nothing in prefs.dat or
+    the registration store holds a size). It is a new, unchanged document: Escape shows it
+    white, Escape again the wireframe, New goes straight to Document Setup and Open to the
+    file list (real/nofile s1..s5). Ours started at 640 x 480, rendered the sky on Escape and
+    asked to save. Whole screen against the original, pixels over 16 levels: at start
+    285,552 -> 0, after Escape 461,053 -> 0 at all four screen sizes; Document Setup 643
+    (field digits). REBORN_START_640: as before.
     Only a changed document asks. The program tests bit 0 of the document's flag word (Bryce
     3D.exe 0x43aa0f for New: set, the question; clear, Document Setup). A file just opened
     has it set (duck and lighttut ask straight after opening, real/nd_clean and real/dirty_b);
