@@ -398,6 +398,20 @@ pub fn add_object(w: &mut Writer, class: &str, name: &str) -> Option<u32> {
 }
 
 pub fn add_object_from(w: &mut Writer, library: Option<&[Writer]>, class: &str, name: &str) -> Option<u32> {
+    add_object_as(w, library, class, name, None)
+}
+
+/// A new square spotlight, written from a parallel light's record. Real duck saved by the
+/// original with a new square spotlight (real/sq_s) and with a new parallel light (real/par_s):
+/// the two 852-byte records are the same but for their names and pointers, and so are their
+/// class-list entries from byte 40; the square spotlight's class is "C3dPyrLightType" and its
+/// root-list entry's second word 'pyrm' where the parallel light has "C3dCubeLight" and 'cube'.
+/// No sample scene has a square spotlight to copy.
+pub fn add_square_spotlight(w: &mut Writer, library: Option<&[Writer]>, name: &str) -> Option<u32> {
+    add_object_as(w, library, "C3dCubeLight", name, Some(("C3dPyrLightType", *b"pyrm")))
+}
+
+fn add_object_as(w: &mut Writer, library: Option<&[Writer]>, class: &str, name: &str, write_as: Option<(&str, [u8; 4])>) -> Option<u32> {
     // Template file: this one if it has the class, else the first library file that does.
     let own = w.instances().contains_key(class);
     let src_owned;
@@ -405,7 +419,26 @@ pub fn add_object_from(w: &mut Writer, library: Option<&[Writer]>, class: &str, 
         src_owned = Writer { header: w.header.clone(), blocks: w.blocks.clone(), used: w.used.clone(), order: w.order.clone(), ntables: w.ntables, allocated: 0, anchor: None };
         &src_owned
     } else {
-        library?.iter().find(|l| l.instances().contains_key(class))?
+        // A template in the file's own byte order first. The duck is a Mac file, its records
+        // big-endian ('base' at 0x114); a torus copied into it from the first library scene
+        // with one, a Windows file ('esab'), made a file real Bryce 3D opens as an empty
+        // untitled document (real/fo_tor), and one from a Mac scene opens (real/fo_tor2).
+        // REBORN_ANYORDER_TEMPLATE: the first scene with the class, as before.
+        let order_of = |x: &Writer, only: Option<&str>| {
+            let inst = x.instances();
+            inst.iter()
+                .filter(|(c, _)| only.map_or(c.starts_with("C3d") && !c.contains("List"), |o| c.as_str() == o))
+                .flat_map(|(_, v)| v.iter())
+                .find_map(|i| {
+                    let r = x.block(i.ib);
+                    r.get(0x114..0x118).and_then(|t| if t == b"base" { Some(false) } else if t == b"esab" { Some(true) } else { None })
+                })
+        };
+        let want = order_of(w, None);
+        let lib = library?;
+        lib.iter()
+            .find(|l| !crate::envflag::flag("REBORN_ANYORDER_TEMPLATE") && want.is_some() && l.instances().contains_key(class) && order_of(l, Some(class)) == want)
+            .or_else(|| lib.iter().find(|l| l.instances().contains_key(class)))?
     };
     let sinst = src.instances();
     let by_ptr: HashMap<u32, (String, Inst)> = sinst.iter().flat_map(|(c, v)| v.iter().map(move |i| (i.ptr, (c.clone(), *i)))).collect();
@@ -493,17 +526,35 @@ pub fn add_object_from(w: &mut Writer, library: Option<&[Writer]>, class: &str, 
     // new sphere has 0 at 0x110 (real/famsave, lock1); ours, copied from the duck's Sphere 1
     // (0x110 = 4), opened in the original with the blue origin dot in the new sphere
     // (real/fo_sph2). REBORN_NEWREC_FLAGS: the template's bits, as before.
+    // Nor its other display bits: a new sphere, ellipsoid or torus saved by the original has
+    // 0x10c = 0x08000040 (| 1 selected) and 0x110 = 0 (real/famsave, lock1, tor_s); a torus
+    // copied from a library scene with 0x10c = 0x08000060 and 0x110 = 0x10000050 opened in
+    // the original drawn dotted (real/fo_tor2). Groups keep theirs but for those bits.
     if !crate::envflag::flag("REBORN_NEWREC_FLAGS") && new_rec.len() >= 0x114 {
-        let v = r32(&new_rec, 0x10c) & !2;
-        w32(&mut new_rec, 0x10c, v);
-        let v = r32(&new_rec, 0x110) & !6;
-        w32(&mut new_rec, 0x110, v);
+        let plain = class != "C3dGroupType";
+        let v = r32(&new_rec, 0x10c);
+        w32(&mut new_rec, 0x10c, if plain { (v & 0xff00_0000) | 0x40 } else { v & !2 });
+        let v = r32(&new_rec, 0x110);
+        w32(&mut new_rec, 0x110, if plain { 0 } else { v & !6 });
+    }
+    // A new torus's first matrix is the original's: a quarter the size and stood upright,
+    // columns (0.25, 0, 0), (0, 0, -0.25), (0, 0.25, 0), with nothing at 0x164 (real/tor_s, the
+    // duck saved by the original with a new torus: M2 the identity, t2 (0, 1, 0)). The record
+    // holds a torus 8 across (tube 1 and ring 3 at 0x284 and 0x28c), so with the template's
+    // matrix a new torus came back four times the size (real/fo_tor2).
+    // REBORN_NEWTORUS_M1: the template's, as before.
+    if class == "C3dTorusType" && new_rec.len() >= 0x17c && !crate::envflag::flag("REBORN_NEWTORUS_M1") {
+        let m1: [f64; 9] = [0.25, 0.0, 0.0, 0.0, 0.0, -0.25, 0.0, 0.25, 0.0];
+        for (k, v) in m1.iter().enumerate() {
+            new_rec[0x11c + 8 * k..0x124 + 8 * k].copy_from_slice(&if be { v.to_be_bytes() } else { v.to_le_bytes() });
+        }
+        new_rec[0x164..0x17c].fill(0);
     }
     new_rec[8..40].fill(0);
     let nb = name.as_bytes();
     new_rec[8..8 + nb.len().min(31)].copy_from_slice(&nb[..nb.len().min(31)]);
     let obj_ptr = fresh();
-    let ib = add_instance_like(w, class, &entry_of(&template), obj_ptr, new_rec, Some(name))?;
+    let ib = add_instance_like(w, write_as.map_or(class, |(c, _)| c), &entry_of(&template), obj_ptr, new_rec, Some(name))?;
     // Root object list entry (class and family tags) from wherever the template was listed.
     let mut entry = None;
     for lists in ["C3dRootObjList", "C3dObjList"] {
@@ -517,6 +568,14 @@ pub fn add_object_from(w: &mut Writer, library: Option<&[Writer]>, class: &str, 
         }
     }
     let mut e = entry?;
+    if let Some((_, tag)) = write_as {
+        // The entry's second word is the class tag (the first, 'lght' for a light, its kind),
+        // a four-character code in the record's byte order.
+        e[4..8].copy_from_slice(&tag);
+        if !be {
+            e[4..8].reverse();
+        }
+    }
     w32(&mut e, 8, obj_ptr);
     e[12..16].fill(0);
     let root = w.instances().get("C3dRootObjList")?.first().copied()?;

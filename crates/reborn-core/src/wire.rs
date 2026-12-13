@@ -959,7 +959,32 @@ fn outline_n(shape: &Shape, N: usize) -> Vec<(Vec3, Vec3)> {
             // (duck scene) 2.79, against 3.57 for 32 x 32, 3.21 for 12 x 24, 3.36 for 24 x 48.
             // REBORN_WIRE_TORUS=<circles round the tube>,<tube sections>,<segments>: other counts.
             let v: Vec<usize> = std::env::var("REBORN_WIRE_TORUS").ok().map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_default();
-            let (nc, ns, seg) = (v.first().copied().unwrap_or(N), v.get(1).copied().unwrap_or(32), v.get(2).copied().unwrap_or(32));
+            // The real lattice (gdb, the duck saved by the original with a new torus, the 2048
+            // segments real Bryce 3D adds for it at 0x5d322b: torprobe.sh, real/tor_seg): 32
+            // sections of the tube by 32 points round each, 11.25 degrees apart both ways. A
+            // section is drawn from its top (local +y) outward and round; first the section at
+            // local +x, then for each next one toward +z that section and the 32 links from
+            // the one before it to it, top first in the same order; last the links from the
+            // first section back to the last. Before, 16 circles and 32 sections were fitted.
+            // Selected, it is 16 by 16 in the same order, 512 segments (torprobe2.sh,
+            // real/tor_seg2), as for the other round primitives (`WireStyle::half_res`).
+            // REBORN_WIRE_TORUS=16,32,32: the fitted lattice.
+            if v.is_empty() {
+                let (n, top) = (N, N as i32 / 4);
+                let at = |a: usize, t: i32| {
+                    let (a, t) = (a as f32 * TAU / n as f32, t as f32 * TAU / n as f32);
+                    Vec3::new(a.cos() * (rr + t.cos() * tb), t.sin() * tb, a.sin() * (rr + t.cos() * tb))
+                };
+                let section = |s: &mut Vec<(Vec3, Vec3)>, a: usize| (0..n as i32).for_each(|j| s.push((at(a, top - j), at(a, top - 1 - j))));
+                let links = |s: &mut Vec<(Vec3, Vec3)>, a: usize, b: usize| (0..n as i32).for_each(|j| s.push((at(a, top - j), at(b, top - j))));
+                section(&mut s, 0);
+                for a in 1..n {
+                    section(&mut s, a);
+                    links(&mut s, a - 1, a);
+                }
+                links(&mut s, 0, n - 1);
+            }
+            let (nc, ns, seg) = if v.is_empty() { (0, 0, 0) } else { (v.first().copied().unwrap_or(N), v.get(1).copied().unwrap_or(32), v.get(2).copied().unwrap_or(32)) };
             for k in 0..nc {
                 let a = k as f32 * TAU / nc as f32;
                 let (y, r) = (a.sin() * tb, rr + a.cos() * tb);

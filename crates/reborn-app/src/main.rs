@@ -2989,7 +2989,12 @@ impl App {
                     match std::env::var("REBORN_TORUS_ROT").as_deref() {
                         Ok("none") => Mat3::from_diagonal(scale),
                         Ok("z") => Mat3::from_rotation_z(std::f32::consts::FRAC_PI_2) * Mat3::from_diagonal(scale),
-                        _ => Mat3::from_rotation_x(std::f32::consts::FRAC_PI_2) * Mat3::from_diagonal(scale),
+                        Ok("x") => Mat3::from_rotation_x(std::f32::consts::FRAC_PI_2) * Mat3::from_diagonal(scale),
+                        // Stood up the way the original's new torus is: its record's first
+                        // matrix takes local y to -z and local z to +y (real/tor_s), so the
+                        // saved second matrix is the identity as in the original's file. The
+                        // other way round (REBORN_TORUS_ROT=x, as before) it was diag(1, -1, -1).
+                        _ => Mat3::from_rotation_x(-std::f32::consts::FRAC_PI_2) * Mat3::from_diagonal(scale),
                     }
                 } else {
                     Mat3::from_diagonal(scale)
@@ -3604,7 +3609,12 @@ impl App {
                     reborn_core::scene::LightKind::SquareSpot => "C3dPyrLightType",
                     reborn_core::scene::LightKind::Parallel => "C3dCubeLight",
                 };
-                match reborn_core::br3write::add_object_from(&mut w, Some(&library), class, &l.name) {
+                // A square spotlight with none to copy is written from a parallel light
+                // (`br3write::add_square_spotlight`). REBORN_NOSQSAVE: not saved, as before.
+                let made = reborn_core::br3write::add_object_from(&mut w, Some(&library), class, &l.name).or_else(|| {
+                    (class == "C3dPyrLightType" && !reborn_core::envflag::flag("REBORN_NOSQSAVE")).then(|| reborn_core::br3write::add_square_spotlight(&mut w, Some(&library), &l.name)).flatten()
+                });
+                match made {
                     Some(ib) => {
                         reborn_core::br3write::new_light_material(&mut w, ib);
                         added_lights.push((k, ib));
@@ -3719,7 +3729,19 @@ impl App {
                 edits_old.push((i, imp.scene.objects[k].material.clone()));
             }
         }
-        let mut out = br3::save_edits(&data, &srcs, &scene.objects);
+        // A torus made here is a quarter-size shape (ring 0.375) under a scale of 2; its record
+        // holds the original's torus, ring 3 under the 2-unit cube scale (1.5 once read): its
+        // placement is written for that shape. REBORN_NEWTORUS_M1: as made, as before.
+        let mut placed = None;
+        if !reborn_core::envflag::flag("REBORN_NEWTORUS_M1") {
+            for &(i, _) in &added {
+                if let (reborn_core::scene::Shape::Torus { ring, .. }, Some(x)) = (&scene.objects[i].shape, &scene.objects[i].xform) {
+                    let objs = placed.get_or_insert_with(|| scene.objects.clone());
+                    objs[i].xform = reborn_core::scene::Xform::from_world(x.to_local.inverse() * (*ring / 1.5), x.origin);
+                }
+            }
+        }
+        let mut out = br3::save_edits(&data, &srcs, placed.as_deref().unwrap_or(&scene.objects));
         for &(k, ib) in &added_lights {
             if let Some(tr) = imp.light_blocks.iter().position(|&b| b == ib).and_then(|j| imp.light_tracks.get(j)) {
                 br3::save_light_keys(&mut out, tr, reborn_core::wire::light_record(&scene.lights[k]).1);

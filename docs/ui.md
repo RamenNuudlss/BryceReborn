@@ -917,7 +917,33 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
   real/famsave and real/lock1, the duck saved by the original with a new ellipsoid. The duck
   with a new sphere saved from ours: ours before saving against ours reopened 0 pixels (was
   36), the original opening it against ours 1 pixel of the small preview (was 47; real/fo_sph6).
-  Not done: a new object's material edited in the Materials Lab is saved as the template's.
+  A new object's material edited in the Materials Lab is still the template's with the
+  edited channels written over it.
+  A new square spotlight is saved from a parallel light's record under the class
+  "C3dPyrLightType" and the root-list tag 'pyrm': the original's two records differ only in
+  names and pointers (real/sq_s, par_s). The duck with one saved from ours opens in the
+  original as its own screen after making one, but for the preview pixel (real/fo_sq).
+  REBORN_NOSQSAVE.
+  A record copied from a library scene comes from one in the file's byte order: a torus
+  copied into the duck (a Mac file) from a Windows scene made a file the original opens as
+  an empty untitled document (real/fo_tor). REBORN_ANYORDER_TEMPLATE.
+  A new object's flag words are a new object's (0x10c = 0x08000040, 0x110 = 0: real/famsave,
+  lock1, tor_s), not the template's: the copied torus was drawn dotted by the original.
+  A new torus's first matrix is the original's (a quarter size, stood upright; real/tor_s),
+  its placement written for the record's torus (ring 3, tube 1): before, it came back four
+  times the size in both programs (real/fo_tor2). It is made turned the way the original's
+  is, so the saved second matrix is the identity as in the original's file.
+  REBORN_NEWTORUS_M1, REBORN_TORUS_ROT=x. The duck with a new torus saved from ours opens in
+  the original as its own after making one, but for the preview pixel (real/fo_tor3).
+* **The torus's lattice is the original's.** gdb on the original (torprobe.sh, torprobe2.sh;
+  real/tor_seg, tor_seg2): a torus is 32 sections by 32 points, 2048 segments, and 16 by 16,
+  512 segments, when selected, in a fixed order (a section from its top outward, the next
+  section, the links between the two, and so on; `wire::outline_n`). Before, 16 circles and
+  32 sections fitted by eye. Spheres follow the same selected / unselected rule (2080 and
+  528 segments: sphprobeA/B/C.sh on real/famsave, the file's own Sphere 1 and the new one
+  alike), as ours already drew them. The duck with a new torus: ours against the original
+  0 pixels (was 4,495); the original's saved file opened, and then deselected: 0 pixels
+  both. REBORN_WIRE_TORUS=16,32,32: the fitted lattice.
   A new light's falloff is the one the original saves (record flags 0x1100 for radial, spot
   and parallel lights: real/rad_s, spot_s, par_s); with the old one the small preview was
   352 pixels off after a new radial light and is 0 now. REBORN_LIGHT_FALLOFF1.
