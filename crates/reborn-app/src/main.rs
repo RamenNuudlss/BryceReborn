@@ -1904,6 +1904,21 @@ impl App {
 
     /// File ▸ New Document: one of the user's own scenes with every object stripped, so the new
     /// document has Bryce's camera, sky and settings and saves as a file Bryce opens.
+    /// File > New, once confirmed: the open document gives way to a new one.
+    fn make_new_document(&mut self) {
+        self.checkpoint();
+        self.scene_data = None;
+        self.selected = None;
+        self.also.clear();
+        self.new_document();
+        if self.scene_data.is_none() {
+            self.create("ground plane");
+            self.selected = None;
+        }
+        self.rendered = false;
+        self.refresh();
+    }
+
     fn new_document(&mut self) {
         let lib = reborn_core::br3write::library(&self.bryce);
         let Some(t) = lib.iter().find(|l| l.has_class("C3dRootObjList") && l.has_class("C3dBaseSky")) else {
@@ -4273,19 +4288,11 @@ impl App {
             "save" | "svas" => {
                 self.save();
             }
-            "ndoc" => {
-                self.checkpoint();
-                self.scene_data = None;
-                self.selected = None;
-                self.also.clear();
-                self.new_document();
-                if self.scene_data.is_none() {
-                    self.create("ground plane");
-                    self.selected = None;
-                }
-                self.rendered = false;
-                self.refresh();
-            }
+            // File > New opens Document Setup over the document still open, titled "Untitled"
+            // with the new document's 640 x 480 (real/nd_sph2); the new document is made when
+            // it is confirmed (real/nd_sph3; `close_form`). REBORN_NEWDOC_NOSETUP: made at
+            // once, as before.
+            "ndoc" if reborn_core::envflag::flag("REBORN_NEWDOC_NOSETUP") => self.make_new_document(),
             "rndr" | "crnd" => {
                 self.rendered = true;
                 self.render_doc();
@@ -4353,9 +4360,11 @@ impl App {
                 }
             }
             "dupl" => self.duplicate_selected(),
-            "dset" => {
-                let (w, h) = (self.doc_res.0 as f32, self.doc_res.1 as f32);
-                let g = gcd(self.doc_res.0, self.doc_res.1).max(1) as f32;
+            "dset" | "ndoc" => {
+                let new = cmd == "ndoc";
+                let doc_res = if new { (640, 480) } else { self.doc_res };
+                let (w, h) = (doc_res.0 as f32, doc_res.1 as f32);
+                let g = gcd(doc_res.0, doc_res.1).max(1) as f32;
                 let aa = ["check aa", "check aa normal", "check aa fine"];
                 let res: Vec<String> = (0..RENDER_RES.len()).map(|k| format!("render res {k}")).collect();
                 let res_ref: Vec<&str> = res.iter().map(|s| s.as_str()).collect();
@@ -4364,7 +4373,7 @@ impl App {
                 // so it is not the document's 0x2000 / 0x4000 bit: shown on only after
                 // "Antialiased Render" (doc_aa 2). REBORN_FORM_OLD keeps one radio group.
                 let old = reborn_core::envflag::flag("REBORN_FORM_OLD");
-                let aa_on = self.doc_aa == 2;
+                let aa_on = self.doc_aa == 2 && !new;
                 let aa_checks: Vec<(&str, bool)> = if old {
                     aa.iter().enumerate().map(|(k, n)| (*n, k as u32 == self.doc_aa)).collect()
                 } else {
@@ -4373,11 +4382,11 @@ impl App {
                 let checks: Vec<(&str, bool)> = aa_checks
                     .into_iter()
                     .chain([("constrain prop", true), ("check report", self.report_time)])
-                    .chain(res_ref.iter().enumerate().map(|(k, n)| (*n, k == self.render_res)))
+                    .chain(res_ref.iter().enumerate().map(|(k, n)| (*n, k == if new { RES_1X } else { self.render_res })))
                     .collect();
-                let (dw, dh) = self.doc_res;
+                let (dw, dh) = doc_res;
                 let aa_group: &[&str] = if old { &aa } else { &aa[1..] };
-                let title = self.scene.as_deref().and_then(|p| std::path::Path::new(p).file_stem().map(|s| s.to_string_lossy().into_owned())).unwrap_or_else(|| "Untitled".into());
+                let title = self.scene.as_deref().filter(|_| !new).and_then(|p| std::path::Path::new(p).file_stem().map(|s| s.to_string_lossy().into_owned())).unwrap_or_else(|| "Untitled".into());
                 self.form = form::Form::open(&self.bryce, "docsetup.dat", &[("doc res x", w), ("doc res y", h), ("doc aspect x", w / g), ("doc aspect y", h / g)], &checks, &[aa_group, &res_ref]).map(|mut f| {
                     // Render resolution: a multiple of the document size, as Bryce lists it.
                     for (k, (num, den)) in RENDER_RES.iter().enumerate() {
@@ -6452,7 +6461,10 @@ impl App {
                 }
                 self.refresh();
             }
-            "dset" => {
+            "dset" | "ndoc" => {
+                if cmd == "ndoc" {
+                    self.make_new_document();
+                }
                 let (ax, ay) = (f.get("doc aspect x"), f.get("doc aspect y"));
                 let mut h = f.get("doc res y");
                 let w = f.get("doc res x").round().clamp(16.0, 4000.0);

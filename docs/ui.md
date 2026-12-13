@@ -233,10 +233,17 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
     level); with a sphere added 1,990 (1,581 by one level, 309 by more than 3). The original
     opening ours' saved new document against its own, and after adding a sphere to each
     (real/ndo_ours, ndo_own): 0 pixels on the whole screen.
+    REBORN_NEWDOC_STRIP: the emptied scene, as before.
+    File > New opens Document Setup first, over the document still open, titled "Untitled"
+    with 640 x 480, 4 : 3 and 1 : 1.00 chosen (real/nd_sph2/s2); OK makes the new document
+    with the size in the dialog, Cancel leaves the open document as it was (0 pixels from
+    the untouched duck). Ours' dialog against the original's differs as ours' Document
+    Setup already does on the duck (17,633 pixels by more than 3 levels in the dialog's
+    box against 17,465: shadow, field digits, list text), and the original's two dialogs
+    differ from each other as ours' two do (7,296 against 7,336). After OK: the 544 pixels
+    above. REBORN_NEWDOC_NOSETUP: the new document at once, as before.
     Not done: the template's unlisted records stay in the file (537 KB against 154 KB);
-    the original's File > New first asks whether to save and then opens Document Setup
-    (real/nd_sph, nd_sph2), which ours' does not check here. REBORN_NEWDOC_STRIP: the
-    emptied scene, as before.
+    the original first asks "Do you want to save your changes?" (real/nd_sph), ours does not.
   * Dragging the trackball orbits the camera; the XY, XZ and YZ cross controls move it.
   * REBORN_SCRIPT ("create:sphere;pick:460,320;orbit:40,0;pan:5,5;tab:2;render") drives these
     steps headless together with REBORN_SNAPSHOT.
