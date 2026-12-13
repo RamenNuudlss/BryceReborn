@@ -245,11 +245,12 @@ impl Composite {
         None
     }
 
-    /// Word 8 of the document settings block, the one after the repeated height and width: the
-    /// original renders a scene by itself after opening it only when this is not zero. 0x10 in
-    /// 46 of the sample scenes, 2 in b3dboxanim, 0 in 36. Real, left alone for up to 225 s
-    /// after opening: duck and earth (0) keep a black picture, lighttut (0x10) is rendered; duck
-    /// with only this word changed to 1, 4, 8, 0x10, 0x20 or 0x100 is rendered (real/ow_*).
+    /// Word 8 of the document settings block, the one after the repeated height and width. With
+    /// the scene's companion .bmp beside it, the original renders the scene by itself after
+    /// opening it when this is not zero and shows the .bmp when it is zero; it then writes 0x10
+    /// here (the only byte of the file that changes) and a .bmp of the picture shown. 0x10 in 46
+    /// of the sample scenes, 2 in b3dboxanim, 0 in 36. Real duck with a .bmp present: the word
+    /// at 1, 4, 8, 0x10, 0x20 or 0x100 is rendered, at 0 the .bmp shows (real/ow_*, real/e1..e4).
     pub fn open_render_word(&self) -> Option<u32> {
         let (d, le) = self.doc_block()?;
         let b = [*d.get(32)?, *d.get(33)?, *d.get(34)?, *d.get(35)?];

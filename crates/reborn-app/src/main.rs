@@ -112,6 +112,8 @@ static QUIT_ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 static UNCHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The document was made by File > New and has not been rendered: its picture is white.
 static NEW_BLANK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// A scene has been opened and nothing done since: the status text is empty.
+static JUST_OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// How many times Document Setup has been opened.
 static DSET_SHOWN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
@@ -1922,17 +1924,35 @@ impl App {
                 // the render-resolution image centred on the paper). REBORN_OPEN_WIREFRAME opens
                 // in wireframe instead.
                 self.rendered = self.scene_data.is_some() && !reborn_core::envflag::flag("REBORN_OPEN_WIREFRAME");
-                // Only a file whose document block says so (br3 `open_render_word`): any other
-                // opens on a black picture of the render size, which Escape swaps with the
-                // wireframe like a finished render (real duck: black after opening, wireframe
-                // after Escape, black again after another; real/nd_clean, real/pr_open s3).
-                // A render button renders. REBORN_OPEN_RENDER: render every file, as before.
+                JUST_OPENED.store(self.rendered, std::sync::atomic::Ordering::Relaxed);
+                // What the picture is after opening goes by the scene's companion picture, the
+                // .bmp of the same name beside it, and by word 8 of its document block (br3
+                // `open_render_word`). Real duck opened four ways (real/e1..e4): no .bmp, the
+                // picture is white whatever the word; a .bmp and word 0, the .bmp is shown,
+                // pixel for pixel; a .bmp and the word set, the scene is rendered. The picture
+                // behaves as a finished render: Escape swaps it with the wireframe, a render
+                // button renders. The original then writes the word and a .bmp of what it
+                // shows back beside the scene, so the same scene is rendered the next time.
+                // Ours never writes beside a scene on opening: it keeps the list of scenes
+                // opened in its own settings folder and shows white only the first time
+                // (`open_seen`). REBORN_OPEN_RENDER: render every file, as before.
                 if self.rendered && !reborn_core::envflag::flag("REBORN_OPEN_RENDER") {
                     let word = self.source.as_ref().and_then(|(b, _)| reborn_core::br3::Composite::parse(b.clone()).ok()).and_then(|c| c.open_render_word());
-                    if word == Some(0) {
-                        let (num, den) = RENDER_RES[self.render_res.min(RENDER_RES.len() - 1)];
-                        let (w, h) = ((self.doc_res.0 * num / den).max(8), (self.doc_res.1 * num / den).max(8));
-                        self.bitmap = Some((w, h, vec![[0, 0, 0, 255]; w * h]));
+                    let (num, den) = RENDER_RES[self.render_res.min(RENDER_RES.len() - 1)];
+                    let (w, h) = ((self.doc_res.0 * num / den).max(8), (self.doc_res.1 * num / den).max(8));
+                    let bmp = std::path::Path::new(&path).with_extension("bmp");
+                    let kept = if bmp.is_file() {
+                        match word {
+                            Some(0) => std::fs::read(&bmp).ok().and_then(|d| reborn_core::import::decode_bmp(&d)).filter(|i| (i.w, i.h) == (w, h)).map(|i| i.px.iter().map(|p| [p[0], p[1], p[2], 255]).collect()),
+                            _ => None,
+                        }
+                    } else if !open_seen(&path) {
+                        Some(vec![[255, 255, 255, 255]; w * h])
+                    } else {
+                        None
+                    };
+                    if let Some(px) = kept {
+                        self.bitmap = Some((w, h, px));
                         self.stale = true;
                     }
                 }
@@ -2136,6 +2156,13 @@ impl App {
         // in wireframe and "shot" / "640 x 480" once rendered, from the camera view and from the
         // front view, where the picture itself is 320 x 240 (real/crender, real/orender).
         // REBORN_INFO_NORENDER: the counts as before.
+        // Straight after opening a scene there is no text at all, whatever the picture shows
+        // (real duck four ways and lighttut, left alone: only the time code; real/e1..e4,
+        // real/ow_lighttut s0). The name and size come with the first Escape or render.
+        // REBORN_OPEN_INFO: name and size at once, as before.
+        if self.rendered && JUST_OPENED.load(std::sync::atomic::Ordering::Relaxed) && !reborn_core::envflag::flag("REBORN_OPEN_INFO") {
+            return Vec::new();
+        }
         if self.rendered && !reborn_core::envflag::flag("REBORN_INFO_NORENDER") {
             let title = self.scene.as_deref().and_then(|p| std::path::Path::new(p).file_stem().map(|s| s.to_string_lossy().into_owned())).unwrap_or_else(|| "Untitled".into());
             return vec![format!("12{title}"), format!("12{} x {}", self.doc_res.0, self.doc_res.1)];
@@ -2267,6 +2294,7 @@ impl App {
             return;
         }
         self.rendered = !self.rendered;
+        JUST_OPENED.store(false, std::sync::atomic::Ordering::Relaxed);
         if self.rendered && self.bitmap.is_none() && NEW_BLANK.load(std::sync::atomic::Ordering::Relaxed) && !reborn_core::envflag::flag("REBORN_NEW_ESC_RENDER") {
             let (num, den) = RENDER_RES[self.render_res.min(RENDER_RES.len() - 1)];
             let (w, h) = ((self.doc_res.0 * num / den).max(8), (self.doc_res.1 * num / den).max(8));
@@ -4382,6 +4410,16 @@ impl App {
             "open" if !reborn_core::envflag::flag("REBORN_OPEN_NOPROMPT") && self.ask_save("open2") => {}
             "save" | "svas" => {
                 self.save();
+                // The status text is empty after a save in the wireframe view, as after the
+                // other keys (real duck, Ctrl+S: the two lines gone, the time left, real/closebtn
+                // s3); the render view's name and size stay (real/dirty_a s1 is s0).
+                // REBORN_SAVE_INFO: the text kept.
+                if !self.rendered && !reborn_core::envflag::flag("REBORN_SAVE_INFO") {
+                    self.ws.info = Vec::new();
+                    if let Some(w) = &self.window {
+                        w.request_redraw();
+                    }
+                }
             }
             // File > New opens Document Setup over the document still open, titled "Untitled"
             // with the new document's 640 x 480 (real/nd_sph2); the new document is made when
@@ -7360,6 +7398,7 @@ impl App {
     /// Call before any edit: remembers the scene so Edit ▸ Undo can bring it back.
     fn checkpoint(&mut self) {
         UNCHANGED.store(false, std::sync::atomic::Ordering::Relaxed);
+        JUST_OPENED.store(false, std::sync::atomic::Ordering::Relaxed);
         self.motion_cache.borrow_mut().clear();
         self.undo.push(self.snapshot());
         if self.undo.len() > 32 {
@@ -9019,6 +9058,9 @@ impl App {
         }
         self.drop_hires();
         self.stale = opened && self.stale;
+        if !opened {
+            JUST_OPENED.store(false, std::sync::atomic::Ordering::Relaxed);
+        }
         self.update_doc();
     }
 
@@ -11372,6 +11414,28 @@ fn popup_box(items: &[String], x: i32, y: i32) -> (i32, i32, i32) {
 }
 
 /// Read a BMP or PNG.
+/// Whether this scene has been opened here before; a scene asked about is on the list from then
+/// on (opened.txt in the settings folder). It stands in for what the original leaves beside a
+/// scene it has opened (see `load_scene`). REBORN_OPEN_SEEN=1 / 0 answers without the list;
+/// snapshot runs answer yes and leave the list alone.
+fn open_seen(path: &str) -> bool {
+    if let Ok(v) = std::env::var("REBORN_OPEN_SEEN") {
+        return v != "0";
+    }
+    if std::env::var_os("REBORN_SNAPSHOT").is_some() {
+        return true;
+    }
+    let key = std::fs::canonicalize(path).map(|p| p.display().to_string()).unwrap_or_else(|_| path.to_string());
+    let list = crate::texio::settings_dir().join("opened.txt");
+    let text = std::fs::read_to_string(&list).unwrap_or_default();
+    if text.lines().any(|l| l == key) {
+        return true;
+    }
+    std::fs::create_dir_all(crate::texio::settings_dir()).ok();
+    std::fs::write(&list, format!("{text}{key}\n")).ok();
+    false
+}
+
 fn load_image(p: &std::path::Path) -> Option<Image> {
     let b = std::fs::read(p).ok()?;
     reborn_core::import::decode_bmp(&b).or_else(|| decode_png(&b))

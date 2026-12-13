@@ -137,19 +137,38 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
     camera view's picture again (real/rview; ours 76,788 pixels off while it rendered afresh,
     4 with the kept bitmap). A render button renders afresh. REBORN_ESC_RERENDER: Escape
     renders afresh. REBORN_NOESCTOGGLE: no toggle.
-  * Not every file is rendered when it opens. The original renders by itself only when word 8
-    of the file's document block (the word after the repeated height and width; br3
-    `open_render_word`) is not zero: 0x10 in 46 of the sample scenes, 2 in one, 0 in 36.
-    Left alone after opening, duck and earth (0) show a black picture of the render size for
-    as long as watched (225 s for duck), lighttut (0x10) its render; a copy of duck with
-    only that word set to 1, 4, 8, 0x10, 0x20 or 0x100 is rendered each time (real/open_wait,
-    ow_earth, ow_lighttut, ow_duck*). The black picture behaves as a finished render: Escape
-    shows the wireframe, Escape again the black picture (real/pr_open s3). Ours rendered
-    every file. Now, pixels more than 16 levels from the original: duck just opened 77,247
-    -> 447, after two Escapes 76,954 -> 154, earth just opened 70,249 -> 450 (what is left is
-    the file name in the status text, "shot" in the captures); lighttut and the changed duck
-    still open rendered; a render button gives the same picture as before.
-    REBORN_OPEN_RENDER: render every file on opening.
+  * Not every file is rendered when it opens. What the picture is goes by the scene's
+    companion picture, the .bmp of the same name beside it, and by word 8 of the file's
+    document block (the word after the repeated height and width; br3 `open_render_word`;
+    0x10 in 46 of the sample scenes, 2 in one, 0 in 36). Real duck opened four ways and left
+    alone (real/e1..e4):
+
+    | .bmp beside it | word 8 | picture |
+    |---|---|---|
+    | none | 0 | white |
+    | none | 0x10 | white |
+    | a 320 x 240 gradient | 0 | that gradient, pixel for pixel |
+    | a 320 x 240 gradient | 0x10 | the scene, rendered |
+
+    With a .bmp present the word alone decides: 1, 4, 8, 0x10, 0x20 and 0x100 all render
+    (real/ow_duck*). The picture behaves as a finished render: Escape shows the wireframe,
+    Escape again the picture (real/pr_open s3), a render button renders. Having opened a
+    scene the original writes back beside it: word 8 becomes 0x10 if it was 0 (the only byte
+    of the scene file that changes) and a .bmp of the picture shown is written, so a scene
+    that opened white is rendered the next time. (An earlier note here said such scenes open
+    on a black picture: that was the test rig's own left-over black .bmp being shown.)
+    Ours rendered every file. Now it follows the table, with one difference kept on purpose:
+    it writes nothing beside a scene on opening. In place of the original's written .bmp it
+    keeps the list of scenes opened in its own settings folder (opened.txt) and shows white
+    only the first time a scene without a .bmp is opened; snapshot runs count every scene as
+    opened before (REBORN_OPEN_SEEN=0 / 1 sets it). Whole screen against the original, pixels
+    more than 16 levels off, in the four cases: 1, 1, 0, 1 (duck rendered on every open
+    before: about 77,000 in the three that are not renders); lighttut just opened 557 -> 0.
+    REBORN_OPEN_RENDER: render every file on opening. Not checked: whether this depends on
+    the original's "Image with Scene Open/Save" preference, which was as installed.
+  * Straight after opening, the status text is empty (only the time code), whatever the
+    picture: all four cases above and lighttut. The name and size appear with the first
+    Escape or render. Ours showed them at once. REBORN_OPEN_INFO: as before.
   * A click on the finished render does nothing (real/crender2: the picture stays, and after
     Escape nothing is selected; the same click in wireframe selects Mesh 2).
     REBORN_RENDER_CLICKPICK: it picks and drops to wireframe, as before.
@@ -285,6 +304,10 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
     REBORN_CLOSE_NOPROMPT: always at once). Not settled: the same keys after Ctrl+S neither
     asked nor closed the original in the test rig (the bottom palette changed instead), so
     what an unchanged document does on close is not known; ours closes.
+    After a save in the wireframe view the status text is empty, as after the other keys
+    (real duck, Ctrl+S: only the time code left, real/closebtn s3; whole screen 963 -> 1
+    pixels over 16 levels); in the render view the name and size stay (real/dirty_a s1).
+    REBORN_SAVE_INFO: the text kept.
     Only a changed document asks. The program tests bit 0 of the document's flag word (Bryce
     3D.exe 0x43aa0f for New: set, the question; clear, Document Setup). A file just opened
     has it set (duck and lighttut ask straight after opening, real/nd_clean and real/dirty_b);
