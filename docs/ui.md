@@ -1008,6 +1008,32 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
   * **The button column keeps seven buttons' room above the document's bottom** however few
     it shows (the ground plane's five: 28 px under the last; raised by Page Up one and four
     times, ours against the original 0 pixels: real/gp1, gp4). REBORN_CHIC_CLAMPN.
+  * **A new terrain is the original's own.** Its generator (Bryce 3D.exe 0x555800, 0x555b70
+    and five helpers) is ported from the disassembly (`terrain::HeightField::bryce_new`): an
+    8 x 8 grid of the C library's rand(), doubled four times with noise that grows with
+    height, a bell-shaped falloff at 32 and at the end, the border at 0, and a stretch to
+    the full range. rand() starts from seed 1 in each session, so the first terrain is always
+    the same one: the heights in the duck saved by the original after the click (real/ns_ter)
+    equal the port's, all 16,384 (a unit test holds their sum, peak and eight samples). Named
+    "Terrain 1", record matrix diag(7.99875, 1.9999994, 7.99875) about (0, 1, 0). Ours
+    against the original after the click: 0 pixels on the whole screen, small preview
+    included; the original's saved file opened in ours against ours' new one, deselected: 0.
+    Before, a fractal of ours: the same box, another mountain. REBORN_TERRAIN_OURS,
+    REBORN_TERRAIN_LOWER (the name).
+  * **A saved terrain record follows its grid's side.** The record is a copy of a terrain
+    record in the file or a library scene with the new heights put in; when that one's grid
+    had another side (512 for the duck's template) its side word, first matrix (1 / side)
+    and box (side / 2 + 0.01) stayed, and the original opened ours' new terrain as "524288
+    polygons" of spikes: 32,236 pixels off the original's own new terrain. Now those follow
+    the grid (`br3::heightfield_record`): 60 pixels, 57 of them in the small preview (the
+    saved material is not the original's new-terrain material word for word) and 3 on handle
+    edges (the second matrix is written from single precision). REBORN_HF_KEEPSIDE.
+  Not done: the symmetrical lattice. The original's is a height field record with word
+  0x2e4 = 1, the same generator's heights, a clip floor of 0.03 and a first matrix of
+  diag(0.0156226, 1.5259e-5, 0.0156226) (2 x 2 x 2 about (0, 1, 0)), named "Lattice 1",
+  32768 polygons (real/ns_sym); ours neither reads that word nor makes such a record (20,925
+  pixels off after the click). A new stone is 142 polygons in the original where ours makes
+  320 (real/ns_sto, 8,833 pixels).
   Not done: the small preview of the water and cloud presets is not the original's pixel
   for pixel (the waves' bump and the cloud's streaks: the renderer, not the palette); a new
   plane's preset material is saved through the template's material, without its textures.

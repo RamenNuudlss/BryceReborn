@@ -4851,6 +4851,35 @@ pub fn save_sky(out: &mut [u8], sky_save: Option<(usize, bool)>, old: &crate::sk
 pub fn heightfield_record(old: &[u8], le: bool, f: &HeightField) -> Vec<u8> {
     let mut out = old[..900.min(old.len())].to_vec();
     out.resize(900, 0);
+    // A grid of another side than the record had: the side word, the first matrix's x and z
+    // (1 / side) and the box's x and z (side / 2 + 0.01) follow it. The original's new 128
+    // terrain has 0x80, 1 / 128 and +-64.01 there (real/ns_ter); written into a copy of a 512
+    // terrain's record with that record's 0x200, 1 / 512 and +-256.01 left in place (a new
+    // terrain saved from the duck, whose template came from a library scene), the original
+    // read "524288 polygons" of spikes (real/fo_ter). REBORN_HF_KEEPSIDE: left, as before.
+    if old.len() >= 900 && !crate::envflag::flag("REBORN_HF_KEEPSIDE") {
+        let tag = &old[0x2e8..0x2ec];
+        let sle = if tag == b"_elr" { true } else if tag == b"rle_" { false } else { le };
+        let b4: [u8; 4] = old[0x2e0..0x2e4].try_into().unwrap();
+        let side = if sle { u32::from_le_bytes(b4) } else { u32::from_be_bytes(b4) } as usize;
+        if side >= 2 && side != f.res && f.res >= 2 {
+            let getd = |o: &[u8], at: usize| {
+                let b: [u8; 8] = o[at..at + 8].try_into().unwrap();
+                if le { f64::from_le_bytes(b) } else { f64::from_be_bytes(b) }
+            };
+            let putd = |o: &mut Vec<u8>, at: usize, v: f64| o[at..at + 8].copy_from_slice(&if le { v.to_le_bytes() } else { v.to_be_bytes() });
+            for at in [0x11c, 0x15c] {
+                let v = getd(&out, at) * side as f64 / f.res as f64;
+                putd(&mut out, at, v);
+            }
+            let half = f.res as f64 / 2.0 + 0.01;
+            for (at, v) in [(0x288, -half), (0x298, -half), (0x2a0, half), (0x2b0, half)] {
+                putd(&mut out, at, v);
+            }
+            let s = f.res as u32;
+            out[0x2e0..0x2e4].copy_from_slice(&if sle { s.to_le_bytes() } else { s.to_be_bytes() });
+        }
+    }
     let q = |v: f32| (v.clamp(0.0, 1.0) * 65535.0).round() as u16;
     let tag = &old[0x2e8..0x2ec];
     if tag == b"_elr" || tag == b"rle_" {

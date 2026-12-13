@@ -25,6 +25,95 @@ impl HeightField {
         self.h[z * self.res + x] = v;
     }
 
+    /// The terrain Bryce 3D makes for the Create palette's terrain icon, 128 x 128 heights of
+    /// 0..65535, from the C library's rand() (`rand` returns its next value, 0..32767).
+    ///
+    /// Bryce 3D.exe 0x555800 and 0x555b70 with their helpers, read from the disassembly:
+    /// an 8 x 8 grid of rand() / 32767 * 65535 rounded; resized to 16 (0x555c00: bilinear,
+    /// truncated); then, at each size up to 128: at 32 the falloff; noise (0x555f70: each
+    /// height moved by a rand() in +-d, d half of (height * amp / 65535 + amp - amp / 2), at
+    /// least 1, amp 0x7fff halved each round); the border set to 0 (0x556170); the next size.
+    /// Last the falloff again (0x556060: each height times exp(-6.4 d2 / n^2), d2 the squared
+    /// distance in cells from (n / 2, n / 2), as Axiom's exp2_ of that over ln 2) and the
+    /// stretch of lowest..highest to 0..65535 (0x5561e0).
+    ///
+    /// Checked against the terrain record of the duck saved by the original right after the
+    /// first click on the icon (real/ns_ter): all 16,384 heights are the same, rand() starting
+    /// from seed 1 as a fresh session does.
+    pub fn bryce_new(rand: &mut dyn FnMut() -> u32) -> Vec<u16> {
+        const K: f64 = 3.051850947599719e-05;
+        let mut n = 8usize;
+        let mut h: Vec<u16> = (0..n * n).map(|_| (rand() as f64 * K * 65535.0 + 0.5) as i64 as u16).collect();
+        let resize = |h: &Vec<u16>, n: usize, m: usize| -> (Vec<u16>, usize) {
+            let m = (m >> 4).max(1) << 4;
+            if m == n {
+                return (h.clone(), n);
+            }
+            let m1 = (m - 1) as f64;
+            let mut out = vec![0u16; m * m];
+            for r in 0..m {
+                let (fy, iy) = ((r * (n - 1)) as f64 / m1, r * (n - 1) / (m - 1));
+                let ty = fy - iy as f64;
+                for c in 0..m {
+                    let (fx, ix) = ((c * (n - 1)) as f64 / m1, c * (n - 1) / (m - 1));
+                    let tx = fx - ix as f64;
+                    let i = iy * n + ix;
+                    let h00 = h[i] as i32;
+                    let h10 = if iy < n - 1 { h[i + n] as i32 } else { h00 };
+                    let h01 = if ix < n - 1 { h[i + 1] as i32 } else { h00 };
+                    let h11 = if iy < n - 1 && ix < n - 1 { h[i + n + 1] as i32 } else { h00 };
+                    let a = (h01 - h00) as f64 * tx + h00 as f64;
+                    let b = (h11 - h10) as f64 * tx + h10 as f64;
+                    out[r * m + c] = ((b - a) * ty + a) as i64 as u16;
+                }
+            }
+            (out, m)
+        };
+        let falloff = |h: &mut Vec<u16>, n: usize| {
+            let (half, k) = ((n >> 1) as f64, 6.4 / (n * n) as f64);
+            for r in 0..n {
+                let ry = (r as f64 - half) * (r as f64 - half);
+                for c in 0..n {
+                    let d2 = (c as f64 - half) * (c as f64 - half) + ry;
+                    let v = &mut h[r * n + c];
+                    *v = (2f64.powf(k * d2 * -1.442_695_040_888_963_4) * *v as f64) as i64 as u16;
+                }
+            }
+        };
+        let (mut amp, mut want) = (0x7fffi32, 16usize);
+        (h, n) = resize(&h, n, want);
+        loop {
+            if n == 0x20 {
+                falloff(&mut h, n);
+            }
+            let d0 = amp / 2;
+            for v in h.iter_mut() {
+                let x = *v as i32;
+                let d = ((x * amp / 65535 + amp - d0) >> 1).max(1);
+                let moved = (rand() as f64 * K * (2 * d) as f64 + 0.5) as i32 - d + x - 0x8000;
+                *v = (moved.clamp(-0x8000, 0x7fff) + 0x8000) as u16;
+            }
+            for c in 0..n {
+                h[c] = 0;
+                h[(n - 1) * n + c] = 0;
+                h[c * n] = 0;
+                h[c * n + n - 1] = 0;
+            }
+            amp >>= 1;
+            want *= 2;
+            if n >= 128 {
+                break;
+            }
+            (h, n) = resize(&h, n, want);
+        }
+        falloff(&mut h, n);
+        let (lo, hi) = (*h.iter().min().unwrap() as i32, *h.iter().max().unwrap() as i32);
+        for v in h.iter_mut() {
+            *v = (((*v as f64 - 32768.0) + (0x7fff - lo) as f64) * 65535.0 / (hi - lo) as f64).clamp(0.0, 65535.0) as u16;
+        }
+        h
+    }
+
     /// Bryce-style "Fractal" button: ridged multifractal blended with fBm.
     pub fn fractal(res: usize, seed: u64, ridge_mix: f32, frequency: f32) -> Self {
         let noise = Noise::new(seed);
@@ -255,5 +344,24 @@ impl HeightField {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod bryce_new_tests {
+    /// The first terrain of a session (rand() from seed 1), against what the original saved
+    /// (real/ns_ter): the heights' sum, the highest, and eight of the middle row.
+    #[test]
+    fn first_terrain_of_a_session() {
+        let mut seed = 1u32;
+        let mut rand = move || {
+            seed = seed.wrapping_mul(214013).wrapping_add(2531011);
+            (seed >> 16) & 0x7fff
+        };
+        let h = super::HeightField::bryce_new(&mut rand);
+        assert_eq!(h.len(), 128 * 128);
+        assert_eq!(h.iter().map(|&v| v as u64).sum::<u64>(), 168_253_012);
+        assert_eq!(*h.iter().max().unwrap(), 65533);
+        assert_eq!(&h[64 * 128 + 60..64 * 128 + 68], &[39711, 45295, 46686, 47324, 54668, 58978, 56349, 56272]);
     }
 }

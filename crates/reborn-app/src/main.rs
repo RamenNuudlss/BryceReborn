@@ -2898,7 +2898,18 @@ impl App {
                 // box had (910, 554) / (910, 702)). The relief itself is random in both; ours is the
                 // fractal faded to nothing toward the edges. REBORN_OLDTERRAIN: the old 8 x 3 x 8 slab.
                 let old = reborn_core::envflag::flag("REBORN_OLDTERRAIN");
-                if !old {
+                // The relief is the original's own: its generator, ported
+                // (terrain::HeightField::bryce_new), fed by the C library's rand() as the
+                // session has it, so the first terrain of a session is the one the original
+                // makes first (real/ns_ter: every height the same). Its record's matrix is
+                // diag(7.998750195281986, 1.9999993896393107, 7.998750195281986) about
+                // (0, 1, 0) and its clip range -0.00001..1.00001. Before, a fractal of ours
+                // faded toward the edges. REBORN_TERRAIN_OURS: that one.
+                let ours = old || reborn_core::envflag::flag("REBORN_TERRAIN_OURS");
+                if !ours {
+                    let h = reborn_core::terrain::HeightField::bryce_new(&mut msvc_rand);
+                    field = reborn_core::terrain::HeightField { res: 128, h: h.iter().map(|&v| v as f32 / 65535.0).collect() };
+                } else if !old {
                     let n = field.res;
                     let mut top = 1e-6f32;
                     for j in 0..n {
@@ -2913,7 +2924,13 @@ impl App {
                     }
                     field.h.iter_mut().for_each(|h| *h /= top);
                 }
-                (Shape::Terrain(reborn_core::scene::TerrainShape::new(field, Vec3::splat(-0.5), Vec3::ONE)), Vec3::new(8.0, if old { 3.0 } else { 2.0 }, 8.0))
+                let mut ts = reborn_core::scene::TerrainShape::new(field, Vec3::splat(-0.5), Vec3::ONE);
+                if ours {
+                    (Shape::Terrain(ts), Vec3::new(8.0, if old { 3.0 } else { 2.0 }, 8.0))
+                } else {
+                    ts.clip = (-1e-5, 1.00001);
+                    (Shape::Terrain(ts), Vec3::new(7.998_750_2, 1.999_999_4, 7.998_750_2))
+                }
             }
             "2d Hdisk" => (Shape::Disk, Vec3::new(2.0, 1.0, 2.0)),
             "2d Hface" => (Shape::Square, Vec3::new(2.0, 1.0, 2.0)),
@@ -3021,6 +3038,8 @@ impl App {
                 Some((lo, _)) => -lo.y * scale.y,
                 None => scale.y * 0.5,
             },
+            // The original's new terrain is centred at height 1 exactly (real/ns_ter).
+            "terrain" if !reborn_core::envflag::flag("REBORN_OLDTERRAIN") && !reborn_core::envflag::flag("REBORN_TERRAIN_OURS") => 1.0,
             _ => scale.y * 0.5,
         };
         let y = exact.map_or(y, |e| e.1);
@@ -3060,6 +3079,9 @@ impl App {
                 "torus" | "tuboid" => "Torus",
                 // "Stone 1" in the real status line and Object Attributes (real/stone2..8).
                 "stone" => "Stone",
+                // "Terrain 1" in the real status line and the saved record (real/ns_ter).
+                // REBORN_TERRAIN_LOWER: "terrain", as before.
+                "terrain" if !reborn_core::envflag::flag("REBORN_TERRAIN_LOWER") => "Terrain",
                 n => n,
             }
         };
