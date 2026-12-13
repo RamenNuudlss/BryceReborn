@@ -105,6 +105,8 @@ fn set_layout(screen: Option<(usize, usize)>, doc: Option<(usize, usize)>) {
 /// workspace scaled smoothly to fit. Set by the "modern_ui" preference, REBORN_MODERN=1/0, or
 /// F11 at run time.
 static MODERN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Set when the save question before Quit was answered Save or Don't Save: the event loop ends.
+static QUIT_ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Whether the classic view area grows to fill the window (see set_layout); set when a real
 /// window opens, never for snapshots or REBORN_SCREEN.
@@ -4288,11 +4290,34 @@ impl App {
         }
     }
 
+    /// Put up "Do you want to save your changes?" (saverevert.dat's "save changes" elements on
+    /// 236 grey, each button its "normal" picture); `next` is the command that follows Save or
+    /// Don't Save. False when the dialog file is missing: the caller then goes straight on.
+    fn ask_save(&mut self, next: &str) -> bool {
+        self.form = form::Form::open_on(&self.bryce, "saverevert.dat", &[], &[], &[], &["revert"], [236, 236, 236, 255]).and_then(|mut f| {
+            for (e, i) in [("save", "save normal"), ("save cancel", "cancel normal"), ("dont save", "dont save normal")] {
+                f.pictures.push((e.into(), f.image(i)?.clone()));
+            }
+            f.set_buttons("save", "save cancel");
+            f.actions.push("dont save".into());
+            Some((format!("savechg {next}"), f))
+        });
+        if self.form.is_some() {
+            self.refresh();
+        }
+        self.form.is_some()
+    }
+
     /// Run a menu command; returns true when the app should quit.
     fn command_core(&mut self, cmd: &str) -> bool {
         eprintln!("bryce-reborn: menu command {cmd}");
         match cmd {
-            "quit" => return true,
+            // Quit and Open ask the same question first (real/pr_open: Ctrl+O and Ctrl+Q on the
+            // untouched duck both put up the 259 x 50 save question; Escape takes it down and
+            // leaves the screen as it was). REBORN_QUIT_NOPROMPT, REBORN_OPEN_NOPROMPT: as before.
+            "quit" if !reborn_core::envflag::flag("REBORN_QUIT_NOPROMPT") && self.ask_save("quit2") => {}
+            "quit" | "quit2" => return true,
+            "open" if !reborn_core::envflag::flag("REBORN_OPEN_NOPROMPT") && self.ask_save("open2") => {}
             "save" | "svas" => {
                 self.save();
             }
@@ -4309,20 +4334,7 @@ impl App {
             // s0), Save writes the scene and goes on to Document Setup (s4, saved.br3), Don't
             // Save goes on without (real/nd_sph2). "ndoc2" is the step after the question.
             // REBORN_NEWDOC_NOPROMPT: no question, as before.
-            "ndoc" if !reborn_core::envflag::flag("REBORN_NEWDOC_NOPROMPT") => {
-                self.form = form::Form::open_on(&self.bryce, "saverevert.dat", &[], &[], &[], &["revert"], [236, 236, 236, 255]).and_then(|mut f| {
-                    for (e, i) in [("save", "save normal"), ("save cancel", "cancel normal"), ("dont save", "dont save normal")] {
-                        f.pictures.push((e.into(), f.image(i)?.clone()));
-                    }
-                    f.set_buttons("save", "save cancel");
-                    f.actions.push("dont save".into());
-                    Some(("savechg".to_string(), f))
-                });
-                if self.form.is_none() {
-                    return self.command_core("ndoc2");
-                }
-                self.refresh();
-            }
+            "ndoc" if !reborn_core::envflag::flag("REBORN_NEWDOC_NOPROMPT") && self.ask_save("ndoc2") => {}
             "rndr" | "crnd" => {
                 self.rendered = true;
                 self.render_doc();
@@ -4532,7 +4544,8 @@ impl App {
                     w.request_redraw();
                 }
             }
-            "open" | "mrge" | "impt" | "pict" | "2dpc" | "gelp" | "tpic" | "pe_pict" | "pe_alpha" | "pe_total" | "pe_list" => {
+            "open" | "open2" | "mrge" | "impt" | "pict" | "2dpc" | "gelp" | "tpic" | "pe_pict" | "pe_alpha" | "pe_total" | "pe_list" => {
+                let cmd = if cmd == "open2" { "open" } else { cmd };
                 let start = self.scene.as_ref().and_then(|p| std::path::Path::new(p).parent().map(|d| d.to_path_buf())).filter(|d| d.is_dir()).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
                 let (title, exts): (&str, &[&str]) = match cmd {
                     "open" => ("Open Scene", &["br3"]),
@@ -6313,9 +6326,12 @@ impl App {
         let Some((cmd, f)) = self.form.as_mut() else { return };
         let Some(a) = f.fired.take() else { return };
         let up = f.fired_y < 0.5;
-        if cmd == "savechg" && a == "dont save" {
+        if let (Some(next), "dont save") = (cmd.strip_prefix("savechg "), a.as_str()) {
+            let next = next.to_string();
             self.form = None;
-            self.command_core("ndoc2");
+            if self.command_core(&next) {
+                QUIT_ASKED.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             return;
         }
         if matches!(cmd.as_str(), "objlib" | "matlib" | "skylib") && matches!(a.as_str(), "add" | "delete" | "import" | "export") {
@@ -6394,10 +6410,12 @@ impl App {
     fn close_form(&mut self, ok: bool) {
         let Some((cmd, f)) = self.form.take() else { return };
         // The save question before File > New (`command_core` "ndoc").
-        if cmd == "savechg" {
+        if let Some(next) = cmd.strip_prefix("savechg ") {
             if ok {
                 self.save();
-                self.command_core("ndoc2");
+                if self.command_core(next) {
+                    QUIT_ASKED.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
             }
             self.refresh();
             return;
@@ -9409,6 +9427,10 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        if QUIT_ASKED.load(std::sync::atomic::Ordering::Relaxed) {
+            el.exit();
+            return;
+        }
         self.idle(el);
         if self.hires_due.is_some_and(|t| t <= std::time::Instant::now()) {
             self.hires_due = None;

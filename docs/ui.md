@@ -258,6 +258,15 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
     shadow as it was fitted then; with the shadow drawn from system.dat's pictures (see
     the drop shadow notes) the whole screen differs in 1 pixel by more than 3 levels. Whether the original also asks on a new document nobody touched is not
     checked. REBORN_NEWDOC_NOPROMPT: no question, as before.
+    Open and Quit ask the same question first: in the original, Ctrl+O on the untouched
+    duck puts up the same 259 x 50 panel at the same place, Escape takes it down with the
+    screen as before, and Ctrl+Q puts it up again (real/pr_open). Ours: the question on Open
+    and on Quit is pixel for pixel the one on New; against the original the whole screen
+    differs in 1 pixel by more than 3 levels; Cancel leaves the screen untouched; Don't Save
+    goes on to the file list exactly as Open did before; Save writes the scene first.
+    REBORN_OPEN_NOPROMPT, REBORN_QUIT_NOPROMPT: no question. Not checked: what the original
+    does after Save or Don't Save on Quit and Open beyond going on, and whether the window's
+    close button asks (ours closes at once).
   * Dragging the trackball orbits the camera; the XY, XZ and YZ cross controls move it.
   * REBORN_SCRIPT ("create:sphere;pick:460,320;orbit:40,0;pan:5,5;tab:2;render") drives these
     steps headless together with REBORN_SNAPSHOT.
