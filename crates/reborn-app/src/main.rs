@@ -2293,6 +2293,10 @@ impl App {
             let half = 0.5 / self.anim[1].max(1.0) as f64;
             let at = |t: f64| (t - self.time).abs() <= half;
             let lit = self.key_times.values().any(|v| v.len() >= 2 && v.iter().any(|&t| at(t))) || self.keys.values().any(|v| v.iter().any(|k| at(k.0)));
+            // A document made by File > New shows it dark whatever the last one showed: real
+            // lighttut (grey), then New: dark (real/keynew s0, s3; the same after duck,
+            // real/newesc s3). Seen at time 0 only. REBORN_KEYIND_NEWGREY: grey, as before.
+            let lit = lit || (NEW_BLANK.load(std::sync::atomic::Ordering::Relaxed) && at(0.0) && !reborn_core::envflag::flag("REBORN_KEYIND_NEWGREY"));
             self.ws.states.insert("key".into(), lit as usize);
         }
         self.sync_sky_states();
@@ -4464,7 +4468,10 @@ impl App {
                 DSET_SHOWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let new = cmd != "dset";
                 let cmd = if new { "ndoc" } else { cmd };
-                let doc_res = if new { (640, 480) } else { self.doc_res };
+                // New's dialog starts from the open document's size, not from 640 x 480: real
+                // lighttut (480 x 360), Ctrl+N: "480" x "360" with 1 : 1.00 at 480 x 360, and the
+                // new document is that size (real/keynew s2, s3). REBORN_NEWDOC_640: 640 x 480.
+                let doc_res = if new && reborn_core::envflag::flag("REBORN_NEWDOC_640") { (640, 480) } else { self.doc_res };
                 let (w, h) = (doc_res.0 as f32, doc_res.1 as f32);
                 let g = gcd(doc_res.0, doc_res.1).max(1) as f32;
                 let aa = ["check aa", "check aa normal", "check aa fine"];

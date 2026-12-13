@@ -301,8 +301,16 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
     rendered the empty scene on Escape and asked. Now, pixels more than 16 levels from the
     original: new document 228, after Escape 74, after two 228, New again 648 (the dialog's
     digits); what is left on the plain new document is the Keyframe Indicator, dark in the
-    original there and grey in ours (not explained), and a few pixels of the camera's dotted
-    lines. REBORN_NEW_ESC_RENDER: Escape renders.
+    original there and grey in ours, and a few pixels of the camera's dotted lines. The
+    indicator belongs to the new document, not to the one before: lighttut shows it grey
+    and the new document made from it dark (real/keynew). Ours now shows it dark on a new
+    document at time 0 (new document against the original: 228 -> 154 pixels over 16
+    levels; REBORN_KEYIND_NEWGREY: grey). What turns it grey again there is not known.
+    New's Document Setup starts from the open document's size, not from 640 x 480: from
+    lighttut (480 x 360) it shows 480 x 360 with 1 : 1.00 selected, and the new document is
+    that size (real/keynew s2, s3). Ours started from 640 x 480; now the new document made
+    from lighttut is 0 pixels over 16 levels from the original (285,552 before, the whole
+    workspace being the wrong size). REBORN_NEWDOC_640: 640 x 480. REBORN_NEW_ESC_RENDER: Escape renders.
     Document Setup opens centred the first time, panel at (443, 351) on a 1280 x 1024 screen,
     and 16 px up and left of that, (427, 335), every time after: three times running on
     duck (real/dset3) and again after File > New (real/newesc s2, s6). Animation Setup and
