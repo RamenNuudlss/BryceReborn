@@ -9637,6 +9637,11 @@ impl ApplicationHandler for App {
             }
         }
         match ev {
+            // Closing the window is Quit: the original puts up the save question on a changed
+            // document (real duck, Alt+F4: the same panel at the same place; Escape takes it
+            // down, real/closebtn). With a dialog already up the window just closes, as
+            // before. REBORN_CLOSE_NOPROMPT: always close at once.
+            WindowEvent::CloseRequested if self.form.is_none() && !reborn_core::envflag::flag("REBORN_CLOSE_NOPROMPT") => self.command(el, "quit"),
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::RedrawRequested => self.redraw(),
             // Any press outside a dialog may change the document: it counts as changed again

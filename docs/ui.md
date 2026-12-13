@@ -278,8 +278,13 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
     differs in 1 pixel by more than 3 levels; Cancel leaves the screen untouched; Don't Save
     goes on to the file list exactly as Open did before; Save writes the scene first.
     REBORN_OPEN_NOPROMPT, REBORN_QUIT_NOPROMPT: no question. Not checked: what the original
-    does after Save or Don't Save on Quit and Open beyond going on, and whether the window's
-    close button asks (ours closes at once).
+    does after Save or Don't Save on Quit and Open beyond going on.
+    Closing the window asks too: Alt+F4 on the just-opened duck puts up the same panel at
+    the same place and Escape takes it down (real/closebtn s1, s2). Ours closed at once; now
+    the close button is Quit (with a dialog already up the window closes as before;
+    REBORN_CLOSE_NOPROMPT: always at once). Not settled: the same keys after Ctrl+S neither
+    asked nor closed the original in the test rig (the bottom palette changed instead), so
+    what an unchanged document does on close is not known; ours closes.
     Only a changed document asks. The program tests bit 0 of the document's flag word (Bryce
     3D.exe 0x43aa0f for New: set, the question; clear, Document Setup). A file just opened
     has it set (duck and lighttut ask straight after opening, real/nd_clean and real/dirty_b);
