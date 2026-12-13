@@ -302,6 +302,8 @@ pub fn class_for(shape: &crate::scene::Shape) -> Option<&'static str> {
     use crate::scene::Shape;
     Some(match shape {
         Shape::Sphere { .. } => "C3dSphere",
+        // A slab made in the session (`add_slab`). REBORN_NOSLABSAVE: a cube, as before.
+        Shape::Cube { min, .. } if min.x <= -1000.0 && !crate::envflag::flag("REBORN_NOSLABSAVE") => "C3dSlab",
         Shape::Cube { .. } => "C3dCube",
         Shape::Cylinder => "C3dCylinder",
         Shape::Cone => "C3dCone",
@@ -404,6 +406,14 @@ pub fn add_object(w: &mut Writer, class: &str, name: &str) -> Option<u32> {
 
 pub fn add_object_from(w: &mut Writer, library: Option<&[Writer]>, class: &str, name: &str) -> Option<u32> {
     add_object_as(w, library, class, name, None)
+}
+
+/// A new slab, written from a plane's record: the original's own new slab and new plane from
+/// the same icon have the same 640-byte record but for name, pointers and height (real/sv_wat,
+/// sv_cld, sv_gnd against ns_wa2, ns_cld, ns_gn2), the slab's class "C3dSlab" and its
+/// root-list tag 'slab' where the plane has "C3dPlane" and 'plne'.
+pub fn add_slab(w: &mut Writer, library: Option<&[Writer]>, name: &str) -> Option<u32> {
+    add_object_as(w, library, "C3dPlane", name, Some(("C3dSlab", *b"slab")))
 }
 
 /// A new square spotlight, written from a parallel light's record. Real duck saved by the

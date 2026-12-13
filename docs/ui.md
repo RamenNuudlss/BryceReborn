@@ -1008,6 +1008,34 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
   * **The button column keeps seven buttons' room above the document's bottom** however few
     it shows (the ground plane's five: 28 px under the last; raised by Page Up one and four
     times, ours against the original 0 pixels: real/gp1, gp4). REBORN_CHIC_CLAMPN.
+  * **Surface or Volume: the plane icons' menu, and slabs.** Holding the water, cloud or
+    ground plane icon opens a two-item menu under the pointer, "Surface" and "Volume" (the
+    items are in createpalette.dat; real/sl_hold). "Surface" makes the plane a click makes
+    (real/sl_srf2); "Volume" a slab: the command's word 8 is the choice, and 1 sends it to
+    0x419ad0 / 0x419c80 / 0x419e30, which make a C3dSlab where the plane routines make a
+    C3dPlane (gdb with "Volume" chosen reads 1 at 0x4148b7, real/sw_wat; forced to 1 for the
+    three icons, real/sv_wat, sv_cld, sv_gnd). Pressing elsewhere closes the menu and makes
+    nothing (real/sl_dis2). The slab's saved record is the plane's but for class, name
+    ("Slab 1") and height: 2 thick, centred at 0 (water), 5 (cloud) and -0.9990234375
+    (ground), plus the plane's rand() / 32767 thousandths; same first matrix, family,
+    colour and material. Its status text is "2 polygons" (ours counted a slab as a cube's
+    6), and its bottom face carries the same grid as its top (the cloud slab's is above the
+    ground: 18,240 pixels with the bottom square alone).
+    Ours against the original after making each: 0 pixels in the document and the status
+    text for all three (the ground slab 0 everywhere; the water and cloud slabs 1,337 and
+    4,190 in the small preview, their materials' look as for the planes). Ours' saved slab
+    opened in the original against the original's own: document and text 0 for all three.
+    The menu open, ours against real/sl_hold: 355 pixels in the menu (the text's smoothing,
+    as in the other menus) and 74 on the icon, which stays drawn pressed while the menu is
+    open. New slabs are saved from a plane's record under the class C3dSlab and the root
+    tag 'slab' (`br3write::add_slab`).
+    Not known: how long the icon must be held. Under Wine a 0.05 s press makes the plane
+    and presses of 0.15 s and longer open the menu (real/sl_t); ours opens it after 0.1 s.
+    In the saved record ours keeps the size in the second matrix and the height in single
+    precision, as for the planes.
+    REBORN_NOSLABMENU (a press makes the plane at once, as before), REBORN_PLANE_HOLD_MS,
+    REBORN_NOSLABSAVE, REBORN_SLAB_POLYS6, REBORN_WIRE_SLABTOPGRID. Script:
+    `create:water slab`, `planemenu:water plane` then `popup:Volume`.
   * **A new terrain is the original's own.** Its generator (Bryce 3D.exe 0x555800, 0x555b70
     and five helpers) is ported from the disassembly (`terrain::HeightField::bryce_new`): an
     8 x 8 grid of the C library's rand(), doubled four times with noise that grows with
@@ -1569,7 +1597,10 @@ Exact since (gdb, segprobe.sh on lighttut, real/seglt): OCEAN adds 38 segments, 
 -5..5. First the 15 diagonals x + z = c of the top face, then the 15 diagonals x - z = c
 (c = -8.75 .. 8.75 in steps of 1.25, eight cells a side, cut to the square), then the top square,
 then the four vertical edges down to the ground cut. Anything on the bottom face is under the
-ground in lighttut and unseen; ours draws the box's bottom square there.
+ground in lighttut and unseen; ours drew the box's bottom square alone there. A new cloud slab,
+whose bottom face is 4 above the ground, shows the same diagonals on it (real/sv_cld: ours against
+it 0 pixels in the document with them, 18,240 without). `REBORN_WIRE_SLABTOPGRID`: the top face's
+alone.
 `REBORN_WIRE_SLABOLDGRID`: the axis-aligned grid on both faces above.
 
 ### Terrain wire density (open)

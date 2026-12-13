@@ -1042,14 +1042,20 @@ fn outline_n(shape: &Shape, N: usize) -> Vec<(Vec3, Vec3)> {
             // square, then the four vertical edges down (cut at the ground). Anything on the bottom
             // face is under the ground there, so it is not known; the box's bottom square is drawn.
             // REBORN_WIRE_SLABOLDGRID: the axis-aligned grid on both faces fitted before.
+            // The bottom face has the same lines: the original's new cloud slab, whose bottom
+            // is 4 above the ground, shows them (real/sv_cld; ours against it 18,240 pixels with
+            // the bottom square alone). REBORN_WIRE_SLABTOPGRID: the top face only, as before.
             if !crate::envflag::flag("REBORN_WIRE_SLABOLDGRID") {
-                let (y, e, st) = (max.y, ext, ext / n as f32);
-                for sign in [1.0f32, -1.0] {
-                    for k in -(2 * n - 1)..=(2 * n - 1) {
-                        let c = k as f32 * st;
-                        // x + sign * z = c, cut to |x|, |z| <= e.
-                        let (x0, x1) = ((c - e).max(-e), (c + e).min(e));
-                        s.push((Vec3::new(x0, y, (c - x0) * sign), Vec3::new(x1, y, (c - x1) * sign)));
+                let (e, st) = (ext, ext / n as f32);
+                let faces: &[f32] = if crate::envflag::flag("REBORN_WIRE_SLABTOPGRID") { &[max.y] } else { &[max.y, min.y] };
+                for &y in faces {
+                    for sign in [1.0f32, -1.0] {
+                        for k in -(2 * n - 1)..=(2 * n - 1) {
+                            let c = k as f32 * st;
+                            // x + sign * z = c, cut to |x|, |z| <= e.
+                            let (x0, x1) = ((c - e).max(-e), (c + e).min(e));
+                            s.push((Vec3::new(x0, y, (c - x0) * sign), Vec3::new(x1, y, (c - x1) * sign)));
+                        }
                     }
                 }
                 let p = |x: f32, y: f32, z: f32| Vec3::new(x * e, y, z * e);

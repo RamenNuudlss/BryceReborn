@@ -335,7 +335,9 @@ fn menu_titles(menus: &[reborn_core::ui::Menu]) -> Vec<(i32, i32)> {
 
 /// An object's polygon count as Bryce's status text sums it (each class's vtable +0x180: spheres
 /// and tori 256, cones and cylinders 32, cubes 6, planes and 2D faces 1, terrains 2·side², meshes
-/// their triangles). Slabs import as cubes here (Bryce: 2).
+/// their triangles). A slab, a cube without end across x and z here, counts 2: the original's
+/// new slab reads "Slab 1" / "2 polygons" (real/sv_wat, sv_gnd, sv_cld). REBORN_SLAB_POLYS6: 6,
+/// as before.
 /// A light's polygon count in the status text (see `info_lines`).
 fn light_polys(l: &reborn_core::scene::Light) -> i64 {
     use reborn_core::scene::LightKind as K;
@@ -351,6 +353,7 @@ fn shape_polys(s: &reborn_core::scene::Shape) -> i64 {
     match s {
         Shape::Sphere { .. } | Shape::Torus { .. } => 256,
         Shape::Cone | Shape::Cylinder => 32,
+        Shape::Cube { min, .. } if min.x <= -1000.0 && !reborn_core::envflag::flag("REBORN_SLAB_POLYS6") => 2,
         Shape::Cube { .. } => 6,
         Shape::Plane { .. } | Shape::Disk | Shape::Square => 1,
         Shape::Terrain(t) => 2 * (t.field.res as i64).pow(2),
@@ -1557,6 +1560,12 @@ struct App {
     popup_ticks: Vec<usize>,
     /// The open popup's submenu: the row it hangs from and its items (see `popup_track`).
     popup_sub: Option<(usize, Vec<String>)>,
+    /// A plane icon of the Create palette being held: its name, when it was pressed and where
+    /// (see `plane_menu`).
+    plane_hold: Option<(String, std::time::Instant, i32, i32)>,
+    /// The plane icon whose menu is open: it stays drawn pressed until the menu closes, also
+    /// once the button is let go (real/sl_hold s1, sl_wat s4).
+    plane_menu_icon: Option<(usize, usize)>,
     /// States the palette option menus tick (real captures, docs/ui.md "Popup menus").
     opts: Opts,
     /// Animation Setup while open: current time, working range low and high, and which of them
@@ -2782,9 +2791,45 @@ impl App {
     }
 
     /// Create palette: add a primitive at the origin, resting on the ground, as Bryce does.
+    /// The Surface / Volume menu of a plane icon. The original opens it under the pointer when
+    /// the water, cloud or ground plane icon is held (createpalette.dat holds the two items;
+    /// real/sl_hold, sl_t: not after a 0.05 s press, open after 0.15 s and longer ones, and it
+    /// stays open when the button is let go). "Surface" makes the plane a click makes;
+    /// "Volume" a slab (`create`). Where between 0.05 and 0.15 s it opens is not known: 0.1 s
+    /// here. REBORN_PLANE_HOLD_MS=<ms>; REBORN_NOSLABMENU: a press makes the plane at once.
+    fn plane_menu(&mut self, name: &str, x: i32, y: i32) {
+        self.popup = Some((format!("plane kind {name}"), vec!["Surface".into(), "Volume".into()], x, y));
+        self.popup_ticks.clear();
+        self.popup_sub = None;
+        if let Some(w) = &self.window {
+            w.request_redraw();
+        }
+    }
+
+    fn plane_hold_time() -> std::time::Duration {
+        std::time::Duration::from_millis(std::env::var("REBORN_PLANE_HOLD_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(100))
+    }
+
     fn create(&mut self, name: &str) -> bool {
         use reborn_core::glam::{Mat3, Vec3};
         use reborn_core::scene::{Object, Shape, Xform};
+        // "Volume" from a plane icon's menu (`plane_menu`): the original makes a C3dSlab where
+        // "Surface" makes a C3dPlane (Bryce 3D.exe 0x4148b7, 0x414918, 0x414979: the menu's
+        // choice, the command's word 8, picks 0x419ad0 / 0x419c80 / 0x419e30 over the plane
+        // routines; gdb with "Volume" chosen in the menu reads 1 there, real/sw_wat). The slab's
+        // saved record is the plane's but for its class, its name "Slab 1" and its height: the
+        // same first matrix, family, colour and material (real/sv_wat, sv_cld, sv_gnd against
+        // ns_wa2, ns_cld, ns_gn2). It is 2 thick: the water slab's top is where the water
+        // plane lies (centre 0), the ground slab's too (centre -0.9990234375, the constant at
+        // 0x621858), and the cloud slab's bottom (centre 5); each raised by the same
+        // rand() / 32767 thousandths as a plane.
+        let slab = matches!(name, "water slab" | "cloud slab" | "ground slab");
+        let name = match name {
+            "water slab" => "water plane",
+            "cloud slab" => "cloud plane",
+            "ground slab" => "ground plane",
+            n => n,
+        };
         if matches!(name, "radial light" | "spotlight" | "square spotlight" | "parallel light") {
             if self.scene_data.is_none() {
                 self.create("ground plane");
@@ -2891,6 +2936,8 @@ impl App {
             // The palette's "tuboid" is a cylinder lying along x (real/ns_lcy: "Cylinder 1").
             "tuboid" if !reborn_core::envflag::flag("REBORN_NEW_OLDSHAPES") => (Shape::Cylinder, Vec3::splat(2.0)),
             "tuboid" => (Shape::Torus { ring: 0.4, tube: 0.1 }, Vec3::splat(2.0)),
+            // (An infinite slab is a cube without end across x and z, as br3 reads a C3dSlab.)
+            "ground plane" | "water plane" | "cloud plane" if slab => (Shape::Cube { min: Vec3::new(-1.0e4, -0.5, -1.0e4), max: Vec3::new(1.0e4, 0.5, 1.0e4) }, Vec3::ONE),
             "ground plane" | "water plane" | "cloud plane" => (Shape::Plane { y: 0.0 }, Vec3::ONE),
             "terrain" => {
                 let seed = self.scene_data.as_ref().map_or(1, |s| s.objects.len() as u64 + 1);
@@ -3094,6 +3141,12 @@ impl App {
             _ => scale.y * 0.5,
         };
         let y = exact.map_or(y, |e| e.1);
+        let y = match name {
+            "water plane" if slab && exact.is_some() => 0.0,
+            "cloud plane" if slab && exact.is_some() => 5.0,
+            "ground plane" if slab && exact.is_some() => -0.9990234375,
+            _ => y,
+        };
         // A new plane is raised by rand() / 32767 thousandths of a unit, so that two of them
         // never lie in one another: Bryce 3D.exe 0x4196aa..0x4196d1 (the C library's rand()
         // times 3.0518509e-5 times -0.001, taken from the height). The first plane of a session
@@ -3123,6 +3176,7 @@ impl App {
                 // "Plane 2" for any of the three planes in the duck, which has a Water Plane 1;
                 // "2D Disk 1" and "2D Face 1" (real/nw_wat, nw_hdk, nw_hfa status lines and the
                 // saved records' names). REBORN_NEW_OLDSHAPES: the palette names, as before.
+                "ground plane" | "water plane" | "cloud plane" if exact.is_some() && slab => "Slab",
                 "ground plane" | "water plane" | "cloud plane" if exact.is_some() => "Plane",
                 "2d Hdisk" | "2d Vdisk" if exact.is_some() => "2D Disk",
                 "2d Hface" | "2d Vface" if exact.is_some() => "2D Face",
@@ -3142,7 +3196,8 @@ impl App {
         // Planes count by kind, not by name: the duck's one plane is "Water Plane 1".
         let n = if label == "Plane" { scene.objects.iter().filter(|o| matches!(o.shape, Shape::Plane { .. })).count() + 1 } else { n };
         // Preferences ▸ Create objects in view: centre new objects where the camera looks.
-        let at = if self.prefs.create_in_view && !matches!(shape, Shape::Plane { .. }) {
+        let n = if label == "Slab" { scene.objects.iter().filter(|o| matches!(o.shape, Shape::Cube { min, .. } if min.x <= -1000.0)).count() + 1 } else { n };
+        let at = if self.prefs.create_in_view && !matches!(shape, Shape::Plane { .. }) && !slab {
             let c = &scene.camera;
             let d = (c.target - c.position).normalize_or_zero();
             let p = c.position + d * (c.target - c.position).length().clamp(5.0, 60.0);
@@ -3794,7 +3849,8 @@ impl App {
             if links[i].is_some() {
                 continue;
             }
-            match reborn_core::br3write::class_for(&o.shape).and_then(|c| reborn_core::br3write::add_object_from(&mut w, Some(&library), c, &o.name)) {
+            let add = |w: &mut reborn_core::br3write::Writer, c: &str| if c == "C3dSlab" { reborn_core::br3write::add_slab(w, Some(&library), &o.name) } else { reborn_core::br3write::add_object_from(w, Some(&library), c, &o.name) };
+            match reborn_core::br3write::class_for(&o.shape).and_then(|c| add(&mut w, c)) {
                 Some(ib) => {
                     // A new object's own material, not the template's, while it still has the
                     // one it was made with (`br3write::new_object_material`).
@@ -4980,6 +5036,11 @@ impl App {
         }
         if owner == "aset mode" {
             self.aset_switch(item);
+            return;
+        }
+        if let Some(plane) = owner.strip_prefix("plane kind ") {
+            let slab = plane.replace(" plane", " slab");
+            self.create(if item == "Volume" { &slab } else { plane });
             return;
         }
         if owner.starts_with("dte ") {
@@ -8986,7 +9047,26 @@ impl App {
         use winit::event_loop::ControlFlow;
         self.flush_move(el);
         self.native_commands(el);
+        if let Some((name, t, x, y)) = self.plane_hold.clone() {
+            let due = t + Self::plane_hold_time();
+            if due <= std::time::Instant::now() {
+                self.plane_hold = None;
+                self.plane_menu_icon = self.ws.pressed;
+                self.plane_menu(&name, x, y);
+            } else {
+                el.set_control_flow(ControlFlow::WaitUntil(due));
+            }
+        }
         self.native_popup();
+        if self.plane_menu_icon.is_some() && !self.popup.as_ref().is_some_and(|p| p.0.starts_with("plane kind ")) {
+            if self.ws.pressed == self.plane_menu_icon {
+                self.ws.pressed = None;
+            }
+            self.plane_menu_icon = None;
+            if let Some(w) = &self.window {
+                w.request_redraw();
+            }
+        }
         if let Some((start, _)) = self.flyaround {
             // One turn every 12 seconds.
             let a = start.elapsed().as_secs_f32() * std::f32::consts::TAU / 12.0;
@@ -9694,6 +9774,13 @@ impl ApplicationHandler for App {
                 // Auto-key: finishing a move / rotate / resize records a key at the current time.
                 self.ws.pressed_part = None;
                 self.ws.pressed = None;
+                // A plane icon let go before its menu opened makes the plane.
+                if let Some((name, ..)) = self.plane_hold.take() {
+                    self.create(&name);
+                }
+                if self.plane_menu_icon.is_some() && self.popup.is_some() {
+                    self.ws.pressed = self.plane_menu_icon;
+                }
                 if let Some(((pi, ei), _)) = self.drag.take() {
                     let n = &self.ws.palettes[pi].ui.elements[ei].name;
                     if self.auto_key && matches!(n.as_str(), "resize" | "rotate" | "reposition") {
@@ -9855,6 +9942,11 @@ impl ApplicationHandler for App {
                     }
                     if name.starts_with("convert to ") {
                         self.convert(&name);
+                        return;
+                    }
+                    // A plane icon waits to see whether it is held (`plane_menu`).
+                    if matches!(name.as_str(), "water plane" | "cloud plane" | "ground plane") && !reborn_core::envflag::flag("REBORN_NOSLABMENU") {
+                        self.plane_hold = Some((name, std::time::Instant::now(), cx, cy));
                         return;
                     }
                     if self.create(&name) {
@@ -10131,7 +10223,7 @@ fn main() {
     }
     // Headless check: REBORN_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("REBORN_SNAPSHOT") {
-        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, director: false, camera_hidden: false, camera_family: None, path_lines: Vec::new(), other_cam: None, hires: None, hires_rx: None, hires_gen: 0, hires_want: (0, 0), hires_due: None, cam_zone: 0, cam_raw: (0.0, 0.0), cam_raw_seen: false, abs_pointer: false, cam_prewarp: None, tab_cursor: 0, alt_vcr: false, light_pos: Vec::new(), light_file: Vec::new(), solo: None, popup_sub: None, marquee: None, marquee_xor: false, drag_depth: None, info_hold: None, bitmap: None, stale: false, sun_link: None, cam_anchor: None, view_cams: Vec::new(), info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, more_lights: Vec::new(), dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, play_mode: 0, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), file_chains: Vec::new(), box_chains: Vec::new(), ungrouped: Vec::new(), motion_cache: Default::default(), group_names: Default::default(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, family_nums: Default::default(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+        let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, director: false, camera_hidden: false, camera_family: None, path_lines: Vec::new(), other_cam: None, hires: None, hires_rx: None, hires_gen: 0, hires_want: (0, 0), hires_due: None, cam_zone: 0, cam_raw: (0.0, 0.0), cam_raw_seen: false, abs_pointer: false, cam_prewarp: None, tab_cursor: 0, alt_vcr: false, light_pos: Vec::new(), light_file: Vec::new(), solo: None, popup_sub: None, plane_hold: None, plane_menu_icon: None, marquee: None, marquee_xor: false, drag_depth: None, info_hold: None, bitmap: None, stale: false, sun_link: None, cam_anchor: None, view_cams: Vec::new(), info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, more_lights: Vec::new(), dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, play_mode: 0, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), file_chains: Vec::new(), box_chains: Vec::new(), ungrouped: Vec::new(), motion_cache: Default::default(), group_names: Default::default(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, family_nums: Default::default(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
         app.render_doc();
         // REBORN_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
         if let Ok(script) = std::env::var("REBORN_SCRIPT") {
@@ -10250,6 +10342,11 @@ fn main() {
                         // At the cursor set by cursor:x,y, else at (400, 300).
                         let (x, y) = SCRIPT_CURSOR.with(|c| c.get()).unwrap_or((400, 300));
                         app.palette_action(arg, x, y, false);
+                    }
+                    // planemenu:<water|cloud|ground> plane — the menu a held plane icon opens.
+                    "planemenu" => {
+                        let (x, y) = SCRIPT_CURSOR.with(|c| c.get()).unwrap_or((400, 300));
+                        app.plane_menu(arg, x, y);
                     }
                     "popup" => {
                         // popup:<item> — choose from the open options popup.
@@ -10705,7 +10802,7 @@ fn main() {
     }
     let el = EventLoop::new().expect("event loop");
     PROXY.set(std::sync::Mutex::new(el.create_proxy())).ok();
-    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, director: false, camera_hidden: false, camera_family: None, path_lines: Vec::new(), other_cam: None, hires: None, hires_rx: None, hires_gen: 0, hires_want: (0, 0), hires_due: None, cam_zone: 0, cam_raw: (0.0, 0.0), cam_raw_seen: false, abs_pointer: false, cam_prewarp: None, tab_cursor: 0, alt_vcr: false, light_pos: Vec::new(), light_file: Vec::new(), solo: None, popup_sub: None, marquee: None, marquee_xor: false, drag_depth: None, info_hold: None, bitmap: None, stale: false, sun_link: None, cam_anchor: None, view_cams: Vec::new(), info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, more_lights: Vec::new(), dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, play_mode: 0, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), file_chains: Vec::new(), box_chains: Vec::new(), ungrouped: Vec::new(), motion_cache: Default::default(), group_names: Default::default(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, family_nums: Default::default(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+    let mut app = App { ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, director: false, camera_hidden: false, camera_family: None, path_lines: Vec::new(), other_cam: None, hires: None, hires_rx: None, hires_gen: 0, hires_want: (0, 0), hires_due: None, cam_zone: 0, cam_raw: (0.0, 0.0), cam_raw_seen: false, abs_pointer: false, cam_prewarp: None, tab_cursor: 0, alt_vcr: false, light_pos: Vec::new(), light_file: Vec::new(), solo: None, popup_sub: None, plane_hold: None, plane_menu_icon: None, marquee: None, marquee_xor: false, drag_depth: None, info_hold: None, bitmap: None, stale: false, sun_link: None, cam_anchor: None, view_cams: Vec::new(), info_base: None, camera_name: "Camera".into(), auto_key: false, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, more_lights: Vec::new(), dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, play_mode: 0, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), file_chains: Vec::new(), box_chains: Vec::new(), ungrouped: Vec::new(), motion_cache: Default::default(), group_names: Default::default(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, family_nums: Default::default(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
     el.run_app(&mut app).expect("run");
 }
 
