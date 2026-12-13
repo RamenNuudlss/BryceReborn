@@ -2856,6 +2856,8 @@ impl App {
             return true;
         }
         let mut stone_at = None;
+        // The session generator's four draws for a new stone's shape were taken where it was made.
+        let mut stone_stepped = false;
         let (shape, scale) = match name {
             "sphere" => (Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, Vec3::splat(2.0)),
             // Upright, 1 x 2 x 1: real duck scene, the Create palette's ellipsoid selected right after the
@@ -2944,7 +2946,39 @@ impl App {
                 if reborn_core::envflag::flag("REBORN_OLDSTONE") {
                     (Shape::Mesh(std::sync::Arc::new(reborn_core::mesh::stone(seed))), Vec3::splat(2.0))
                 } else {
-                    let (mut m, size, at) = reborn_core::mesh::stone_placed(seed);
+                    // The original's own stone where its builder is ported (`mesh::bryce_stone`,
+                    // docs/re-notes/stone.md): the session generator's four draws (the base
+                    // type and the segment count) and the C library's rand() for the rest, so
+                    // the first stone of a session whose generator starts as the original's
+                    // did is the original's, vertex for vertex: both base types, the cube
+                    // (real/ns_sto, st_2, st_3: 73 vertices, 142 faces) and the globe (real/st_1,
+                    // st_4: 340 vertices, 676 faces), each a first stone of a session of the
+                    // original. Ours' lump only where Axiom.dll or the noise table cannot be
+                    // read. REBORN_STONE_OURS: always ours.
+                    let mut made = None;
+                    if !reborn_core::envflag::flag("REBORN_STONE_OURS") && !reborn_core::envflag::flag("REBORN_STONE_HASHPICK") {
+                        let g = AXIOM.with(|a| {
+                            let mut a = a.borrow_mut();
+                            if a.is_none() {
+                                *a = reborn_core::axiom_rng::AxiomRng::from_dll(&self.bryce.join("Axiom.dll"), *RNG_SEED.get_or_init(time_get_time));
+                            }
+                            a.as_mut().map(|r| [r.step(), r.step(), r.step(), r.step()])
+                        });
+                        if let (Some(g), Some(pm)) = (g, reborn_core::bnoise::Perm::shared()) {
+                            stone_stepped = true;
+                            // REBORN_STONE_SHAPE=<base type>,<segments>: those instead of the
+                            // generator's (to replay a session whose start time is not known).
+                            let forced: Option<(u32, i32)> = std::env::var("REBORN_STONE_SHAPE").ok().and_then(|v| { let mut i = v.split(','); Some((i.next()?.parse().ok()?, i.next()?.parse().ok()?)) });
+                            made = match forced {
+                                Some((ty, seg)) => reborn_core::mesh::bryce_stone_of(ty, seg, &mut msvc_rand, pm),
+                                None => reborn_core::mesh::bryce_stone(g, &mut msvc_rand, pm),
+                            };
+                            if reborn_core::envflag::flag("REBORN_STONE_LOG") {
+                                eprintln!("stone draws {g:?}: {}", made.as_ref().map_or("ours".to_string(), |m| format!("the original's, {} vertices {} faces", m.0.verts.len(), m.0.tris.len())));
+                            }
+                        }
+                    }
+                    let (mut m, size, at) = made.unwrap_or_else(|| reborn_core::mesh::stone_placed(seed));
                     // Marked as a stone for the selection palette (`sel_type_of`).
                     m.primitive = Some("stone");
                     stone_at = Some(at);
@@ -3180,7 +3214,7 @@ impl App {
                 if a.is_none() {
                     *a = reborn_core::axiom_rng::AxiomRng::from_dll(&self.bryce.join("Axiom.dll"), *RNG_SEED.get_or_init(time_get_time));
                 }
-                if let Some(r) = a.as_mut() {
+                if let (Some(r), false) = (a.as_mut(), stone_stepped) {
                     for _ in 0..4 {
                         r.step();
                     }

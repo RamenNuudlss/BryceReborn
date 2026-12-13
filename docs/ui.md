@@ -1042,8 +1042,23 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
     the grid (`br3::heightfield_record`): 60 pixels, 57 of them in the small preview (the
     saved material is not the original's new-terrain material word for word) and 3 on handle
     edges (the second matrix is written from single precision). REBORN_HF_KEEPSIDE.
-  Not done: a new stone is 142 polygons in the original where ours makes 320 (real/ns_sto,
-  8,833 pixels).
+  * **A new stone is the original's own.** The original's stone builder is ported
+    (`mesh::bryce_stone`, docs/re-notes/stone.md; Bryce 3D.exe 0x5c0230): a cube or a globe
+    (the session generator's first draw), 12 to 32 segments (its next three), each cell cut
+    one of three ways by a draw of the C library's rand(), every vertex pushed out along its
+    direction by three octaves of the lattice noise and the whole scaled in height; its box
+    1 % wider than the vertices', the first matrix 2, placed at (0, -2 box.lo.y, 0) less the
+    box's centre. Five first stones of sessions of the original (real/ns_sto, st_1 .. st_4:
+    three cubes of 73 vertices and 142 faces, two globes of 340 and 676) are reproduced face
+    for face, vertex for vertex to 2.2e-16, with the saved place. On screen after the palette
+    click: cube 8,833 pixels -> 12 (the small preview), globe 0. The session generator starts
+    from the start time, as the original's does, so which stone a session gets differs as it
+    does there; REBORN_STONE_SHAPE=<type>,<segments> replays one. Before, a lump of ours of
+    320 polygons. REBORN_STONE_OURS.
+  Not done: a new stone's normals (the original stores 98 for the 73 vertices: creases) are
+  not the original's, so its render is not compared. A new stone is not saved at all yet
+  ("can't save Stone 1 yet": no mesh record is written for a mesh made in the session), as
+  before this change.
   Not done: the small preview of the water and cloud presets is not the original's pixel
   for pixel (the waves' bump and the cloud's streaks: the renderer, not the palette); a new
   plane's preset material is saved through the template's material, without its textures.

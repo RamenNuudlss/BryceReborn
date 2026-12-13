@@ -429,6 +429,220 @@ pub fn stone_placed(seed: u64) -> (MeshShape, Vec3, Vec3) {
     (MeshShape::new(verts, Vec::new(), Vec::new(), tris), size, Vec3::new(c.x, c.y + r, c.z))
 }
 
+/// The original's new stone of base type 1 (docs/re-notes/stone.md; Bryce 3D.exe 0x5c0230): a
+/// cube of `k = clamp(seg / 4, 4, 16)` points a side whose cells are each cut by one draw of
+/// the C library's `rand()` (0x5c1500: v = trunc(r / 32767 x 32768 + 0.5); above 20000 the
+/// triangles (d, a, b), (b, c, d); above 10000 (a, b, c), (c, d, a); else a vertex at the
+/// cell's middle and four triangles round it), pushed out along each vertex's direction by
+/// three octaves of the lattice value noise (0x5c1840, 0x5c1720) and scaled in height.
+/// `g` are the session generator's four draws for the stone (type, then the three segment
+/// tests), `rand` the C library's generator. Returns the mesh in the record's units (its box
+/// 1 % wider each way than the vertices', as the record's at 0x294 is), the scale 2 of the
+/// first matrix and the place: (0, -2 box.lo.y, 0) less the box's centre (real/ns_sto: the
+/// first stone of a session after the palette click, 73 vertices and 142 faces, vertices
+/// equal to the last bit but for one of them one unit off in two coordinates; its t2 =
+/// (0.01355021438596049, 0.6360870194882333, 0.055286382301805825)).
+/// Base type 0 is a globe (see below): real/st_1 and st_4, first stones of two other sessions,
+/// are that with 24 segments, 340 vertices and 676 faces, equal face for face and vertex for
+/// vertex to 2.2e-16 (the sines and cosines are the x87's there), t2 equal.
+pub fn bryce_stone(g: [u32; 4], rand: &mut dyn FnMut() -> u32, pm: &crate::bnoise::Perm) -> Option<(MeshShape, Vec3, Vec3)> {
+    let ty = !g[0] & 1;
+    let mut seg = 12;
+    if g[1] as i32 > 0 {
+        seg = 32;
+    }
+    if g[2] as i32 > 0 {
+        seg = 24;
+    }
+    if g[3] as i32 > 0 {
+        seg = 16;
+    }
+    bryce_stone_of(ty, seg, rand, pm)
+}
+
+/// `bryce_stone` with the base type and segment count given.
+pub fn bryce_stone_of(ty: u32, seg: i32, rand: &mut dyn FnMut() -> u32, pm: &crate::bnoise::Perm) -> Option<(MeshShape, Vec3, Vec3)> {
+    if !(4..=64).contains(&seg) {
+        return None;
+    }
+    use glam::DVec3;
+    const C: f64 = 3.051850947599719e-05;
+    let mut r = || rand() as f64 * C;
+    let seed = (r() * 32768.0) as i64 as f64;
+    let blend = 0.66 - r() * -0.33999999999999997;
+    let n = (250.0 - r() * -150.0 - -0.5) as i64 as f64;
+    let b = 0.6 - r() * -1.4;
+    let mut v: Vec<DVec3> = Vec::new();
+    let mut tris: Vec<[u32; 3]> = Vec::new();
+    // One cell of either base, cut by one draw (0x5c1500).
+    let mut cell = |v: &mut Vec<DVec3>, tris: &mut Vec<[u32; 3]>, a: usize, b: usize, c: usize, d: usize| {
+        let (a, b, c, d) = (a as u32, b as u32, c as u32, d as u32);
+        let w = (r() * 32768.0 - -0.5) as i64;
+        if w > 20000 {
+            tris.extend([[d, a, b], [b, c, d]]);
+        } else if w > 10000 {
+            tris.extend([[a, b, c], [c, d, a]]);
+        } else {
+            let m = v.len() as u32;
+            v.push((v[a as usize] + v[b as usize] + v[c as usize] + v[d as usize]) * 0.25);
+            tris.extend([[a, b, m], [m, b, c], [c, d, m], [m, d, a]]);
+        }
+    };
+    if ty != 1 {
+        // Base type 0 (0x5c06f0): a globe of n = min(seg, 32) meridians (angles i 2 pi / n,
+        // CMath::_2pi_) and n / 2 - 1 rings at latitudes l pi / (n / 2) - 1.5707963268, a pole
+        // below (vertex 0) and one above (after the rings) at -+1.5707963268 (the constants
+        // 0x62c0b8, 0x62c0c0, short of pi / 2). The caps are fans, two triangles a step:
+        // (2c + 1, 0, 2c + 2), (2c + 2, 0, (2c + 3) mod n) below and, with L the last ring's
+        // first vertex and T the upper pole, (L + 2c, L + 2c + 1, T), (L + 2c + 1, L + (2c + 2)
+        // mod n, T) above; between two rings each cell (v, v + 1, v + n + 1, v + n), the last
+        // one of a ring wrapping to its start, is cut by a draw as the cube's are.
+        let n = seg.min(32) as usize;
+        let h = n / 2;
+        let lon: Vec<(f64, f64)> = (0..n).map(|i| (i as f64 * std::f64::consts::TAU / n as f64).sin_cos()).collect();
+        let pole = |a: f64| DVec3::new(a.cos() * lon[0].1, a.sin(), a.cos() * lon[0].0);
+        v.push(pole(-1.5707963268));
+        for l in 1..h {
+            let (sl, cl) = (l as f64 * std::f64::consts::PI / h as f64 - 1.5707963268).sin_cos();
+            for &(si, ci) in &lon {
+                v.push(DVec3::new(ci * cl, sl, si * cl));
+            }
+        }
+        let top = v.len() as u32;
+        v.push(pole(1.5707963268));
+        let last = (1 + (h - 2) * n) as u32;
+        let nn = n as u32;
+        for c in 0..h as u32 {
+            tris.extend([[2 * c + 1, 0, 2 * c + 2], [2 * c + 2, 0, (2 * c + 3) % nn]]);
+        }
+        for l in 1..h - 1 {
+            for i in 0..n {
+                let a = 1 + (l - 1) * n + i;
+                let b = if i == n - 1 { a - (n - 1) } else { a + 1 };
+                cell(&mut v, &mut tris, a, b, b + n, a + n);
+            }
+        }
+        for c in 0..h as u32 {
+            tris.extend([[last + 2 * c, last + 2 * c + 1, top], [last + 2 * c + 1, last + (2 * c + 2) % nn, top]]);
+        }
+    } else {
+    let k = (seg / 4).clamp(4, 16) as usize;
+    let c = |i: usize| i as f64 / (k - 1) as f64 * 2.0 - 1.0;
+    let cd = |i: usize| 1.0 - i as f64 / (k - 1) as f64 * 2.0;
+    let per = 4 * (k - 1);
+    for j in 0..k {
+        for i in 0..k {
+            v.push(DVec3::new(c(i), c(j), -1.0));
+        }
+        for i in 1..k {
+            v.push(DVec3::new(1.0, c(j), c(i)));
+        }
+        for i in 1..k {
+            v.push(DVec3::new(cd(i), c(j), 1.0));
+        }
+        for i in 1..k - 1 {
+            v.push(DVec3::new(-1.0, c(j), cd(i)));
+        }
+    }
+    let caps = v.len();
+    for y in [-1.0, 1.0] {
+        for kz in 1..k - 1 {
+            for ix in 1..k - 1 {
+                v.push(DVec3::new(c(ix), y, c(kz)));
+            }
+        }
+    }
+    for j in 0..k - 1 {
+        for i in 0..per {
+            let i1 = (i + 1) % per;
+            cell(&mut v, &mut tris, j * per + i, j * per + i1, (j + 1) * per + i1, (j + 1) * per + i);
+        }
+    }
+    let inner = (k - 2) * (k - 2);
+    for top in [false, true] {
+        let at = |kz: usize, ix: usize| {
+            let row = if top { (k - 1) * per } else { 0 };
+            if kz == 0 {
+                row + ix
+            } else if ix == k - 1 {
+                row + (k - 1) + kz
+            } else if kz == k - 1 {
+                row + 2 * (k - 1) + (k - 1 - ix)
+            } else if ix == 0 {
+                row + 3 * (k - 1) + (k - 1 - kz)
+            } else {
+                caps + if top { inner } else { 0 } + (kz - 1) * (k - 2) + (ix - 1)
+            }
+        };
+        for kz in 0..k - 1 {
+            for ix in 0..k - 1 {
+                if top {
+                    cell(&mut v, &mut tris, at(kz, ix), at(kz, ix + 1), at(kz + 1, ix + 1), at(kz + 1, ix));
+                } else {
+                    cell(&mut v, &mut tris, at(kz, ix), at(kz + 1, ix), at(kz + 1, ix + 1), at(kz, ix + 1));
+                }
+            }
+        }
+    }
+    }
+    // The displacement.
+    let ys = r() * 0.7 - -0.3;
+    let nz = |x: f64, y: f64, z: f64| crate::bnoise::noise(pm, 6, x, y, z, 2);
+    for p in v.iter_mut() {
+        let u = *p / p.length();
+        let s = seed * 0.0009765625;
+        let (mut x, mut y, mut z) = (u.x * b + s, u.y * b - s, u.z * b);
+        let mut acc = nz(x, y, z);
+        for _ in 0..2 {
+            x *= 0.5;
+            y *= 0.5;
+            z *= 0.5;
+            acc -= nz(x, y, z) * -2.0;
+        }
+        let mut out = (n * acc) as i64;
+        if out > 900 {
+            out = 1800 - out;
+        }
+        let mut q = u * ((1024 - out) as f64 * 0.0009765625);
+        if blend < 1.0 {
+            q = (q - *p) * blend + *p;
+        }
+        *p = DVec3::new(q.x, q.y * ys, q.z);
+    }
+    let (lo, hi) = v.iter().fold((DVec3::splat(f64::MAX), DVec3::splat(f64::MIN)), |(a, b), p| (a.min(*p), b.max(*p)));
+    let (size, mid) = (hi - lo, (lo + hi) * 0.5);
+    let (blo, bhi) = (lo - size * 0.01, hi + size * 0.01);
+    let at = DVec3::new(0.0, -2.0 * blo.y, 0.0) - mid;
+    let tris = tris.iter().map(|t| Tri { v: *t, n: [u32::MAX; 3], uv: [-1; 3], flat: false, fnorm: None }).collect();
+    let mut m = MeshShape::new(v.iter().map(|p| p.as_vec3()).collect(), Vec::new(), Vec::new(), tris);
+    m.verts64 = v;
+    m.rec_bounds = Some((blo.as_vec3(), bhi.as_vec3()));
+    Some((m, Vec3::splat(2.0), at.as_vec3()))
+}
+
+#[cfg(test)]
+mod bryce_stone_tests {
+    /// The first stone of a session of the original, of either base type (real/ns_sto and
+    /// real/st_1: counts and the saved record's t2). Needs the install's noise table.
+    #[test]
+    fn first_stone_of_a_session() {
+        let Some(pm) = crate::bnoise::Perm::shared() else { return };
+        for (ty, seg, nv, nf, at) in [(1, 12, 73, 142, [0.01355021438596049, 0.6360870194882333, 0.055286382301805825]), (0, 24, 340, 676, [0.08874499567971664, 0.33139550594541445, 0.055568018477409])] {
+            let mut s = 1u32;
+            let mut rand = || {
+                s = s.wrapping_mul(214013).wrapping_add(2531011);
+                (s >> 16) & 0x7fff
+            };
+            let (m, scale, p) = super::bryce_stone_of(ty, seg, &mut rand, pm).unwrap();
+            assert_eq!((m.verts.len(), m.tris.len()), (nv, nf));
+            assert_eq!(scale, glam::Vec3::splat(2.0));
+            for k in 0..3 {
+                assert!((p.to_array()[k] as f64 - at[k]).abs() < 1e-6, "type {ty}: place {p:?}");
+            }
+        }
+    }
+}
+
 /// Create ▸ Symmetrical Lattice: a terrain grid mirrored about its base, so the heights rise
 /// both up and down from the middle (unit cube, base at y = 0).
 pub fn sym_lattice(field: &crate::terrain::HeightField) -> MeshShape {
