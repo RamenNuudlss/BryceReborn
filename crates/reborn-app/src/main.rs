@@ -1911,6 +1911,20 @@ impl App {
                 // the render-resolution image centred on the paper). REBORN_OPEN_WIREFRAME opens
                 // in wireframe instead.
                 self.rendered = self.scene_data.is_some() && !reborn_core::envflag::flag("REBORN_OPEN_WIREFRAME");
+                // Only a file whose document block says so (br3 `open_render_word`): any other
+                // opens on a black picture of the render size, which Escape swaps with the
+                // wireframe like a finished render (real duck: black after opening, wireframe
+                // after Escape, black again after another; real/nd_clean, real/pr_open s3).
+                // A render button renders. REBORN_OPEN_RENDER: render every file, as before.
+                if self.rendered && !reborn_core::envflag::flag("REBORN_OPEN_RENDER") {
+                    let word = self.source.as_ref().and_then(|(b, _)| reborn_core::br3::Composite::parse(b.clone()).ok()).and_then(|c| c.open_render_word());
+                    if word == Some(0) {
+                        let (num, den) = RENDER_RES[self.render_res.min(RENDER_RES.len() - 1)];
+                        let (w, h) = ((self.doc_res.0 * num / den).max(8), (self.doc_res.1 * num / den).max(8));
+                        self.bitmap = Some((w, h, vec![[0, 0, 0, 255]; w * h]));
+                        self.stale = true;
+                    }
+                }
                 if self.prefs.last_scene.as_deref() != Some(path.as_str()) && std::env::var("REBORN_SNAPSHOT").is_err() {
                     self.prefs.last_scene = Some(path.clone());
                     self.prefs.save();
@@ -8924,11 +8938,13 @@ impl App {
     }
 
     fn render_doc(&mut self) {
-        if self.scene_data.is_none() {
+        // A scene loaded here may open on its kept (black) picture: see `load_scene`.
+        let opened = self.scene_data.is_none();
+        if opened {
             self.load_scene();
         }
         self.drop_hires();
-        self.stale = false;
+        self.stale = opened && self.stale;
         self.update_doc();
     }
 

@@ -245,6 +245,17 @@ impl Composite {
         None
     }
 
+    /// Word 8 of the document settings block, the one after the repeated height and width: the
+    /// original renders a scene by itself after opening it only when this is not zero. 0x10 in
+    /// 46 of the sample scenes, 2 in b3dboxanim, 0 in 36. Real, left alone for up to 225 s
+    /// after opening: duck and earth (0) keep a black picture, lighttut (0x10) is rendered; duck
+    /// with only this word changed to 1, 4, 8, 0x10, 0x20 or 0x100 is rendered (real/ow_*).
+    pub fn open_render_word(&self) -> Option<u32> {
+        let (d, le) = self.doc_block()?;
+        let b = [*d.get(32)?, *d.get(33)?, *d.get(34)?, *d.get(35)?];
+        Some(if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) })
+    }
+
     /// The saved on-screen render: (width, height, flag word) from the document settings block (words 2, 3
     /// and 14). gdb (workdata/renderflags.sh, 0x42e172): the flag word in memory is 0x23bf for b3dboxanim
     /// and 0x63bf for animatecamera / camerascene, the same word as in their files.

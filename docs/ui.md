@@ -137,6 +137,19 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
     camera view's picture again (real/rview; ours 76,788 pixels off while it rendered afresh,
     4 with the kept bitmap). A render button renders afresh. REBORN_ESC_RERENDER: Escape
     renders afresh. REBORN_NOESCTOGGLE: no toggle.
+  * Not every file is rendered when it opens. The original renders by itself only when word 8
+    of the file's document block (the word after the repeated height and width; br3
+    `open_render_word`) is not zero: 0x10 in 46 of the sample scenes, 2 in one, 0 in 36.
+    Left alone after opening, duck and earth (0) show a black picture of the render size for
+    as long as watched (225 s for duck), lighttut (0x10) its render; a copy of duck with
+    only that word set to 1, 4, 8, 0x10, 0x20 or 0x100 is rendered each time (real/open_wait,
+    ow_earth, ow_lighttut, ow_duck*). The black picture behaves as a finished render: Escape
+    shows the wireframe, Escape again the black picture (real/pr_open s3). Ours rendered
+    every file. Now, pixels more than 16 levels from the original: duck just opened 77,247
+    -> 447, after two Escapes 76,954 -> 154, earth just opened 70,249 -> 450 (what is left is
+    the file name in the status text, "shot" in the captures); lighttut and the changed duck
+    still open rendered; a render button gives the same picture as before.
+    REBORN_OPEN_RENDER: render every file on opening.
   * A click on the finished render does nothing (real/crender2: the picture stays, and after
     Escape nothing is selected; the same click in wireframe selects Mesh 2).
     REBORN_RENDER_CLICKPICK: it picks and drops to wireframe, as before.
