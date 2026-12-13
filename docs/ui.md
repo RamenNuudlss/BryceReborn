@@ -2911,6 +2911,14 @@ highlight colour, the text white. Against the wine captures this is worse (Anima
 0.34 -> 1.41 mean), since those show wine's substitute. REBORN_FIELD_OLDFONT (or no font file): the
 outline font as before.
 
+The controls' background is the window colour: on real/dset_duck/s1.png the four Document Setup
+fields are pure white exactly over their element rects (doc res x 167,69-196,81 and the other
+three), where the dialog's art is 241 grey; Animation Setup's fields are white too, over art that
+is white already. form.rs now fills each field's rect white before its text
+(REBORN_FIELD_NOWHITE: the art shows through, as before). Document Setup against the original,
+pixels more than 3 levels off in the dialog: 1,400 -> 383 (any difference 1,786 -> 768); what is
+left is the digits themselves (the Windows font against wine's) and OK / Cancel (86).
+
 ## Live mouse test, second pass (2026-12-11)
 
 - **A stuck drawn menu.** With the native bar hidden, a click on the top 14 rows opened our drawn

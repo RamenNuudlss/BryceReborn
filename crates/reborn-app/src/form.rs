@@ -506,6 +506,20 @@ impl Form {
             }
             ft(px, rr, t, "helvetica", 8.0, 0xffff_ffff, flags | 0x8000_0000);
         };
+        // An EDIT control paints its whole client area in the window colour: on the real
+        // Document Setup the four fields are pure white exactly over their element rects
+        // (167,69-196,81 and so on; the art under them is 241 grey), and so are Animation
+        // Setup's, whose art is white there already. REBORN_FIELD_NOWHITE: the art shows.
+        let white = |px: &mut [[u8; 4]], r: (i32, i32, i32, i32)| {
+            if reborn_core::envflag::flag("REBORN_FIELD_NOWHITE") {
+                return;
+            }
+            for y in (oy + r.1).max(0)..(oy + r.3).min(h as i32) {
+                for x in (ox + r.0).max(0)..(ox + r.2).min(w as i32) {
+                    px[y as usize * w + x as usize] = [255, 255, 255, 255];
+                }
+            }
+        };
         for (i, (n, v)) in self.fields.iter().enumerate() {
             let Some(r) = self.rect(n) else { continue };
             if self.is_disabled(n) {
@@ -516,6 +530,7 @@ impl Form {
                 }
                 continue;
             }
+            white(px, r);
             if let (true, Some((k, t))) = (self.sel_all, &self.editing) {
                 if *k == i {
                     selected(px, r, t, 0x80, 0);
@@ -537,6 +552,7 @@ impl Form {
         for (k, (n, t)) in self.texts.iter().enumerate() {
             let Some(r) = self.rect(n) else { continue };
             let (flags, x) = if self.text_left.contains(n) { (0, lx) } else { (0x80, 0) };
+            white(px, r);
             match &self.editing {
                 Some((e, t)) if *e == 1000 + k && self.sel_all => selected(px, r, t, flags, x),
                 Some((e, t)) if *e == 1000 + k => field_al(px, r, &format!("{t}_"), flags, x),
