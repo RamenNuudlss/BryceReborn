@@ -169,6 +169,20 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
   * Straight after opening, the status text is empty (only the time code), whatever the
     picture: all four cases above and lighttut. The name and size appear with the first
     Escape or render. Ours showed them at once. REBORN_OPEN_INFO: as before.
+  * File > Open in a running session goes by the .bmp alone and writes nothing back (the
+    files' times unchanged afterwards). The water scene saved from the start-up document,
+    opened three ways (real/fo_b, fo_c, fo_d): beside a 480 x 360 gradient .bmp with word 8
+    at 0x10 and at 0, the gradient is shown pixel for pixel (started with the file, the set
+    word renders instead); with no .bmp it opens in wireframe with no status text, though
+    the file's own selection (Plane 2) shows, and Escape then shows white with its name and
+    size. Ours rendered or showed white as for a scene given at start. Whole screen against
+    the original, pixels over 16 levels: 76 in all three after opening and after Escape,
+    all of it the Keyframe Indicator. REBORN_SESSIONOPEN_OLD: as before.
+    The indicator is dark in the original for this file and for every capture of the
+    start-up document, grey in ours; lighttut and arrangingobjectscompleted show it grey.
+    All three files hold one key at time 0 on every track, with duration 0, and no word of
+    their document blocks sets the dark ones apart, so what decides it is still not known
+    (REBORN_KEYIND_LOG prints the key times).
   * A click on the finished render does nothing (real/crender2: the picture stays, and after
     Escape nothing is selected; the same click in wireframe selects Mesh 2).
     REBORN_RENDER_CLICKPICK: it picks and drops to wireframe, as before.

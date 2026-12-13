@@ -113,6 +113,12 @@ static UNCHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 /// The document was made by File > New and has not been rendered: its picture is white.
 static NEW_BLANK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The Pictures window is up for a 2D picture just made with the Create palette's icon.
+/// Set while File > Open loads a scene in a running session.
+static SESSION_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The selection a scene was opened with (usize::MAX: none).
+static OPEN_SEL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
+/// The scene was opened in a session with no picture beside it: wireframe, white behind it.
+static OPEN_WIRE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The next fresh document render was begun by the user (Ctrl+R or the Render button).
 static WANT_REPORT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The picture shown came from the Render command (Ctrl+R), not the Render button or Escape.
@@ -1927,6 +1933,7 @@ impl App {
         NEW_BLANK.store(false, std::sync::atomic::Ordering::Relaxed);
         NAME_SEQ.lock().unwrap().clear();
         MENU_RENDER.store(false, std::sync::atomic::Ordering::Relaxed);
+        OPEN_WIRE.store(false, std::sync::atomic::Ordering::Relaxed);
         let Some(path) = self.scene.clone() else {
             START_DOC.store(!reborn_core::envflag::flag("REBORN_START_640") && !reborn_core::envflag::flag("REBORN_START_OLDWORDS"), std::sync::atomic::Ordering::Relaxed);
             self.new_document();
@@ -1976,11 +1983,22 @@ impl App {
                     let (num, den) = RENDER_RES[self.render_res.min(RENDER_RES.len() - 1)];
                     let (w, h) = ((self.doc_res.0 * num / den).max(8), (self.doc_res.1 * num / den).max(8));
                     let bmp = std::path::Path::new(&path).with_extension("bmp");
+                    // File > Open in a session goes by the .bmp alone (real/fo_b, fo_c, fo_d:
+                    // the water scene beside a 480 x 360 gradient shows the gradient with word 8
+                    // at 0x10 and at 0; with no .bmp it opens in wireframe with no status text,
+                    // and Escape then shows white). The files are left as they were.
+                    // REBORN_SESSIONOPEN_OLD: as a scene given at start.
+                    let session = SESSION_OPEN.load(std::sync::atomic::Ordering::Relaxed) && !reborn_core::envflag::flag("REBORN_SESSIONOPEN_OLD");
+                    let word = if session { Some(0) } else { word };
                     let kept = if bmp.is_file() {
                         match word {
                             Some(0) => std::fs::read(&bmp).ok().and_then(|d| reborn_core::import::decode_bmp(&d)).filter(|i| (i.w, i.h) == (w, h)).map(|i| i.px.iter().map(|p| [p[0], p[1], p[2], 255]).collect()),
                             _ => None,
                         }
+                    } else if session {
+                        OPEN_WIRE.store(true, std::sync::atomic::Ordering::Relaxed);
+                        self.rendered = false;
+                        Some(vec![[255, 255, 255, 255]; w * h])
                     } else if !open_seen(&path) {
                         Some(vec![[255, 255, 255, 255]; w * h])
                     } else {
@@ -1991,7 +2009,8 @@ impl App {
                         self.stale = true;
                     }
                 }
-                if self.prefs.last_scene.as_deref() != Some(path.as_str()) && std::env::var("REBORN_SNAPSHOT").is_err() {
+                OPEN_SEL.store(self.selected.map_or(usize::MAX, |k| k), std::sync::atomic::Ordering::Relaxed);
+        if self.prefs.last_scene.as_deref() != Some(path.as_str()) && std::env::var("REBORN_SNAPSHOT").is_err() {
                     self.prefs.last_scene = Some(path.clone());
                     self.prefs.save();
                 }
@@ -2024,6 +2043,7 @@ impl App {
         UNCHANGED.store(true, std::sync::atomic::Ordering::Relaxed);
         NAME_SEQ.lock().unwrap().clear();
         MENU_RENDER.store(false, std::sync::atomic::Ordering::Relaxed);
+        OPEN_WIRE.store(false, std::sync::atomic::Ordering::Relaxed);
         self.refresh();
     }
 
@@ -2222,7 +2242,11 @@ impl App {
         // (real duck four ways and lighttut, left alone: only the time code; real/e1..e4,
         // real/ow_lighttut s0). The name and size come with the first Escape or render.
         // REBORN_OPEN_INFO: name and size at once, as before.
-        if self.rendered && JUST_OPENED.load(std::sync::atomic::Ordering::Relaxed) && !reborn_core::envflag::flag("REBORN_OPEN_INFO") {
+        // Opened in wireframe (File > Open, no .bmp): no text either, though the file's own
+        // selection shows (real/fo_d s6: Plane 2 selected, nothing above the time code), until
+        // the selection changes.
+        let open_wire = !self.rendered && OPEN_WIRE.load(std::sync::atomic::Ordering::Relaxed) && self.selected.map_or(usize::MAX, |k| k) == OPEN_SEL.load(std::sync::atomic::Ordering::Relaxed) && self.also.is_empty();
+        if (self.rendered || open_wire) && JUST_OPENED.load(std::sync::atomic::Ordering::Relaxed) && !reborn_core::envflag::flag("REBORN_OPEN_INFO") {
             return Vec::new();
         }
         // A render begun by Ctrl+R leaves no text either: duck and the start-up document,
@@ -2391,6 +2415,12 @@ impl App {
             let half = 0.5 / self.anim[1].max(1.0) as f64;
             let at = |t: f64| (t - self.time).abs() <= half;
             let lit = self.key_times.values().any(|v| v.len() >= 2 && v.iter().any(|&t| at(t))) || self.keys.values().any(|v| v.iter().any(|k| at(k.0)));
+            // REBORN_KEYIND_LOG: the key times and the current time (measuring tool).
+            if reborn_core::envflag::flag("REBORN_KEYIND_LOG") {
+                let mut v: Vec<_> = self.key_times.iter().map(|(b, t)| (*b, t.clone())).collect();
+                v.sort_by_key(|x| x.0);
+                eprintln!("key indicator: time {} lit {lit} keys {v:?}", self.time);
+            }
             // A document made by File > New shows it dark whatever the last one showed: real
             // lighttut (grey), then New: dark (real/keynew s0, s3; the same after duck,
             // real/newesc s3). Seen at time 0 only. REBORN_KEYIND_NEWGREY: grey, as before.
@@ -6178,7 +6208,10 @@ impl App {
                 self.redo.clear();
                 self.terrain_edited.clear();
                 self.doc_camera = None;
+                SESSION_OPEN.store(true, std::sync::atomic::Ordering::Relaxed);
                 self.load_scene();
+                SESSION_OPEN.store(false, std::sync::atomic::Ordering::Relaxed);
+                self.refresh();
                 eprintln!("bryce-reborn: opened {}", p.display());
             }
             "mrge" => {
