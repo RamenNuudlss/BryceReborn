@@ -107,6 +107,9 @@ fn set_layout(screen: Option<(usize, usize)>, doc: Option<(usize, usize)>) {
 static MODERN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Set when the save question before Quit was answered Save or Don't Save: the event loop ends.
 static QUIT_ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Set by a save and cleared by whatever may change the document after it: while set, New, Open,
+/// Quit and Revert go ahead without their question (see `ask_save`).
+static UNCHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Whether the classic view area grows to fill the window (see set_layout); set when a real
 /// window opens, never for snapshots or REBORN_SCREEN.
@@ -1900,6 +1903,9 @@ fn lab_y() -> i32 {
 
 impl App {
     fn load_scene(&mut self) {
+        // A document just opened counts as changed: the original asks to save on New straight
+        // after opening duck or lighttut (real/nd_clean, real/dirty_b).
+        UNCHANGED.store(false, std::sync::atomic::Ordering::Relaxed);
         let Some(path) = self.scene.clone() else {
             self.new_document();
             return;
@@ -4288,6 +4294,7 @@ impl App {
         match std::fs::write(&dest, out) {
             Ok(()) => {
                 eprintln!("bryce-reborn: saved {}", dest.display());
+                UNCHANGED.store(true, std::sync::atomic::Ordering::Relaxed);
                 // Preferences ▸ Save image with scene: a render alongside, named like the scene.
                 if let (true, Some(scene)) = (self.prefs.image_with_scene, &self.scene_data) {
                     let (w, h) = self.doc_res;
@@ -4315,7 +4322,17 @@ impl App {
     /// Put up "Do you want to save your changes?" (saverevert.dat's "save changes" elements on
     /// 236 grey, each button its "normal" picture); `next` is the command that follows Save or
     /// Don't Save. False when the dialog file is missing: the caller then goes straight on.
+    ///
+    /// Only a changed document asks (Bryce 3D.exe 0x43aa0f for New: bit 0 of the document's flag
+    /// word picks between this dialog and Document Setup; the same test at 0x43ad88 for Revert).
+    /// Real duck: Ctrl+S, then Ctrl+N opens Document Setup at once and Ctrl+O the file list
+    /// (real/dirty_a). Which actions set the bit again is not read from the program: here any
+    /// command other than these, any click in the window and any undo step does.
+    /// REBORN_ASK_ALWAYS: ask whatever the state, as before.
     fn ask_save(&mut self, next: &str) -> bool {
+        if UNCHANGED.load(std::sync::atomic::Ordering::Relaxed) && !reborn_core::envflag::flag("REBORN_ASK_ALWAYS") {
+            return false;
+        }
         self.form = form::Form::open_on(&self.bryce, "saverevert.dat", &[], &[], &[], &["revert"], [236, 236, 236, 255]).and_then(|mut f| {
             for (e, i) in [("save", "save normal"), ("save cancel", "cancel normal"), ("dont save", "dont save normal")] {
                 f.pictures.push((e.into(), f.image(i)?.clone()));
@@ -4333,6 +4350,9 @@ impl App {
     /// Run a menu command; returns true when the app should quit.
     fn command_core(&mut self, cmd: &str) -> bool {
         eprintln!("bryce-reborn: menu command {cmd}");
+        if !matches!(cmd, "save" | "svas" | "ndoc" | "ndoc2" | "open" | "open2" | "quit" | "quit2" | "rvrt" | "rvrt2") {
+            UNCHANGED.store(false, std::sync::atomic::Ordering::Relaxed);
+        }
         match cmd {
             // Quit and Open ask the same question first (real/pr_open: Ctrl+O and Ctrl+Q on the
             // untouched duck both put up the 259 x 50 save question; Escape takes it down and
@@ -4631,7 +4651,26 @@ impl App {
             }
             "repl" => self.replicate(1),
             "rese" => self.reset_objects(),
-            "rvrt" => {
+            // Revert to Saved asks first when the document has changed: saverevert.dat's "revert
+            // changes" elements, its own dialog object in the original (Bryce 3D.exe 0x43ad88:
+            // shown when bit 0 of the document's flag word is set, otherwise the file is read
+            // again at once). Its look is from the dialog file alone: the original's was not
+            // captured (its menu bar could not be driven in the test rig).
+            // REBORN_REVERT_NOPROMPT: no question.
+            "rvrt" if self.scene.is_some() && !reborn_core::envflag::flag("REBORN_REVERT_NOPROMPT") && !UNCHANGED.load(std::sync::atomic::Ordering::Relaxed) && {
+                self.form = form::Form::open_on(&self.bryce, "saverevert.dat", &[], &[], &[], &["save", "dont save"], [236, 236, 236, 255]).and_then(|mut f| {
+                    for (e, i) in [("revert", "revert normal"), ("revert cancel", "cancel normal")] {
+                        f.pictures.push((e.into(), f.image(i)?.clone()));
+                    }
+                    f.set_buttons("revert", "revert cancel");
+                    Some(("savechg rvrt2".to_string(), f))
+                });
+                self.form.is_some()
+            } =>
+            {
+                self.refresh();
+            }
+            "rvrt" | "rvrt2" => {
                 if self.scene.is_some() {
                     self.checkpoint();
                     self.scene_data = None;
@@ -6434,7 +6473,9 @@ impl App {
         // The save question before File > New (`command_core` "ndoc").
         if let Some(next) = cmd.strip_prefix("savechg ") {
             if ok {
-                self.save();
+                if next != "rvrt2" {
+                    self.save();
+                }
                 if self.command_core(next) {
                     QUIT_ASKED.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
@@ -7286,6 +7327,7 @@ impl App {
 
     /// Call before any edit: remembers the scene so Edit ▸ Undo can bring it back.
     fn checkpoint(&mut self) {
+        UNCHANGED.store(false, std::sync::atomic::Ordering::Relaxed);
         self.motion_cache.borrow_mut().clear();
         self.undo.push(self.snapshot());
         if self.undo.len() > 32 {
@@ -9565,6 +9607,9 @@ impl ApplicationHandler for App {
         match ev {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::RedrawRequested => self.redraw(),
+            // Any press outside a dialog may change the document: it counts as changed again
+            // (see `ask_save`). The guard only clears the mark; the press is handled below.
+            WindowEvent::MouseInput { state: ElementState::Pressed, .. } if self.form.is_none() && UNCHANGED.swap(false, std::sync::atomic::Ordering::Relaxed) && false => {}
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if self.dte.is_some() && self.popup.is_none() => {
                 let (cx, cy) = self.ws_cursor();
                 let alt = self.modifiers.alt_key();

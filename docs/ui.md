@@ -280,6 +280,21 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
     REBORN_OPEN_NOPROMPT, REBORN_QUIT_NOPROMPT: no question. Not checked: what the original
     does after Save or Don't Save on Quit and Open beyond going on, and whether the window's
     close button asks (ours closes at once).
+    Only a changed document asks. The program tests bit 0 of the document's flag word (Bryce
+    3D.exe 0x43aa0f for New: set, the question; clear, Document Setup). A file just opened
+    has it set (duck and lighttut ask straight after opening, real/nd_clean and real/dirty_b);
+    after Ctrl+S, Ctrl+N opens Document Setup at once and Ctrl+O the file list
+    (real/dirty_a). Ours: after a save, New and Open go straight on (the same pictures as
+    after Don't Save, 0 pixels apart), and ask again after an edit. Which actions set the bit
+    again in the original is not read; in ours any other command, any click outside a dialog
+    and any undo step does. REBORN_ASK_ALWAYS: always ask.
+    File > Revert to Saved has its own question, "Revert to last saved version?" with Cancel
+    and Revert (saverevert.dat's "revert changes" elements, 224 x 50), shown under the same
+    test (0x43ad88; unchanged, the file is read again at once). Ours reverted without asking.
+    Now: the question; Cancel leaves the screen as it was (0 pixels), Revert reads the file
+    again, and after a save there is no question. Its look comes from the dialog file alone:
+    the original's could not be captured (Revert has no key and the test rig's menu bar did
+    not open). REBORN_REVERT_NOPROMPT: no question.
   * Dragging the trackball orbits the camera; the XY, XZ and YZ cross controls move it.
   * REBORN_SCRIPT ("create:sphere;pick:460,320;orbit:40,0;pan:5,5;tab:2;render") drives these
     steps headless together with REBORN_SNAPSHOT.
