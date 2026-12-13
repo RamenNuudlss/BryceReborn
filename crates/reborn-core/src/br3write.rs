@@ -647,6 +647,103 @@ pub fn new_object_material(w: &mut Writer, obj: u32) -> bool {
     new_material(w, obj, false)
 }
 
+/// Give the object record at block `obj` (a copy made by `add_object_from`) the material
+/// record `mat_id` of a preset library `src`, with the textures it uses. The original's save
+/// of a new water plane and of a new cloud plane (real/ns_wa2, ns_cld) holds the preset's
+/// material record from Waters&Liquids.mat / Clouds&Fogs.mat with bit 0x10000 set in word
+/// 0x10c, 1.0 in the seven pairs of floats at 0x248 + 0x28 k (zeros in the library) and its
+/// texture pointers renumbered, and the preset's 1588-byte texture record with a few words
+/// from 0x578 to 0x59c and at 0x618 filled in (values worked out when the texture is
+/// loaded, zeros or other values in the library: left as the library has them here).
+/// Only when the preset's byte order is the file's, and it has no picture textures.
+pub fn preset_material_into(w: &mut Writer, obj: u32, src: &Writer, mat_id: u32) -> bool {
+    let rec = w.block(obj).to_vec();
+    let Some(le) = crate::br3::record_endian(&rec) else { return preset_fail(1) };
+    if rec.len() < OBJ_MATERIAL + 4 {
+        return preset_fail(2);
+    }
+    let p = if le { le32(&rec, OBJ_MATERIAL) } else { be32(&rec, OBJ_MATERIAL) };
+    let winst = w.instances();
+    let Some(mi) = winst.get("C3dBaseMaterial").and_then(|v| v.iter().find(|i| i.ptr == p).copied()) else { return preset_fail(3) };
+    let sinst = src.instances();
+    let Some(sm) = sinst.get("C3dBaseMaterial").and_then(|v| v.iter().find(|i| i.ib == mat_id).copied()) else { return preset_fail(4) };
+    let mut m = src.block(sm.ib).to_vec();
+    if m.len() < 0x384 {
+        return preset_fail(5);
+    }
+    // The preset's byte order: by its texture tags when it has any ('xtrb' little-endian,
+    // 'brtx' big-endian), which is sure where the guess from its values is not. It has to be
+    // the object record's.
+    let tagged = |t: &[u8; 4]| (0..m.len().saturating_sub(3)).step_by(4).any(|k| &m[k..k + 4] == t);
+    let mle = if tagged(b"xtrb") || tagged(b"xtcp") { true } else if tagged(b"brtx") || tagged(b"pctx") { false } else { crate::br3::record_le("C3dBaseMaterial", &m) };
+    if mle != le {
+        if crate::envflag::flag("REBORN_PRESET_LOG") {
+            eprintln!("preset little-endian {mle}, object {le}, record {} bytes, head {:02x?}", rec.len(), &rec[..8.min(rec.len())]);
+        }
+        return preset_fail(6);
+    }
+    let r32 = |d: &[u8], o: usize| if mle { le32(d, o) } else { be32(d, o) };
+    let put = |d: &mut [u8], o: usize, v: u32| d[o..o + 4].copy_from_slice(&if mle { v.to_le_bytes() } else { v.to_be_bytes() });
+    let (tex_tag, pict_tag): (&[u8; 4], &[u8; 4]) = if mle { (b"xtrb", b"xtcp") } else { (b"brtx", b"pctx") };
+    let mut slots = Vec::new();
+    for k in (0..m.len().saturating_sub(7)).step_by(4) {
+        if &m[k..k + 4] == pict_tag && r32(&m, k + 4) != 0 {
+            return preset_fail(7);
+        }
+        if &m[k..k + 4] == tex_tag && r32(&m, k + 4) != 0 {
+            slots.push(k + 4);
+        }
+    }
+    let textures: HashMap<u32, Inst> = sinst.get("C3dTexture").into_iter().flatten().map(|i| (i.ptr, *i)).collect();
+    if slots.iter().any(|&o| !textures.contains_key(&r32(&m, o))) {
+        return preset_fail(8);
+    }
+    let mut next = winst.values().flatten().map(|i| i.ptr).max().unwrap_or(0x100000).max(0x100000) + 0x100;
+    let mut renumbered: HashMap<u32, u32> = HashMap::new();
+    for &o in &slots {
+        let q = r32(&m, o);
+        let np = match renumbered.get(&q) {
+            Some(&n) => n,
+            None => {
+                let t = textures[&q];
+                next += 0x100;
+                let entry = src.block(t.list)[t.at..t.at + 60].to_vec();
+                if add_instance_like(w, "C3dTexture", &entry, next, src.block(t.ib).to_vec(), None).is_none() {
+                    return preset_fail(9);
+                }
+                renumbered.insert(q, next);
+                next
+            }
+        };
+        put(&mut m, o, np);
+    }
+    // The copy is not animated.
+    let tracks: std::collections::HashSet<u32> = sinst.iter().filter(|(c, _)| c.starts_with("Mat_e")).flat_map(|(_, v)| v.iter().map(|i| i.ptr)).collect();
+    for o in (0x380..m.len().min(0x3d0)).step_by(4) {
+        if tracks.contains(&r32(&m, o)) {
+            m[o..o + 4].fill(0);
+        }
+    }
+    let v = r32(&m, 0x10c);
+    put(&mut m, 0x10c, v | 0x10000);
+    for k in 0..7 {
+        for o in [0x248 + 0x28 * k, 0x24c + 0x28 * k] {
+            if r32(&m, o) == 0 {
+                put(&mut m, o, 1.0f32.to_bits());
+            }
+        }
+    }
+    w.put_block(mi.ib, &m);
+    true
+}
+
+fn preset_fail(step: u32) -> bool {
+    if crate::envflag::flag("REBORN_PRESET_LOG") {
+        eprintln!("preset_material_into: gave up at check {step}");
+    }
+    false
+}
+
 fn new_material(w: &mut Writer, light: u32, is_light: bool) -> bool {
     let rec = w.block(light).to_vec();
     let Some(le) = crate::br3::record_endian(&rec) else { return false };

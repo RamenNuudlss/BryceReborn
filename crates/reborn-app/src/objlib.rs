@@ -506,7 +506,8 @@ impl ObjLib {
 /// preset "Lint", texture LowSmogg2, as in the original's new cloud plane (real/ns_cld); its
 /// material is stored after later presets' in the file, so the record ranges missed it too.
 /// REBORN_PRESET_FILEORDER: record order, as before.
-pub fn mat_file_preset(path: &std::path::Path, pick: impl Fn(usize) -> usize) -> Option<(reborn_core::material::Material, usize)> {
+/// Also returns the material record's block id in the file (for `br3write::preset_material_into`).
+pub fn mat_file_preset(path: &std::path::Path, pick: impl Fn(usize) -> usize) -> Option<(reborn_core::material::Material, usize, u32)> {
     let bytes = std::fs::read(path).ok()?;
     let c = reborn_core::br3::Composite::parse(bytes.clone()).ok()?;
     if !reborn_core::envflag::flag("REBORN_PRESET_FILEORDER") {
@@ -515,7 +516,7 @@ pub fn mat_file_preset(path: &std::path::Path, pick: impl Fn(usize) -> usize) ->
         let mats: Vec<u32> = slots.iter().filter(|o| o.class == "C3dBaseMaterial" && descr.contains(&o.ptr)).map(|o| o.id).collect();
         let n = mats.len();
         let id = *mats.get(pick(n))?;
-        return Some((reborn_core::br3::preset_material(bytes, id)?, n));
+        return Some((reborn_core::br3::preset_material(bytes, id)?, n, id));
     }
     let objs = c.objects();
     let mut ranges = Vec::new();
@@ -528,5 +529,5 @@ pub fn mat_file_preset(path: &std::path::Path, pick: impl Fn(usize) -> usize) ->
     let n = ranges.len();
     let (lo, hi) = *ranges.get(pick(n))?;
     let id = objs.iter().filter(|o| o.class == "C3dBaseMaterial" && (lo..=hi).contains(&o.id)).map(|o| o.id).last()?;
-    Some((reborn_core::br3::preset_material(bytes, id)?, n))
+    Some((reborn_core::br3::preset_material(bytes, id)?, n, id))
 }

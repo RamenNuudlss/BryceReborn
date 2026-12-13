@@ -1123,11 +1123,32 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
     2.9e-8 of the original's record (the normals pass through single precision), box and
     family words equal. Before, "can't save Stone 1 yet" and the stone was left out of the
     file. REBORN_NOSTONESAVE.
-  Not done: a new stone's render is not compared with the original's; its material preset
-  is saved through the template's material.
-  Not done: the small preview of the water and cloud presets is not the original's pixel
-  for pixel (the waves' bump and the cloud's streaks: the renderer, not the palette); a new
-  plane's preset material is saved through the template's material, without its textures.
+  - **A new plane's, slab's or stone's preset is saved with its textures.** The original's
+    save of a new water plane holds the preset's material record from Waters&Liquids.mat
+    (bit 0x10000 set in word 0x10c, 1.0 in the seven float pairs at 0x248 + 0x28 k, texture
+    pointers renumbered) and its 1588-byte texture record BumpWaves6; a new cloud plane's
+    the same from Clouds&Fogs.mat with LowSmogg2 (real/ns_wa2, ns_cld against the library
+    records: 17 and 18 words differ in the material, 9 and 4 in the texture, the latter
+    values the original works out on loading and left as the library has them).
+    `br3write::preset_material_into` writes that; ours had saved the template object's
+    material, so the plane lost its waves on opening the file. The original opening ours'
+    saved water plane and cloud plane against its own, made in the same file (real/ns_sph2,
+    saved by the original) and opened again (real/pm_a_*, pm_c_*): 0 pixels on the whole
+    screen, small preview included. Only when the file is in the preset's byte order (the
+    libraries and every file the original saves are little-endian; the big-endian samples,
+    the duck among them, keep the template's material) and the preset has no picture
+    texture. A stone's goes the same way (ours new against ours reopened: 0 pixels, 1,444
+    in the small preview before); the original picked another stone in that file, so that
+    one is not compared in the original. REBORN_NOPRESETSAVE: as before;
+    REBORN_PRESET_LOG says what was written.
+  - **A new object's preset textures are placed on it.** The importer places a file's
+    textures in the object's frame (`Material::place_textures`); a new plane or stone kept
+    the preset's unplaced. The original's small preview of a new water plane is the same
+    before and after saving and reopening (real/pm_b_wat, pm_c_wat: 0 pixels); ours' new
+    plane was 1,734 pixels from the original's in the small preview and is 27 now (the
+    reopened file's: 24). REBORN_NEWPRESET_UNPLACED: as before.
+  Not done: a new stone's render is not compared with the original's. The small preview of
+  the cloud preset is 1,714 pixels from the original's (the cloud's streaks: the renderer).
   Not done: a new object is still saved with the template's first matrix and its own
   placement in the second, where the original keeps the creation matrix in the first.
   A new light's falloff is the one the original saves (record flags 0x1100 for radial, spot

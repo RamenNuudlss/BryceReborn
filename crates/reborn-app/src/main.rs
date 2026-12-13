@@ -348,6 +348,33 @@ struct Made {
     origin: reborn_core::glam::Vec3,
     m1: [f64; 9],
     t2: [f64; 3],
+    /// The preset it was given: the library file and the material record's block there.
+    preset: Option<(std::path::PathBuf, u32)>,
+}
+
+/// Place a new object's preset material on it as the importer places a file's materials (the
+/// shape's texture box and parametric kind). The original's small preview of a new water plane
+/// is the same before and after saving and opening it again (real/pm_b_wat s1 against
+/// pm_c_wat s0: 0 pixels); ours left the new plane's textures unplaced, so its preview was
+/// 1,734 pixels from the original's where the reopened file's is 24.
+/// REBORN_NEWPRESET_UNPLACED: unplaced, as before.
+fn place_preset(o: &mut reborn_core::scene::Object) {
+    if reborn_core::envflag::flag("REBORN_NEWPRESET_UNPLACED") {
+        return;
+    }
+    use reborn_core::material::ParamShape as P;
+    use reborn_core::scene::Shape as S;
+    let (xm, xt) = o.xform.map_or((Mat3::IDENTITY, Vec3::ZERO), |x| (x.to_local.inverse(), x.origin));
+    let (lo, hi) = reborn_core::br3::texture_box(&o.shape);
+    let ps = match o.shape {
+        S::Sphere { .. } => P::Sphere,
+        S::Cube { .. } => P::Cube,
+        S::Cylinder => P::Cylinder,
+        S::Cone => P::Cone,
+        S::Plane { .. } => P::Plane,
+        _ => P::Other,
+    };
+    o.material.place_textures(xm, xt, lo, hi, ps);
 }
 
 fn glam_vec3(p: [f64; 3]) -> reborn_core::glam::Vec3 {
@@ -3301,6 +3328,8 @@ impl App {
         // picks. REBORN_STONE_HASHPICK: our earlier pick by the stone's seed (also used when
         // Axiom.dll cannot be read). REBORN_STONE_ALLPRESETS lets the last preset be chosen too
         // (hash pick only). REBORN_STONE_GREY keeps the plain grey material.
+        // The preset a new stone or plane wears: its library file and material record there.
+        let mut preset_from: Option<(std::path::PathBuf, u32)> = None;
         if stone_at.is_some() && !reborn_core::envflag::flag("REBORN_STONE_GREY") {
             let lib = self.bryce.join("Presets").join("Rocks&Stones.mat");
             let seed = scene.objects.len() as usize * 7919 + 3;
@@ -3328,9 +3357,11 @@ impl App {
                 }
                 k
             };
-            if let Some((m, _)) = objlib::mat_file_preset(&lib, pick) {
+            if let Some((m, _, id)) = objlib::mat_file_preset(&lib, pick) {
+                preset_from = Some((lib.clone(), id));
                 if let Some(o) = scene.objects.last_mut() {
                     o.material = m;
+                    place_preset(o);
                 }
             }
         }
@@ -3366,9 +3397,11 @@ impl App {
                     }
                     k
                 };
-                if let Some((m, _)) = objlib::mat_file_preset(&self.bryce.join("Presets").join(file), pick) {
+                if let Some((m, _, id)) = objlib::mat_file_preset(&self.bryce.join("Presets").join(file), pick) {
+                    preset_from = Some((self.bryce.join("Presets").join(file), id));
                     if let Some(o) = scene.objects.last_mut() {
                         o.material = m;
+                        place_preset(o);
                     }
                 }
             }
@@ -3378,7 +3411,7 @@ impl App {
         }
         if let (Some(m1), Some(o)) = (made_m1, scene.objects.last()) {
             if let Some(x) = o.xform.as_ref().filter(|x| x.origin.x == 0.0 && x.origin.z == 0.0 && x.origin.y == y) {
-                self.made.push(Made { name: o.name.clone(), to_local: x.to_local, origin: x.origin, m1, t2: [0.0, y64, 0.0] });
+                self.made.push(Made { name: o.name.clone(), to_local: x.to_local, origin: x.origin, m1, t2: [0.0, y64, 0.0], preset: preset_from.clone() });
             }
         }
         // A new stone likewise: twice the identity and its builder's centre (real/ns_sto:
@@ -3387,7 +3420,7 @@ impl App {
         if let Some(o) = scene.objects.last() {
             if let (Shape::Mesh(m), Some(x)) = (&o.shape, &o.xform) {
                 if let Some(t2) = m.place64.filter(|p| glam_vec3(*p) == x.origin) {
-                    self.made.push(Made { name: o.name.clone(), to_local: x.to_local, origin: x.origin, m1: [2.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 2.0], t2 });
+                    self.made.push(Made { name: o.name.clone(), to_local: x.to_local, origin: x.origin, m1: [2.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 2.0], t2, preset: preset_from.clone() });
                 }
             }
         }
@@ -3918,7 +3951,20 @@ impl App {
                     let solid = |t: &reborn_core::material::Texture| if let reborn_core::material::Texture::Solid(c) = t { Some(*c) } else { None };
                     let same = solid(&m.texture).is_some() && solid(&m.texture) == solid(&d.texture) && m.lab == d.lab && m.bump.is_none() && m.volume.is_none()
                         && (m.ambient, m.diffuse, m.specular, m.reflection, m.transparency, m.metallic) == (d.ambient, d.diffuse, d.specular, d.reflection, d.transparency, d.metallic);
-                    if same && !reborn_core::envflag::flag("REBORN_NEWREC_MATERIAL") {
+                    // A new plane's or stone's preset goes in as the library has it, with its
+                    // textures (`br3write::preset_material_into`); what the Materials Lab changed
+                    // since is written over it as for any material. REBORN_NOPRESETSAVE: the
+                    // template's material, as before.
+                    let preset = self.made.iter().rev().find(|m| m.name == o.name).and_then(|m| m.preset.clone()).filter(|_| !reborn_core::envflag::flag("REBORN_NOPRESETSAVE"));
+                    let log = reborn_core::envflag::flag("REBORN_PRESET_LOG");
+                    if log {
+                        eprintln!("{}: preset {:?}", o.name, preset);
+                    }
+                    let from_lib = preset.is_some_and(|(file, id)| std::fs::read(&file).ok().and_then(reborn_core::br3write::Writer::new).is_some_and(|src| reborn_core::br3write::preset_material_into(&mut w, ib, &src, id)));
+                    if log {
+                        eprintln!("{}: preset material written {from_lib}", o.name);
+                    }
+                    if !from_lib && same && !reborn_core::envflag::flag("REBORN_NEWREC_MATERIAL") {
                         reborn_core::br3write::new_object_material(&mut w, ib);
                     }
                     added.push((i, ib))
