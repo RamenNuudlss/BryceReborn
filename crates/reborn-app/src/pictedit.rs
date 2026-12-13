@@ -163,7 +163,14 @@ impl PictEdit {
                     let name = if matches!(b, "load" | "copy" | "paste") { format!("{b} normal{suffix}") } else if part == "alpha" && b != "invert" { format!("{b} normal a") } else { format!("{b} normal") };
                     let r = self.el(&format!("{part} {b}"));
                     if let (Some(img), true) = (self.ui.images.get(&name), r.2 > r.0) {
-                        blit(px, w, h, img, ox + r.0, oy + r.1);
+                        // Their solid pixels are the pictures' own values, like the chiclets':
+                        // blended at 255 of 256 the ink came out a level dim (928 + 991
+                        // pixels). REBORN_PE_BTNBLEND: blended, as before.
+                        if reborn_core::envflag::flag("REBORN_PE_BTNBLEND") {
+                            blit(px, w, h, img, ox + r.0, oy + r.1);
+                        } else {
+                            reborn_core::ui::blit_exact255(px, w, h, img, ox + r.0, oy + r.1);
+                        }
                     }
                 }
             }

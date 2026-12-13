@@ -1827,8 +1827,33 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
     } else {
         Default::default()
     };
-    let slotted: Vec<usize> = slot_of.values().copied().collect();
-    for (i, o) in order.into_iter().map(|i| (i, all[i])) {
+    let mut slotted: Vec<usize> = slot_of.values().copied().collect();
+    // A light made in the app is an item of the list like any object: it is drawn after what
+    // was made before it and under what was made later, and the Director's View camera goes
+    // over it. Real, new document: a sphere then a radial light has the light's lines over the
+    // sphere's where they meet, a light then a sphere the sphere's over the light's, and the
+    // camera's blue square lies over the light either way (real/ord_a, real/ord_b,
+    // real/lights1). Ours drew such lights after everything. REBORN_WIRE_NEWLIGHTSLAST: as
+    // before.
+    let made: Vec<(usize, usize)> = if star || crate::envflag::flag("REBORN_WIRE_NEWLIGHTSLAST") {
+        Vec::new()
+    } else {
+        scene.light_made.iter().copied().filter(|&(k, _)| {
+            !slotted.contains(&k) && scene.lights.get(k).is_some_and(|l| !(l.parallel.is_some() && !square_lights()) && !(l.wire_hidden && !style.light_sel(k)))
+        }).collect()
+    };
+    slotted.extend(made.iter().map(|m| m.0));
+    let items = all.len();
+    for (i, o) in order.into_iter().map(|i| (i, Some(all[i]))).chain(std::iter::once((items, None))) {
+        for &(k, n) in &made {
+            if n == i || (i == items && n > items) {
+                for (a, b, c) in light_strokes(k, &scene.lights[k]) {
+                    strokes.push((a, b, c, LIGHT_STROKE + k));
+                    base.push(c);
+                }
+            }
+        }
+        let Some(o) = o else { break };
         if let Some(&k) = slot_of.get(&i) {
             for (a, b, c) in light_strokes(k, &scene.lights[k]) {
                 strokes.push((a, b, c, LIGHT_STROKE + k));

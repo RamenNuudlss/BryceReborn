@@ -1613,6 +1613,17 @@ the Create palette (785, 295), then the light's E button (709, 575): `real/ll/s2
   grey), not the selection of before it was made; the redo selects the new object again. Ours
   carries the selection over an undo that removes objects and drops the ones that are gone.
   REBORN_UNDO_KEEPSEL: the earlier selection, as before.
+* A light made in the app is drawn in the wireframe where it comes in the order of making,
+  like any object, and the Director's View camera goes over it. New document: a sphere then
+  a radial light has the light's lines over the sphere's where they meet; a light then a
+  sphere, the sphere's over the light's; the camera's blue square lies over the light either
+  way (real/ord_a, real/ord_b, real/lights1). Ours drew such lights after everything, the
+  camera included. Nine captures (radial, spot, radial, square spot, undo; both orders with
+  the light, the sphere and nothing selected), whole screen, pixels over 16 levels: 57 to
+  217 before, 0 in eight and 1 in one now. Names seen: "Radial Light 1", "Spotlight 1",
+  "Radial Light 2", "Square Spotlight 1"; a water plane then is "Plane 2".
+  REBORN_WIRE_NEWLIGHTSLAST: after everything, as before. Open: the small preview with new
+  lights over a water plane is much brighter in ours (2,297 pixels of it).
 * A new object's number never goes back while the document is open: an ellipsoid made, undone
   and made again is "Sphere 2"; after Sphere 1 and 2, with Sphere 2 deleted, the next is
   "Sphere 3" and the one after "Sphere 4"; a cube then is "Cube 1" (real/keyind2 s3,
@@ -2755,12 +2766,14 @@ real/pict_ok, real/pict_cancel, real/pict_c_ok), 640 x 480 centred on a black sc
   one level off along the figure's soft edge (rule fitted, not read from the exe).
 - **Buttons.** The resting pictures are drawn: "load / copy / paste normal" (plain, "a", "c"
   for the three columns), the black and white dots and the alpha's invert. Ours drew none.
+  Their solid pixels are the pictures' own values (an exact copy, as the chiclets), not the
+  255 / 256 blend, which left the ink a level dim. REBORN_PE_BTNBLEND: blended.
 - **Count line.** Bottom left, in the file's "status text" style: empty the first time the
   window opens, "1 Image" the second time. The word for other counts was not seen ("Images"
   assumed). The original's line has a darker surround ours lacks (212 pixels over 16 levels).
   REBORN_PE_NOCOUNT, REBORN_PE_OLDTEXT.
 - Whole screen against the original, first opening: 308,178 -> 0 pixels more than 3 levels
-  off (1,947 differ by a level or two: button art and the result's edge). After Cancel and
+  off; 123 differ by one level, all on the result's edge. After Cancel and
   after each Ctrl+Z: 0 over 16 levels. After OK: 121, all in the small preview at the top
   left, where the original shows the figure alone and ours a dark square. Open: the new
   object's material (the picture's alpha as transparency) and its render.

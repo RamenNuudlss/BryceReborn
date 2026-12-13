@@ -3092,6 +3092,7 @@ impl App {
                 reborn_core::scene::LightKind::Parallel => "Parallel Light",
             };
             let lname = if reborn_core::envflag::flag("REBORN_LIGHT_NONAME") { String::new() } else { format!("{label} {}", scene.lights.iter().filter(|l| l.name.starts_with(label)).count() + 1) };
+            scene.light_made.push((scene.lights.len(), scene.objects.len()));
             scene.lights.push(reborn_core::scene::Light { name: lname, no_shadow: false, position: Vec3::new(0.0, y, 0.0), color: Vec3::ONE, intensity: if parallel.is_some() && !reborn_core::scene::parallel_columns() { 0.5 } else { 5.0 }, cone, parallel, softness: 0.0, falloff: new_falloff, gel: None, visible: None, apex: if sq_apex { Some(Vec3::new(0.0, y + 1.0, 0.0)) } else { new_apex }, mat: None, mat_frame: if sq_apex { (Mat3::from_diagonal(Vec3::splat(2.0)), Vec3::new(0.0, y, 0.0)) } else { (reborn_core::glam::Mat3::IDENTITY, Vec3::ZERO) }, wire: None, wire_hidden: false, kind, edge: [0.0; 2] });
             self.rendered = false;
             self.refresh();
@@ -7236,6 +7237,8 @@ impl App {
         sc.lights.remove(k);
         sc.light_slots.retain(|&(l, _)| l != k);
         sc.light_slots.iter_mut().for_each(|(l, _)| if *l > k { *l -= 1 });
+        sc.light_made.retain(|&(l, _)| l != k);
+        sc.light_made.iter_mut().for_each(|(l, _)| if *l > k { *l -= 1 });
         self.light_pos.remove(k);
         if k < self.light_file.len() {
             if let Some(b) = self.light_file.remove(k) {
@@ -7298,6 +7301,7 @@ impl App {
             sc.light_volumes.iter_mut().for_each(|v| if *v > i { *v -= 1 });
             sc.light_slots.retain(|&(_, v)| v != i);
             sc.light_slots.iter_mut().for_each(|(_, v)| if *v > i { *v -= 1 });
+            sc.light_made.iter_mut().for_each(|(_, n)| if *n > i { *n -= 1 });
             sc.origin_lines.retain(|&(v, _)| v != i);
             sc.origin_lines.iter_mut().for_each(|(v, _)| if *v > i { *v -= 1 });
             self.groups.remove(i);
