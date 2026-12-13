@@ -255,10 +255,8 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
     reach the same Document Setup (0 pixels between them), Save having written the scene
     (ours saves beside the original file, as File > Save does). Whole screen with the
     question up: 1,614 pixels more than 3 levels off, 76 more than 16, all in the drop
-    shadow: on this 50 px panel the original's shadow right of the panel holds 0.58 down
-    to the panel's bottom and then drops to 0.40 within 5 px, where ours' blurred box
-    peaks at 0.51 and falls smoothly (the same unexplained sharp far end as on the larger
-    dialogs). Whether the original also asks on a new document nobody touched is not
+    shadow as it was fitted then; with the shadow drawn from system.dat's pictures (see
+    the drop shadow notes) the whole screen differs in 1 pixel by more than 3 levels. Whether the original also asks on a new document nobody touched is not
     checked. REBORN_NEWDOC_NOPROMPT: no question, as before.
   * Dragging the trackball orbits the camera; the XY, XZ and YZ cross controls move it.
   * REBORN_SCRIPT ("create:sphere;pick:460,320;orbit:40,0;pan:5,5;tab:2;render") drives these
@@ -1326,6 +1324,32 @@ the Create palette (785, 295), then the light's E button (709, 575): `real/ll/s2
   `shadowfields`), which does not give the measured shape, and none of the library's shadow
   or blur routines runs when Document Setup opens (gdb breakpoints on all of them,
   real/shprobe; they do run for text at start-up).
+  **Explained since (2026-12-13).** The shadow is not blurred at run time at all. A dialog
+  is a window of its own, 29 px larger than its panel to the right and below: with the save
+  question up, the main window's surface still holds the untouched screen and the shadowed
+  pixels are in a second, 288 x 79 surface (gdb memory search, real/shp5). The program fills
+  the margin from five grey pictures in system.dat, "top shadow" (32 x 44), "right shadow"
+  (32 x 45), "corner shadow" (32 x 32), "left shadow" (43 x 32) and "bottom shadow" (45 x 32),
+  loaded at Bryce 3D.exe 0x50c940, and multiplies the screen behind by them. Layout, from
+  matching every shadow row and column of three original dialogs (259 x 50, 394 x 323,
+  350 x 230) to picture rows: right of the panel the top picture's 44 rows, then the right
+  picture stretched over the remaining height; below it the left picture's 43 columns, then
+  the bottom picture stretched over the remaining width; the corner picture at the far
+  corner; all cut at 29 px. The steps at the far ends are the pictures' last 15 rows /
+  columns, stretched. The stretch is CImage::Resample with filter 0 (helpers 0x50dec0 and
+  0x50e090; Axiom.dll 0x10064750): shrinking (NearestScDown 0x10076f40) reads source
+  floor(i * 45 / n); enlarging (NearestScUp 0x10077070) reads row floor(y * 44 / (n - 1)) and
+  gives source column k the pixels from floor(k * n / 45) on. The multiply is measured: grey g
+  scales a channel by g + (g >> 7) of 256, rounded down (2,443 distinct value pairs on
+  Document Setup, all but 21 exact). The exceptions are the same 26 pixels on each dialog,
+  the last four columns of the left picture and of the stretched bottom one where g is under
+  128, one level brighter: (v * g + 255) >> 8 there; that is copied as measured, the routine
+  behind it is not read. `drop_shadow` now does this. Against the original, pixels differing
+  at all in the dialog's box with its shadow: save question 7,563 -> 77 (none by more than 3
+  levels; 1,613 before), Document Setup 17,595 -> 959 (more than 3 levels: 3,051 -> 297),
+  Animation Setup 14,425 -> 809 (2,891 -> 613); what is left is the fields' digits and the
+  one-level line residue of the wireframe behind. REBORN_DLG_SHADOW_FIT: the fitted blurred
+  box, also drawn when system.dat lacks the pictures.
 * **Result.** Dialog area mean difference 23.4 → 2.3.
 
 ## Materials Lab (materialcomposer.dat, colorpicker.dat)

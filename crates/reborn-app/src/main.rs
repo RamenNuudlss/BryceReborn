@@ -8662,11 +8662,11 @@ impl App {
             lab.draw(&mut px, ws_w(), ws_h(), lab_x(), lab_y(), &|p, x, y, s, c| text(p, x, y, s, c), &|p, r, s, f, size, argb, flags| self.ws.ftext(p, r, s, f, size, argb, flags));
         }
         if let Some((f, x, y)) = &self.family {
-            drop_shadow(&mut px, ws_w(), ws_h(), (*x, *y, family::W, family::H));
+            drop_shadow(&self.bryce, &mut px, ws_w(), ws_h(), (*x, *y, family::W, family::H));
             f.draw(&mut px, ws_w(), ws_h(), *x, *y, &|p, r, s, f, size, argb, flags| self.ws.ftext(p, r, s, f, size, argb, flags));
         }
         if let Some(a) = &self.attrs {
-            drop_shadow(&mut px, ws_w(), ws_h(), (attr_x(), attr_y(), attrs::W, attrs::H));
+            drop_shadow(&self.bryce, &mut px, ws_w(), ws_h(), (attr_x(), attr_y(), attrs::W, attrs::H));
             a.draw(&mut px, ws_w(), ws_h(), attr_x(), attr_y(), &|p, x, y, s, c| text(p, x, y, s, c), &|p, r, s, f, size, argb, flags| self.ws.ftext(p, r, s, f, size, argb, flags));
         }
         if let Some(ed) = &self.tedit {
@@ -8716,7 +8716,7 @@ impl App {
         if let Some((_, lab)) = &self.lightlab {
             // Centred, odd sizes rounding to the right and down (real 239 x 175 lab at (521, 425)).
             let (lx, ly) = ((ws_w() as i32 - lab.w + 1) / 2, (ws_h() as i32 - lab.h + 1) / 2);
-            drop_shadow(&mut px, ws_w(), ws_h(), (lx, ly, lab.w, lab.h));
+            drop_shadow(&self.bryce, &mut px, ws_w(), ws_h(), (lx, ly, lab.w, lab.h));
             lab.draw(&mut px, ws_w(), ws_h(), lx, ly, &|p, x, y, s, c| text(p, x, y, s, c));
         }
         if let Some(tr) = &self.timeroom {
@@ -8732,7 +8732,7 @@ impl App {
             let (x, y) = self.form_xy(cmd, f.w, f.h);
             // Real Animation Setup casts the same drop shadow as the labs (REBORN_FORM_OLD: none).
             if !reborn_core::envflag::flag("REBORN_FORM_OLD") {
-                drop_shadow(&mut px, ws_w(), ws_h(), (x, y, f.w, f.h));
+                drop_shadow(&self.bryce, &mut px, ws_w(), ws_h(), (x, y, f.w, f.h));
             }
             f.draw_with(&mut px, ws_w(), ws_h(), x, y, &|p, x, y, s, c| text(p, x, y, s, c), Some(&|p, r, s, f, size, argb, flags| self.ws.ftext(p, r, s, f, size, argb, flags)));
         }
@@ -11240,8 +11240,91 @@ fn load_image(p: &std::path::Path) -> Option<Image> {
 /// there), and which routine draws it (the library's own element shadows, 10 px off with blur
 /// 12 in the dialog files, are not built when the dialog opens: gdb, real/shprobe).
 /// REBORN_DLG_NOSHADOW: none. REBORN_DLG_SHADOW_OLD: the Gaussian (10 px off, sigma 6, 0.635).
-fn drop_shadow(px: &mut [[u8; 4]], w: usize, h: usize, (x0, y0, dw, dh): (i32, i32, i32, i32)) {
+///
+/// What draws it, found since: the program itself, from five grey pictures in system.dat ("top
+/// shadow" 32 x 44, "right shadow" 32 x 45, "corner shadow" 32 x 32, "left shadow" 43 x 32,
+/// "bottom shadow" 45 x 32; loaded at Bryce 3D.exe 0x50c940). A dialog is a window of its own,
+/// 29 px larger than its panel to the right and below (gdb, real/shp5: the shadowed pixels are
+/// in a second 288 x 79 surface for the 259 x 50 save question), and the screen behind is
+/// multiplied by the pictures there: right of the panel the top picture's 44 rows and then the
+/// right picture stretched over the rest of the height, below it the left picture's 43 columns
+/// and then the bottom picture stretched over the rest of the width, the corner picture at the
+/// far corner, all cut at 29 px. The stretch is the library's nearest-neighbour resample
+/// (0x50dec0 / 0x50e090 call CImage::Resample with filter 0, Axiom.dll 0x10064750): shrinking
+/// (0x10076f40) takes source floor(i * 45 / n); enlarging (0x10077070) takes row
+/// floor(y * 44 / (n - 1)) and gives source column k the pixels from floor(k * n / 45).
+/// The multiply, measured: a grey g scales by g + (g >> 7) of 256, rounded down.
+/// Against three original dialogs (259 x 50, 394 x 323, 350 x 230; real/nd_sph, dset_duck,
+/// aset_duck) every shadowed pixel is then exact but 26 per dialog, the last four columns of the
+/// left picture and of the stretched bottom one where g is under 128: those are one level
+/// brighter, (v * g + 255) >> 8, which is what is done here for them (measured only; the
+/// routine that makes the difference is not read). REBORN_DLG_SHADOW_FIT: the fitted blurred box
+/// below, which is also what is drawn when system.dat has no such pictures.
+fn drop_shadow(bryce: &std::path::Path, px: &mut [[u8; 4]], w: usize, h: usize, (x0, y0, dw, dh): (i32, i32, i32, i32)) {
     if reborn_core::envflag::flag("REBORN_DLG_NOSHADOW") {
+        return;
+    }
+    static ART: std::sync::OnceLock<Option<[std::sync::Arc<reborn_core::picture::Image>; 5]>> = std::sync::OnceLock::new();
+    let art = ART.get_or_init(|| {
+        let ui = reborn_core::ui::UiFile::load(&bryce.join("Data").join("system.dat")).ok()?;
+        let get = |n: &str, w: usize, h: usize| ui.images.get(n).filter(|i| i.w == w && i.h == h).cloned();
+        Some([get("top shadow", 32, 44)?, get("right shadow", 32, 45)?, get("corner shadow", 32, 32)?, get("left shadow", 43, 32)?, get("bottom shadow", 45, 32)?])
+    });
+    if let (Some([top, right, corner, left, bottom]), false) = (art, reborn_core::envflag::flag("REBORN_DLG_SHADOW_FIT") || reborn_core::envflag::flag("REBORN_DLG_SHADOW_OLD")) {
+        const M: i32 = 29;
+        let mut mul = |x: i32, y: i32, g: u8, tail: bool| {
+            if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 {
+                return;
+            }
+            let g = g as u32;
+            let p = &mut px[y as usize * w + x as usize];
+            for c in p.iter_mut().take(3) {
+                let v = *c as u32;
+                *c = if tail && g < 128 { (v * g + 255) >> 8 } else { (v * (g + (g >> 7))) >> 8 } as u8;
+            }
+        };
+        // Right of the panel: the top picture, then the right one over the rest of the height.
+        let n = dh - 44;
+        for y in 0..dh {
+            let (img, sy) = if y < 44 {
+                (top, y)
+            } else if n < 45 {
+                (right, (y - 44) * 45 / n)
+            } else {
+                (right, (y - 44) * 44 / (n - 1))
+            };
+            for x in 0..M {
+                mul(x0 + dw + x, y0 + y, img.px[sy as usize * img.w + x as usize][0], false);
+            }
+        }
+        // Below it: the left picture, then the bottom one over the rest of the width.
+        let n = dw - 43;
+        for x in 0..dw {
+            let (img, sx, tail) = if x < 43 {
+                (left, x, x >= 39)
+            } else if n < 45 {
+                (bottom, (x - 43) * 45 / n, x >= dw - 4)
+            } else {
+                // Source column k starts at floor(k * n / 45): the last k that starts at or before.
+                let d = x - 43;
+                let mut k = (d * 45 / n).min(44);
+                while k < 44 && (k + 1) * n / 45 <= d {
+                    k += 1;
+                }
+                while k > 0 && k * n / 45 > d {
+                    k -= 1;
+                }
+                (bottom, k, x >= dw - 4)
+            };
+            for y in 0..M {
+                mul(x0 + x, y0 + dh + y, img.px[y as usize * img.w + sx as usize][0], tail);
+            }
+        }
+        for y in 0..M {
+            for x in 0..M {
+                mul(x0 + dw + x, y0 + dh + y, corner.px[y as usize * corner.w + x as usize][0], false);
+            }
+        }
         return;
     }
     if !reborn_core::envflag::flag("REBORN_DLG_SHADOW_OLD") {
