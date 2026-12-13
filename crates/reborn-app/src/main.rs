@@ -113,6 +113,8 @@ static UNCHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 /// The document was made by File > New and has not been rendered: its picture is white.
 static NEW_BLANK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The Pictures window is up for a 2D picture just made with the Create palette's icon.
+/// The next fresh document render was begun by the user (Ctrl+R or the Render button).
+static WANT_REPORT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The picture shown came from the Render command (Ctrl+R), not the Render button or Escape.
 static MENU_RENDER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Set while File > New builds its document: the render menu's settings stay the session's.
@@ -2578,7 +2580,16 @@ impl App {
                 Some(b) => b.2.clone(),
                 None => {
                     let Some(vis) = self.visible_scene() else { return };
+                    // Report Render Time: the Render Report over the picture once a render the
+                    // user began (Ctrl+R or the Render button) is done (real/erend1, rmenu1,
+                    // wl1). REBORN_NOREPORT: none, as before.
+                    let report = WANT_REPORT.swap(false, std::sync::atomic::Ordering::Relaxed) && self.report_time && !reborn_core::envflag::flag("REBORN_NOREPORT");
+                    reborn_core::render::WANT_COUNTS.store(report, std::sync::atomic::Ordering::Relaxed);
+                    let t0 = std::time::Instant::now();
                     let rgb = vis.render(&RenderSettings { width: w, height: h, aa: 1, max_depth: reborn_core::render::bryce_max_depth() });
+                    if report {
+                        self.open_report(t0.elapsed());
+                    }
                     let px: Vec<[u8; 4]> = rgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect();
                     self.stale = false;
                     self.bitmap = Some((w, h, px.clone()));
@@ -4530,6 +4541,7 @@ impl App {
             "rndr" | "crnd" => {
                 self.rendered = true;
                 MENU_RENDER.store(true, std::sync::atomic::Ordering::Relaxed);
+                WANT_REPORT.store(true, std::sync::atomic::Ordering::Relaxed);
                 self.render_doc();
                 if let Some(w) = &self.window {
                     w.request_redraw();
@@ -6632,8 +6644,53 @@ impl App {
     }
 
     /// OK / Cancel on a setup dialog.
+    /// The Render Report (reportrender.dat): the document's name, the render time as mm:ss, and
+    /// the render's counts (`reborn_core::render::RayCounts`), each with its share per pixel.
+    /// Numbers of a million or more read "1.02 mil" and shares two decimals (real/wl1: primary
+    /// 559711 / 3.24, total 1.02 mil / 5.92). Hits, misses and intersect attempts are counted per
+    /// ray here (attempts = hits + misses), which is the original's count with one object (its
+    /// empty document: 92147 + 179506 = 271653). With more objects the original counts each
+    /// object a ray is tested against (two planes: attempts exactly twice the rays; a sphere on
+    /// the ground: 296158 for 276358 rays, its spatial grid sparing most rays the sphere); ours
+    /// does not follow that.
+    fn open_report(&mut self, took: std::time::Duration) {
+        let Some(c) = *reborn_core::render::LAST_COUNTS.lock().unwrap() else { return };
+        // White where no art lies: the 13 rows between the art (280 high) and the bottom bar
+        // at 293 are 255 in the original (real/erend1 s1).
+        let Some(mut f) = form::Form::open_on(&self.bryce, "reportrender.dat", &[], &[], &[], &[], [255, 255, 255, 255]) else { return };
+        let num = |n: u64| if n >= 1_000_000 { format!("{:.2} mil", n as f64 / 1e6) } else { n.to_string() };
+        let per = |n: u64| format!("{:.2}", n as f64 / c.pixels.max(1) as f64);
+        let title = self.scene.as_deref().and_then(|p| std::path::Path::new(p).file_stem().map(|s| s.to_string_lossy().into_owned())).unwrap_or_else(|| "Untitled".into());
+        let secs = took.as_secs();
+        // The numbers' ink ends 7 px inside the totals' rects and 6 inside the per-pixel
+        // ones (real/erend1 s1, every row); `ftext`'s right alignment leaves 4 and 3, so they
+        // move 3 px left. Title and time are centred (within 0.3 px).
+        let mut put = |e: &str, t: String, flags: u32| {
+            let dx = if flags & 0x20 != 0 { -3 } else { 0 };
+            f.labels.push((e.to_string(), t));
+            f.label_flags.push((e.to_string(), flags, dx));
+        };
+        const CENTRE: u32 = 0x80 | 0x4000_0000;
+        const RIGHT: u32 = 0x20 | 0x4000_0000;
+        put("report doc title", title, CENTRE);
+        put("report time text", format!("{:02}:{:02}", secs / 60, secs % 60), CENTRE);
+        put("report pixels rendered", num(c.pixels), RIGHT);
+        put("report pixels antialiased", num(c.antialiased), RIGHT);
+        let total = c.primary + c.shadow;
+        let attempts = c.hits + c.misses;
+        for (k, n) in [("primary rays", c.primary), ("shadow rays", c.shadow), ("total rays", total), ("ray hits", c.hits), ("ray misses", c.misses), ("intersects", attempts)] {
+            put(&format!("{k} total"), num(n), RIGHT);
+            put(&format!("{k} per pixel"), per(n), RIGHT);
+        }
+        self.form = Some(("rprt".into(), f));
+    }
+
     fn close_form(&mut self, ok: bool) {
         let Some((cmd, f)) = self.form.take() else { return };
+        if cmd == "rprt" {
+            self.refresh();
+            return;
+        }
         // The save question before File > New (`command_core` "ndoc").
         if let Some(next) = cmd.strip_prefix("savechg ") {
             if ok {
@@ -10532,6 +10589,7 @@ impl ApplicationHandler for App {
                     if name.contains("render") {
                         self.rendered = true;
                         MENU_RENDER.store(false, std::sync::atomic::Ordering::Relaxed);
+                        WANT_REPORT.store(true, std::sync::atomic::Ordering::Relaxed);
                         self.render_doc();
                         if let Some(w) = &self.window {
                             w.request_redraw();

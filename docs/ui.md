@@ -339,9 +339,26 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
     After Ctrl+R the status text is empty, on duck and on the start-up document, at full and
     half render resolution (real/crst2, crst3, erend1); the Render button and Escape into
     the render show the name and size (real/crender, wrend2 s7). Ours showed them after
-    Ctrl+R too. REBORN_KEYRENDER_INFO: as before. With Report Render Time ticked the original
-    opens its Render Report window (reportrender.dat) over the picture after each render;
-    ours does not yet.
+    Ctrl+R too. REBORN_KEYRENDER_INFO: as before.
+    With Report Render Time ticked, a render begun by Ctrl+R or the Render button ends with
+    the Render Report (reportrender.dat) centred on the screen at (485, 357), as in the
+    original (real/erend1 s1, rmenu1 s5, wl1 s4); OK or Return closes it, and the screen is
+    then the original's (0 pixels over 16 levels). Its paper is white (the 13 rows between
+    the art and the bottom bar). Title and time are centred, the numbers right-aligned with
+    their ink 7 px inside the totals' rects and 6 inside the per-pixel ones, though every
+    text element has the flags 0x63. Numbers of a million or more read "1.02 mil", shares
+    two decimals, the time mm:ss. The counts come from the tracer, each pixel's from its last
+    tracing: pixels; pixels the antialiasing sweep took; primary rays (from the eye, seven
+    per antialiased pixel, and those a hit spawns); shadow rays. On the original's empty
+    start-up document every number matches (172800, 958, 179506, 92147, 271653, ...); a
+    sphere on it matches in pixels, antialiased pixels, primary and shadow rays (1401,
+    182607, 93751); the water plane with a radial light is within 0.01% (21520 / 21522,
+    559683 / 559711, 462397 / 462420). Hits, misses and intersect attempts are per ray here,
+    the original's count with one object only: it counts every object a ray is tested
+    against (two planes: attempts exactly twice the rays), and its spatial grid decides
+    which bounded objects those are, which ours does not follow. Window pixels over 16
+    levels on the empty document: 1,713, all glyph shading within 0.3 px. REBORN_NOREPORT:
+    no report, as before.
     Only a changed document asks. The program tests bit 0 of the document's flag word (Bryce
     3D.exe 0x43aa0f for New: set, the question; clear, Document Setup). A file just opened
     has it set (duck and lighttut ask straight after opening, real/nd_clean and real/dirty_b);

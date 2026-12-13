@@ -33,6 +33,50 @@ thread_local! {
 }
 
 /// Set while REBORN_PIXPROBE re-traces its pixel: trace prints its shading terms.
+/// The Render Report's counts of one render (Bryce's reportrender.dat window): pixels, pixels the
+/// antialiasing sweep took, rays traced from the eye or spawned by a hit (Bryce's "Primary Rays":
+/// 172800 + 7 x 958 = 179506 on the original's empty start-up document), shadow rays, and the
+/// rays that met something or nothing.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RayCounts {
+    pub pixels: u64,
+    pub antialiased: u64,
+    pub primary: u64,
+    pub shadow: u64,
+    pub hits: u64,
+    pub misses: u64,
+}
+
+/// Set to have the next `render` keep its counts in `LAST_COUNTS`.
+pub static WANT_COUNTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The counts of the last render made with `WANT_COUNTS` set.
+pub static LAST_COUNTS: std::sync::Mutex<Option<RayCounts>> = std::sync::Mutex::new(None);
+
+thread_local! {
+    /// Rays of the pixel being traced on this thread: primary, shadow, hits, misses.
+    static RAYC: std::cell::Cell<[u32; 4]> = const { std::cell::Cell::new([0; 4]) };
+}
+
+fn ray_count(k: usize) {
+    RAYC.with(|c| {
+        let mut v = c.get();
+        v[k] = v[k].wrapping_add(1);
+        c.set(v);
+    });
+}
+
+fn shadow_count(hit: bool) {
+    ray_count(1);
+    ray_count(if hit { 2 } else { 3 });
+}
+
+/// `f` run with this thread's ray counts from zero; its result and the counts.
+fn counted<R>(f: impl FnOnce() -> R) -> (R, [u32; 4]) {
+    RAYC.with(|c| c.set([0; 4]));
+    let r = f();
+    (r, RAYC.with(|c| c.get()))
+}
+
 static SHADE_PROBE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Turn the per-hit shading printout on or off (examples/tracepx).
@@ -425,6 +469,12 @@ impl Scene {
     /// with c = 1 − e^(−10·(ior − 1)) (gdb: c = 0.99448 at ior 1.52, 0.09516 at 1.01). T can exceed 1:
     /// Bryce's glass brightens what lies behind it. Opaque surfaces stop the light; volumes pass it.
     fn transmit(&self, o: Vec3, d: Vec3, max_t: f32) -> (f32, Vec3) {
+        let r = self.transmit_ray(o, d, max_t);
+        shadow_count(r.0 != 1.0 || r.1 != Vec3::ONE);
+        r
+    }
+
+    fn transmit_ray(&self, o: Vec3, d: Vec3, max_t: f32) -> (f32, Vec3) {
         let mut ray = Ray { o, d };
         let mut travelled = 0.0;
         let (mut t, mut col) = (1.0f32, Vec3::ONE);
@@ -528,6 +578,12 @@ impl Scene {
     /// Whether an opaque surface lies on the ray within `max_t`. Volumes (clouds, glows) and
     /// mostly transparent surfaces let light through (dockworld4's lamp sits inside a glow sphere).
     fn light_blocked(&self, o: Vec3, d: Vec3, max_t: f32) -> bool {
+        let b = self.light_blocked_ray(o, d, max_t);
+        shadow_count(b);
+        b
+    }
+
+    fn light_blocked_ray(&self, o: Vec3, d: Vec3, max_t: f32) -> bool {
         let mut ray = Ray { o, d };
         let mut travelled = 0.0;
         for _ in 0..shadow_walk_max() {
@@ -596,6 +652,12 @@ impl Scene {
     }
 
     fn sun_visibility_col(&self, p: Vec3, n: Vec3, own: Option<usize>) -> (f32, Vec3) {
+        let r = self.sun_visibility_ray(p, n, own);
+        shadow_count(r.0 != 1.0 || r.1 != Vec3::ONE);
+        r
+    }
+
+    fn sun_visibility_ray(&self, p: Vec3, n: Vec3, own: Option<usize>) -> (f32, Vec3) {
         let mut ray = Ray { o: shadow_start(p, n, self.sky.sun_dir), d: self.sky.sun_dir };
         let mut vis = 1.0;
         let mut col = Vec3::ONE;
@@ -850,7 +912,10 @@ impl Scene {
     }
 
     fn trace_surface(&self, ray: &Ray, depth: u32, max_depth: u32) -> Vec3 {
-        let Some(hit) = self.intersect(ray) else {
+        ray_count(0);
+        let hit = self.intersect(ray);
+        ray_count(if hit.is_some() { 2 } else { 3 });
+        let Some(hit) = hit else {
             // A straight continuation that reaches the sky is a ray from its haze origin (ctx+0x70, carried
             // through flag-2 / flag-8 / volume hits): the dome's ground fog takes that point's height, not
             // the continuation's own start. gdb, b3dboxanim's Render to Disk pixel (235, 329)
@@ -2626,24 +2691,35 @@ impl Scene {
         let mut out = vec![0u8; w * h * 3];
         // REBORN_PIXPROBE=x,y prints that pixel's colour and hit point.
         let probe: Option<Vec<usize>> = std::env::var("REBORN_PIXPROBE").ok().map(|pp| pp.split(',').filter_map(|t| t.parse().ok()).collect());
-        let notes: Vec<Vec<(usize, bool, Option<St>)>> = out
+        // The Render Report's counts: each pixel's rays from its last tracing (a pixel traced
+        // again with the state in Bryce's order replaces its first counts).
+        let want = WANT_COUNTS.swap(false, std::sync::atomic::Ordering::Relaxed);
+        let mut pix_counts: Vec<[u32; 4]> = Vec::new();
+        let (notes, rowc): (Vec<Vec<(usize, bool, Option<St>)>>, Vec<Vec<[u32; 4]>>) = out
             .par_chunks_mut(w * 3)
             .enumerate()
             .map(|(y, row)| {
                 let mut notes = Vec::new();
+                let mut rc = Vec::new();
                 for x in 0..w {
                     STALE.with(|c| c.set(None));
                     STALE_NEED.with(|c| c.set(false));
-                    let px = self.render_pixel(s, x, y, &None);
+                    let (px, k) = counted(|| self.render_pixel(s, x, y, &None));
+                    if want {
+                        rc.push(k);
+                    }
                     row[x * 3..x * 3 + 3].copy_from_slice(&px);
                     let (need, st) = (STALE_NEED.with(|c| c.get()), STALE.with(|c| c.get()));
                     if need || st.is_some() {
                         notes.push((x, need, st));
                     }
                 }
-                notes
+                (notes, rc)
             })
-            .collect();
+            .unzip();
+        if want {
+            pix_counts = rowc.into_iter().flatten().collect();
+        }
         // The sweep runs only with render flag 0x2000 (0x5d5f79), the document's antialiasing setting: files
         // without it (creatingobjectscompleted, terrain1: flag word 0x3bf) match their references without
         // the sweep (full-resolution error 2.65 -> 1.18 and 0.17 -> 0.09). REBORN_AAALWAYS ignores the flag.
@@ -2652,7 +2728,7 @@ impl Scene {
         let thr: i32 = std::env::var("REBORN_AATHRESH").ok().and_then(|v| v.parse().ok()).unwrap_or(20);
         let flagged = |buf: &[u8], y: usize| Self::aa_flagged(buf, w, y, thr);
         // First antialiasing pass on the bytes as they are; every pixel on its own again.
-        type Aa = (usize, [u8; 3], [u8; 3], bool, Option<St>);
+        type Aa = (usize, [u8; 3], [u8; 3], bool, Option<St>, [u32; 4]);
         let aa0: Vec<Vec<Aa>> = if bryce_aa {
             (0..h - 1)
                 .into_par_iter()
@@ -2662,8 +2738,8 @@ impl Scene {
                         .map(|(x, old)| {
                             STALE.with(|c| c.set(None));
                             STALE_NEED.with(|c| c.set(false));
-                            let v = self.aa_pixel(s, x, y, old);
-                            (x, old, v, STALE_NEED.with(|c| c.get()), STALE.with(|c| c.get()))
+                            let (v, k) = counted(|| self.aa_pixel(s, x, y, old));
+                            (x, old, v, STALE_NEED.with(|c| c.get()), STALE.with(|c| c.get()), k)
                         })
                         .collect()
                 })
@@ -2689,7 +2765,7 @@ impl Scene {
                 }
                 if bryce_aa && y >= 1 {
                     aa_row_state.push(state);
-                    for &(x, _, _, need, st) in &aa0[y - 1] {
+                    for &(x, _, _, need, st, _) in &aa0[y - 1] {
                         if need {
                             redo_a.insert((x, y - 1), state);
                         }
@@ -2699,27 +2775,44 @@ impl Scene {
                     }
                 }
             }
-            let fixed: Vec<(usize, usize, [u8; 3])> = redo_b
+            let fixed: Vec<(usize, usize, [u8; 3], [u32; 4])> = redo_b
                 .par_iter()
                 .map(|&(x, y, st)| {
                     STALE.with(|c| c.set(Some(st)));
-                    (x, y, self.render_pixel(s, x, y, &None))
+                    let (px, k) = counted(|| self.render_pixel(s, x, y, &None));
+                    (x, y, px, k)
                 })
                 .collect();
-            for (x, y, px) in fixed {
+            for (x, y, px, k) in fixed {
                 out[(y * w + x) * 3..(y * w + x) * 3 + 3].copy_from_slice(&px);
+                if let Some(c) = pix_counts.get_mut(y * w + x) {
+                    *c = k;
+                }
             }
         }
         if let Some(q) = probe.as_ref().filter(|q| q.len() == 2 && q[0] < w && q[1] < h) {
             STALE.with(|c| c.set(redo_b.iter().find(|r| r.0 == q[0] && r.1 == q[1]).map(|r| r.2)));
             self.render_pixel(s, q[0], q[1], &probe);
         }
+        let finish = |pix: &[[u32; 4]], aa: &[[u32; 4]]| {
+            if want {
+                let mut c = RayCounts { pixels: (w * h) as u64, antialiased: aa.len() as u64, ..Default::default() };
+                for k in pix.iter().chain(aa.iter()) {
+                    c.primary += k[0] as u64;
+                    c.shadow += k[1] as u64;
+                    c.hits += k[2] as u64;
+                    c.misses += k[3] as u64;
+                }
+                *LAST_COUNTS.lock().unwrap() = Some(c);
+            }
+        };
         if !bryce_aa {
+            finish(&pix_counts, &[]);
             return out;
         }
         // The antialiased values: those of the first pass where nothing changed under them, the rest
         // traced again with the state the order gives them.
-        let rows: Vec<Vec<(usize, [u8; 3])>> = (0..h - 1)
+        let rows: Vec<Vec<(usize, [u8; 3], [u32; 4])>> = (0..h - 1)
             .into_par_iter()
             .map(|y| {
                 let first: std::collections::HashMap<usize, &Aa> = aa0[y].iter().map(|a| (a.0, a)).collect();
@@ -2728,10 +2821,11 @@ impl Scene {
                     .map(|(x, old)| {
                         let st = redo_a.get(&(x, y)).copied();
                         match first.get(&x) {
-                            Some(a) if a.1 == old && st.is_none() => (x, a.2),
+                            Some(a) if a.1 == old && st.is_none() => (x, a.2, a.5),
                             _ => {
                                 STALE.with(|c| c.set(st.or_else(|| aa_row_state.get(y).copied())));
-                                (x, self.aa_pixel(s, x, y, old))
+                                let (v, k) = counted(|| self.aa_pixel(s, x, y, old));
+                                (x, v, k)
                             }
                         }
                     })
@@ -2739,10 +2833,12 @@ impl Scene {
             })
             .collect();
         for (y, row) in rows.iter().enumerate() {
-            for &(x, v) in row {
+            for &(x, v, _) in row {
                 out[(y * w + x) * 3..(y * w + x) * 3 + 3].copy_from_slice(&v);
             }
         }
+        let aa_counts: Vec<[u32; 4]> = if want { rows.iter().flatten().map(|r| r.2).collect() } else { Vec::new() };
+        finish(&pix_counts, &aa_counts);
         out
     }
 }

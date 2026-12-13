@@ -59,6 +59,10 @@ pub struct Form {
     /// Text fields whose text starts at the left (`REBORN_FORM_TEXTX` px in, default 2) instead
     /// of centred (real Add Preset: "preset name 42" from x 621 in the field at 619).
     pub text_left: Vec<String>,
+    /// Labels placed by the program rather than by their ixtx flags: (element, `ftext` flags,
+    /// px the text moves right). The Render Report centres its title and time and right-aligns
+    /// its numbers, though every one of its text elements has the flags 0x63.
+    pub label_flags: Vec<(String, u32, i32)>,
     ok: String,
     cancel: String,
     editing: Option<(usize, String)>,
@@ -198,6 +202,7 @@ impl Form {
             editing: None,
             sel_all: false,
             text_left: Vec::new(),
+            label_flags: Vec::new(),
         })
     }
 
@@ -629,6 +634,10 @@ impl Form {
             // Inferred from those three. REBORN_FORM_LABELTOP: all as before.
             let mid = ixtx.is_some_and(|t| t.2 & 0x1f == 3) && !reborn_core::envflag::flag("REBORN_FORM_LABELTOP");
             let centre = centre | if mid { 0x4000_0000 } else { 0 };
+            let (centre, rr) = match self.label_flags.iter().find(|(e, _, _)| e == n) {
+                Some(f) => (f.1, [rr[0] + f.2, rr[1], rr[2] + f.2, rr[3]]),
+                None => (centre, rr),
+            };
             match style {
                 Some(st) if ft(px, rr, l, &st.font, st.size, st.argb, centre) => {}
                 _ => text(px, rr[0] + 16, rr[1] + (r.3 - r.1 - 8) / 2, l, [40, 40, 40, 255]),
