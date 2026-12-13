@@ -746,6 +746,18 @@ fn selection_box_inner(scene: &Scene, selected: &[usize], as_box: &[usize], rest
             (lo, hi) = (Vec3::new(-5.0, y, -5.0), Vec3::new(5.0, y, 5.0));
         } else if as_box.contains(&i) || unit {
             (lo, hi) = (Vec3::splat(-0.5), Vec3::splat(0.5));
+            // A lattice's box is its record's, +-65535.01 height units of 1.5259019568319286e-05
+            // under the identity: 1.0000000000000002 in doubles, so the new one about (0, 1, 0)
+            // dips 2.2e-16 under the ground and its four lower corners and lower face centre
+            // are rings (real/ns_sym s1). Held here as the next single beyond 0.5 (6e-8 more).
+            // A new terrain's +-32767.51 is under a second matrix of 1.9999994 and stays above
+            // (real/ns_ter: solid). REBORN_LATTICE_BOX1: +-0.5, as a terrain's.
+            if let (Shape::Terrain(t), false) = (&o.shape, crate::envflag::flag("REBORN_LATTICE_BOX1")) {
+                if t.mirror && !as_box.contains(&i) {
+                    let k = f32::from_bits(0.5f32.to_bits() + 1);
+                    (lo.y, hi.y) = (-k, k);
+                }
+            }
         } else if let Some(rb) = match &o.shape {
             // A mesh's box is the one stored in its record, not the span of its vertices: real
             // duck's skull (Mesh 2) picked at screen (660, 560), real/selplain, has its handles
@@ -1280,6 +1292,13 @@ fn outline_n(shape: &Shape, N: usize) -> Vec<(Vec3, Vec3)> {
                     }
                     if t0 < t1 {
                         s.push((pa.lerp(pb, t0), pa.lerp(pb, t1)));
+                        // A lattice: the same clipped line again, mirrored in the floor altitude
+                        // (0x554d0e: heights 2 lo - h, cut where the first was).
+                        if t.mirror {
+                            let ym = t.min.y + lo * t.size.y;
+                            let f = |p: Vec3| Vec3::new(p.x, 2.0 * ym - p.y, p.z);
+                            s.push((f(pa.lerp(pb, t0)), f(pa.lerp(pb, t1))));
+                        }
                     }
                 };
                 for &j in &idx {

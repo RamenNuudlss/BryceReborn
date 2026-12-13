@@ -2951,6 +2951,22 @@ impl App {
                     (Shape::Mesh(std::sync::Arc::new(m)), size)
                 }
             }
+            // The original's new lattice is its new terrain's height field (the same generator,
+            // 0x41a3eb calls 0x555800) with the lattice word set and the lower clip altitude
+            // 0.03 (0x41a3fc: the double 0x3f9eb851eb851eb8 at object +0xb50): the surface above
+            // 0.03 and its mirror image below, in a 2 x 2 x 2 box about (0, 1, 0), named
+            // "Lattice 1", 32768 polygons (real/ns_sym: M1 diag(1 / 64.01, 1 / 65535, 1 / 64.01),
+            // M2 the identity). Before, a mesh of ours 8 x 3 x 8. REBORN_OLDLATTICE: that one.
+            "sym lattice" if !reborn_core::envflag::flag("REBORN_OLDLATTICE") => {
+                let h = reborn_core::terrain::HeightField::bryce_new(&mut msvc_rand);
+                let field = reborn_core::terrain::HeightField { res: 128, h: h.iter().map(|&v| v as f32 / 65535.0).collect() };
+                let k = (64.0f64 / 64.01) as f32;
+                let ky = (0.5 * 65535.0 * reborn_core::br3::LATTICE_M1Y) as f32;
+                let mut ts = reborn_core::scene::TerrainShape::new(field, Vec3::new(-0.5 * k, 0.0, -0.5 * k), Vec3::new(k, ky, k));
+                ts.mirror = true;
+                ts.clip = (0.03, 1.00001);
+                (Shape::Terrain(ts), Vec3::splat(2.0))
+            }
             "sym lattice" => {
                 let seed = self.scene_data.as_ref().map_or(1, |s| s.objects.len() as u64 + 11);
                 let field = reborn_core::terrain::HeightField::fractal(64, seed, 0.4, 3.0);
@@ -3027,6 +3043,7 @@ impl App {
         let y = match name {
             "2d Hdisk" | "2d Hface" => 0.01,
             "2d Vdisk" | "2d Vface" | "2d pict" => 1.0,
+            "sym lattice" if !reborn_core::envflag::flag("REBORN_OLDLATTICE") => 1.0,
             "sym lattice" => 1.5,
             "water plane" => 0.2,
             "cloud plane" => 12.0,
@@ -3082,6 +3099,8 @@ impl App {
                 // "Terrain 1" in the real status line and the saved record (real/ns_ter).
                 // REBORN_TERRAIN_LOWER: "terrain", as before.
                 "terrain" if !reborn_core::envflag::flag("REBORN_TERRAIN_LOWER") => "Terrain",
+                // "Lattice 1" (real/ns_sym). REBORN_OLDLATTICE: "sym lattice".
+                "sym lattice" if !reborn_core::envflag::flag("REBORN_OLDLATTICE") => "Lattice",
                 n => n,
             }
         };
@@ -3827,7 +3846,7 @@ impl App {
             if let (reborn_core::scene::Shape::Terrain(t), None) = (&scene.objects[i].shape, std::env::var_os("REBORN_NOHFREC")) {
                 let old = w.block(ib).to_vec();
                 if let Some(le) = br3::record_endian(&old) {
-                    let rec = br3::heightfield_record(&old, le, &t.field);
+                    let rec = br3::heightfield_record_new(&old, le, t);
                     w.put_block(ib, &rec);
                 }
             }
@@ -8262,7 +8281,14 @@ impl App {
         if let (Some(sc), Some(i)) = (&mut self.scene_data, self.selected) {
             if let Some(o) = sc.objects.get_mut(i) {
                 if let reborn_core::scene::Shape::Terrain(t) = &o.shape {
-                    o.shape = reborn_core::scene::Shape::Terrain(reborn_core::scene::TerrainShape::new(ed.field.clone(), t.min, t.size));
+                    let (clip, mirror) = (t.clip, t.mirror);
+                    let mut ts = reborn_core::scene::TerrainShape::new(ed.field.clone(), t.min, t.size);
+                    // The lattice word and, for one, its floor altitude stay with the shape.
+                    ts.mirror = mirror;
+                    if mirror {
+                        ts.clip = clip;
+                    }
+                    o.shape = reborn_core::scene::Shape::Terrain(ts);
                     if let Some(Some(k)) = self.links.get(i) {
                         self.terrain_edited.insert(*k);
                     }

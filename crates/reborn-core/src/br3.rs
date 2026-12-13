@@ -3003,7 +3003,18 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                 }
                 let r = Rec { d: &o.data, le };
                 let (m2, t2) = (r.mat3(0x17c), r.vec3(0x1c4));
-                let (m, t) = if c == "C3dHeightField" {
+                // A symmetrical lattice: a height field with the word at 0x2e4 set (the original
+                // sets object +0xb38 = 1 for the Create palette's lattice, 0x41a3dd, and saves it
+                // there: real/ns_sym, "Lattice 1"). Its first matrix is diag(1 / 64.01, 1 / 65535,
+                // 1 / 64.01) for a 128 grid and its box +-64.01, +-65535.01: columns -64..64 give
+                // -1..1 and heights 0..65535 give 0..1 (the wire routine 0x554970 takes 32767.5
+                // off a terrain's heights and nothing off a lattice's, 0x554a23), so the shape is
+                // twice a terrain's box, as the 2-unit primitives are. Before, it was read as a
+                // plain terrain. REBORN_NOLATTICE: so again.
+                let lattice = c == "C3dHeightField" && o.data.len() >= 900 && matches!(o.data[0x2e4..0x2e8], [1, 0, 0, 0] | [0, 0, 0, 1]) && !crate::envflag::flag("REBORN_NOLATTICE");
+                let (m, t) = if lattice {
+                    (m2 * 2.0, t2)
+                } else if c == "C3dHeightField" {
                     if crate::envflag::flag("REBORN_HFMIRROR") && m2.determinant() < 0.0 {
                         (Mat3::from_cols(m2.x_axis, -m2.y_axis, m2.z_axis), t2)
                     } else {
@@ -3048,7 +3059,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                 let save = (!grouped || group.is_some()).then(|| {
                     let tr = obj_tracks.get(&o.id).cloned().unwrap_or([None, None, None]);
                     let (m1, t1, k) = match c {
-                        "C3dHeightField" => (Mat3::IDENTITY, Vec3::ZERO, 1.0),
+                        "C3dHeightField" => (Mat3::IDENTITY, Vec3::ZERO, if lattice { 2.0 } else { 1.0 }),
                         "C3dTriMeshType2" => (r.mat3(0x11c), r.vec3(0x164), 1.0),
                         _ => (r.mat3(0x11c), r.vec3(0x164), std::env::var("REBORN_PRIMK").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(2.0)),
                     };
@@ -3118,7 +3129,20 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                             continue;
                         };
                         {
-                            let mut ts = TerrainShape::new(field, Vec3::splat(-0.5), Vec3::ONE);
+                            let mut ts = if lattice {
+                                // Half the first matrix's reach: x, z columns 0..side at M1 x
+                                // (side / 2) about the middle, heights 0..65535 at M1 y x 65535 up
+                                // from the middle, in the +-0.5 box that the factor 2 above doubles.
+                                let side = field.res as f32;
+                                let m1 = r.mat3(0x11c);
+                                let ok = |v: f32| if v.is_finite() && v > 1e-6 { v } else { 1.0 };
+                                let (kx, ky, kz) = (ok(m1.x_axis.x * side * 0.5), ok(m1.y_axis.y * 65535.0), ok(m1.z_axis.z * side * 0.5));
+                                let mut ts = TerrainShape::new(field, Vec3::new(-0.5 * kx, 0.0, -0.5 * kz), Vec3::new(kx, 0.5 * ky, kz));
+                                ts.mirror = true;
+                                ts
+                            } else {
+                                TerrainShape::new(field, Vec3::splat(-0.5), Vec3::ONE)
+                            };
                             let (lo, hi) = (r.f64(720), r.f64(728));
                             if lo.is_finite() && hi.is_finite() && lo < hi && (-0.01..=1.0).contains(&lo) && (0.0..=1.01).contains(&hi) {
                                 ts.clip = (lo as f32, hi as f32);
@@ -4917,6 +4941,57 @@ pub fn heightfield_record(old: &[u8], le: bool, f: &HeightField) -> Vec<u8> {
     } else {
         for &v in &f.h {
             out.extend_from_slice(&if le { q(v).to_le_bytes() } else { q(v).to_be_bytes() });
+        }
+    }
+    out
+}
+
+/// The height entry of a new lattice's first matrix in the original's saved record (real/ns_sym).
+pub const LATTICE_M1Y: f64 = 1.5259019568319286e-05;
+
+/// `heightfield_record` for a height field made in the session (its record a copy of another's):
+/// also the lattice word at 0x2e4 with the first matrix and box that go with it, and the clip
+/// altitudes at 0x2d0 and 0x2d8 where the copy's differ. The original's new lattice has word 1,
+/// M1 diag(1 / 64.01, 1 / 65535, 1 / 64.01), box y +-65535.01 and clip 0.03 .. 1.00001; its new
+/// terrain word 0, M1 diag(1 / 128, 1 / 65535, 1 / 128), box y +-32767.51 and clip -0.00001 ..
+/// 1.00001 (real/ns_sym, ns_ter).
+pub fn heightfield_record_new(old: &[u8], le: bool, t: &crate::scene::TerrainShape) -> Vec<u8> {
+    let mut out = heightfield_record(old, le, &t.field);
+    if out.len() < 900 || crate::envflag::flag("REBORN_HF_KEEPSIDE") {
+        return out;
+    }
+    let tag = &old[0x2e8..0x2ec];
+    let sle = if tag == b"_elr" { true } else if tag == b"rle_" { false } else { le };
+    let putd = |o: &mut Vec<u8>, at: usize, v: f64| o[at..at + 8].copy_from_slice(&if le { v.to_le_bytes() } else { v.to_be_bytes() });
+    let getd = |o: &[u8], at: usize| {
+        let b: [u8; 8] = o[at..at + 8].try_into().unwrap();
+        if le { f64::from_le_bytes(b) } else { f64::from_be_bytes(b) }
+    };
+    let was = matches!(old[0x2e4..0x2e8], [1, 0, 0, 0] | [0, 0, 0, 1]);
+    if was != t.mirror || t.mirror {
+        let w = t.mirror as u32;
+        out[0x2e4..0x2e8].copy_from_slice(&if sle { w.to_le_bytes() } else { w.to_be_bytes() });
+        let side = t.field.res as f64;
+        // The shortest decimal of a single is the double the original wrote (0.03, 1 / 64.01).
+        let d = |v: f32| format!("{v}").parse::<f64>().unwrap_or(v as f64);
+        let (mx, my, mz, by) = if t.mirror {
+            let half = side / 2.0 + 0.01;
+            let rel = |k: f32| if (k as f64 - side / 2.0 / half).abs() < 1e-6 { 1.0 / half } else { d(k) * 2.0 / side };
+            // The original's y entry is 1.5259019568319286e-05 (real/ns_sym), 1 / 65535.01 to
+            // the last digit but one.
+            (rel(t.size.x), if (t.size.y as f64 - 0.5 * 65535.0 * LATTICE_M1Y).abs() < 1e-6 { LATTICE_M1Y } else { d(t.size.y) * 2.0 / 65535.0 }, rel(t.size.z), 65535.01)
+        } else {
+            (1.0 / side, 1.0 / 65535.0, 1.0 / side, 32767.51)
+        };
+        for k in 0..9 {
+            putd(&mut out, 0x11c + 8 * k, [mx, 0.0, 0.0, 0.0, my, 0.0, 0.0, 0.0, mz][k]);
+        }
+        putd(&mut out, 0x290, -by);
+        putd(&mut out, 0x2a8, by);
+    }
+    for (at, v) in [(0x2d0, t.clip.0), (0x2d8, t.clip.1)] {
+        if getd(&out, at) as f32 != v && v.is_finite() && (-0.5..=1.5).contains(&v) {
+            putd(&mut out, at, format!("{v}").parse::<f64>().unwrap_or(v as f64));
         }
     }
     out

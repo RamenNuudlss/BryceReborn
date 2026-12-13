@@ -80,6 +80,12 @@ pub struct TerrainShape {
     /// pointer) on animatecamera: Terrain 1 (-0.00001) is hit on its zero-height floor at y 0.00098 with its
     /// own sand material, the green plane at the same height only outside its footprint.
     pub clip: (f32, f32),
+    /// A symmetrical lattice: the surface above the lower clip altitude and its mirror image
+    /// below that altitude, heights h and 2 lo - h. The class is C3dHeightField with the word
+    /// at record 0x2e4 (object +0xb38) set to 1 (Bryce 3D.exe 0x41a3dd, the Create palette's
+    /// lattice icon); its wire routine 0x554970 draws each clipped line, then the same line
+    /// with heights 2 lo 65535 - h (0x554d0e: lo x 131070 at [esp+0x50]).
+    pub mirror: bool,
 }
 
 impl TerrainShape {
@@ -110,7 +116,7 @@ impl TerrainShape {
                 }
             }
         }
-        TerrainShape { field: Arc::new(field), min, size, normals, clip: (-1.0, 2.0) }
+        TerrainShape { field: Arc::new(field), min, size, normals, clip: (-1.0, 2.0), mirror: false }
     }
 
     /// Inside the terrain solid: within its footprint and below the (bilinear) surface.
@@ -131,13 +137,17 @@ impl TerrainShape {
         if crate::envflag::flag("REBORN_TERRDEBUG") {
             eprintln!("terrain contains: q {q:.4} fx {fx:.2} fz {fz:.2} of {s} flipped {flipped} h {:?}", (0.0..=s).contains(&fx).then(|| self.field.get((fx as usize).min(n - 1), (fz.max(0.0) as usize).min(n - 1))));
         }
-        if !(0.0..=s).contains(&fx) || !(0.0..=s).contains(&fz) || q.y < 0.0 || (flipped && q.y > 1.0) {
+        if !(0.0..=s).contains(&fx) || !(0.0..=s).contains(&fz) || (q.y < 0.0 && !self.mirror) || (flipped && q.y > 1.0) {
             return false;
         }
         let (x0, z0) = ((fx as usize).min(n - 2), (fz as usize).min(n - 2));
         let (ax, az) = (fx - x0 as f32, fz - z0 as f32);
         let h = |x: usize, z: usize| self.field.get(x, z);
         let top = (h(x0, z0) * (1.0 - ax) + h(x0 + 1, z0) * ax) * (1.0 - az) + (h(x0, z0 + 1) * (1.0 - ax) + h(x0 + 1, z0 + 1) * ax) * az;
+        if self.mirror {
+            // Between the surface and its mirror image, where the surface is above the floor.
+            return top >= self.clip.0 && q.y < top && q.y > 2.0 * self.clip.0 - top;
+        }
         if flipped { q.y > top } else { q.y < top }
     }
 
@@ -148,7 +158,37 @@ impl TerrainShape {
     /// Intersect a world ray: walk the grid cells the ray crosses (2D DDA) and
     /// test the two triangles in each.
     fn intersect(&self, ray: &Ray, t_max: f32) -> Option<(f32, Vec3)> {
-        self.intersect_impl(ray, t_max, None)
+        let a = self.intersect_impl(ray, t_max, None);
+        if !self.mirror {
+            return a;
+        }
+        // The mirror image: the same surface met by the ray mirrored in the floor altitude.
+        let kept = (TERRAIN_FRONT.with(|f| f.get()), TERRAIN_GEO.with(|f| f.get()));
+        let b = self.intersect_impl(&self.mirrored(ray), a.map_or(t_max, |h| h.0.min(t_max)), None);
+        match (a, b) {
+            (Some(a), Some(b)) if a.0 <= b.0 => {
+                TERRAIN_FRONT.with(|f| f.set(kept.0));
+                TERRAIN_GEO.with(|f| f.set(kept.1));
+                Some(a)
+            }
+            (_, Some(b)) => {
+                TERRAIN_GEO.with(|f| f.set(f.get().map(|g| Vec3::new(g.x, -g.y, g.z))));
+                Some((b.0, Vec3::new(b.1.x, -b.1.y, b.1.z)))
+            }
+            (a, None) => {
+                if a.is_some() {
+                    TERRAIN_FRONT.with(|f| f.set(kept.0));
+                    TERRAIN_GEO.with(|f| f.set(kept.1));
+                }
+                a
+            }
+        }
+    }
+
+    /// The ray mirrored in the lattice's floor altitude (`mirror`).
+    fn mirrored(&self, ray: &Ray) -> Ray {
+        let ym = self.min.y + self.clip.0 * self.size.y;
+        Ray { o: Vec3::new(ray.o.x, 2.0 * ym - ray.o.y, ray.o.z), d: Vec3::new(ray.d.x, -ray.d.y, ray.d.z) }
     }
 
     /// Every crossing of the ray's whole line with the surface, sorted by t (negative t included): Bryce's
@@ -157,6 +197,11 @@ impl TerrainShape {
     pub fn all_hits(&self, ray: &Ray) -> Vec<(f32, Vec3, Vec3)> {
         let mut v = Vec::new();
         self.intersect_impl(ray, f32::INFINITY, Some(&mut v));
+        if self.mirror {
+            let mut m = Vec::new();
+            self.intersect_impl(&self.mirrored(ray), f32::INFINITY, Some(&mut m));
+            v.extend(m.into_iter().map(|(t, n, g)| (t, Vec3::new(n.x, -n.y, n.z), Vec3::new(g.x, -g.y, g.z))));
+        }
         v.sort_by(|a, b| a.0.total_cmp(&b.0));
         // A crossing through an edge two triangles share is one crossing (equal t in Bryce's doubles); two
         // real crossings can lie 1.9e-5 apart (eteggs pixel (354, 279): 8.762957 and 8.762976, both listed).
