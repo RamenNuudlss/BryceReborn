@@ -31,6 +31,9 @@ pub struct WireStyle {
     pub paper: bool,
     /// The selected light (drawn in the selection colour, with the box and handles).
     pub sel_light: Option<usize>,
+    /// The lights of a selection of several things (drawn like the selected light; the box and
+    /// handles go round them and the selected objects together).
+    pub more_lights: Vec<usize>,
     /// Objects drawn at half the wire resolution, 16 steps: those made in this session. Real duck
     /// scene, blurred difference at 32 / 16 steps: new cylinder 2.48 / 1.50, new cone 2.01 / 1.58,
     /// new ellipsoid 4.42 / 2.28, while objects loaded from files keep 32 (calypso 1.459 / 1.642,
@@ -61,6 +64,13 @@ pub struct WireStyle {
     pub paths: Vec<PathLine>,
 }
 
+impl WireStyle {
+    /// Light `k` is selected, alone or among other things.
+    fn light_sel(&self, k: usize) -> bool {
+        self.sel_light == Some(k) || self.more_lights.contains(&k)
+    }
+}
+
 impl Default for WireStyle {
     fn default() -> Self {
         // Colours sampled from the original's wireframe view.
@@ -69,7 +79,7 @@ impl Default for WireStyle {
         // 0xf22f2f (far), 255 + (202 - 255) t / 256 and 202 t / 256 for t 46..60. With (220, 30,
         // 30) the selected skull was 22,761 pixels off real's, 10,593 with this.
         // REBORN_WIRE_SELOLDRED: (220, 30, 30).
-        WireStyle { paper_bg: None, background: [222, 222, 222, 255], object: [90, 90, 90, 255], ground: [210, 120, 210, 255], selected: if crate::envflag::flag("REBORN_WIRE_SELOLDRED") { [220, 30, 30, 255] } else { [255, 0, 0, 255] }, depth_cue: false, locked: Vec::new(), hidden: Vec::new(), origins: Vec::new(), near: 0.01, near_rel: 0.0, paper: false, sel_light: None, half_res: Vec::new(), hide_underground: true, link: None, dragging: false, rest: Vec::new(), shadow_alpha: 0.0, shadow_y: 0.0, camera_obj: None, motion: Vec::new(), paths: Vec::new() }
+        WireStyle { more_lights: Vec::new(), paper_bg: None, background: [222, 222, 222, 255], object: [90, 90, 90, 255], ground: [210, 120, 210, 255], selected: if crate::envflag::flag("REBORN_WIRE_SELOLDRED") { [220, 30, 30, 255] } else { [255, 0, 0, 255] }, depth_cue: false, locked: Vec::new(), hidden: Vec::new(), origins: Vec::new(), near: 0.01, near_rel: 0.0, paper: false, sel_light: None, half_res: Vec::new(), hide_underground: true, link: None, dragging: false, rest: Vec::new(), shadow_alpha: 0.0, shadow_y: 0.0, camera_obj: None, motion: Vec::new(), paths: Vec::new() }
     }
 }
 
@@ -639,6 +649,23 @@ pub fn light_box(l: &crate::scene::Light) -> [Vec3; 8] {
     }
     let (m, t) = light_frame(l);
     std::array::from_fn(|c| m * Vec3::new(if c & 1 == 0 { -0.5 } else { 0.5 }, if c & 2 == 0 { -0.5 } else { 0.5 }, if c & 4 == 0 { -0.5 } else { 0.5 }) + t)
+}
+
+/// The world-aligned box around the selected objects and the selected lights together (real
+/// duck, two new radial lights and the objects added one by one with Shift held and Tab:
+/// real/ml5 s5..s10, the handles go round everything selected).
+pub fn selection_box_lights(scene: &Scene, selected: &[usize], as_box: &[usize], rest: &[(usize, Mat3)], lights: &[usize]) -> Option<[Vec3; 8]> {
+    let mut boxes: Vec<[Vec3; 8]> = selection_box_with(scene, selected, as_box, rest).into_iter().collect();
+    boxes.extend(lights.iter().filter_map(|&k| scene.lights.get(k)).map(light_box));
+    if boxes.len() < 2 {
+        return boxes.pop();
+    }
+    let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+    for p in boxes.iter().flatten() {
+        lo = lo.min(*p);
+        hi = hi.max(*p);
+    }
+    Some(std::array::from_fn(|c| Vec3::new(if c & 1 == 0 { lo.x } else { hi.x }, if c & 2 == 0 { lo.y } else { hi.y }, if c & 4 == 0 { lo.z } else { hi.z })))
 }
 
 /// The eight world corners of the selection's bounding box (bit 0 = +x, bit 1 = +y, bit 2 = +z): the
@@ -1639,7 +1666,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
     // an object's, since lights are items of the scene's list too. REBORN_WIRE_LIGHTNOFADE: neither.
     let light_strokes = |k: usize, l: &crate::scene::Light| -> Vec<(Vec3, Vec3, [u8; 4])> {
         let (m, t) = light_frame(l);
-        let col = if style.sel_light == Some(k) { style.selected } else { l.wire.map(|c| [c[0], c[1], c[2], 255]).unwrap_or([252, 239, 7, 255]) };
+        let col = if style.light_sel(k) { style.selected } else { l.wire.map(|c| [c[0], c[1], c[2], 255]).unwrap_or([252, 239, 7, 255]) };
         let lfade = !crate::envflag::flag("REBORN_WIRE_LIGHTNOFADE");
         let mut out = Vec::new();
         for (a, b) in light_outline(l) {
@@ -1678,7 +1705,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
     let slot_of: std::collections::HashMap<usize, usize> = if !crate::envflag::flag("REBORN_WIRE_LIGHTSLAST") && !star {
         scene.light_slots.iter().filter(|&&(k, v)| {
             scene.light_volumes.contains(&v)
-                && scene.lights.get(k).is_some_and(|l| !(l.parallel.is_some() && !square_lights()) && !(l.wire_hidden && style.sel_light != Some(k)))
+                && scene.lights.get(k).is_some_and(|l| !(l.parallel.is_some() && !square_lights()) && !(l.wire_hidden && !style.light_sel(k)))
         }).map(|&(k, v)| (v, k)).collect()
     } else {
         Default::default()
@@ -2030,13 +2057,13 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         // the list order) shadow here too. REBORN_WIRE_LIGHTNOSHADOW: lights drop none.
         let light_shadows = !crate::envflag::flag("REBORN_WIRE_LIGHTNOSHADOW");
         let light_base = |k: usize| -> [u8; 4] {
-            if style.sel_light == Some(k) { style.selected } else { scene.lights.get(k).and_then(|l| l.wire).map(|c| [c[0], c[1], c[2], 255]).unwrap_or([252, 239, 7, 255]) }
+            if style.light_sel(k) { style.selected } else { scene.lights.get(k).and_then(|l| l.wire).map(|c| [c[0], c[1], c[2], 255]).unwrap_or([252, 239, 7, 255]) }
         };
         let mut sh_strokes = strokes.clone();
         let mut sh_base = base.clone();
         if bryce_shadow && light_shadows && style.paper {
             for (k, l) in scene.lights.iter().enumerate() {
-                if slotted.contains(&k) || (l.wire_hidden && style.sel_light != Some(k)) || (l.parallel.is_some() && !square_lights()) {
+                if slotted.contains(&k) || (l.wire_hidden && !style.light_sel(k)) || (l.parallel.is_some() && !square_lights()) {
                     continue;
                 }
                 for (a, b, c) in light_strokes(k, l) {
@@ -2067,7 +2094,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                 // in real duck the paper drops by (13, 22.5, 23) (real/sp14 s1), where the
                 // selection red faded like a family colour gave (1, 17, 18).
                 // REBORN_WIRE_LIGHTSHRED: that, as before.
-                } else if (selected.contains(i) && *i < nobj) || (style.sel_light.is_some_and(|k| *i == LIGHT_STROKE + k) && !crate::envflag::flag("REBORN_WIRE_LIGHTSHRED")) {
+                } else if (selected.contains(i) && *i < nobj) || (*i >= LIGHT_STROKE && style.light_sel(*i - LIGHT_STROKE) && !crate::envflag::flag("REBORN_WIRE_LIGHTSHRED")) {
                     [0xb0, 0x90, 0x90, c0[3]]
                 } else {
                     let mut o = c0;
@@ -2209,7 +2236,12 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
     // whole and the box edges over the light's red lines (real/sp14 s1: rows 501 and 552 read
     // (77, 77, 77) where ours, drawing the light last, had red over them).
     // REBORN_WIRE_LIGHTLAST: the light over its box and handles, as before.
-    let handles_late = style.sel_light.is_some() && selected.is_empty() && !crate::envflag::flag("REBORN_WIRE_LIGHTLAST");
+    // An unselected light is under them too: real duck with two new radial lights and Sphere 1
+    // with the water plane selected has the box's faint edge across the lights' yellow
+    // (real/ml5 s5; ours had the yellow over it, 105 pixels). REBORN_WIRE_HANDLES_SELLIGHT:
+    // over the lights only while one is selected, as before.
+    let any_light = !scene.lights.is_empty() && !crate::envflag::flag("REBORN_WIRE_HANDLES_SELLIGHT");
+    let handles_late = ((style.sel_light.is_some() && selected.is_empty()) || !style.more_lights.is_empty() || any_light) && !crate::envflag::flag("REBORN_WIRE_LIGHTLAST");
     macro_rules! handles {
         () => {
         if style.paper && style.link.is_none() && !style.dragging && !crate::envflag::flag("REBORN_WIRE_NOHANDLES") {
@@ -2217,7 +2249,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             // edges ((-12, -19, -19) on paper 222: (102, 32, 32) at opacity 0.1), a black 3 x 3 square
             // on each of the eight corners and a 77 grey one on each face centre. REBORN_WIRE_NOHANDLES:
             // none.
-            let sel_box = selection_box_with(scene, selected, as_box, &style.rest).or_else(|| style.sel_light.and_then(|k| scene.lights.get(k)).map(light_box));
+            let sel_box = if style.more_lights.is_empty() { selection_box_with(scene, selected, as_box, &style.rest).or_else(|| style.sel_light.and_then(|k| scene.lights.get(k)).map(light_box)) } else { selection_box_lights(scene, selected, as_box, &style.rest, &style.more_lights) };
             if let Some(c) = sel_box {
                 // Real draws the box's twelve edges (0x5d4350, adds at 0x5d44ed..0x5d45d6) through the
                 // line-list add like any line, main pass only, in 0xb09090 (view +0x1cc at the add, gdb
@@ -2368,7 +2400,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
     // REBORN_WIRE_OLDSQUARE they keep our six-armed star). REBORN_WIRE_LIGHTSTAR: the star for every
     // light, as before.
     for (k, l) in scene.lights.iter().enumerate() {
-        if l.wire_hidden && style.paper && style.sel_light != Some(k) {
+        if l.wire_hidden && style.paper && !style.light_sel(k) {
             continue;
         }
         if star || (l.parallel.is_some() && !square_lights()) {

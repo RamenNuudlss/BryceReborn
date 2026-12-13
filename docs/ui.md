@@ -833,7 +833,8 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
     over gives Water Plane 1, Stone 1, Sphere 1, Radial Light 1, Water Plane 1 (s10..s14); the
     stone is not in the Select Meshes menu (s7). Replayed in ours the status text is the same
     in 10 of 13 steps (the other three read the stone's polygon count, which is random) and
-    the screen outside the stone and the preview is 0 pixels off. Ours selects one light of a type, the first. REBORN_SELPAL_NOSTONE,
+    the screen outside the stone and the preview is 0 pixels off. A light icon selects every light of
+    its type (two radial lights: real/ml1 s4). REBORN_SELPAL_NOSTONE,
     REBORN_SELPAL_NOLIGHTS.
   * Not done: Select Camera and Select Groups (grey in every capture); stones and symmetrical
     lattices loaded from a file are not told apart from meshes.
@@ -862,8 +863,24 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
   shadow is the selection's and its box and handles are drawn over it, not under (s1: the
   document 1,133 pixels off before, 0 now). The 11 steps of real/sp14 replayed in ours:
   status text the same in all and the document 0 to 25 pixels off, where four steps were
-  7,000 to 23,000 off. Not done: several
-  lights selected together; Shift+Tab on a light; a file's lights with Tab and Delete.
+  7,000 to 23,000 off.
+  Several lights, and lights with objects, are selected together. Real duck with two new
+  radial lights: the Radial Lights icon turns both red inside one box, the status text reads
+  "2 objects" / "512 polygons" and the chiclets are A, the lights' yellow, link, target, M,
+  E, G and land (real/ml1 s4); Select All reads "6 objects" / "2836 polygons" with both red
+  (s7), and Delete then leaves an empty document reading "1 objects" / "0 polygons" (s8).
+  With Shift held, Tab after Tab adds the water plane, Mesh 2, one light, the other and
+  Mesh 1 to Sphere 1 (real/ml5 s5..s10); two lights with Mesh 1 show a black swatch and no E
+  (real/ml2 s11). Replayed in ours: real/ml1 steps 1 to 5, 7 and 8, the ten steps of
+  real/ml5 and the first ten of real/ml2 are 0 pixels off over the whole screen (ml1 s4, s7
+  and s8 were 4,426, 3,603 and 4,294 off). `xdotool key shift+Tab` is not reliable in the
+  rig: the original reads Shift after the rig has let it go, so some presses replace the
+  selection (real/ml1 s6, ml2 s12, s13, ml3, ml4); real/ml5 holds Shift down across the
+  presses and every one adds. The box and handles are drawn over unselected lights as well
+  (real/ml5 s5: the box's faint edge crosses the lights' yellow; 105 pixels before).
+  REBORN_LIGHT_SINGLE, REBORN_SELA_NOLIGHTS, REBORN_WIRE_HANDLES_SELLIGHT.
+  Not done: moving, resizing and the other edits do not reach the lights of such a
+  selection; Shift and a click on a light; a file's lights with Tab, Select All and Delete.
   A new light's falloff is the one the original saves (record flags 0x1100 for radial, spot
   and parallel lights: real/rad_s, spot_s, par_s); with the old one the small preview was
   352 pixels off after a new radial light and is 0 now. REBORN_LIGHT_FALLOFF1.
