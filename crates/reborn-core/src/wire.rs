@@ -96,6 +96,9 @@ pub struct Projector {
     h: f32,
     ortho: Option<f32>,
     near: f32,
+    /// The camera's rows in the file's doubles (right, up, forward, each with its translation),
+    /// when the camera still carries them: see `point_hi`.
+    hi: Option<[(glam::DVec3, f64); 3]>,
 }
 
 impl Projector {
@@ -129,7 +132,31 @@ impl Projector {
             h: h as f32,
             ortho: cam.ortho,
             near: 0.01,
+            hi: cam.hi.filter(|_| cam.ortho.is_none()).map(|h| {
+                let r = h.up.cross(h.fwd);
+                [r, h.up, h.fwd].map(|a| (a, -(h.pos.x * a.x + h.pos.y * a.y + h.pos.z * a.z)))
+            }),
         }
+    }
+
+    /// `point` worked in doubles from the camera's own doubles, for the places where the
+    /// original's rounding shows. Its view matrix is in doubles and a new document's camera is
+    /// not exactly diagonal: the matrix read live (real/np_new, view +0x148) has 0.7071067811866524
+    /// and 0.7071067811864427 where sin and cos of 45 degrees would be equal, the same doubles the
+    /// scene files carry. A point on the diagonal plane through the camera then projects a
+    /// hair (1e-11 px) to one side of the document's centre column instead of onto it, and the
+    /// handle's floor + 1 lands a pixel apart: of a new ellipsoid's four handles on that plane
+    /// the two far corners sit at x 700 and the rest at 701 (real/keyind2 s1). In singles all
+    /// four project to exactly 240.0. None when the camera has no doubles (moved in the app).
+    pub fn point_hi(&self, p: Vec3) -> Option<(f64, f64)> {
+        let m = self.hi.as_ref()?;
+        let c = m.map(|(a, t)| (p.x as f64 * a.x + p.y as f64 * a.y + p.z as f64 * a.z) + t);
+        if c[2] < self.near as f64 {
+            return None;
+        }
+        let sx = c[0] / c[2] / self.hx as f64 - self.pan.0 as f64;
+        let sy = c[1] / c[2] / self.hy as f64 - self.pan.1 as f64;
+        Some(((sx + 1.0) * 0.5 * self.w as f64, (1.0 - sy) * 0.5 * self.h as f64))
     }
 
     /// Camera-space point (x right, y up, z forward).
@@ -2389,7 +2416,15 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                     if let Some((x, y)) = pr.point(p) {
                         // Real handles sit at floor + 1 of the projected point (all eight corners of the
                         // duck scene's new ellipsoid; rounding to nearest misses four of them by one).
-                        let (x, y) = (x.floor() as i32 + 1, y.floor() as i32 + 1);
+                        let (mut x, y) = (x.floor() as i32 + 1, y.floor() as i32 + 1);
+                        // Across, the floor is taken of the point worked in doubles where the
+                        // camera has them (`point_hi`). REBORN_HANDLE_F32: in singles, as before.
+                        if let Some((hx, _)) = pr.point_hi(p).filter(|_| !crate::envflag::flag("REBORN_HANDLE_F32")) {
+                            if std::env::var_os("REBORN_HANDLE_LOG").is_some() {
+                                eprintln!("HANDLE {p:?} -> {x} / {hx:.13}");
+                            }
+                            x = hx.floor() as i32 + 1;
+                        }
                         // A handle under the ground is a ring: the four lower corners and the lower face
                         // centre of new stones whose boxes dip 0.65 to 1.37 Bryce units below it
                         // (real/stone6, 7: centre pixel untouched). REBORN_WIRE_SOLIDHANDLES: all solid.

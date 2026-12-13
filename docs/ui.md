@@ -301,9 +301,10 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
     Closing the window asks too: Alt+F4 on the just-opened duck puts up the same panel at
     the same place and Escape takes it down (real/closebtn s1, s2). Ours closed at once; now
     the close button is Quit (with a dialog already up the window closes as before;
-    REBORN_CLOSE_NOPROMPT: always at once). Not settled: the same keys after Ctrl+S neither
-    asked nor closed the original in the test rig (the bottom palette changed instead), so
-    what an unchanged document does on close is not known; ours closes.
+    REBORN_CLOSE_NOPROMPT: always at once). The same keys after Ctrl+S neither asked nor
+    closed the original in the test rig (the bottom palette changed instead), but
+    with an unchanged document the exe goes straight on to quit (0x43aa30, the branch taken
+    when bit 0 of [doc+0x4d8] is clear), as ours does; the test rig's window did not close.
     After a save in the wireframe view the status text is empty, as after the other keys
     (real duck, Ctrl+S: only the time code left, real/closebtn s3; whole screen 963 -> 1
     pixels over 16 levels); in the render view the name and size stay (real/dirty_a s1).
@@ -782,6 +783,14 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
   and the status shows the selection's name (blank for oldcanyon's unnamed terrain) over its
   polygons, "524288 polygons", as ours.
   REBORN_WIRE_NOHANDLES hides them.
+  Across, a handle's floor is of the point worked in doubles from the camera's own doubles. In a
+  new document the camera's matrix, read live (real/np_new, view +0x148) and the same in the
+  scene files, has 0.7071067811866524 and 0.7071067811864427 where the sine and cosine of 45
+  degrees would be equal, so a point on the diagonal plane through the camera falls 1e-11 px
+  to one side of the centre column: of a new ellipsoid's four handles there the two far
+  corners sit at x 700 and the others at 701 (real/keyind2 s1). In singles all four project
+  to exactly 240.0 and ours drew all at 701. New ellipsoid in a new document, pixels over 16
+  levels: 13 -> 1. REBORN_HANDLE_F32: singles, as before.
 * **Chiclets.** The 17 × 15 "<name> chiclet" images of docwindow.dat, 13 apart, in the order
   attributes, family, link, target, material, then edit (seen on a light), ungroup (seen on the
   group) and land down / up (objects off the ground). The family one carries an 8 × 8 swatch of
@@ -1594,6 +1603,22 @@ the Create palette (785, 295), then the light's E button (709, 575): `real/ll/s2
 ## Undo, selection and groups
 
 * Undo/redo keep up to 32 whole-scene snapshots, taken before every edit (create, delete, duplicate, drags on the edit and sky palettes, Materials Lab and Terrain Editor applies). Edit ▸ Undo is `undo`.
+* The original has one level of undo, and Ctrl+Z again takes the undo back. Started without a
+  scene, a new ellipsoid then a new cube, then Ctrl+Z four times: the cube is gone, back, gone,
+  back, and the ellipsoid stays throughout (real/names2 s3..s6; also real/names1 s5, s6). Ours
+  went back up to 32 steps. In the classic interface Ctrl+Z now redoes when the last thing done
+  was an undo; the modern interface keeps the 32 steps and Redo. REBORN_UNDO_MULTI: 32 steps
+  in the classic interface too.
+* Taking back a new object leaves nothing selected ("3 objects / 257 polygons", the ellipsoid
+  grey), not the selection of before it was made; the redo selects the new object again. Ours
+  carries the selection over an undo that removes objects and drops the ones that are gone.
+  REBORN_UNDO_KEEPSEL: the earlier selection, as before.
+* A new object's number never goes back while the document is open: an ellipsoid made, undone
+  and made again is "Sphere 2"; after Sphere 1 and 2, with Sphere 2 deleted, the next is
+  "Sphere 3" and the one after "Sphere 4"; a cube then is "Cube 1" (real/keyind2 s3,
+  real/names1). Ours numbered by the objects of that name present. REBORN_NAME_COUNT: as
+  before. Both sequences against the original, 13 steps, whole screen, pixels over 16 levels:
+  0 in twelve and 1 in one (before: up to 8,292 after an undo, 49 for the name).
 * Shift-click adds or removes an object from the selection. Select All (`sela`), Deselect All (`desa`) and Invert Selection (`invs`) work.
 * Several selected objects move together, and rotate and resize about their common centre. Delete and Duplicate act on the whole selection.
 * Objects ▸ Group Objects (`grup`) / UnGroup Objects (`ugrp`): grouped objects select together.

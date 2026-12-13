@@ -112,6 +112,8 @@ static QUIT_ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 static UNCHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The document was made by File > New and has not been rendered: its picture is white.
 static NEW_BLANK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The highest number given to a new object of each name in the open document.
+static NAME_SEQ: std::sync::Mutex<std::collections::BTreeMap<String, usize>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
 /// A scene has been opened and nothing done since: the status text is empty.
 static JUST_OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// How many times Document Setup has been opened.
@@ -1913,6 +1915,7 @@ impl App {
         // after opening duck or lighttut (real/nd_clean, real/dirty_b).
         UNCHANGED.store(false, std::sync::atomic::Ordering::Relaxed);
         NEW_BLANK.store(false, std::sync::atomic::Ordering::Relaxed);
+        NAME_SEQ.lock().unwrap().clear();
         let Some(path) = self.scene.clone() else {
             self.new_document();
             // Started without a scene, the original's document is 480 x 360 on every screen
@@ -1997,6 +2000,7 @@ impl App {
         // renders, as before.
         NEW_BLANK.store(true, std::sync::atomic::Ordering::Relaxed);
         UNCHANGED.store(true, std::sync::atomic::Ordering::Relaxed);
+        NAME_SEQ.lock().unwrap().clear();
         self.refresh();
     }
 
@@ -3411,6 +3415,17 @@ impl App {
         let n = if label == "Plane" { scene.objects.iter().filter(|o| matches!(o.shape, Shape::Plane { .. })).count() + 1 } else { n };
         // Preferences ▸ Create objects in view: centre new objects where the camera looks.
         let n = if label == "Slab" { scene.objects.iter().filter(|o| matches!(o.shape, Shape::Cube { min, .. } if min.x <= -1000.0)).count() + 1 } else { n };
+        // The number never goes back while the document is open: in a new document an
+        // ellipsoid made, undone and made again is "Sphere 2", and after Sphere 1 and 2, with
+        // Sphere 2 deleted, the next is "Sphere 3" and the one after "Sphere 4" (real/keyind2 s3,
+        // real/names1). REBORN_NAME_COUNT: one more than the objects of that name, as before.
+        let n = {
+            let mut seq = NAME_SEQ.lock().unwrap();
+            let e = seq.entry(label.to_string()).or_insert(0);
+            let n = if reborn_core::envflag::flag("REBORN_NAME_COUNT") { n } else { n.max(*e + 1) };
+            *e = n;
+            n
+        };
         let at = if self.prefs.create_in_view && !matches!(shape, Shape::Plane { .. }) && !slab {
             let c = &scene.camera;
             let d = (c.target - c.position).normalize_or_zero();
@@ -7442,9 +7457,30 @@ impl App {
     }
 
     fn undo(&mut self) {
+        // The original has one level of undo and Ctrl+Z again takes the undo back: after a
+        // new ellipsoid and a new cube, four Ctrl+Z show the cube gone, back, gone, back, and
+        // the ellipsoid stays throughout (real/names2 s3..s6; real/names1 s5, s6). Ours went
+        // back up to 32 steps. The modern interface keeps the 32 steps and its Redo.
+        // REBORN_UNDO_MULTI: 32 steps in the classic interface too, as before.
+        if !self.redo.is_empty() && !modern() && !reborn_core::envflag::flag("REBORN_UNDO_MULTI") {
+            return self.redo();
+        }
         if let Some(s) = self.undo.pop() {
             self.redo.push(self.snapshot());
+            let count = |a: &App| a.scene_data.as_ref().map_or(0, |s| s.objects.len());
+            let (before, sel, also) = (count(self), self.selected, self.also.clone());
             self.restore(s);
+            // Taking back a new object leaves nothing selected, not what was selected before
+            // it was made: with a new ellipsoid and then a new cube, Ctrl+Z shows the ellipsoid
+            // unselected and "3 objects" (real/names2 s3). The selection is carried over the
+            // undo and loses the objects that are gone. REBORN_UNDO_KEEPSEL: the selection of
+            // before the step, as before.
+            let after = count(self);
+            if after < before && !reborn_core::envflag::flag("REBORN_UNDO_KEEPSEL") {
+                self.also = also.into_iter().filter(|&i| i < after).collect();
+                self.selected = sel.filter(|&i| i < after);
+                self.refresh();
+            }
         } else if !reborn_core::envflag::flag("REBORN_UNDO_NOINFO") {
             // With nothing to undo the status text still comes back: real duck's skull after
             // the role keys (no undo steps, text empty), Ctrl+Z shows "Mesh 2 / 1243 polygons"
