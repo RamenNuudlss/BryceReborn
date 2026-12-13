@@ -469,11 +469,35 @@ pub fn add_object_from(w: &mut Writer, library: Option<&[Writer]>, class: &str, 
     for k in 0..5 {
         let o = OBJ_TRACKS + 4 * k;
         if let Some((c, tt)) = by_ptr.get(&r32(&rec, o)) {
-            let data = src.block(tt.ib).to_vec();
+            // The copy is not animated: each of its five tracks is taken from a track of the
+            // same class in the source that has one key (for shear and origin, one holding
+            // zeros) when the template's own has more. Real duck saved by the original with a
+            // new object (real/famsave, lock1) gives it one-key tracks of 240, 228, 216, 216 and
+            // 240 bytes; ours, copied from the duck's Sphere 1 with its two keys each, opened
+            // in the original with the blue key dot of a motion path in the new sphere
+            // (real/fo_sph2 .. fo_sph4). REBORN_NEWREC_TRACKS: the template's tracks, as before.
+            let single = |d: &[u8]| crate::br3::track_nkeys(d) == 1 && (k < 3 || crate::br3::track_key_offsets(d).is_some_and(|(keys, vlen, _)| keys.iter().all(|&kk| d.get(kk..kk + vlen.min(24)).is_some_and(|v| v.iter().all(|b| *b == 0)))));
+            let mut data = src.block(tt.ib).to_vec();
+            if !single(&data) && !crate::envflag::flag("REBORN_NEWREC_TRACKS") {
+                if let Some(alt) = sinst.get(c.as_str()).into_iter().flatten().map(|i| src.block(i.ib)).find(|d| single(d)) {
+                    data = alt.to_vec();
+                }
+            }
             let p = fresh();
             add_instance_like(w, c, &entry_of(tt), p, data, None)?;
             w32(&mut new_rec, o, p);
         }
+    }
+    // The copy does not keep the template's Locked and Show Origin: bit 1 of words 0x10c and
+    // 0x110 (br3::put_locked_bits) and bit 2 of 0x110. Real duck saved by the original with a
+    // new sphere has 0 at 0x110 (real/famsave, lock1); ours, copied from the duck's Sphere 1
+    // (0x110 = 4), opened in the original with the blue origin dot in the new sphere
+    // (real/fo_sph2). REBORN_NEWREC_FLAGS: the template's bits, as before.
+    if !crate::envflag::flag("REBORN_NEWREC_FLAGS") && new_rec.len() >= 0x114 {
+        let v = r32(&new_rec, 0x10c) & !2;
+        w32(&mut new_rec, 0x10c, v);
+        let v = r32(&new_rec, 0x110) & !6;
+        w32(&mut new_rec, 0x110, v);
     }
     new_rec[8..40].fill(0);
     let nb = name.as_bytes();
@@ -513,6 +537,19 @@ pub fn add_object_from(w: &mut Writer, library: Option<&[Writer]>, class: &str, 
 /// 0x37c and 0.75 at 0x380; nothing else from 0x108 on. A light's colour is multiplied by its
 /// material's (br3.rs), so a copy of another light's material tinted the new one.
 pub fn new_light_material(w: &mut Writer, light: u32) -> bool {
+    new_material(w, light, true)
+}
+
+/// Give the object record at block `obj` (a copy made by `add_object_from`) the material the
+/// original gives a new object: a new light's but for word 0x10c = 0x10000, the colour at 0x12c
+/// (0.499, 0.499, 0.499: 0x3eff7cee) and nothing at 0x2bc (real/famsave, the duck saved by the
+/// original with a new ellipsoid, against real/rad_s). A copy of the template's material showed
+/// the duck's new sphere dark blue in the small preview once saved and opened again, grey before.
+pub fn new_object_material(w: &mut Writer, obj: u32) -> bool {
+    new_material(w, obj, false)
+}
+
+fn new_material(w: &mut Writer, light: u32, is_light: bool) -> bool {
     let rec = w.block(light).to_vec();
     let Some(le) = crate::br3::record_endian(&rec) else { return false };
     if rec.len() < OBJ_MATERIAL + 4 {
@@ -527,7 +564,7 @@ pub fn new_light_material(w: &mut Writer, light: u32) -> bool {
     let mle = crate::br3::record_le("C3dBaseMaterial", &m);
     let put = |m: &mut [u8], o: usize, v: u32| m[o..o + 4].copy_from_slice(&if mle { v.to_le_bytes() } else { v.to_be_bytes() });
     m[0x108..].fill(0);
-    for (o, v) in [(0x0, 1), (0x4, 1), (0x108, 1), (0x10c, 0x10004)] {
+    for (o, v) in [(0x0, 1), (0x4, 1), (0x108, 1), (0x10c, if is_light { 0x10004 } else { 0x10000 })] {
         put(&mut m, o, v);
     }
     let one = 1.0f32.to_bits();
@@ -537,6 +574,10 @@ pub fn new_light_material(w: &mut Writer, light: u32) -> bool {
     (0..3).for_each(|j| put(&mut m, 0x1d4 + 4 * j, 0.8f32.to_bits()));
     for (o, v) in [(0x244, one), (0x26c, 0x3e49374c), (0x2bc, 0.5f32.to_bits()), (0x368, one), (0x36c, one), (0x370, one), (0x374, one), (0x37c, one), (0x380, 0.75f32.to_bits())] {
         put(&mut m, o, v);
+    }
+    if !is_light {
+        (0..3).for_each(|j| put(&mut m, 0x12c + 4 * j, 0x3eff_7cee));
+        put(&mut m, 0x2bc, 0);
     }
     w.put_block(mi.ib, &m);
     true

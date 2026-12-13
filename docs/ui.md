@@ -907,6 +907,17 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
   it moved, the original opened any scene saved from ours with a new object or light in a
   small 640 x 480 layout (real/fo_sph; real/fo_sph2 with the block left in place opens as
   usual, the new sphere there, 47 pixels from ours). REBORN_DOCMOVE.
+  A new object or light is saved as the original saves a new one, not as the object its
+  record was copied from: without that object's Locked and Show Origin bits (record words
+  0x10c bit 1, 0x110 bits 1 and 2; REBORN_NEWREC_FLAGS), with one-key tracks, the shear and
+  origin ones zero (the duck's Sphere 1 has two keys in each and a moved origin: the new
+  sphere opened in the original with a blue dot in it; REBORN_NEWREC_TRACKS), and, while it
+  still has the material it was made with, with a new object's material (the copy showed
+  dark blue in the small preview once reopened; REBORN_NEWREC_MATERIAL). Read from
+  real/famsave and real/lock1, the duck saved by the original with a new ellipsoid. The duck
+  with a new sphere saved from ours: ours before saving against ours reopened 0 pixels (was
+  36), the original opening it against ours 1 pixel of the small preview (was 47; real/fo_sph6).
+  Not done: a new object's material edited in the Materials Lab is saved as the template's.
   A new light's falloff is the one the original saves (record flags 0x1100 for radial, spot
   and parallel lights: real/rad_s, spot_s, par_s); with the old one the small preview was
   352 pixels off after a new radial light and is 0 now. REBORN_LIGHT_FALLOFF1.

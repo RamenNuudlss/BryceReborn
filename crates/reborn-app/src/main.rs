@@ -3569,7 +3569,20 @@ impl App {
                 continue;
             }
             match reborn_core::br3write::class_for(&o.shape).and_then(|c| reborn_core::br3write::add_object_from(&mut w, Some(&library), c, &o.name)) {
-                Some(ib) => added.push((i, ib)),
+                Some(ib) => {
+                    // A new object's own material, not the template's, while it still has the
+                    // one it was made with (`br3write::new_object_material`).
+                    // REBORN_NEWREC_MATERIAL: the template's, as before.
+                    let d = matlab::MatLab::lab_default();
+                    let m = &o.material;
+                    let solid = |t: &reborn_core::material::Texture| if let reborn_core::material::Texture::Solid(c) = t { Some(*c) } else { None };
+                    let same = solid(&m.texture).is_some() && solid(&m.texture) == solid(&d.texture) && m.lab == d.lab && m.bump.is_none() && m.volume.is_none()
+                        && (m.ambient, m.diffuse, m.specular, m.reflection, m.transparency, m.metallic) == (d.ambient, d.diffuse, d.specular, d.reflection, d.transparency, d.metallic);
+                    if same && !reborn_core::envflag::flag("REBORN_NEWREC_MATERIAL") {
+                        reborn_core::br3write::new_object_material(&mut w, ib);
+                    }
+                    added.push((i, ib))
+                }
                 None => eprintln!("bryce-reborn: can't save {} yet (no object of its kind in the file to copy)", o.name),
             }
         }

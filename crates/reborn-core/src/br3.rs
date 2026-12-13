@@ -1636,7 +1636,7 @@ thread_local! {
 
 /// Key-0 value bytes of a track and the track's byte order (true = little-endian).
 /// Number of keys in a track record.
-fn track_nkeys(d: &[u8]) -> usize {
+pub(crate) fn track_nkeys(d: &[u8]) -> usize {
     if d.len() < 12 {
         return 0;
     }
@@ -1647,7 +1647,7 @@ fn track_nkeys(d: &[u8]) -> usize {
 
 /// Offsets of every key's value in a track record (key 0 at 192, then value + 44 apart), with the
 /// value length, or None when the layout is not recognised.
-fn track_key_offsets(d: &[u8]) -> Option<(Vec<usize>, usize, bool)> {
+pub(crate) fn track_key_offsets(d: &[u8]) -> Option<(Vec<usize>, usize, bool)> {
     let (first, le) = track_key0(d)?;
     let n = track_nkeys(d);
     if n <= 1 {
