@@ -1288,6 +1288,28 @@ the Create palette (785, 295), then the light's E button (709, 575): `real/ll/s2
   Gaussian-blurred with σ 6, darkening by up to 0.635 (fitted on before/after ratios; squared
   error 0.0019). The bands right of and below the dialog go from 29 / 31 to 7.7 / 6.4 mean
   difference. REBORN_DLG_NOSHADOW turns it off.
+  Measured again on the original's own captures, as the ratio of every pixel after and
+  before the dialog opens (Document Setup 394 x 323, real/dset_duck; Animation Setup
+  350 x 230, real/aset_duck; both over real/wf_duck/s0, where the ratio's spread along an
+  edge is 0.003): the same shadow for both sizes; nothing above or left of the dialog; 0.302
+  of the backdrop left at the right and bottom edges, gone 29 px out; a rise over about
+  40 px starting 3 px inside the top and left edges, half way at 24 px (down) and 21 px
+  (across). `drop_shadow` now draws a box from (21, 24) inside the dialog's corner to 5 px
+  past its far corner, at full strength, under the blur of Axiom's shadow maker (Axiom.dll
+  0x100747f0 MakeShadow, blur at 0x10075050: 1-2-1 passes over a 16-bit line at spacings r,
+  then half rounded up, down to 1; r = 11), multiplied into the backdrop and rounded down.
+  The box's edges and r were fitted on Document Setup and hold on Animation Setup: mean
+  error of the ratio 0.0037 on both (the Gaussian: 0.0114 and 0.0118). Pixels more than 3
+  levels from the original in the dialog's box with its shadow: Document Setup 17,465 ->
+  7,519, Animation Setup 10,930 -> 2,891; any difference 30,154 -> 22,028 and 21,018 ->
+  14,454. REBORN_DLG_SHADOW_OLD: the Gaussian.
+  Not explained: the far ends of the right and bottom bands fall in 6 px steps before the
+  last 33 px (up to 0.09 off there), the corner is rounder than a separable blur gives, and
+  which routine draws it. The dialog files give every element a shadow of offset (10, 10),
+  blur 12, opacity 1 (coel 0x6c..0x78, read at Axiom.dll 0x10041d6a; the example
+  `shadowfields`), which does not give the measured shape, and none of the library's shadow
+  or blur routines runs when Document Setup opens (gdb breakpoints on all of them,
+  real/shprobe; they do run for text at start-up).
 * **Result.** Dialog area mean difference 23.4 → 2.3.
 
 ## Materials Lab (materialcomposer.dat, colorpicker.dat)

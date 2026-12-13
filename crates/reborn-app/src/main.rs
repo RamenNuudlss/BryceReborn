@@ -11182,13 +11182,65 @@ fn load_image(p: &std::path::Path) -> Option<Image> {
     reborn_core::import::decode_bmp(&b).or_else(|| decode_png(&b))
 }
 
-/// The soft shadow under a floating dialog: the dialog's rectangle moved 10 right and 10 down,
-/// Gaussian-blurred (sigma 6) and darkening what is under it by up to 0.635. Fitted on the real
-/// Light Lab over the duck wireframe (before / after opening, pixel ratios right of and below the
-/// dialog: 0.33 at its right edge, 0.43 under its bottom edge, gone 28 px out; mean squared error
-/// of the ratio 0.0019). REBORN_DLG_NOSHADOW: none.
+/// The soft shadow under a floating dialog. Measured on the original as the ratio of each pixel
+/// after and before a dialog opens over the duck wireframe (Document Setup 394 x 323 and
+/// Animation Setup 350 x 230, real/dset_duck and real/aset_duck against real/wf_duck/s0): the
+/// same shadow for both sizes, nothing above or left of the dialog, 0.302 of the backdrop at the
+/// right and bottom edges and gone 29 px out, rising over about 40 px from 3 px inside the top
+/// and left edges. That is a box from (21, 24) inside the dialog's corner to 5 px past its far
+/// corner, at full strength, under the blur of Axiom's shadow maker (Axiom.dll 0x10075050: 1-2-1
+/// passes over a 16-bit line at spacings r, then half of it rounded up, down to 1) with r = 11:
+/// mean error of the ratio 0.0037 on both dialogs (the edges fitted on the first), against 0.0114
+/// for the Gaussian this replaces. Not explained: a stepped stretch of the far ends (up to 0.09
+/// there), and which routine draws it (the library's own element shadows, 10 px off with blur
+/// 12 in the dialog files, are not built when the dialog opens: gdb, real/shprobe).
+/// REBORN_DLG_NOSHADOW: none. REBORN_DLG_SHADOW_OLD: the Gaussian (10 px off, sigma 6, 0.635).
 fn drop_shadow(px: &mut [[u8; 4]], w: usize, h: usize, (x0, y0, dw, dh): (i32, i32, i32, i32)) {
     if reborn_core::envflag::flag("REBORN_DLG_NOSHADOW") {
+        return;
+    }
+    if !reborn_core::envflag::flag("REBORN_DLG_SHADOW_OLD") {
+        // The blur's answer to a step: STEP[REACH + t] is the level t pixels past the edge.
+        const REACH: i32 = 23;
+        static STEP: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
+        let step = STEP.get_or_init(|| {
+            let n = 4 * REACH as usize;
+            let mut line: Vec<u32> = (0..n).map(|i| if i >= n / 2 { 0xffff } else { 0 }).collect();
+            let mut cur = 11usize;
+            while cur > 0 {
+                let (first, last) = (line[0], line[n - 1]);
+                for k in 0..cur.min(n) {
+                    let mut prev = first;
+                    let mut i = k;
+                    while i < n {
+                        let v = line[i];
+                        let next = if i + cur < n { line[i + cur] } else { last };
+                        line[i] = (prev + 2 * v + next + 2) >> 2;
+                        prev = v;
+                        i += cur;
+                    }
+                }
+                cur = if cur == 1 { 0 } else { (cur + 1) >> 1 };
+            }
+            line[n / 2 - REACH as usize..n / 2 + REACH as usize + 1].to_vec()
+        });
+        let at = |t: i32| if t < -REACH { 0 } else if t > REACH { 0xffff } else { step[(t + REACH) as usize] };
+        // How much of the blurred box covers a pixel along one axis, of 0xffff.
+        let cover = |p: i32, a: i32, b: i32| at(p - a) - at(p - b);
+        let (ax, bx, ay, by) = (x0 + 21, x0 + dw + 5, y0 + 24, y0 + dh + 5);
+        for y in (ay - REACH).max(0)..(by + REACH + 1).min(h as i32) {
+            let cy = cover(y, ay, by) as u64;
+            for x in (ax - REACH).max(0)..(bx + REACH + 1).min(w as i32) {
+                if x >= x0 && x < x0 + dw && y >= y0 && y < y0 + dh {
+                    continue;
+                }
+                let s = cy * cover(x, ax, bx) as u64 / 0xffff;
+                let p = &mut px[y as usize * w + x as usize];
+                for c in 0..3 {
+                    p[c] = (p[c] as u64 * (0xffff - s) / 0xffff) as u8;
+                }
+            }
+        }
         return;
     }
     let (off, sigma, strength) = (10.0f32, 6.0f32, 0.635f32);
