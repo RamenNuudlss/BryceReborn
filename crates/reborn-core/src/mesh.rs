@@ -25,6 +25,8 @@ pub struct MeshShape {
     pub verts64: Vec<glam::DVec3>,
     /// The bounding box stored in the record (object-space texture mapping normalises by it).
     pub rec_bounds: Option<(Vec3, Vec3)>,
+    /// A new stone's centre as its builder leaves it, in doubles (`bryce_stone_of`).
+    pub place64: Option<[f64; 3]>,
     pub normals: Vec<Vec3>,
     pub uvs: Vec<Vec2>,
     pub tris: Vec<Tri>,
@@ -63,7 +65,7 @@ pub fn pyramid(h: f32) -> MeshShape {
 
 impl MeshShape {
     pub fn new(verts: Vec<Vec3>, normals: Vec<Vec3>, uvs: Vec<Vec2>, tris: Vec<Tri>) -> Self {
-        let mut m = MeshShape { verts, verts64: Vec::new(), rec_bounds: None, normals, uvs, tris, primitive: None, nodes: Vec::new(), order: Vec::new() };
+        let mut m = MeshShape { verts, verts64: Vec::new(), rec_bounds: None, place64: None, normals, uvs, tris, primitive: None, nodes: Vec::new(), order: Vec::new() };
         m.order = (0..m.tris.len() as u32).collect();
         let cent: Vec<Vec3> = m.tris.iter().map(|t| (m.verts[t.v[0] as usize] + m.verts[t.v[1] as usize] + m.verts[t.v[2] as usize]) / 3.0).collect();
         if !m.tris.is_empty() {
@@ -650,6 +652,7 @@ pub fn bryce_stone_of(ty: u32, seg: i32, rand: &mut dyn FnMut() -> u32, pm: &cra
     let mut m = MeshShape::new(v.iter().map(|p| p.as_vec3()).collect(), normals.iter().map(|p| p.as_vec3()).collect(), Vec::new(), tris);
     m.verts64 = v;
     m.rec_bounds = Some((blo.as_vec3(), bhi.as_vec3()));
+    m.place64 = Some(at.to_array());
     Some((m, Vec3::splat(2.0), at.as_vec3()))
 }
 

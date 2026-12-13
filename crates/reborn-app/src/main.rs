@@ -350,6 +350,10 @@ struct Made {
     t2: [f64; 3],
 }
 
+fn glam_vec3(p: [f64; 3]) -> reborn_core::glam::Vec3 {
+    reborn_core::glam::Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32)
+}
+
 /// A light's polygon count in the status text (see `info_lines`).
 fn light_polys(l: &reborn_core::scene::Light) -> i64 {
     use reborn_core::scene::LightKind as K;
@@ -3179,7 +3183,7 @@ impl App {
         // The first matrix of the original's own new object of each kind, as its saved record
         // has it (real/ns_*, sv_*: the second matrix is the identity in all of them): the
         // table above in doubles, with the rounding the original's quarter turns leave in the
-        // turned ones. Kinds without a capture (sphere, ellipsoid) and a stone are left out.
+        // turned ones.
         let made_m1: Option<[f64; 9]> = {
             const E: f64 = -2.5868196473766147e-14;
             let dec = |v: f32| format!("{v}").parse::<f64>().unwrap_or(v as f64);
@@ -3189,7 +3193,10 @@ impl App {
                 "2d Vdisk" | "2d Vface" => Some([1.0, 0.0, 0.0, 0.0, 4.0 * E, -1.0, 0.0, 1.0, 4.0 * E]),
                 "tuboid" => Some([E, 0.25, 0.0, -2.0, 8.0 * E, 0.0, -0.0, 0.0, 0.25]),
                 "torus" => Some([0.25, 0.0, 0.0, 0.0, E, -0.25, 0.0, 0.25, E]),
-                "cone" | "cylinder" => Some([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]),
+                // (real/ns_sph2: a new sphere, centre (0, 1, 0).)
+                "sphere" | "cone" | "cylinder" => Some([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]),
+                // (real/famsave, ns_ell2: the duck with a new ellipsoid, centre (0, 2, 0).)
+                "ellipsoid" => Some([1.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0]),
                 "cube" | "pyramid" => Some([2.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 2.0]),
                 _ => exact.map(|(c, _)| [dec(c[0][0]), dec(c[0][1]), dec(c[0][2]), dec(c[1][0]), dec(c[1][1]), dec(c[1][2]), dec(c[2][0]), dec(c[2][1]), dec(c[2][2])]),
             }
@@ -3372,6 +3379,16 @@ impl App {
         if let (Some(m1), Some(o)) = (made_m1, scene.objects.last()) {
             if let Some(x) = o.xform.as_ref().filter(|x| x.origin.x == 0.0 && x.origin.z == 0.0 && x.origin.y == y) {
                 self.made.push(Made { name: o.name.clone(), to_local: x.to_local, origin: x.origin, m1, t2: [0.0, y64, 0.0] });
+            }
+        }
+        // A new stone likewise: twice the identity and its builder's centre (real/ns_sto:
+        // (0.01355021438596049, 0.6360870194882333, 0.055286382301805825), where ours wrote
+        // (0.01355021446943283, 0.6360870003700256, 0.055286381393671036)).
+        if let Some(o) = scene.objects.last() {
+            if let (Shape::Mesh(m), Some(x)) = (&o.shape, &o.xform) {
+                if let Some(t2) = m.place64.filter(|p| glam_vec3(*p) == x.origin) {
+                    self.made.push(Made { name: o.name.clone(), to_local: x.to_local, origin: x.origin, m1: [2.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 2.0], t2 });
+                }
             }
         }
         self.selected = Some(scene.objects.len() - 1);

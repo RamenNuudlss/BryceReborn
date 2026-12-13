@@ -1035,7 +1035,7 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
     REBORN_NOSLABSAVE, REBORN_SLAB_POLYS6, REBORN_WIRE_SLABTOPGRID. Script:
     `create:water slab`, `planemenu:water plane` then `popup:Volume`.
   * **A new object is saved as the original saves it.** In the original's own saves of the
-    duck with one new object (real/ns_*, sv_*: 25 kinds) the record's first matrix holds the
+    duck with one new object (real/ns_*, sv_*: 28 kinds) the record's first matrix holds the
     whole shape, the second is the identity and the centre is a double (a plane's height
     1.0000012512588885), with a position key of the centre, a scale key of ones and an
     orientation key (0, 0, 0, 1). Ours kept the copied record's first matrix, put the rest
@@ -1043,12 +1043,13 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
     0.40000003576278687, height 1.2512589364632731e-06 for a slab's 1.251258888515885e-06).
     While a new object is still as it was made, ours now writes the original's values
     (`br3::save_as_made`; the table in `App::create`, with the rounding the original's
-    quarter turns leave, e.g. -1.0347278589506459e-13): for all 25 kinds the twelve doubles
+    quarter turns leave, e.g. -1.0347278589506459e-13): for all of them the twelve doubles
     of each matrix and centre equal the original's (`$TEMP/ui/madecmp.sh`), and ours' save
     opened again in ours against the new object is 0 pixels (the water and cloud planes and
     slabs differ in the small preview alone). Moved, turned or resized objects are saved
-    as before. Not covered: a plain sphere and an ellipsoid (no capture) and a stone's
-    centre (single precision). REBORN_NEWREC_M2: as before.
+    as before. A plain sphere, an ellipsoid (real/ns_sph2, ns_ell2) and a stone, whose
+    centre is its builder's in doubles (`MeshShape::place64`), are covered too: 28 kinds.
+    REBORN_NEWREC_M2: as before.
   * **A 2D disk is class "C3dCircle".** The original's saves of a new 2D disk have that
     class and the root tag 'circ' (real/ns_hdk, ns_vdk). Ours looked for a "C3dDisk", which
     no file has: the original's disks were left out when its files were opened (ours
