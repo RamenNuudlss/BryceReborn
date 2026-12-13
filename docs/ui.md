@@ -295,6 +295,20 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
     again, and after a save there is no question. Its look comes from the dialog file alone:
     the original's could not be captured (Revert has no key and the test rig's menu bar did
     not open). REBORN_REVERT_NOPROMPT: no question.
+    A new document is not a changed one and has no picture: in the original, after File >
+    New and Document Setup's OK, Escape shows the document white, Escape again the
+    wireframe, and Ctrl+N opens Document Setup with no question (real/newesc s3..s6). Ours
+    rendered the empty scene on Escape and asked. Now, pixels more than 16 levels from the
+    original: new document 228, after Escape 74, after two 228, New again 648 (the dialog's
+    digits); what is left on the plain new document is the Keyframe Indicator, dark in the
+    original there and grey in ours (not explained), and a few pixels of the camera's dotted
+    lines. REBORN_NEW_ESC_RENDER: Escape renders.
+    Document Setup opens centred the first time, panel at (443, 351) on a 1280 x 1024 screen,
+    and 16 px up and left of that, (427, 335), every time after: three times running on
+    duck (real/dset3) and again after File > New (real/newesc s2, s6). Animation Setup and
+    the save question open in the same place each time (real/aset3). Ours now does the
+    same: second and third opening against the original 293 pixels over 16 levels, as the
+    first (292, the digits). REBORN_DSET_NOSHIFT: always centred.
   * Dragging the trackball orbits the camera; the XY, XZ and YZ cross controls move it.
   * REBORN_SCRIPT ("create:sphere;pick:460,320;orbit:40,0;pan:5,5;tab:2;render") drives these
     steps headless together with REBORN_SNAPSHOT.

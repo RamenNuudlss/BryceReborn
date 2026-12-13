@@ -110,6 +110,10 @@ static QUIT_ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 /// Set by a save and cleared by whatever may change the document after it: while set, New, Open,
 /// Quit and Revert go ahead without their question (see `ask_save`).
 static UNCHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The document was made by File > New and has not been rendered: its picture is white.
+static NEW_BLANK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// How many times Document Setup has been opened.
+static DSET_SHOWN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// Whether the classic view area grows to fill the window (see set_layout); set when a real
 /// window opens, never for snapshots or REBORN_SCREEN.
@@ -1906,6 +1910,7 @@ impl App {
         // A document just opened counts as changed: the original asks to save on New straight
         // after opening duck or lighttut (real/nd_clean, real/dirty_b).
         UNCHANGED.store(false, std::sync::atomic::Ordering::Relaxed);
+        NEW_BLANK.store(false, std::sync::atomic::Ordering::Relaxed);
         let Some(path) = self.scene.clone() else {
             self.new_document();
             return;
@@ -1954,6 +1959,12 @@ impl App {
             self.selected = None;
         }
         self.rendered = false;
+        // A new document has no picture yet and is not a changed one: in the original, Escape
+        // then shows the document white and Escape again the wireframe, and Ctrl+N goes
+        // straight to Document Setup (real/newesc s4..s6). REBORN_NEW_ESC_RENDER: Escape
+        // renders, as before.
+        NEW_BLANK.store(true, std::sync::atomic::Ordering::Relaxed);
+        UNCHANGED.store(true, std::sync::atomic::Ordering::Relaxed);
         self.refresh();
     }
 
@@ -2256,6 +2267,11 @@ impl App {
             return;
         }
         self.rendered = !self.rendered;
+        if self.rendered && self.bitmap.is_none() && NEW_BLANK.load(std::sync::atomic::Ordering::Relaxed) && !reborn_core::envflag::flag("REBORN_NEW_ESC_RENDER") {
+            let (num, den) = RENDER_RES[self.render_res.min(RENDER_RES.len() - 1)];
+            let (w, h) = ((self.doc_res.0 * num / den).max(8), (self.doc_res.1 * num / den).max(8));
+            self.bitmap = Some((w, h, vec![[255, 255, 255, 255]; w * h]));
+        }
         self.stale = self.rendered && self.bitmap.is_some() && !reborn_core::envflag::flag("REBORN_ESC_RERENDER");
         if !self.rendered || self.stale {
             self.drop_hires();
@@ -4445,6 +4461,7 @@ impl App {
             }
             "dupl" => self.duplicate_selected(),
             "dset" | "ndoc" | "ndoc2" => {
+                DSET_SHOWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let new = cmd != "dset";
                 let cmd = if new { "ndoc" } else { cmd };
                 let doc_res = if new { (640, 480) } else { self.doc_res };
@@ -6378,6 +6395,14 @@ impl App {
             if let Some(p) = self.ws.palettes.get(1) {
                 return (p.x + 15, p.y + 5);
             }
+        }
+        // Document Setup opens centred the first time and 16 px up and left of that every time
+        // after: real duck, Ctrl+Alt+N three times, panel at (443, 351), (427, 335), (427, 335)
+        // (real/dset3; the same after File > New, real/newesc s2 and s6). Animation Setup and
+        // the save question stay where they were (real/aset3). REBORN_DSET_NOSHIFT: centred.
+        if (cmd == "dset" || cmd == "ndoc") && DSET_SHOWN.load(std::sync::atomic::Ordering::Relaxed) >= 2 && !reborn_core::envflag::flag("REBORN_DSET_NOSHIFT") {
+            let (x, y) = form_origin(w, h);
+            return (x - 16, y - 16);
         }
         form_origin(w, h)
     }
