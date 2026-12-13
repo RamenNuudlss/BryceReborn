@@ -1100,6 +1100,31 @@ pub fn default_document(template: &Writer) -> Option<Writer> {
     Some(w)
 }
 
+/// The settings of the document the original starts with when no scene is given, written over
+/// those of `default_document` (which are File > New's). The original's start-up document
+/// saved untouched (real/nsave1/empty.br3) differs from ours' built one in nine words of the
+/// settings block and nothing else that renders: 480 x 360 (words 0..3, 6, 7), the render flag
+/// word 0x23bf (word 14: 0x2000, the antialiasing sweep), and 1 in words 20 and 22 (normal
+/// antialiasing, which samples at the pixel's corner, and word 22, meaning not known). With them ours'
+/// document renders as the original's does (see docs/ui.md).
+pub fn start_document(w: &mut Writer) {
+    let doc = w.blocks.iter().find_map(|(&id, d)| {
+        if !(92..=416).contains(&d.len()) {
+            return None;
+        }
+        [false, true].into_iter().find(|&le| {
+            let rd = |o: usize| if le { le32(d, o) } else { be32(d, o) };
+            rd(56) & !0x6000 == 0x3bf && (16..=8192).contains(&rd(0)) && (16..=8192).contains(&rd(4))
+        }).map(|le| (id, le, d.clone()))
+    });
+    if let Some((id, le, mut d)) = doc {
+        for (k, v) in [(0usize, 480u32), (1, 360), (2, 480), (3, 360), (6, 360), (7, 480), (14, 0x23bf), (20, 1), (22, 1)] {
+            d[4 * k..4 * k + 4].copy_from_slice(&if le { v.to_le_bytes() } else { v.to_be_bytes() });
+        }
+        w.put_block(id, &d);
+    }
+}
+
 /// Scene files to borrow object templates from: REBORN_TEMPLATES, else the "scenes" folders next
 /// to the Bryce install. Only the user's own files are read; nothing is embedded in Bryce Reborn.
 pub fn library(bryce: &std::path::Path) -> Vec<Writer> {

@@ -1275,6 +1275,11 @@ pub struct Scene {
     /// The document renders its one sample per pixel through the pixel's corner (x, y) instead of the
     /// centre (Composite::sample_word 1: Bryce's sample mode 0).
     pub sample_corner: bool,
+    /// Words 20, 21 and 22 of the document settings block: the render menu's antialiasing level
+    /// (0 off, 1 normal, 2 fine art), spatial optimisation (0 off, 1 low, 2 high), and a word
+    /// the original's start-up document has 1 in and File > New's 0 (not Report Render Time,
+    /// which is the session's). None without a settings block.
+    pub render_opts: Option<[u32; 3]>,
     /// The document's sample mode is 5 (Composite::sample_word 2): a 4 x 4 grid jittered by rand() (see
     /// render::Scene::render_pixel).
     pub jitter_grid: bool,

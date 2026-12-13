@@ -113,6 +113,12 @@ static UNCHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 /// The document was made by File > New and has not been rendered: its picture is white.
 static NEW_BLANK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The Pictures window is up for a 2D picture just made with the Create palette's icon.
+/// The picture shown came from the Render command (Ctrl+R), not the Render button or Escape.
+static MENU_RENDER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Set while File > New builds its document: the render menu's settings stay the session's.
+static KEEP_OPTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Set while the start-up document is being built (see `App::new_document`).
+static START_DOC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static PICT_NEW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The highest number given to a new object of each name in the open document.
 static NAME_SEQ: std::sync::Mutex<std::collections::BTreeMap<String, usize>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
@@ -1918,8 +1924,18 @@ impl App {
         UNCHANGED.store(false, std::sync::atomic::Ordering::Relaxed);
         NEW_BLANK.store(false, std::sync::atomic::Ordering::Relaxed);
         NAME_SEQ.lock().unwrap().clear();
+        MENU_RENDER.store(false, std::sync::atomic::Ordering::Relaxed);
         let Some(path) = self.scene.clone() else {
+            START_DOC.store(!reborn_core::envflag::flag("REBORN_START_640") && !reborn_core::envflag::flag("REBORN_START_OLDWORDS"), std::sync::atomic::Ordering::Relaxed);
             self.new_document();
+            START_DOC.store(false, std::sync::atomic::Ordering::Relaxed);
+            // Report Render Time belongs to the session, not the file: ticked when the
+            // original starts without a scene, and still after File > New and File > Open
+            // (real/rmenu1, rmenu2, rmenu3); unticked when it starts with a scene (duck,
+            // real/wrend2: the water file, whose words match the start-up document's).
+            if !reborn_core::envflag::flag("REBORN_DOC_OPTS_OLD") {
+                self.report_time = true;
+            }
             // Started without a scene, the original's document is 480 x 360 on every screen
             // size tried (800 x 600, 1024 x 768, 1280 x 1024, 1600 x 1200: real/nofile*), is
             // white after Escape, and New and Open ask nothing (real/nofile s1, s3, s5): a
@@ -1990,7 +2006,9 @@ impl App {
         self.scene_data = None;
         self.selected = None;
         self.also.clear();
+        KEEP_OPTS.store(true, std::sync::atomic::Ordering::Relaxed);
         self.new_document();
+        KEEP_OPTS.store(false, std::sync::atomic::Ordering::Relaxed);
         if self.scene_data.is_none() {
             self.create("ground plane");
             self.selected = None;
@@ -2003,6 +2021,7 @@ impl App {
         NEW_BLANK.store(true, std::sync::atomic::Ordering::Relaxed);
         UNCHANGED.store(true, std::sync::atomic::Ordering::Relaxed);
         NAME_SEQ.lock().unwrap().clear();
+        MENU_RENDER.store(false, std::sync::atomic::Ordering::Relaxed);
         self.refresh();
     }
 
@@ -2016,7 +2035,14 @@ impl App {
         // before (see `br3write::default_document`).
         let built = if reborn_core::envflag::flag("REBORN_NEWDOC_STRIP") { None } else { reborn_core::br3write::default_document(t) };
         let w = match built {
-            Some(w) => w,
+            // The start-up document's own settings (br3write::start_document).
+            // REBORN_START_OLDWORDS: File > New's, as before.
+            Some(mut w) => {
+                if START_DOC.load(std::sync::atomic::Ordering::Relaxed) {
+                    reborn_core::br3write::start_document(&mut w);
+                }
+                w
+            }
             None => {
                 let Some(mut w) = reborn_core::br3write::Writer::new(t.serialize()) else { return };
                 reborn_core::br3write::strip_scene(&mut w);
@@ -2024,6 +2050,10 @@ impl App {
             }
         };
         self.scene = None;
+        // REBORN_NEWDOC_DUMP=<path>: the new document's bytes, written there (measuring tool).
+        if let Ok(p) = std::env::var("REBORN_NEWDOC_DUMP") {
+            std::fs::write(p, w.serialize()).ok();
+        }
         self.load_bytes(w.serialize());
         self.deleted.clear();
     }
@@ -2115,6 +2145,18 @@ impl App {
                 }
                 self.orig_floor = imp.scene.sky.diffuse_floor;
                 self.deleted.clear();
+                // The render menu's AntiAliasing and Spatial Optimization ticks are the opened
+                // document's words 20 and 21: the original's start-up document and the water
+                // file saved from it have 1, 1 and show [Normal Quality] and Low, whether
+                // started with the file or opened in a session (real/rmenu1, wrend2, rmenu3);
+                // duck has 0, 0 and shows the two Offs. File > New keeps the session's (after
+                // New the menu still shows Normal and Low, real/rmenu2, though New's own
+                // document has 0 in word 20), so a new document does not take them. Ours
+                // showed the Offs for every document. REBORN_DOC_OPTS_OLD: as before.
+                if let Some(o) = imp.scene.render_opts.filter(|_| !reborn_core::envflag::flag("REBORN_DOC_OPTS_OLD") && !KEEP_OPTS.load(std::sync::atomic::Ordering::Relaxed)) {
+                    self.doc_aa = o[0].min(2) + 1;
+                    self.opts.spatial = o[1].min(2) as usize;
+                }
                 // Document and render resolution from the file's settings block.
                 if let Some((w, h)) = imp.doc_size {
                     self.doc_res = (w as _, h as _);
@@ -2179,6 +2221,13 @@ impl App {
         // real/ow_lighttut s0). The name and size come with the first Escape or render.
         // REBORN_OPEN_INFO: name and size at once, as before.
         if self.rendered && JUST_OPENED.load(std::sync::atomic::Ordering::Relaxed) && !reborn_core::envflag::flag("REBORN_OPEN_INFO") {
+            return Vec::new();
+        }
+        // A render begun by Ctrl+R leaves no text either: duck and the start-up document,
+        // at full and at half render resolution (real/crst2, crst3, erend1, wrend2), where
+        // the Render button and Escape show the name and size (real/crender, wrend2 s7).
+        // REBORN_KEYRENDER_INFO: name and size, as before.
+        if self.rendered && MENU_RENDER.load(std::sync::atomic::Ordering::Relaxed) && !reborn_core::envflag::flag("REBORN_KEYRENDER_INFO") {
             return Vec::new();
         }
         if self.rendered && !reborn_core::envflag::flag("REBORN_INFO_NORENDER") {
@@ -2308,6 +2357,7 @@ impl App {
     /// REBORN_ESC_RERENDER: the scene is rendered afresh instead. REBORN_NOESCTOGGLE: Escape
     /// does nothing here, as before.
     fn toggle_render(&mut self) {
+        MENU_RENDER.store(false, std::sync::atomic::Ordering::Relaxed);
         if self.scene_data.is_none() {
             return;
         }
@@ -3559,6 +3609,8 @@ impl App {
             if axiom {
                 let pick = |n: usize| {
                     let k = AXIOM.with(|a| a.borrow_mut().as_mut().map_or(0, |r| r.pick(n)));
+                    // REBORN_PLANE_PICK=<k>: this entry of the library (measuring tool).
+                    let k = std::env::var("REBORN_PLANE_PICK").ok().and_then(|v| v.parse::<usize>().ok()).filter(|&v| v < n).unwrap_or(k);
                     if reborn_core::envflag::flag("REBORN_STONE_LOG") {
                         eprintln!("plane preset {k} of {n}");
                     }
@@ -3569,6 +3621,10 @@ impl App {
                     if let Some(o) = scene.objects.last_mut() {
                         o.material = m;
                         place_preset(o);
+                        if reborn_core::envflag::flag("REBORN_STONE_LOG") {
+                            let m = &o.material;
+                            eprintln!("plane material: diffuse {:.3} ambient {:.3} spec {:.3} refl {:.3} trans {:.3} ior {:.2} spec_color {:.3?} amb_color {:.3?} shin {:.2} bump {:?} texture {:?}", m.diffuse, m.ambient, m.specular, m.reflection, m.transparency, m.ior, m.specular_color, m.ambient_color, m.shininess, m.bump.is_some(), std::mem::discriminant(&m.texture));
+                        }
                     }
                 }
             }
@@ -4379,7 +4435,10 @@ impl App {
                 // Preferences ▸ Save image with scene: a render alongside, named like the scene.
                 if let (true, Some(scene)) = (self.prefs.image_with_scene, &self.scene_data) {
                     let (w, h) = self.doc_res;
-                    let rgb = scene.render(&RenderSettings { width: w, height: h, aa: self.doc_aa.max(1) as usize, max_depth: reborn_core::render::bryce_max_depth() });
+                    // Normal antialiasing is the tracer's own sweep (aa 1); only Fine Art
+                    // supersamples. REBORN_AA_SUPER: 2 x 2 for Normal too, as before.
+                    let aa = if self.doc_aa == 2 && !reborn_core::envflag::flag("REBORN_AA_SUPER") { 1 } else { self.doc_aa.max(1) as usize };
+                    let rgb = scene.render(&RenderSettings { width: w, height: h, aa, max_depth: reborn_core::render::bryce_max_depth() });
                     write_png(&dest.with_extension("png"), w, h, &rgb).ok();
                 }
                 self.prefs.last_scene = Some(dest.display().to_string());
@@ -4470,6 +4529,7 @@ impl App {
             "ndoc" if !reborn_core::envflag::flag("REBORN_NEWDOC_NOPROMPT") && self.ask_save("ndoc2") => {}
             "rndr" | "crnd" => {
                 self.rendered = true;
+                MENU_RENDER.store(true, std::sync::atomic::Ordering::Relaxed);
                 self.render_doc();
                 if let Some(w) = &self.window {
                     w.request_redraw();
@@ -10471,6 +10531,7 @@ impl ApplicationHandler for App {
                     }
                     if name.contains("render") {
                         self.rendered = true;
+                        MENU_RENDER.store(false, std::sync::atomic::Ordering::Relaxed);
                         self.render_doc();
                         if let Some(w) = &self.window {
                             w.request_redraw();

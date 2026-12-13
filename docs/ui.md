@@ -317,6 +317,31 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
     asked to save. Whole screen against the original, pixels over 16 levels: at start
     285,552 -> 0, after Escape 461,053 -> 0 at all four screen sizes; Document Setup 643
     (field digits). REBORN_START_640: as before.
+    Its settings are not File > New's. Saved untouched (real/nsave1/empty.br3), its document
+    block differs from the one ours built from File > New's (real/nd_save) in nine words:
+    480 x 360 (words 0..3, 6, 7), the render flag word 0x23bf (word 14; 0x2000 is the
+    antialiasing sweep), and 1 in words 20 and 22. Nothing else that renders differs: ours'
+    built document with those nine words set renders the same as ours renders the
+    original's file, and both are within one level of the original's own render (223
+    pixels). Before, the start-up document rendered without the sweep and sampled at the
+    pixel centre instead of its corner: 64,608 pixels off the original's render, a water
+    plane with a radial light 1,669 pixels over 16 levels at the picture's edge; now 0 and 0.
+    REBORN_START_OLDWORDS: File > New's words, as before.
+    The render menu (the triangle by the Render button, real/rmenu1..3, wrend2):
+    AntiAliasing and Spatial Optimization show the opened document's words 20 and 21 (0
+    Off, 1 [Normal Quality] / Low, 2 Fine Art / High): the start-up document and files saved
+    from it show Normal and Low, duck the two Offs; File > New keeps whatever the session had.
+    Report Render Time belongs to the session: ticked when the program starts without a
+    scene and still after New and Open, unticked when it starts with a scene, whatever the
+    file's words. Ours showed the two Offs and no tick for every document.
+    REBORN_DOC_OPTS_OLD: as before. Normal antialiasing renders with the sweep alone; ours
+    also took 2 x 2 samples a pixel there (REBORN_AA_SUPER: as before).
+    After Ctrl+R the status text is empty, on duck and on the start-up document, at full and
+    half render resolution (real/crst2, crst3, erend1); the Render button and Escape into
+    the render show the name and size (real/crender, wrend2 s7). Ours showed them after
+    Ctrl+R too. REBORN_KEYRENDER_INFO: as before. With Report Render Time ticked the original
+    opens its Render Report window (reportrender.dat) over the picture after each render;
+    ours does not yet.
     Only a changed document asks. The program tests bit 0 of the document's flag word (Bryce
     3D.exe 0x43aa0f for New: set, the question; clear, Document Setup). A file just opened
     has it set (duck and lighttut ask straight after opening, real/nd_clean and real/dirty_b);
@@ -1622,8 +1647,12 @@ the Create palette (785, 295), then the light's E button (709, 575): `real/ll/s2
   the light, the sphere and nothing selected), whole screen, pixels over 16 levels: 57 to
   217 before, 0 in eight and 1 in one now. Names seen: "Radial Light 1", "Spotlight 1",
   "Radial Light 2", "Square Spotlight 1"; a water plane then is "Plane 2".
-  REBORN_WIRE_NEWLIGHTSLAST: after everything, as before. Open: the small preview with new
-  lights over a water plane is much brighter in ours (2,297 pixels of it).
+  REBORN_WIRE_NEWLIGHTSLAST: after everything, as before. The small preview of a new water
+  plane differed by 2,268 pixels only because the preset picked follows the session's
+  random generator, seeded from the machine's uptime (index 22 in the original's session,
+  23 in ours); with the same seed (REBORN_RNG_SEED) it is 0 pixels over 16 levels, with and
+  without lights, and the original's saved water plane opened in ours matches it to the
+  pixel.
 * A new object's number never goes back while the document is open: an ellipsoid made, undone
   and made again is "Sphere 2"; after Sphere 1 and 2, with Sphere 2 deleted, the next is
   "Sphere 3" and the one after "Sphere 4"; a cube then is "Cube 1" (real/keyind2 s3,
