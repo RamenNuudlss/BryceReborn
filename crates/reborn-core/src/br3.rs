@@ -311,6 +311,15 @@ impl Composite {
     }
 
     pub fn objects(&self) -> Vec<RawObject> {
+        let mut out = self.objects_by_slot();
+        out.sort_by_key(|o| o.id);
+        out
+    }
+
+    /// The records class by class, each class's in the order of its instance list's slots,
+    /// which is the order Bryce holds them in once loaded (a preset library's materials:
+    /// see reborn-app's `objlib::mat_file_preset`).
+    pub fn objects_by_slot(&self) -> Vec<RawObject> {
         let mut out = Vec::new();
         for (class, _, list) in self.classes() {
             // A square spotlight's class is in the file's registry as "C3dPyrLightType": real
@@ -339,7 +348,6 @@ impl Composite {
                 out.push(RawObject { class: class.clone(), name: name.unwrap_or_default(), id: ib, ptr: be32(e, 0), data: data.to_vec() });
             }
         }
-        out.sort_by_key(|o| o.id);
         out
     }
 }

@@ -968,6 +968,49 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
     the lying cylinder's box dips 2.07e-13 below it (the rounding in its turned matrix, kept
     in ours) and its lower handles are rings; a new cube's, at 0 exactly, are solid and turn
     into rings when it is nudged down (real/hol1). REBORN_WIRE_RING1E4.
+* **Planes and 2D shapes from the Create palette.** The same sweep for the water, cloud and
+  ground planes and the four 2D icons (`$TEMP/ui/newsweep3.sh`, real/ns_wa2, ns_cld, ns_gn2,
+  ns_hdk, ns_hfa, ns_vdk, ns_vfa). Before: 37,849 / 31,041 pixels for the planes, 3,269 and
+  2,881 for the flat disk and face.
+  Now the ground plane and all four 2D shapes are 0 pixels; the water and cloud planes are 0
+  outside the small preview (1,337 and 1,998 there, the look of their materials: below).
+  * **Which icon a click belongs to.** Of overlapping elements the one drawn on top takes
+    the pointer: among an element's children the higher priority, then the later one (the
+    cloud plane, priority 1, over the water and ground planes' rectangles; the brickoid over
+    the cube; the torus over the squashed sphere; the picture over the standing disk). The
+    original's click at eight overlap points, told by the record it made (real/ns_wat,
+    ns_gnd, ns_ov1 .. ov5). Before, the smallest rectangle won. Elements that are not
+    siblings are still told apart by size. REBORN_HIT_SMALLEST.
+  * **Names.** "Plane 2" for any of the three planes in the duck (planes count by kind: its
+    Water Plane 1 is the first), "2D Disk 1", "2D Face 1".
+  * **Placement** (the saved record's first matrix and centre): water plane (0.4, 1, 0.4) at
+    height 1, cloud plane the same at 4, ground plane (0.8, 1, 0.8) at 1/1024; flat disk and
+    face at 0.25; standing ones turned local y to -z at 1. Each new plane is raised by
+    rand() / 32767 thousandths (Bryce 3D.exe 0x4196aa: the first of a session by 41 / 32767,
+    saved heights 1.0000012512588885 and 0.000977813758888516). REBORN_PLANE_NOJITTER.
+    Not known: what 0x419410 tests before a water plane is made (when it returns 0 the plane
+    goes one unit lower; in the duck it does not).
+  * **Family and material.** A water plane joins family 2 (217, 31, 255) and a cloud plane
+    family 8 (202, 208, 132), shown by the button column's swatch; a water plane wears a
+    random preset of Waters&Liquids.mat and a cloud plane one of Clouds&Fogs.mat, picked by
+    the session generator the stones use, without the stone's four steps first (0x419649,
+    0x419805; gdb real/rng_wat, rng_cld: seed 164387290, one step, index 23 of 30). With
+    REBORN_RNG_SEED=164387290 ours picks the same two: "Backyard Pool" and "Lint". A ground
+    plane stays grey in the default family. REBORN_PLANE_GREY.
+  * **A library's presets count by the material class's slots**, not by record order: the
+    list the pick indexes, read with gdb (real/rng_wat2), has Waters&Liquids' materials as
+    block ids ..., 161, 313, 321, 329, 337, 345, 353, 473, 503, 207, 253, 309, 573. The
+    stones' library has both orders alike. `cargo run --example presetdescr -- <file.mat>`
+    lists both. REBORN_PRESET_FILEORDER.
+  * **2D wire.** A 2D disk is its rim alone (32 segments from +z towards +x, 16 when
+    selected) and a 2D face its four edges (gdb: real/seg_hdkA, seg_hdkN, seg_hfaA). Before,
+    the disk had a cross and the face both diagonals. REBORN_WIRE_2DCROSS.
+  * **The button column keeps seven buttons' room above the document's bottom** however few
+    it shows (the ground plane's five: 28 px under the last; raised by Page Up one and four
+    times, ours against the original 0 pixels: real/gp1, gp4). REBORN_CHIC_CLAMPN.
+  Not done: the small preview of the water and cloud presets is not the original's pixel
+  for pixel (the waves' bump and the cloud's streaks: the renderer, not the palette); a new
+  plane's preset material is saved through the template's material, without its textures.
   Not done: a new object is still saved with the template's first matrix and its own
   placement in the second, where the original keeps the creation matrix in the first.
   A new light's falloff is the one the original saves (record flags 0x1100 for radial, spot

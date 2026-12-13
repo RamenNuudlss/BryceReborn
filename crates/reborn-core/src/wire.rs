@@ -1110,6 +1110,30 @@ fn outline_n(shape: &Shape, N: usize) -> Vec<(Vec3, Vec3)> {
                 }
             }
         }
+        // The 2D disk is its rim alone, 32 segments from +z towards +x, and the 2D face its four
+        // edges from (-1, 1) round by (1, 1), (1, -1) and (-1, -1) (x, z of a shape 2 across):
+        // the segments real Bryce 3D hands its line drawer for a new 2D Disk (vtable 0x627eb0)
+        // and a new 2D Face (0x62b2c0), read with gdb (real/seg_hdkA, seg_hfaA: 32 and 4).
+        // Before, the disk had a cross through its centre and the face both diagonals, which the
+        // original does not draw (real/ns_hdk, ns_hfa). REBORN_WIRE_2DCROSS: with them.
+        // The selected disk has 16 segments, from +z the same way (real/seg_hdkN, read while
+        // it was selected), as the other round primitives halve (`WireStyle::half_res`).
+        Shape::Disk if !crate::envflag::flag("REBORN_WIRE_2DCROSS") => {
+            let n = N.clamp(4, 32);
+            let at = |k: usize| {
+                let t = std::f32::consts::FRAC_PI_2 - (k % n) as f32 * std::f32::consts::TAU / n as f32;
+                Vec3::new(t.cos() * 0.5, 0.0, t.sin() * 0.5)
+            };
+            for k in 0..n {
+                s.push((at(k), at(k + 1)));
+            }
+        }
+        Shape::Square if !crate::envflag::flag("REBORN_WIRE_2DCROSS") => {
+            let c = [Vec3::new(-0.5, 0.0, 0.5), Vec3::new(0.5, 0.0, 0.5), Vec3::new(0.5, 0.0, -0.5), Vec3::new(-0.5, 0.0, -0.5)];
+            for k in 0..4 {
+                s.push((c[k], c[(k + 1) % 4]));
+            }
+        }
         Shape::Disk => {
             ring(&mut s, &|t| Vec3::new(t.cos() * 0.5, 0.0, t.sin() * 0.5), 32);
             s.push((Vec3::new(-0.5, 0.0, 0.0), Vec3::new(0.5, 0.0, 0.0)));

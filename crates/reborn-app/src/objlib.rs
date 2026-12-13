@@ -493,11 +493,30 @@ impl ObjLib {
     }
 }
 
-/// The material of preset `pick(count)` (0-based, file order) of a Bryce .mat library and how
-/// many presets it holds. Used for new stones (main.rs `create`).
+/// The material of preset `pick(count)` (0-based) of a Bryce .mat library and how many presets
+/// it holds. Used for new stones and planes (main.rs `create`).
+///
+/// The presets count in the order of the material class's instance slots, not of the records:
+/// gdb at Bryce 3D.exe's pick (0x41d374, real/rng_wat2) shows the Waters&Liquids list it indexes
+/// as 60-byte slots (pointer, two block ids, ...) whose block ids run 25, 37, ..., 161, 313, 321,
+/// 329, 337, 345, 353, 473, 503, 207, 253, 309, 573: the file's material slots as they stand,
+/// where the records in id order put 207, 253 and 309 before 313. Index 23 is so the material
+/// 353 ("Backyard Pool", texture BumpWaves6), the one a new water plane has in the original's
+/// save (real/ns_wa2), where in record order it was 337. In Clouds&Fogs.mat slot 23 is the
+/// preset "Lint", texture LowSmogg2, as in the original's new cloud plane (real/ns_cld); its
+/// material is stored after later presets' in the file, so the record ranges missed it too.
+/// REBORN_PRESET_FILEORDER: record order, as before.
 pub fn mat_file_preset(path: &std::path::Path, pick: impl Fn(usize) -> usize) -> Option<(reborn_core::material::Material, usize)> {
     let bytes = std::fs::read(path).ok()?;
     let c = reborn_core::br3::Composite::parse(bytes.clone()).ok()?;
+    if !reborn_core::envflag::flag("REBORN_PRESET_FILEORDER") {
+        let slots = c.objects_by_slot();
+        let descr: std::collections::HashSet<u32> = slots.iter().filter(|o| o.class == Kind::Materials.desc_class()).map(|o| o.ptr).collect();
+        let mats: Vec<u32> = slots.iter().filter(|o| o.class == "C3dBaseMaterial" && descr.contains(&o.ptr)).map(|o| o.id).collect();
+        let n = mats.len();
+        let id = *mats.get(pick(n))?;
+        return Some((reborn_core::br3::preset_material(bytes, id)?, n));
+    }
     let objs = c.objects();
     let mut ranges = Vec::new();
     let mut last_desc = 0;

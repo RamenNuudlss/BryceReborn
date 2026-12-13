@@ -820,9 +820,34 @@ impl Workspace {
             // blank"). REBORN_HIT_FIRST: the first element in file order, as before.
             let first = reborn_core::envflag::flag("REBORN_HIT_FIRST");
             let mut best: Option<(i64, usize)> = None;
+            // Of the elements under the point, the one drawn on top takes it: the highest
+            // priority, then the last in the palette's order. Real Bryce 3D, the Create palette's
+            // overlapping icons, told apart by the record the click makes (real/ns_*): (403, 290)
+            // and (433, 290) make a cloud plane (priority 1) though they lie in the water and the
+            // ground plane's rectangles too; (418, 297) the ground plane, not the water plane
+            // before it; (633, 292) the brickoid, not the cube; (560, 287) the torus, not the
+            // squashed sphere; (750, 290) the flat 2D face, not the picture before it; (725, 274)
+            // and (730, 291) open the picture, not the 2D disks before it. Before, the smallest
+            // rectangle won: the water plane, the ground plane and the standing disk at the
+            // first, second and seventh of those. REBORN_HIT_SMALLEST: the smallest, as before.
+            // What is on top is told by the priority an element has in its parent's child list
+            // (the cloud plane 1 among the Create palette's 0s; the time palette's scrubber 1280
+            // over its guides' 272 and 273), as the element tree draws them.
+            let topmost = !reborn_core::envflag::flag("REBORN_HIT_SMALLEST");
+            // Only siblings are compared this way; between an element and one inside another
+            // (the view control and its perspective toggle), the smaller still wins.
+            let cprio: std::collections::HashMap<&str, (&str, i32)> = p.ui.esets.iter().flat_map(|(par, v)| v.iter().map(move |c| (c.name.as_str(), (par.as_str(), c.priority)))).collect();
             let mut take = |ei: usize, r: &reborn_core::ui::Rect| -> bool {
                 let area = (r.right - r.left) as i64 * (r.bottom - r.top) as i64;
-                if best.is_none_or(|(a, _)| area < a) {
+                let of = |k: usize| cprio.get(p.ui.elements[k].name.as_str()).copied().unwrap_or(("", 0));
+                let better = match best {
+                    None => true,
+                    Some((a, bi)) => {
+                        let ((pa, qa), (pb, qb)) = (of(ei), of(bi));
+                        if topmost && pa == pb { (qa, ei) > (qb, bi) } else { area < a }
+                    }
+                };
+                if better {
                     best = Some((area, ei));
                 }
                 first
@@ -2457,7 +2482,15 @@ impl App {
         // anchor corner 13 px above the view and the column's first chiclet at y 317, the
         // document's top + 5 (one capture). REBORN_CHIC_TOP2: 2 px, as before.
         let top = if reborn_core::envflag::flag("REBORN_CHIC_TOP2") { 2 } else { 5 };
-        let y = if off { dy + 5 } else { (cy + 1).min(dy + dh - 2 - 15 - (n - 1) * 13).max(dy + top) };
+        // The column is kept above the document's bottom as if it had seven buttons, however
+        // few it shows: a new ground plane's five (real/ns_gn2) start 95 px above the bottom,
+        // 28 px left under the last, where the corner would put them 9 px lower; raised by
+        // Page Up the column follows the corner again, 17 px for the first half unit and 25 or
+        // 26 for each one after (real/gp1, gp4). The umbrella group's seven end 2 px above the
+        // bottom (above). Before, the room kept was that of the buttons shown.
+        // REBORN_CHIC_CLAMPN: as before.
+        let room = if reborn_core::envflag::flag("REBORN_CHIC_CLAMPN") { n } else { n.max(7) };
+        let y = if off { dy + 5 } else { (cy + 1).min(dy + dh - 2 - 15 - (room - 1) * 13).max(dy + top) };
         let mut fam = if light.is_some() { [252, 239, 7] } else { first.and_then(|o| o.wire).unwrap_or([85, 85, 85]) };
         // Objects of different families selected together: the swatch is (0, 1, 0) (real/marq s5,
         // the grey skull and the magenta water plane). REBORN_FAMILY_FIRST: the first one's.
@@ -2955,6 +2988,17 @@ impl App {
                 "squashed pyramid" => Some((d(2.0, 0.5, 2.0), 0.25)),
                 "stretched cone" => Some((d(0.5, 2.0, 1.0), 2.0)),
                 "squashed cone" => Some(([[0.5, 0.0, 0.0], [0.0, 0.0, -2.0], [0.0, 0.5, 0.0]], 0.5)),
+                // Planes and 2D shapes likewise (real/ns_wa2, ns_gn2, ns_cld, ns_hdk, ns_hfa,
+                // ns_vdk, ns_vfa): a water plane at height 1 and a cloud plane at 4, both
+                // (0.4, 1, 0.4); a ground plane at 1/1024, (0.8, 1, 0.8); the flat disk and face
+                // a unit matrix at 0.25; the standing ones turned up (local y to -z) at 1.
+                // Before: the water plane at 0.2, the cloud plane at 12, the ground plane at 0,
+                // all at a unit matrix; the flat shapes at 0.01.
+                "water plane" => Some((d(0.4, 1.0, 0.4), 1.0)),
+                "cloud plane" => Some((d(0.4, 1.0, 0.4), 4.0)),
+                "ground plane" => Some((d(0.8, 1.0, 0.8), 1.0 / 1024.0)),
+                "2d Hdisk" | "2d Hface" => Some((d(1.0, 1.0, 1.0), 0.25)),
+                "2d Vdisk" | "2d Vface" => Some(([[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]], 1.0)),
                 _ => None,
             }
         };
@@ -2980,6 +3024,19 @@ impl App {
             _ => scale.y * 0.5,
         };
         let y = exact.map_or(y, |e| e.1);
+        // A new plane is raised by rand() / 32767 thousandths of a unit, so that two of them
+        // never lie in one another: Bryce 3D.exe 0x4196aa..0x4196d1 (the C library's rand()
+        // times 3.0518509e-5 times -0.001, taken from the height). The first plane of a session
+        // gets rand() = 41: the original's saved heights are 1.0000012512588885,
+        // 4.0000012512588885 and 0.000977813758888516 = 1/1024 + 1.2512588885e-6 (real/ns_wa2,
+        // ns_cld, ns_gn2). Ours keeps the same generator from the same start (seed 1); what
+        // else in the original draws from it during a session is not known.
+        // REBORN_PLANE_NOJITTER: the plain height.
+        let y = if exact.is_some() && matches!(name, "water plane" | "cloud plane" | "ground plane") && !reborn_core::envflag::flag("REBORN_PLANE_NOJITTER") {
+            (y as f64 + msvc_rand() as f64 * 3.051850947599719e-05 * 0.001) as f32
+        } else {
+            y
+        };
         // Bryce names a new object after its class: a new ellipsoid in the duck scene, which has one
         // sphere, is "Sphere 2" (real Object Attributes capture). REBORN_OLDNAMES: the palette name.
         // Likewise "Pyramid 1", "Cone 1" and "Cylinder 1" (real captures real/new_*); the variants of
@@ -2993,6 +3050,12 @@ impl App {
                 "cone" | "squashed cone" | "stretched cone" => "Cone",
                 "pyramid" | "squashed pyramid" | "stretched pyramid" => "Pyramid",
                 "cube" | "brickoid" | "stretched cube" => "Cube",
+                // "Plane 2" for any of the three planes in the duck, which has a Water Plane 1;
+                // "2D Disk 1" and "2D Face 1" (real/nw_wat, nw_hdk, nw_hfa status lines and the
+                // saved records' names). REBORN_NEW_OLDSHAPES: the palette names, as before.
+                "ground plane" | "water plane" | "cloud plane" if exact.is_some() => "Plane",
+                "2d Hdisk" | "2d Vdisk" if exact.is_some() => "2D Disk",
+                "2d Hface" | "2d Vface" if exact.is_some() => "2D Face",
                 "tuboid" if exact.is_some() => "Cylinder",
                 "torus" | "tuboid" => "Torus",
                 // "Stone 1" in the real status line and Object Attributes (real/stone2..8).
@@ -3001,6 +3064,8 @@ impl App {
             }
         };
         let n = scene.objects.iter().filter(|o| o.name.starts_with(label)).count() + 1;
+        // Planes count by kind, not by name: the duck's one plane is "Water Plane 1".
+        let n = if label == "Plane" { scene.objects.iter().filter(|o| matches!(o.shape, Shape::Plane { .. })).count() + 1 } else { n };
         // Preferences ▸ Create objects in view: centre new objects where the camera looks.
         let at = if self.prefs.create_in_view && !matches!(shape, Shape::Plane { .. }) {
             let c = &scene.camera;
@@ -3096,6 +3161,48 @@ impl App {
                 if let Some(o) = scene.objects.last_mut() {
                     o.material = m;
                 }
+            }
+        }
+        // A new water plane wears a material from Bryce's Waters&Liquids.mat library and a new
+        // cloud plane one from Clouds&Fogs.mat, picked as a stone's is (Bryce 3D.exe 0x419649
+        // and 0x419805 call the pick 0x41d1f0 with libraries 3 and 4; a stone's call passes 2)
+        // but without the stone's four steps first: gdb on the first plane of two sessions
+        // (real/rng_wat, rng_cld) shows the generator at its seed (164387290, 1, 1), one step,
+        // and index 23 of 30. They also join families: the water plane family 2, (217, 31, 255),
+        // and the cloud plane family 8, (202, 208, 132) (record words 0x1dc and 0x1e0 of the
+        // original's saves, real/ns_wa2 and ns_cld; the button column's swatch shows them). A
+        // new ground plane has neither (real/ns_gn2: family 0, no texture). Before, all three
+        // were the default grey in the default family. Without Axiom.dll's table the material
+        // stays the default. REBORN_PLANE_GREY: as before.
+        let plane_lib = match name {
+            "water plane" => Some(("Waters&Liquids.mat", 2usize)),
+            "cloud plane" => Some(("Clouds&Fogs.mat", 8)),
+            _ => None,
+        };
+        if let Some((file, fam)) = plane_lib.filter(|_| exact.is_some() && !reborn_core::envflag::flag("REBORN_PLANE_GREY")) {
+            let axiom = AXIOM.with(|a| {
+                let mut a = a.borrow_mut();
+                if a.is_none() {
+                    *a = reborn_core::axiom_rng::AxiomRng::from_dll(&self.bryce.join("Axiom.dll"), *RNG_SEED.get_or_init(time_get_time));
+                }
+                a.is_some()
+            });
+            if axiom {
+                let pick = |n: usize| {
+                    let k = AXIOM.with(|a| a.borrow_mut().as_mut().map_or(0, |r| r.pick(n)));
+                    if reborn_core::envflag::flag("REBORN_STONE_LOG") {
+                        eprintln!("plane preset {k} of {n}");
+                    }
+                    k
+                };
+                if let Some((m, _)) = objlib::mat_file_preset(&self.bryce.join("Presets").join(file), pick) {
+                    if let Some(o) = scene.objects.last_mut() {
+                        o.material = m;
+                    }
+                }
+            }
+            if let Some(o) = scene.objects.last_mut() {
+                o.wire = Some(family::COLOURS[fam]);
             }
         }
         self.selected = Some(scene.objects.len() - 1);
@@ -9823,6 +9930,16 @@ fn lab_fit_centre(scene: &reborn_core::scene::Scene, cam: &reborn_core::scene::C
     }
     c
 }
+/// The C library's rand() as the original's runtime has it (seed 1; seed = seed * 214013 +
+/// 2531011; the result bits 16..30), whose first value is the 41 seen in the original's first
+/// new plane (see `create`).
+fn msvc_rand() -> u32 {
+    static SEED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+    let s = SEED.load(std::sync::atomic::Ordering::Relaxed).wrapping_mul(214013).wrapping_add(2531011);
+    SEED.store(s, std::sync::atomic::Ordering::Relaxed);
+    (s >> 16) & 0x7fff
+}
+
 /// Bryce seeds its session generator with timeGetTime() when it starts (0x509ae0); ours takes the
 /// same reading at start. REBORN_RNG_SEED fixes it (5822586 replays real/matrng's session).
 static RNG_SEED: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
