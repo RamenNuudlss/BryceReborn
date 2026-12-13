@@ -1035,9 +1035,17 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
     CreatePopupMenu is reached from 0x40b9cd, real/hbt). 150 to 167 ms by where the press
     falls in a tick; ours waited 100 ms. Press lengths under Wine do not show it (0.15 s
     opened the menu once, 0.13 to 0.16 s did not in another run, real/hold3, hold4).
+    Alt and a click makes the slab without the menu: the click's branch (0x40ba28) puts the
+    application's OptionDown (key 0x12) in the same word the menu's choice goes in
+    (real/altw: "Slab 1" after Alt and a click on the water icon). REBORN_NOALTSLAB.
+    The routine is the three plane icons' alone (registered at 0x40b11e, 0x40b137 and
+    0x40b14f). Their hover routine (0x40b5e0, 0x40b400) is the icons' pulse as measured: the
+    weight set to 160 less a step of 20 on arriving, then a step when more than 60 ticks
+    have passed since arriving and more than 2 since the last, turning at 0 and 256.
     REBORN_NOSLABMENU (a press makes the plane at once, as before), REBORN_PLANE_HOLD_MS,
     REBORN_NOSLABSAVE, REBORN_SLAB_POLYS6, REBORN_WIRE_SLABTOPGRID. Script:
-    `create:water slab`, `planemenu:water plane` then `popup:Volume`.
+    `create:water slab`, `planemenu:water plane` then `popup:Volume`, `alt` then
+    `planeclick:water plane`.
   * **A new object is saved as the original saves it.** In the original's own saves of the
     duck with one new object (real/ns_*, sv_*: 28 kinds) the record's first matrix holds the
     whole shape, the second is the identity and the centre is a double (a plane's height

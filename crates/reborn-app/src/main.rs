@@ -2840,8 +2840,17 @@ impl App {
     /// the water, cloud or ground plane icon is held (createpalette.dat holds the two items;
     /// real/sl_hold, sl_t: not after a 0.05 s press, open after 0.15 s and longer ones, and it
     /// stays open when the button is let go). "Surface" makes the plane a click makes;
-    /// "Volume" a slab (`create`). Where between 0.05 and 0.15 s it opens is not known: 0.1 s
-    /// here. REBORN_PLANE_HOLD_MS=<ms>; REBORN_NOSLABMENU: a press makes the plane at once.
+    /// "Volume" a slab (`create`). It opens ten ticks after the press (`plane_hold_due`).
+    /// REBORN_NOSLABMENU: a press makes the plane at once.
+    /// A plane icon clicked (let go before its menu opened): see the release handler.
+    fn plane_click(&mut self, name: &str) {
+        if (self.ws.alt || self.modifiers.alt_key()) && !reborn_core::envflag::flag("REBORN_NOALTSLAB") {
+            self.create(&name.replace(" plane", " slab"));
+        } else {
+            self.create(name);
+        }
+    }
+
     fn plane_menu(&mut self, name: &str, x: i32, y: i32) {
         self.popup = Some((format!("plane kind {name}"), vec!["Surface".into(), "Volume".into()], x, y));
         self.popup_ticks.clear();
@@ -9905,9 +9914,14 @@ impl ApplicationHandler for App {
                 // Auto-key: finishing a move / rotate / resize records a key at the current time.
                 self.ws.pressed_part = None;
                 self.ws.pressed = None;
-                // A plane icon let go before its menu opened makes the plane.
+                // A plane icon let go before its menu opened makes the plane; with Alt held,
+                // the slab. Bryce 3D.exe 0x40ba28 (the button let go inside the hold loop)
+                // puts the application's OptionDown (Axiom's CWinAppl vtable +0xec, key 0x12)
+                // in the command's word 8, the word the menu's choice goes in (0x40ba08) and
+                // that 0x4148b7 tests for "Volume"; real/altw: Alt and a click on the water
+                // icon makes "Slab 1". REBORN_NOALTSLAB: the plane, as before.
                 if let Some((name, ..)) = self.plane_hold.take() {
-                    self.create(&name);
+                    self.plane_click(&name);
                 }
                 if self.plane_menu_icon.is_some() && self.popup.is_some() {
                     self.ws.pressed = self.plane_menu_icon;
@@ -10474,6 +10488,9 @@ fn main() {
                         let (x, y) = SCRIPT_CURSOR.with(|c| c.get()).unwrap_or((400, 300));
                         app.palette_action(arg, x, y, false);
                     }
+                    // planeclick:<water|cloud|ground> plane — a click on a plane icon (after
+                    // "alt": with Alt held).
+                    "planeclick" => app.plane_click(arg),
                     // planemenu:<water|cloud|ground> plane — the menu a held plane icon opens.
                     "planemenu" => {
                         let (x, y) = SCRIPT_CURSOR.with(|c| c.get()).unwrap_or((400, 300));
