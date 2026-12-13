@@ -30,6 +30,11 @@ pub struct PictEdit {
     status: String,
 }
 
+/// A picture's alpha plane as a grey picture.
+fn mask(i: &Image) -> Image {
+    Image { w: i.w, h: i.h, px: i.px.iter().map(|p| [p[3], p[3], p[3], 255]).collect() }
+}
+
 fn opaque(i: &Image) -> Image {
     Image { w: i.w, h: i.h, px: i.px.iter().map(|p| [p[0], p[1], p[2], 255]).collect() }
 }
@@ -50,7 +55,31 @@ fn solid(v: u8) -> Image {
     Image { w: 64, h: 64, px: vec![[v, v, v, 255]; 64 * 64] }
 }
 
-/// Picture times alpha (alpha's brightness), over black.
+/// Lay an opaque square picture into the window the way the original shows its previews and
+/// library cells: d + ((s - d) * 255 >> 8), a level under the picture's own value wherever
+/// it is brighter than the window art beneath, except in the last four columns, which carry
+/// the picture's values unchanged (real/prims1 s7: the default picture's three previews, 128
+/// px, and its library cell, 48 px; the alpha preview's white reads 254 and, in columns 124
+/// to 127, 255). The same four-column tail shows in the dialog shadows (see `drop_shadow`).
+fn put(px: &mut [[u8; 4]], w: usize, h: usize, img: &Image, x: i32, y: i32) {
+    for iy in 0..img.h {
+        for ix in 0..img.w {
+            let (dx, dy) = (x + ix as i32, y + iy as i32);
+            if dx < 0 || dy < 0 || dx as usize >= w || dy as usize >= h {
+                continue;
+            }
+            let (s, d) = (img.px[iy * img.w + ix], &mut px[dy as usize * w + dx as usize]);
+            for c in 0..3 {
+                d[c] = if ix + 4 >= img.w { s[c] } else { (d[c] as i32 + (((s[c] as i32 - d[c] as i32) * 255) >> 8)) as u8 };
+            }
+        }
+    }
+}
+
+/// The picture where its alpha is black, nothing where it is white: in the original's default
+/// picture the alpha is white around the figure and black on it, and the result shows the
+/// figure over the checkerboard (real/prims1 s7). REBORN_PE_ALPHA_OLD: white keeps the
+/// picture, as before.
 pub fn combine(p: &Image, a: Option<&Image>) -> Image {
     let Some(a) = a else { return Image { w: p.w, h: p.h, px: p.px.clone() } };
     let px = (0..p.w * p.h)
@@ -58,6 +87,7 @@ pub fn combine(p: &Image, a: Option<&Image>) -> Image {
             let (x, y) = (i % p.w, i / p.w);
             let q = a.px[(y * a.h / p.h).min(a.h - 1) * a.w + (x * a.w / p.w).min(a.w - 1)];
             let k = (q[0] as u32 + q[1] as u32 + q[2] as u32) as f32 / 765.0;
+            let k = if reborn_core::envflag::flag("REBORN_PE_ALPHA_OLD") { k } else { 1.0 - k };
             let c = p.px[i];
             [(c[0] as f32 * k) as u8, (c[1] as f32 * k) as u8, (c[2] as f32 * k) as u8, (k * 255.0) as u8]
         })
@@ -79,7 +109,28 @@ impl PictEdit {
             .filter_map(|e| Some((e.path().file_stem()?.to_string_lossy().into_owned(), load_image(&e.path())?)))
             .collect();
         library.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
-        Some(PictEdit { ui, background: bg, pict, alpha: None, library, selected: None, top: 0, clip: None, want_load: None, renaming: None, status: String::new() })
+        // The original's list starts with its own picture, "four legged dude" of this file
+        // (238 x 238, the gold figure of the Create palette's icon): opened from a new
+        // document's 2D Picture icon it sits in the first cell, framed, and fills the three
+        // previews (real/prims1 s7). It has no name here and is never written to the folder.
+        // REBORN_PE_NODEFAULT: the folder's pictures only, as before.
+        let (mut pict, mut alpha, mut selected) = (pict, None, None);
+        if let Some(d) = ui.images.get("four legged dude").filter(|_| !reborn_core::envflag::flag("REBORN_PE_NODEFAULT")) {
+            library.insert(0, (String::new(), (**d).clone()));
+            if pict.is_none() {
+                (pict, alpha, selected) = (Some(opaque(d)), Some(mask(d)), Some(0));
+            }
+        }
+        // The line at the bottom left is empty the first time the window opens and reads
+        // "1 Image" the second time (real/prims1 s7, real/pict_c_ok s1 against s4). The word
+        // for other counts was not seen; "Images" is assumed. REBORN_PE_NOCOUNT: always empty.
+        static OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let status = if OPENED.swap(true, std::sync::atomic::Ordering::Relaxed) && !reborn_core::envflag::flag("REBORN_PE_NOCOUNT") {
+            format!("{} Image{}", library.len(), if library.len() == 1 { "" } else { "s" })
+        } else {
+            String::new()
+        };
+        Some(PictEdit { ui, background: bg, pict, alpha, library, selected, top: 0, clip: None, want_load: None, renaming: None, status })
     }
 
     fn el(&self, n: &str) -> (i32, i32, i32, i32) {
@@ -99,8 +150,87 @@ impl PictEdit {
         self.pict.as_ref().map(|p| combine(p, self.alpha.as_ref()))
     }
 
-    pub fn draw(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, text: &dyn Fn(&mut [[u8; 4]], i32, i32, &str, [u8; 4])) {
+    pub fn draw(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, text: &dyn Fn(&mut [[u8; 4]], i32, i32, &str, [u8; 4]), ftext: crate::attrs::FText) {
         reborn_core::ui::copy_art(px, w, h, &self.background, ox, oy);
+        if reborn_core::envflag::flag("REBORN_PE_OLDDRAW") {
+            self.draw_old(px, w, h, ox, oy);
+        } else {
+            // The buttons' resting pictures: Load, Copy and Paste for each of the three
+            // (plain, "a" and "c" pictures), black and white dots for the picture and the
+            // alpha, and the alpha's invert (real/prims1 s7; ours drew none of them).
+            for (part, suffix) in [("pict", ""), ("alpha", " a"), ("total", " c")] {
+                for b in ["load", "copy", "paste", "invert", "black", "white"] {
+                    let name = if matches!(b, "load" | "copy" | "paste") { format!("{b} normal{suffix}") } else if part == "alpha" && b != "invert" { format!("{b} normal a") } else { format!("{b} normal") };
+                    let r = self.el(&format!("{part} {b}"));
+                    if let (Some(img), true) = (self.ui.images.get(&name), r.2 > r.0) {
+                        blit(px, w, h, img, ox + r.0, oy + r.1);
+                    }
+                }
+            }
+            let side = |n: &str| {
+                let r = self.el(n);
+                ((r.2 - r.0) as usize, ox + r.0, oy + r.1)
+            };
+            if let Some(p) = &self.pict {
+                let (n, x, y) = side("pict preview");
+                put(px, w, h, &opaque(&scaled(p, n)), x, y);
+                // The result over a checkerboard of 8 px squares, 192 and 255, dark first:
+                // (p * (255 - a) + c * a + 255) >> 8 with a the alpha's brightness. Measured
+                // on the default picture: 123 of the 16,384 pixels come out one level off
+                // along the figure's soft edge, the rest exact.
+                let (n, x, y) = side("total preview");
+                let (ps, al) = (scaled(p, n), self.alpha.as_ref().map(|a| scaled(a, n)));
+                let t = Image {
+                    w: n,
+                    h: n,
+                    px: (0..n * n)
+                        .map(|i| {
+                            let a = al.as_ref().map_or(0, |a| (a.px[i][0] as u32 + a.px[i][1] as u32 + a.px[i][2] as u32) / 3);
+                            let c = if ((i % n) / 8 + (i / n) / 8) % 2 == 0 { 192 } else { 255 };
+                            let v = |k: usize| ((ps.px[i][k] as u32 * (255 - a) + c * a + 255) >> 8) as u8;
+                            [v(0), v(1), v(2), 255]
+                        })
+                        .collect(),
+                };
+                put(px, w, h, &t, x, y);
+            }
+            if let Some(a) = &self.alpha {
+                let (n, x, y) = side("alpha preview");
+                put(px, w, h, &opaque(&scaled(a, n)), x, y);
+            }
+            for k in 0..COLS * ROWS {
+                let Some((_, img)) = self.library.get(self.top * COLS + k) else { break };
+                let (n, x, y) = side(&format!("grid {k}"));
+                let mut cell = opaque(&scaled(img, n));
+                // The chosen cell has a red line round its edge.
+                if self.selected == Some(self.top * COLS + k) {
+                    for i in 0..n * n {
+                        if i % n == 0 || i % n == n - 1 || i / n == 0 || i / n == n - 1 {
+                            cell.px[i] = [255, 0, 0, 255];
+                        }
+                    }
+                }
+                put(px, w, h, &cell, x, y);
+            }
+        }
+        let r = self.el("status text");
+        let s = match &self.renaming {
+            Some(t) => format!("Name: {t}_"),
+            None => self.status.clone(),
+        };
+        // In the file's own style for the line where it has one (the original's "1 Image").
+        // REBORN_PE_OLDTEXT: the plain text, as before.
+        let (sx, sy) = std::env::var("REBORN_PE_TEXTSHIFT").ok().and_then(|v| v.split_once(',').map(|(a, b)| (a.parse().unwrap_or(0), b.parse().unwrap_or(0)))).unwrap_or((0, 0));
+        match self.ui.styles.get("status text").filter(|_| self.renaming.is_none() && !reborn_core::envflag::flag("REBORN_PE_OLDTEXT")) {
+            Some(st) => {
+                ftext(px, [ox + r.0 + sx, oy + r.1 + sy, ox + r.2, oy + r.3], &s, &st.font, st.size, st.argb, 0);
+            }
+            None => text(px, ox + r.0, oy + r.1 + 4, &s, [230, 230, 230, 255]),
+        }
+    }
+
+    /// The previews and cells as drawn before (REBORN_PE_OLDDRAW).
+    fn draw_old(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32) {
         for (n, img) in [("pict preview", self.pict.clone()), ("alpha preview", self.alpha.clone()), ("total preview", self.total())] {
             if let Some(img) = img {
                 let r = self.el(n);
@@ -122,12 +252,6 @@ impl PictEdit {
                 }
             }
         }
-        let r = self.el("status text");
-        let s = match &self.renaming {
-            Some(t) => format!("Name: {t}_"),
-            None => self.status.clone(),
-        };
-        text(px, ox + r.0, oy + r.1 + 4, &s, [230, 230, 230, 255]);
     }
 
     fn rows(&self) -> usize {
@@ -179,7 +303,9 @@ impl PictEdit {
             if let Some(k) = self.selected.take() {
                 if k < self.library.len() {
                     let (n, _) = self.library.remove(k);
-                    std::fs::remove_file(folder().join(format!("{n}.png"))).ok();
+                    if !n.is_empty() {
+                        std::fs::remove_file(folder().join(format!("{n}.png"))).ok();
+                    }
                     self.status = format!("Deleted {n}");
                 }
             }
@@ -194,7 +320,10 @@ impl PictEdit {
                     if let Some((n, img)) = self.library.get(i).cloned() {
                         // Pick: becomes the current picture (and is added on Save List).
                         self.selected = Some(i);
-                        self.pict = Some(img);
+                        if n.is_empty() {
+                            self.alpha = Some(mask(&img));
+                        }
+                        self.pict = Some(opaque(&img));
                         self.status = n;
                     } else if let Some(t) = self.total() {
                         // An empty cell stores the current result.
@@ -218,7 +347,7 @@ impl PictEdit {
             return;
         }
         let mut n = 0;
-        for (name, img) in &self.library {
+        for (name, img) in self.library.iter().filter(|(n, _)| !n.is_empty()) {
             if crate::write_png(&d.join(format!("{}.png", crate::texio::safe_name(name))), img.w, img.h, &img.px.iter().flat_map(|p| [p[0], p[1], p[2]]).collect::<Vec<u8>>()).is_ok() {
                 n += 1;
             }
@@ -229,7 +358,7 @@ impl PictEdit {
     fn commit_rename(&mut self) {
         let (Some(t), Some(k)) = (self.renaming.take(), self.selected) else { return };
         let t = crate::texio::safe_name(&t);
-        if t.is_empty() || k >= self.library.len() {
+        if t.is_empty() || k >= self.library.len() || self.library[k].0.is_empty() {
             return;
         }
         let old = std::mem::replace(&mut self.library[k].0, t.clone());

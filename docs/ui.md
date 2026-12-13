@@ -2728,6 +2728,45 @@ Open:
 
 REBORN_SKYEDIT_OLD: the menu item only logs. REBORN_SKYEDIT_NOACTIVE: no "cloud dir active" ball.
 
+## Pictures window (picttextures.dat)
+
+Code: crates/reborn-app/src/pictedit.rs. Captured from a new document (real/prims1 s7,
+real/pict_ok, real/pict_cancel, real/pict_c_ok), 640 x 480 centred on a black screen.
+
+- **The 2D Picture icon opens it.** A click on the Create palette's gold figure makes the
+  upright face and opens this window; ours opened a file list. OK leaves the object, named
+  "2D Face 1" (ours: "2d pict 1"), as one undo step: Ctrl+Z takes it away and Ctrl+Z again
+  brings it back. Cancel leaves no object ("2 objects / 1 polygons", Ctrl+Z changes nothing)
+  and the next one made is still "2D Face 1". REBORN_2DPICT_FILE: the file list;
+  REBORN_2DPICT_OLDNAME; REBORN_2DPICT_KEEP: the object stays on Cancel.
+- **The default picture.** The list starts with the file's own picture, "four legged dude"
+  (238 x 238): in the first cell with a red line round the cell's edge, and in the three
+  previews: its colour, its alpha (white round the figure, black on it) and the result, the
+  figure over a checkerboard of 8 px squares (192 and 255, dark first). So white alpha is
+  where the picture is left out; ours had it the other way round (REBORN_PE_ALPHA_OLD).
+  Ours started with an empty list and empty previews (REBORN_PE_NODEFAULT). The list is
+  otherwise still the pictures of Bryce Reborn's own folder; the original's belongs to the
+  document. Not captured: the default picture's name.
+- **How pictures are laid in.** Previews (128 px) and cells (48 px) are the picture sampled
+  at floor(i * size / n), laid in as d + ((s - d) * 255 >> 8), except the last four columns,
+  which carry the picture's own values: the alpha preview's white reads 254 and, in columns
+  124 to 127, 255. With this the colour and alpha previews and the cell match exactly. The
+  result is (p * (255 - a) + c * a + 255) >> 8 over the checkerboard: 123 of 16,384 pixels
+  one level off along the figure's soft edge (rule fitted, not read from the exe).
+- **Buttons.** The resting pictures are drawn: "load / copy / paste normal" (plain, "a", "c"
+  for the three columns), the black and white dots and the alpha's invert. Ours drew none.
+- **Count line.** Bottom left, in the file's "status text" style: empty the first time the
+  window opens, "1 Image" the second time. The word for other counts was not seen ("Images"
+  assumed). The original's line has a darker surround ours lacks (212 pixels over 16 levels).
+  REBORN_PE_NOCOUNT, REBORN_PE_OLDTEXT.
+- Whole screen against the original, first opening: 308,178 -> 0 pixels more than 3 levels
+  off (1,947 differ by a level or two: button art and the result's edge). After Cancel and
+  after each Ctrl+Z: 0 over 16 levels. After OK: 121, all in the small preview at the top
+  left, where the original shows the figure alone and ours a dark square. Open: the new
+  object's material (the picture's alpha as transparency) and its render.
+  REBORN_PE_OLDDRAW: the window as drawn before; REBORN_PE_OVERWS: the workspace kept
+  around it.
+
 ## Sky & Fog preset library (skyfogpresets.dat)
 
 The triangle right of the Sky&Fog title ("sky&fog plopup", 14 x 11, no states) opens the

@@ -112,6 +112,8 @@ static QUIT_ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 static UNCHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The document was made by File > New and has not been rendered: its picture is white.
 static NEW_BLANK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The Pictures window is up for a 2D picture just made with the Create palette's icon.
+static PICT_NEW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The highest number given to a new object of each name in the open document.
 static NAME_SEQ: std::sync::Mutex<std::collections::BTreeMap<String, usize>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
 /// A scene has been opened and nothing done since: the status text is empty.
@@ -3398,6 +3400,9 @@ impl App {
                 "ground plane" | "water plane" | "cloud plane" if exact.is_some() => "Plane",
                 "2d Hdisk" | "2d Vdisk" if exact.is_some() => "2D Disk",
                 "2d Hface" | "2d Vface" if exact.is_some() => "2D Face",
+                // The 2D Picture icon's object is "2D Face 1" too (real/pict_ok s2).
+                // REBORN_2DPICT_OLDNAME: "2d pict", as before.
+                "2d pict" if !reborn_core::envflag::flag("REBORN_2DPICT_OLDNAME") => "2D Face",
                 "tuboid" if exact.is_some() => "Cylinder",
                 "torus" | "tuboid" => "Torus",
                 // "Stone 1" in the real status line and Object Attributes (real/stone2..8).
@@ -4657,6 +4662,7 @@ impl App {
             }
             "e3dT" => self.open_dte(),
             "e2dP" => {
+                PICT_NEW.store(false, std::sync::atomic::Ordering::Relaxed);
                 // The selection's picture texture, if it has one, starts in the editor.
                 let cur = self.selected.and_then(|i| self.scene_data.as_ref()?.objects.get(i)).and_then(|o| match &o.material.texture {
                     reborn_core::material::Texture::Picture { pict, .. } => Some((*pict.image).clone()),
@@ -6993,9 +6999,14 @@ impl App {
             matlab::LabResult::Redraw => {}
             matlab::LabResult::Ok => {
                 // The result becomes the selection's picture texture, once across each face.
+                // With the window opened by the 2D Picture icon the new object and its picture
+                // are one undo step: Ctrl+Z after OK takes the object away (real/pict_c_ok s6).
+                let fresh = PICT_NEW.swap(false, std::sync::atomic::Ordering::Relaxed);
                 if let (Some(pe), Some(i)) = (self.pictedit.take(), self.selected) {
                     if let Some(img) = pe.total() {
-                        self.checkpoint();
+                        if !fresh {
+                            self.checkpoint();
+                        }
                         if let Some(o) = self.scene_data.as_mut().and_then(|s| s.objects.get_mut(i)) {
                             let mapping = reborn_core::btexture::Mapping { mode: 2, flags: 0, scale: [0.0; 3], offset: [0.0; 3], quat: [0.0; 4], picture: true };
                             let pict = std::sync::Arc::new(reborn_core::picture::PictTexture { mapping, image: std::sync::Arc::new(img) });
@@ -7020,7 +7031,21 @@ impl App {
                 }
                 self.pictedit = None;
             }
-            matlab::LabResult::Cancel => self.pictedit = None,
+            matlab::LabResult::Cancel => {
+                self.pictedit = None;
+                // Cancelled after the 2D Picture icon, there is no new object: "2 objects"
+                // again, Ctrl+Z changes nothing, and the next one made is still "2D Face 1"
+                // (real/pict_cancel s2, real/pict_c_ok s2, s3, s5). REBORN_2DPICT_KEEP: the
+                // object stays, as before.
+                if PICT_NEW.swap(false, std::sync::atomic::Ordering::Relaxed) && !reborn_core::envflag::flag("REBORN_2DPICT_KEEP") {
+                    if let Some(s) = self.undo.pop() {
+                        self.restore(s);
+                        if let Some(n) = NAME_SEQ.lock().unwrap().get_mut("2D Face") {
+                            *n = n.saturating_sub(1);
+                        }
+                    }
+                }
+            }
         }
         if let Some(w) = &self.window {
             w.request_redraw();
@@ -8931,7 +8956,12 @@ impl App {
             d.draw(&mut px, ws_w(), ws_h(), (ws_w() as i32 - dte::W) / 2, (ws_h() as i32 - dte::H) / 2, &|p, x, y, s, c| text(p, x, y, s, c), &|p, r, s, f, size, argb, flags| self.ws.ftext(p, r, s, f, size, argb, flags));
         }
         if let Some(pe) = &self.pictedit {
-            pe.draw(&mut px, ws_w(), ws_h(), (ws_w() as i32 - pictedit::W) / 2, (ws_h() as i32 - pictedit::H) / 2, &|p, x, y, s, c| text(p, x, y, s, c));
+            // The Pictures window has the screen to itself, black around it (real/prims1 s7).
+            // REBORN_PE_OVERWS keeps what is underneath, as before.
+            if !reborn_core::envflag::flag("REBORN_PE_OVERWS") {
+                px.fill([0, 0, 0, 255]);
+            }
+            pe.draw(&mut px, ws_w(), ws_h(), (ws_w() as i32 - pictedit::W) / 2, (ws_h() as i32 - pictedit::H) / 2, &|p, x, y, s, c| text(p, x, y, s, c), &|p, r, s, f, size, argb, flags| self.ws.ftext(p, r, s, f, size, argb, flags));
         }
         if let Some((_, q)) = &self.qtex {
             q.draw(&mut px, ws_w(), ws_h(), (ws_w() as i32 - qtex::W) / 2, (ws_h() as i32 - qtex::H) / 2, &|p, x, y, s, c| text(p, x, y, s, c));
@@ -10402,7 +10432,10 @@ impl ApplicationHandler for App {
                     }
                     if self.create(&name) {
                         if name == "2d pict" {
-                            self.command_core("2dpc");
+                            // The 2D Picture icon opens the Pictures window (real/prims1 s7),
+                            // not a file list. REBORN_2DPICT_FILE: the file list, as before.
+                            self.command_core(if reborn_core::envflag::flag("REBORN_2DPICT_FILE") { "2dpc" } else { "e2dP" });
+                            PICT_NEW.store(self.pictedit.is_some(), std::sync::atomic::Ordering::Relaxed);
                         }
                         return;
                     }
@@ -10786,6 +10819,15 @@ fn main() {
                         if let Some((t, _)) = app.flyaround {
                             app.flyaround = Some((t, arg.parse::<f32>().unwrap_or(0.0).to_radians()));
                             app.update_doc();
+                        }
+                    }
+                    // pict2d — the Create palette's 2D Picture icon: the object and the Pictures
+                    // window, as the mouse handler does it.
+                    "pict2d" => {
+                        app.checkpoint();
+                        if app.create("2d pict") {
+                            app.command_core("e2dP");
+                            PICT_NEW.store(app.pictedit.is_some(), std::sync::atomic::Ordering::Relaxed);
                         }
                     }
                     "click" => {
