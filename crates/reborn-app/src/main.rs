@@ -2561,6 +2561,13 @@ impl App {
                 nsolo = c;
                 &nsolo
             }
+            None if !self.path_lines.is_empty() && !reborn_core::envflag::flag("REBORN_PATH_NORENDER") => {
+                // Real's nano preview shows the path too (real/rp_duck).
+                let mut c = scene.clone();
+                c.objects.extend(reborn_core::wire::path_render_objects(&self.path_lines));
+                nsolo = c;
+                &nsolo
+            }
             None => scene,
         };
         let nscene;
@@ -4543,7 +4550,7 @@ impl App {
                 eprintln!("bryce-reborn: saved {}", dest.display());
                 UNCHANGED.store(true, std::sync::atomic::Ordering::Relaxed);
                 // Preferences ▸ Save image with scene: a render alongside, named like the scene.
-                if let (true, Some(scene)) = (self.prefs.image_with_scene, &self.scene_data) {
+                if let (true, Some(scene)) = (self.prefs.image_with_scene, self.visible_scene()) {
                     let (w, h) = self.doc_res;
                     // Normal antialiasing is the tracer's own sweep (aa 1); only Fine Art
                     // supersamples. REBORN_AA_SUPER: 2 x 2 for Normal too, as before.
@@ -8232,7 +8239,9 @@ impl App {
         // duck rendered from the front view (real/orender) shows the skull at full contrast on
         // the flat deep blue, where ours had it washed out. REBORN_ORTHO_HAZE: haze kept.
         let clear = self.view >= 1 && !reborn_core::envflag::flag("REBORN_ORTHO_HAZE");
-        if !self.obj_flags.values().any(|f| f[0]) && !clear && self.solo.is_none() {
+        // Paths render as their ribbons (`wire::path_render_objects`).
+        let ribbons = reborn_core::wire::path_render_objects(&self.path_lines);
+        if !self.obj_flags.values().any(|f| f[0]) && !clear && self.solo.is_none() && ribbons.is_empty() {
             return Some(std::borrow::Cow::Borrowed(sc));
         }
         let mut c = sc.clone();
@@ -8249,6 +8258,9 @@ impl App {
             .filter(|(i, _)| !self.obj_flags.get(i).is_some_and(|f| f[0]) && self.solo.as_ref().is_none_or(|shown| shown.contains(i)))
             .map(|(_, o)| o)
             .collect();
+        if self.solo.is_none() {
+            c.objects.extend(ribbons);
+        }
         Some(std::borrow::Cow::Owned(c))
     }
 

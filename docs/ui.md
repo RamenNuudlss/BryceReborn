@@ -2896,6 +2896,14 @@ fixed:
   (0x629fc0) to 1.0 (0x629fb0), 20 steps per segment, which is statue's 41 points over its
   3 nodes. Real Bryce's save of the 12-node "Water Rafting" path (real/pathlib2) now draws
   with the same curve (REBORN_PATH41: 41 points, as before).
+- **Path rendering** (REBORN_PATH_NORENDER): real Bryce renders a path as its ribbon, in the
+  path record's material (real/rp_rend: the duck saved with "Super 8 CrisCross" added, the
+  render button pressed; its nano preview shows it too, real/rp_duck). Ours adds each path's
+  ribbon (`wire::path_render_objects`, a strip of triangles between the wireframe ribbon's
+  rails, `wire::path_rails`) to the scene it renders (the app's `visible_scene`, the nano
+  preview and reborn-render), not to the scene's objects: not counted, picked or listed. On
+  the sky the ribbon is (51, 52, 55) in both. Mean difference from real's render at its
+  displayed size 6.42 levels, 7.05 without the ribbon.
 - **Path saving** (REBORN_NOPATHSAVE): a path merged from a preset is written as its preset's
   own C3dPath record with its five tracks (`br3write::add_object_from_library`). Three fixes
   made the file one real Bryce opens: the writer follows chained blocks (Paths.obp's
@@ -2920,9 +2928,11 @@ fixed:
   preset file has both orders alike. Whole 1280 x 1024 screen against real: added and
   selected 6 pixels more than 16 levels off, deselected 0, clicked again 6.
 Now: 838 OK, 34 WARN, 1 FAIL (User.brt, Bryce's empty user library). What is left:
-- **Paths can be selected and saved, not yet edited:** moving and deleting a path are still
-  to do, and real Bryce draws a path in the document's nano preview (real/rp_duck) where
-  ours does not.
+- **Paths can be selected, saved and rendered, not yet edited:** moving and deleting a path
+  are still to do. The rendered ribbon's twist is the wireframe's; real's render turns it
+  differently in places (real/rp_rend: 13 px across on the segment in the sky where ours is
+  10, 3 to 4 over the skull where ours is 6 to 8, at half size). Real's own frame for the
+  render (the loop from 0x57a1a8, frames by 0x57cb20) is still to read.
 - User.brt / User.mat are Bryce's empty user libraries (2248 bytes, nothing to read).
 - Tutorial "Blanket" shows a speck: 400 of its 65536 height cells (a 20 x 20 towel) lie above
   its clip altitude, in a 16-unit box the test frames whole; the same record renders as the

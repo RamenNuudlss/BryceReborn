@@ -1439,29 +1439,41 @@ pub struct PathLine {
     pub node_pos: Vec<Vec3>,
     /// The record's name ("Path 2"), shown in the status line when selected.
     pub name: String,
+    /// The record's material, for the ribbon real Bryce renders (`path_render_objects`).
+    pub material: PathMaterial,
 }
 
-/// A path's ribbon, in real's order (gdb on the line adds of real statue, real/ltstat; the loop at
-/// 0x57b9xx-0x57be xx): for each step k two rails, k -> k + 1, at the points moved 0.15 (0x629fe0)
-/// to either side (0x57bbfe, 0x57bc83), a rung across at every other point (0x57bd14), and on the
-/// last node segment a rung at each point after its first (0x57bdfa), the end point's after the
-/// loop. Bryce takes the side from a frame along the path (0x57ee10); real statue's offsets are
-/// within about 15 degrees of the horizontal perpendicular to the path used here.
-pub fn path_ribbon(p: &PathLine) -> Vec<(Vec3, Vec3)> {
+/// A path's material; two are equal when they are the same one.
+#[derive(Clone, Default)]
+pub struct PathMaterial(pub Option<std::sync::Arc<crate::material::Material>>);
+
+impl PartialEq for PathMaterial {
+    fn eq(&self, o: &Self) -> bool {
+        match (&self.0, &o.0) {
+            (None, None) => true,
+            (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+impl std::fmt::Debug for PathMaterial {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "PathMaterial({})", self.0.is_some())
+    }
+}
+
+/// The ribbon's two rails at each of the path's points (see `path_ribbon`).
+pub fn path_rails(p: &PathLine) -> Vec<(Vec3, Vec3)> {
     let pts = &p.points;
     let n = pts.len();
-    let mut out = Vec::new();
     if n < 2 {
-        return out;
+        return Vec::new();
     }
-    // The side is carried along the path: horizontal at the start, then turned at each point by
-    // the rotation between consecutive tangents, which are central differences. gdb on real statue
-    // (real/wstpa, the camera path's 41 points): within 0.17 degrees of real's sides everywhere,
-    // against up to 17.8 for the horizontal side across each step. REBORN_WIRE_PATHHORIZ: horizontal.
     let horiz = crate::envflag::flag("REBORN_WIRE_PATHHORIZ");
     let tan = |k: usize| (pts[(k + 1).min(n - 1)] - pts[k.saturating_sub(1)]).normalize_or_zero();
-    let mut sides = Vec::with_capacity(n);
     let mut sd = tan(0).cross(Vec3::Y).normalize_or_zero();
+    let mut out = Vec::with_capacity(n);
     for k in 0..n {
         if horiz {
             let t = if k + 1 < n { pts[k + 1] - pts[k] } else { pts[k] - pts[k - 1] };
@@ -1472,9 +1484,62 @@ pub fn path_ribbon(p: &PathLine) -> Vec<(Vec3, Vec3)> {
                 sd = (glam::Quat::from_rotation_arc(t0, t1) * sd).normalize_or_zero();
             }
         }
-        sides.push(sd);
+        out.push((pts[k] - sd * 0.15, pts[k] + sd * 0.15));
     }
-    let side = |k: usize| (pts[k] - sides[k] * 0.15, pts[k] + sides[k] * 0.15);
+    out
+}
+
+/// Real Bryce renders a path as its ribbon: the duck saved with "Super 8 CrisCross" added
+/// (real/rp_rend, the render button) shows dark bands over the skull and down to the water
+/// along the wireframe's ribbon, where ours rendered nothing. Each path becomes a strip of
+/// triangles between its rails, in its record's material, for rendering only (not an object
+/// of the scene: not counted, picked or listed). Its width is the wireframe ribbon's, an
+/// assumption the render comparison bears out. REBORN_PATH_NORENDER: paths are not rendered.
+pub fn path_render_objects(paths: &[PathLine]) -> Vec<crate::scene::Object> {
+    if crate::envflag::flag("REBORN_PATH_NORENDER") {
+        return Vec::new();
+    }
+    paths
+        .iter()
+        .filter_map(|p| {
+            let mat = p.material.0.as_ref()?;
+            let rails = path_rails(p);
+            if rails.len() < 2 {
+                return None;
+            }
+            let verts: Vec<Vec3> = rails.iter().flat_map(|(a, b)| [*a, *b]).collect();
+            let tri = |v: [u32; 3]| crate::mesh::Tri { v, n: [u32::MAX; 3], uv: [-1; 3], flat: false, fnorm: None };
+            let tris = (0..rails.len() as u32 - 1).flat_map(|k| [tri([2 * k, 2 * k + 2, 2 * k + 3]), tri([2 * k, 2 * k + 3, 2 * k + 1])]).collect();
+            Some(crate::scene::Object {
+                csg: None,
+                name: p.name.clone(),
+                shape: crate::scene::Shape::Mesh(std::sync::Arc::new(crate::mesh::MeshShape::new(verts, Vec::new(), Vec::new(), tris))),
+                material: (**mat).clone(),
+                xform: None,
+                wire: p.colour,
+            })
+        })
+        .collect()
+}
+
+/// A path's ribbon, in real's order (gdb on the line adds of real statue, real/ltstat; the loop at
+/// 0x57b9xx-0x57be xx): for each step k two rails, k -> k + 1, at the points moved 0.15 (0x629fe0)
+/// to either side (0x57bbfe, 0x57bc83), a rung across at every other point (0x57bd14), and on the
+/// last node segment a rung at each point after its first (0x57bdfa), the end point's after the
+/// loop. Bryce takes the side from a frame along the path (0x57ee10); real statue's offsets are
+/// within about 15 degrees of the horizontal perpendicular to the path used here.
+pub fn path_ribbon(p: &PathLine) -> Vec<(Vec3, Vec3)> {
+    let n = p.points.len();
+    let mut out = Vec::new();
+    if n < 2 {
+        return out;
+    }
+    // The side is carried along the path: horizontal at the start, then turned at each point by
+    // the rotation between consecutive tangents, which are central differences. gdb on real statue
+    // (real/wstpa, the camera path's 41 points): within 0.17 degrees of real's sides everywhere,
+    // against up to 17.8 for the horizontal side across each step. REBORN_WIRE_PATHHORIZ: horizontal.
+    let rails = path_rails(p);
+    let side = |k: usize| rails[k];
     let segs = p.nodes.saturating_sub(1).max(1);
     let last_from = (n - 1) * (segs - 1) / segs;
     for k in 0..n - 1 {
