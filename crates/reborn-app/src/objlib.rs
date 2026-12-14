@@ -394,7 +394,13 @@ impl ObjLib {
             // Names end in a tab in Bryce's files ("Shiny Red Plastic	"); it is not shown.
             let name = d.map(|d| cstr(&d.data).trim_end().to_string());
             let desc = d.and_then(|d| d.data.get(64..)).map(cstr).unwrap_or_default();
-            let hi = d.map_or(o.id, |d| d.id);
+            // A preset's records end at its preview: each preset is written as its records, a
+            // root list and the preview (sharing the descriptor's pointer), then its descriptor,
+            // which can lie far away: Paths.obp's "Four Leaf Clover" has its preview at 679 and
+            // its descriptor last in the file (1037), so ranges between descriptors gave it the
+            // whole file and "Super 8 CrisCross" (680..697, its path at 693) nothing (the asset
+            // test). REBORN_PRESET_DESCRANGE: between descriptors, as before.
+            let hi = if reborn_core::envflag::flag("REBORN_PRESET_DESCRANGE") { d.map_or(o.id, |d| d.id) } else { o.id };
             let ids = (last_desc + 1, hi);
             last_desc = hi;
             let src = mk(self.presets.len() - first);

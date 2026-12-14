@@ -120,8 +120,20 @@ pub fn run(bryce: &std::path::Path, out: &std::path::Path) {
                     objlib::Kind::Objects => {
                         let imp = objlib::preset_scene(bryce, &file, p).ok_or("preset_scene: could not be read")?;
                         let objs = imp.scene.objects.len();
+                        // A path preset (Paths.obp) holds a C3dPath alone: its line is what it adds.
                         if objs == 0 {
-                            return Err("no objects".into());
+                            let paths = &imp.path_lines;
+                            if paths.is_empty() {
+                                return Err("no objects".into());
+                            }
+                            let pts: usize = paths.iter().map(|l| l.points.len()).sum();
+                            let finite = paths.iter().flat_map(|l| l.points.iter()).all(|p| p.is_finite());
+                            let nodes: usize = paths.iter().map(|l| l.nodes).sum();
+                            return Ok(if finite && pts >= 2 {
+                                format!("{} path(s), {nodes} nodes, {pts} line points (paths are drawn only: not selectable or saved yet)", paths.len())
+                            } else {
+                                format!("WARN path points not finite or too few ({pts})")
+                            });
                         }
                         let boxes: Vec<(Vec3, Vec3)> = imp.scene.objects.iter().filter_map(|o| o.world_box_padded()).collect();
                         let (lo, hi) = boxes.iter().fold((Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)), |(a, b), (l, h)| (a.min(*l), b.max(*h)));

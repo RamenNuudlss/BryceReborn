@@ -2886,9 +2886,21 @@ fixed:
   pictures only in the colour and the other value blocks. The channel now takes the picture's
   fourth byte as its value, min(1, 1 - v + transparency) as for a texture (0x5624e0); the
   trees match Bryce's preset previews (REBORN_NOTRANSPICT: the constant).
-Now: 807 OK, 36 WARN, 30 FAIL. What is left:
-- **Paths.obp** (29 of 30): a path preset holds a C3dPath alone, and ours has no path object
-  to add (paths are only drawn as lines in scenes that have them).
+- **Path presets** (all 30 of Paths.obp) added nothing. A merged preset's paths now join the
+  document's drawn paths (REBORN_MERGE_NOPATHS). Preset ranges now end at each preset's
+  preview, not its descriptor (REBORN_PRESET_DESCRANGE): "Four Leaf Clover" has its preview
+  at 679 and its descriptor last in the file (1037), so it took the whole file and "Super 8
+  CrisCross" nothing. No other preset's result changed.
+- **Path lines** drew in straight pieces on long paths: ours sampled 41 points over the whole
+  path; Bryce's ribbon loop (0x57b8e8..0x57be1f) steps each node segment's Bezier by 0.05
+  (0x629fc0) to 1.0 (0x629fb0), 20 steps per segment, which is statue's 41 points over its
+  3 nodes. Real Bryce's save of the 12-node "Water Rafting" path (real/pathlib2) now draws
+  with the same curve (REBORN_PATH41: 41 points, as before).
+Now: 838 OK, 34 WARN, 1 FAIL (User.brt, Bryce's empty user library). What is left:
+- **Paths are drawn only:** a path preset now adds its path's ribbon (below), but ours has no
+  path object yet: real Bryce adds "Path 2" selected, with its node points, name in the status
+  line and edit buttons (real/pathlib2), and saves it. Selecting, editing and saving paths
+  are still to do.
 - User.brt / User.mat are Bryce's empty user libraries (2248 bytes, nothing to read).
 - Tutorial "Blanket" shows a speck: 400 of its 65536 height cells (a 20 x 20 towel) lie above
   its clip altitude, in a 16-unit box the test frames whole; the same record renders as the

@@ -644,9 +644,10 @@ pub struct Import {
     /// Families menu lists "Family 17" beside the families of its four objects (real/sp3 s6),
     /// and the camera's word is 16.
     pub camera_family: Option<u32>,
-    /// Every C3dPath's line, sampled at 41 even steps of the path parameter (node units, 0 to
-    /// nodes - 1; see `path_eval`), with its node count and family colour. Real statue's camera
-    /// path (gdb, real/ltstat) is drawn through 41 such points as a ribbon (see wire::path_ribbon).
+    /// Every C3dPath's line, sampled at 20 even steps per node segment (`path_steps`; node units,
+    /// 0 to nodes - 1; see `path_eval`), with its node count and family colour. Real statue's
+    /// camera path (3 nodes; gdb, real/ltstat) is drawn through 41 such points as a ribbon (see
+    /// wire::path_ribbon).
     pub path_lines: Vec<crate::wire::PathLine>,
     /// The other view's camera: the director when opened in camera view, else the camera.
     pub other_camera: Option<Camera>,
@@ -4291,7 +4292,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
         })
         .collect();
     let box_groups: Vec<u32> = box_tops.iter().map(|t| tops.iter().position(|x| x == t).map_or(0, |k| k as u32 + 1)).collect();
-    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, render_opts: comp.render_opts(), jitter_grid: comp.sample_word() == 2, csg_sub, wire_only, group_boxes, group_ticks, light_volumes, light_fit, wire_order, light_slots, light_made: Vec::new(), origin_lines }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, in_director, camera_flags: persp_flags, camera_family: persp_family, camera_hidden: persp_flags.is_some_and(|f| f & 0x14 != 0) && !crate::envflag::flag("REBORN_CAMSHOWN"), path_lines: { let mut seen = std::collections::HashSet::new(); raw.iter().filter(|o| seen.insert(o.ptr) || crate::envflag::flag("REBORN_PATHDUP")).filter_map(|o| { let nodes = path_nodes.get(&o.ptr)?; Some(crate::wire::PathLine { points: (0..=40).map(|k| path_eval(nodes, (nodes.len() - 1) as f64 * k as f64 / 40.0)).collect(), nodes: nodes.len(), colour: family_colour(&o.data, record_le(&o.class, &o.data)) }) }).collect() }, other_camera, view_cameras, sky_chips, info, sky_widgets, object_groups, box_groups, object_chains, box_chains, group_names: raw.iter().filter(|o| o.class == "C3dGroupType").map(|o| (o.ptr, o.name.clone())).collect(), selected, selected_lights, light_order, light_blocks, light_tracks, locked, link_parent, camera_lights, key_times: KEY_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())), track_times: TRACK_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())) })
+    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, render_opts: comp.render_opts(), jitter_grid: comp.sample_word() == 2, csg_sub, wire_only, group_boxes, group_ticks, light_volumes, light_fit, wire_order, light_slots, light_made: Vec::new(), origin_lines }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, in_director, camera_flags: persp_flags, camera_family: persp_family, camera_hidden: persp_flags.is_some_and(|f| f & 0x14 != 0) && !crate::envflag::flag("REBORN_CAMSHOWN"), path_lines: { let mut seen = std::collections::HashSet::new(); raw.iter().filter(|o| seen.insert(o.ptr) || crate::envflag::flag("REBORN_PATHDUP")).filter_map(|o| { let nodes = path_nodes.get(&o.ptr)?; let steps = path_steps(nodes.len()); Some(crate::wire::PathLine { points: (0..=steps).map(|k| path_eval(nodes, (nodes.len() - 1) as f64 * k as f64 / steps as f64)).collect(), nodes: nodes.len(), colour: family_colour(&o.data, record_le(&o.class, &o.data)) }) }).collect() }, other_camera, view_cameras, sky_chips, info, sky_widgets, object_groups, box_groups, object_chains, box_chains, group_names: raw.iter().filter(|o| o.class == "C3dGroupType").map(|o| (o.ptr, o.name.clone())).collect(), selected, selected_lights, light_order, light_blocks, light_tracks, locked, link_parent, camera_lights, key_times: KEY_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())), track_times: TRACK_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())) })
 }
 
 /// Terrain record: 900-byte header then an N×N grid of 16-bit heights.
@@ -4514,6 +4515,19 @@ fn path_nodes(raw: &[RawObject], groups: &Groups) -> HashMap<u32, Vec<PathNode>>
             ))
         })
         .collect()
+}
+
+/// Steps a path's line is drawn in: 20 per node segment. Bryce's ribbon loop (0x57b8e8..
+/// 0x57be1f) steps a segment parameter from 0.05 (0x629fc0) by 0.05 (minus 0x629fd0, -0.05) to
+/// 1.0 (0x629fb0) through the segment's Bezier (0x57cb20); real statue's 3-node path gave 41
+/// points. A 12-node Paths preset (real/pathlib2) drew smooth where 41 points over the whole
+/// path drew it in straight pieces. REBORN_PATH41: 40 steps over the whole path, as before.
+fn path_steps(nodes: usize) -> usize {
+    if crate::envflag::flag("REBORN_PATH41") {
+        40
+    } else {
+        20 * nodes.saturating_sub(1).max(1)
+    }
 }
 
 /// Point on a Bryce path at parameter s (node units: segment i = floor(s), fraction s - i, uniform

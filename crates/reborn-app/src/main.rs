@@ -6377,6 +6377,14 @@ impl App {
             self.links.push(None);
             self.groups.push(0);
         }
+        // The merged file's paths are drawn with ours: a Paths.obp preset is a C3dPath alone
+        // (real/pathlib2: File > New, Objects > Paths > the first preset, OK draws "Path 2" as a
+        // ribbon), which added nothing before. They are drawn only; selecting, editing and saving
+        // a path are not done yet. REBORN_MERGE_NOPATHS: left out, as before.
+        let paths_added = if reborn_core::envflag::flag("REBORN_MERGE_NOPATHS") { 0 } else { imp.path_lines.len() };
+        if paths_added > 0 {
+            self.path_lines.extend(imp.path_lines.iter().cloned());
+        }
         // Preferences ▸ Copy sky with merge.
         if self.prefs.copy_sky && !group {
             sc.sky = imp.scene.sky;
@@ -6391,7 +6399,7 @@ impl App {
         self.set_selection((first..n).collect());
         self.rendered = false;
         self.refresh();
-        eprintln!("bryce-reborn: merged {} objects from {from}", n - first);
+        eprintln!("bryce-reborn: merged {} objects and {paths_added} paths from {from}", n - first);
     }
 
     /// A preset library's Add / Delete / Import / Export.
