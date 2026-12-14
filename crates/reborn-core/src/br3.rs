@@ -125,7 +125,14 @@ impl Composite {
     /// tracks, textures and materials they use may sit earlier and are kept.
     pub fn keep_objects(&self, lo: u32, hi: u32) -> Vec<u8> {
         let mut out = self.data.clone();
-        let keep = ["C3dBaseMaterial", "C3dTexture", "C3dBaseSky", "C3dSunLight"];
+        // Pictures (C3dCImage) are shared the same way: in Rocks&Trees.obp the tree "Square 1"
+        // (blocks 4600..4623) shows an image saved with an earlier preset, and dropping it left
+        // the tree flat black (the asset test). REBORN_PRESET_DROPIMAGES: dropped, as before.
+        let keep: &[&str] = if crate::envflag::flag("REBORN_PRESET_DROPIMAGES") {
+            &["C3dBaseMaterial", "C3dTexture", "C3dBaseSky", "C3dSunLight"]
+        } else {
+            &["C3dBaseMaterial", "C3dTexture", "C3dBaseSky", "C3dSunLight", "C3dCImage"]
+        };
         for (class, _, list) in self.classes() {
             if !class.starts_with("C3d") || keep.contains(&class.as_str()) {
                 continue;
@@ -1947,7 +1954,8 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
         // (full-resolution error 1.99 -> 0.84; channelmarker 3.52 -> 1.26, watertest 11.79 -> 11.54). Camera
         // tracks are evaluated only for an explicitly requested time (REBORN_CAMTRACK=1: always).
         let cam_saved = o.class == "C3dBaseCamera" && !EXPLICIT_TIME.load(std::sync::atomic::Ordering::Relaxed) && !crate::envflag::flag("REBORN_CAMTRACK");
-        if crate::envflag::flag("REBORN_NOTRACK") || (o.class == "C3dBaseCamera" && crate::envflag::flag("REBORN_NOCAMTRACK")) {
+        let sky_rec = SKY_RECORD_ONLY.load(std::sync::atomic::Ordering::Relaxed) && (o.class == "C3dBaseSky" || o.class == "C3dSunLight");
+        if sky_rec || crate::envflag::flag("REBORN_NOTRACK") || (o.class == "C3dBaseCamera" && crate::envflag::flag("REBORN_NOCAMTRACK")) {
             out.push(o);
             continue;
         }
@@ -2320,6 +2328,13 @@ fn nested_box(lights: &[(u32, Vec<Vec3>)], mesh_boxes: &HashMap<u32, (Vec3, Vec3
     let pad = (hi - lo) * 0.01;
     Some((lo - pad, hi + pad))
 }
+
+/// Set while a Sky & Fog preset is read into a document (skylib::apply_bytes): the sky and sun
+/// take their records alone, without the document's tracks for them. A new document's sky has
+/// 35 tracks keyed at time 0 (newdoc_table), and laid over the preset's record they put the
+/// new document's sky back: every preset left the sky as it was (the asset test; against
+/// Bryce's own previews 57..150 levels off, then 0..24 as on duck).
+pub static SKY_RECORD_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn import(bytes: Vec<u8>) -> Result<Import, String> {
     import_at(bytes, None)
@@ -4287,8 +4302,38 @@ fn trimesh(r: &Rec) -> Option<crate::mesh::MeshShape> {
             *hist.entry([15, 16, 17, 18].map(|i| u32_at(fs + 76 * k + 4 * i))).or_default() += 1;
         }
         eprintln!("  tail words: {hist:?}");
+        let vend = 0x35c + 24 * (nv + nn);
+        eprintln!("  record len {:#x}, vertices end {vend:#x}, faces from the end start {fs:#x}; at vertices end: {:08x?}", r.d.len(), (0..19).map(|i| u32_at(vend + 4 * i)).collect::<Vec<_>>());
     }
     let vend = 0x35c + 24 * (nv.checked_add(nn)?);
+    // The meshes of Presets/Imported Objects.obp keep 64-byte faces with no texture
+    // coordinates: three vertex indices, three normal indices, the face normal as doubles at
+    // +24 and the corner words at +48 (all 31 records: length - vertices end = faces x 64
+    // exactly, e.g. Icosahedron 20 x 64 = 0x500). Ours rejected them ("bad layout") and the
+    // whole category added nothing. REBORN_MESH64_OFF: rejected, as before.
+    if r.d.len().checked_sub(vend) == nf.checked_mul(64) && nf > 0 && !crate::envflag::flag("REBORN_MESH64_OFF") {
+        let verts: Vec<Vec3> = (0..nv).map(|i| r.vec3(0x35c + 24 * i)).collect();
+        let normals: Vec<Vec3> = (0..nn).map(|i| r.vec3(0x35c + 24 * (nv + i))).collect();
+        let mut tris = Vec::with_capacity(nf);
+        for k in 0..nf {
+            let o = vend + 64 * k;
+            let v = [u32_at(o), u32_at(o + 4), u32_at(o + 8)];
+            if v.iter().any(|&i| i as usize >= nv) {
+                return None;
+            }
+            let n = [u32_at(o + 12), u32_at(o + 16), u32_at(o + 20)].map(|i| if (i as usize) < nn { i } else { u32::MAX });
+            let flat = [12, 13, 14].iter().all(|&i| u32_at(o + 4 * i) == 3) && !crate::envflag::flag("REBORN_MESHSMOOTH3");
+            let fnv = r.vec3(o + 24);
+            let fnorm = (fnv.is_finite() && (fnv.length() - 1.0).abs() < 1e-3).then_some(fnv);
+            tris.push(crate::mesh::Tri { v, n, uv: [-1; 3], flat, fnorm });
+        }
+        let mut m = crate::mesh::MeshShape::new(verts, normals, Vec::new(), tris);
+        let (blo, bhi) = (r.vec3(0x294), r.vec3(0x2ac));
+        if blo.is_finite() && bhi.is_finite() && (bhi - blo).min_element() > 0.0 {
+            m.rec_bounds = Some((blo, bhi));
+        }
+        return Some(m);
+    }
     let fstart = r.d.len().checked_sub(nf.checked_mul(76)?)?;
     if fstart < vend || (fstart - vend) % 8 != 0 {
         return None;

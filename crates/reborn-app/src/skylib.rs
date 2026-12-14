@@ -167,7 +167,11 @@ pub fn sky_preview_sized(scene: &reborn_core::scene::Scene, w: usize, h: usize) 
 /// re-read with the two records swapped (same sizes only) and imported. The preset's cloud
 /// textures are not carried over; the scene's own stay.
 pub fn apply(scene: &std::path::Path, p: &Preset) -> Option<reborn_core::sky::Sky> {
-    let mut bytes = std::fs::read(scene).ok()?;
+    apply_bytes(std::fs::read(scene).ok()?, p)
+}
+
+/// `apply` on a document's bytes (the open document as the app holds it, saved or not).
+pub fn apply_bytes(mut bytes: Vec<u8>, p: &Preset) -> Option<reborn_core::sky::Sky> {
     let c = reborn_core::br3::Composite::parse(bytes.clone()).ok()?;
     let mut done = false;
     for o in c.objects() {
@@ -177,6 +181,9 @@ pub fn apply(scene: &std::path::Path, p: &Preset) -> Option<reborn_core::sky::Sk
             _ => None,
         };
         if let (Some(new), Some((off, len))) = (new, c.block_range(o.id)) {
+            if reborn_core::envflag::flag("REBORN_SKYLIB_LOG") {
+                eprintln!("sky preset {:?}: {} {} bytes in the document, {} in the preset, chained {}", p.name, o.class, len, new.len(), c.is_chained(o.id));
+            }
             if new.len() == len && !c.is_chained(o.id) {
                 bytes[off..off + len].copy_from_slice(new);
                 done = true;
@@ -184,7 +191,13 @@ pub fn apply(scene: &std::path::Path, p: &Preset) -> Option<reborn_core::sky::Sk
         }
     }
     done.then_some(())?;
-    reborn_core::br3::import(bytes).ok().map(|i| i.scene.sky)
+    // The preset's own values, not the document's sky tracks over them (br3::SKY_RECORD_ONLY).
+    // REBORN_SKYLIB_TRACKS: tracks applied, as before.
+    let rec_only = !reborn_core::envflag::flag("REBORN_SKYLIB_TRACKS");
+    reborn_core::br3::SKY_RECORD_ONLY.store(rec_only, std::sync::atomic::Ordering::Relaxed);
+    let sky = reborn_core::br3::import(bytes).ok().map(|i| i.scene.sky);
+    reborn_core::br3::SKY_RECORD_ONLY.store(false, std::sync::atomic::Ordering::Relaxed);
+    sky
 }
 
 /// The first preset shown after a click on the scroll arrow (`up`: its upper half while both

@@ -2843,7 +2843,40 @@ real/pict_ok, real/pict_cancel, real/pict_c_ok), 640 x 480 centred on a black sc
   REBORN_PE_OLDDRAW: the window as drawn before; REBORN_PE_OVERWS: the workspace kept
   around it.
 
-## Sky & Fog preset library (skyfogpresets.dat)
+## Asset test (REBORN_ASSET_TEST)
+
+`REBORN_ASSET_TEST=<dir>` loads every asset through the app's own loaders, renders each
+small, headless, and writes report.txt (OK / WARN / FAIL per item) with a picture per item
+(crates/reborn-app/src/assettest.rs): the 89 reference scenes, every object and material
+preset category, the 42 Sky & Fog presets (each also scored against the preview Bryce saved
+with it) and every texture of Presets/*.brt. First run: 724 OK, 34 WARN, 115 FAIL. Found and
+fixed:
+- **Sky presets on a new document** did nothing. Applying one re-read the scene's file, and
+  a new document has none ("not applied"); the app now uses the document it holds
+  (skylib::apply_bytes; REBORN_SKYLIB_FROMFILE: the file, as before). Even then the new
+  document's 35 sky tracks, keyed at time 0, put its own sky back over the preset's record;
+  the preset is now read without them (br3::SKY_RECORD_ONLY; REBORN_SKYLIB_TRACKS: as
+  before). Against Bryce's previews: 57..150 levels off -> mean 7.8 (on duck the same
+  presets were already 0..24 off). Fall Weddings and Abisko Winter Dusk stay 29 and 37 off:
+  the preset's cloud textures are not carried over.
+- **Imported Objects.obp** (all 31) added nothing: their meshes keep 64-byte faces with no
+  texture coordinates (length - vertices end = faces x 64 in every record), which the
+  importer rejected as a bad layout (REBORN_MESH64_OFF: rejected).
+- **Twelve material presets**, each the last of its file (Nice Water, Jetstream, Lint, ...),
+  were unreadable: the material shares the descriptor's pointer but lies outside the
+  preset's blocks (Nice Water: descriptor 361, material 309). Taken by pointer now
+  (REBORN_MATPRESET_RANGE: by blocks only).
+- Pictures a preset shares with an earlier one (Rocks&Trees "Square 1") were dropped with
+  the other presets' records; images are now kept like textures (REBORN_PRESET_DROPIMAGES).
+Now: 807 OK, 36 WARN, 30 FAIL. What is left:
+- **Paths.obp** (29 of 30): a path preset holds a C3dPath alone, and ours has no path object
+  to add (paths are only drawn as lines in scenes that have them).
+- **Picture trees** in Rocks&Trees (#13, #19, #20, #23): their shape is the picture's alpha
+  used as transparency, which ours does not do yet for 2D picture objects (the dark or
+  green panels; see the Pictures window notes).
+- User.brt / User.mat are Bryce's empty user libraries (2248 bytes, nothing to read).
+- WARN textures: flat over the sample square (altitude and slope textures need a surface;
+  some are approximations, flagged as such).
 
 The triangle right of the Sky&Fog title ("sky&fog plopup", 14 x 11, no states) opens the
 preset library, from any tab. Code: crates/reborn-app/src/skylib.rs. Matched against real

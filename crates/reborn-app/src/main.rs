@@ -22,6 +22,7 @@ mod skyedit;
 mod skylib;
 mod objlib;
 mod userpresets;
+mod assettest;
 
 use reborn_core::picture::Image;
 use reborn_core::glam::{Mat3, Vec2, Vec3};
@@ -6822,9 +6823,16 @@ impl App {
                 let lib = self.skylib.take();
                 let pick = lib.as_ref().and_then(|l| l.sel.and_then(|k| l.presets.get(k)));
                 if let (Some(p), Some(path)) = (pick, self.scene.clone().or_else(|| Some(String::new()))) {
+                    // The open document as held (a new, unsaved one has no file to read: every
+                    // preset failed there, "record sizes differ"; the asset test found it).
+                    // REBORN_SKYLIB_FROMFILE: read the scene's file, as before.
+                    let held = self.source.as_ref().map(|s| s.0.clone()).filter(|_| !reborn_core::envflag::flag("REBORN_SKYLIB_FROMFILE"));
                     let sky = match &p.src {
                         objlib::Src::User(id, _) => objlib::user_import(skylib::FILE, *id).map(|i| i.scene.sky),
-                        _ => skylib::apply(std::path::Path::new(&path), p),
+                        _ => match held {
+                            Some(b) => skylib::apply_bytes(b, p),
+                            None => skylib::apply(std::path::Path::new(&path), p),
+                        },
                     };
                     match sky {
                         Some(sky) => {
@@ -10825,6 +10833,12 @@ fn time_get_time() -> u32 {
 }
 
 fn main() {
+    // REBORN_ASSET_TEST=<dir>: load and render every asset headless, then exit (assettest.rs).
+    if let Ok(dir) = std::env::var("REBORN_ASSET_TEST") {
+        let bryce = std::env::var("REBORN_BRYCE").map(std::path::PathBuf::from).unwrap_or_default();
+        assettest::run(&bryce, std::path::Path::new(&dir));
+        return;
+    }
     let bryce = std::env::var("REBORN_BRYCE").map(std::path::PathBuf::from).ok().or_else(find_bryce).unwrap_or_else(|| {
         let msg = "Bryce Reborn needs the files of your Bryce 3D installation and could not find them.\n\nSet the REBORN_BRYCE environment variable to your Bryce 3D folder (the one with \"Bryce 3D.exe\" and \"Data\" in it), or put that folder next to this program, then start it again.";
         eprintln!("bryce-reborn: {msg}");

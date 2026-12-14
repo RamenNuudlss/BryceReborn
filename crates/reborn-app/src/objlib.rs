@@ -287,7 +287,14 @@ pub fn preset_material(bryce: &std::path::Path, file: &str, p: &Preset) -> Optio
     let _ = (bryce, file);
     let bytes = std::fs::read(&p.path).ok()?;
     let c = reborn_core::br3::Composite::parse(bytes.clone()).ok()?;
-    let id = c.objects().iter().filter(|o| o.class == "C3dBaseMaterial" && (p.ids.0..=p.ids.1).contains(&o.id)).map(|o| o.id).last()?;
+    // The material that shares the preset descriptor's pointer, wherever it lies: in
+    // Waters&Liquids.mat "Nice Water" (descriptor 361, pointer 0x7dbb2c5e) has its material at
+    // block 309, before the presets around it, and ten more presets ending their files are laid
+    // out so (the asset test found all twelve unreadable). Otherwise the last material within
+    // the preset's blocks, as before (REBORN_MATPRESET_RANGE: always that).
+    let objs = c.objects();
+    let by_ptr = objs.iter().find(|o| o.id == p.ids.1).map(|d| d.ptr).filter(|_| !reborn_core::envflag::flag("REBORN_MATPRESET_RANGE")).and_then(|ptr| objs.iter().filter(|o| o.class == "C3dBaseMaterial" && o.ptr == ptr).map(|o| o.id).last());
+    let id = by_ptr.or_else(|| objs.iter().filter(|o| o.class == "C3dBaseMaterial" && (p.ids.0..=p.ids.1).contains(&o.id)).map(|o| o.id).last())?;
     reborn_core::br3::preset_material(bytes, id)
 }
 
@@ -328,6 +335,12 @@ impl ObjLib {
             eprintln!("objlib files {:?} presets {}", l.files, l.presets.len());
         }
         Some(l)
+    }
+
+    /// Open category `k` (the asset test walks every category).
+    pub fn set_category(&mut self, k: usize) {
+        self.cat = k;
+        self.read_category();
     }
 
     /// Read the open category's file (a missing file, such as User.obp, has no presets).
