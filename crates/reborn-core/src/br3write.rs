@@ -462,6 +462,35 @@ pub fn add_square_spotlight(w: &mut Writer, library: Option<&[Writer]>, name: &s
     add_object_as(w, library, "C3dCubeLight", name, Some(("C3dPyrLightType", *b"pyrm")))
 }
 
+/// Move the object whose record is block `ib` by `d`: its translation (t2, the three doubles
+/// at 0x1c4) and the same three doubles in its position track's key. Real "Path 2" raised by
+/// two Page Ups and saved (real/pathpgup) differs from its save before (real/pathlib2) only
+/// in y at 0x1cc, 16.68 to 17.68, and the same double in its Obj_ePosition track. Returns
+/// whether the track's key was found.
+pub fn translate_record(w: &mut Writer, ib: u32, d: [f64; 3]) -> bool {
+    let mut rec = w.block(ib).to_vec();
+    if rec.len() < OBJ_TRACKS + 4 {
+        return false;
+    }
+    let be = crate::br3::record_endian(&rec) == Some(false);
+    let old = rec[0x1c4..0x1dc].to_vec();
+    for (k, dk) in d.iter().enumerate() {
+        let o = 0x1c4 + 8 * k;
+        let b: [u8; 8] = rec[o..o + 8].try_into().unwrap();
+        let v = if be { f64::from_be_bytes(b) } else { f64::from_le_bytes(b) } + dk;
+        rec[o..o + 8].copy_from_slice(&if be { v.to_be_bytes() } else { v.to_le_bytes() });
+    }
+    let new = rec[0x1c4..0x1dc].to_vec();
+    let tp = if be { be32(&rec, OBJ_TRACKS) } else { le32(&rec, OBJ_TRACKS) };
+    w.put_block(ib, &rec);
+    let Some(t) = w.instances().get("Obj_ePosition").and_then(|v| v.iter().find(|i| i.ptr == tp).copied()) else { return false };
+    let mut td = w.block(t.ib).to_vec();
+    let Some(at) = td.windows(24).position(|x| x == old.as_slice()) else { return false };
+    td[at..at + 24].copy_from_slice(&new);
+    w.put_block(t.ib, &td);
+    true
+}
+
 /// A block's payload, following the pieces of a chained block: each piece's header holds the
 /// piece's length at +4 and the next piece's file offset at +8 (`br3::Composite::keep_objects`
 /// reads class lists the same way). Paths.obp's Obj_eScale and Obj_eOrigin class lists are

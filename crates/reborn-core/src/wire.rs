@@ -1444,6 +1444,9 @@ pub struct PathLine {
     /// Whether the path is rendered: bit 0x00400000 of record word 0x110 clear (see
     /// `path_render_objects`).
     pub rendered: bool,
+    /// How far the path was moved since it was read (the nudge keys), added to its record's
+    /// translation and position key on Save.
+    pub moved: Vec3,
 }
 
 /// A path's material; two are equal when they are the same one.

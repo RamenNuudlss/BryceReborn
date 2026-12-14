@@ -4311,6 +4311,14 @@ impl App {
                 let Some(pl) = self.path_lines.get(*k) else { continue };
                 let src = std::fs::read(file).ok().and_then(|b| reborn_core::br3::Composite::parse(b).ok()).map(|c| c.keep_objects(*lo, *hi)).and_then(reborn_core::br3write::Writer::new);
                 match src.and_then(|s| reborn_core::br3write::add_object_from_library(&mut w, std::slice::from_ref(&s), "C3dPath", &pl.name, Some((*lo, *hi)))) {
+                    // Moved with the nudge keys: its translation and position key follow
+                    // (`br3write::translate_record`). REBORN_PATH_SAVEUNMOVED: as added.
+                    Some(ib) if pl.moved != Vec3::ZERO && !reborn_core::envflag::flag("REBORN_PATH_SAVEUNMOVED") => {
+                        let d = pl.moved.as_dvec3();
+                        if !reborn_core::br3write::translate_record(&mut w, ib, [d.x, d.y, d.z]) {
+                            eprintln!("bryce-reborn: {} moved, its position key not found", pl.name);
+                        }
+                    }
                     Some(_) => {}
                     None => eprintln!("bryce-reborn: can't save {} yet (its preset record could not be copied)", pl.name),
                 }
@@ -8511,6 +8519,27 @@ impl App {
             NamedKey::PageDown => -Vec3::Y,
             _ => return false,
         };
+        // A selected path moves the same way: real, "Path 2" from the Paths library and Page
+        // Up twice, saved: its translation's y (record 0x1cc) and its position key are 1.0
+        // higher, its nodes unchanged; on screen the ribbon is raised and the land chiclet shows
+        // (real/pathpgup s9). REBORN_PATH_NONUDGE: the keys leave a path alone.
+        if !self.modifiers.control_key() && !self.rendered && self.sel_all().is_empty() && !reborn_core::envflag::flag("REBORN_NONUDGE") && !reborn_core::envflag::flag("REBORN_PATH_NONUDGE") {
+            if let Some(k) = self.sel_path.filter(|k| *k < self.path_lines.len()) {
+                self.checkpoint();
+                let d = axis * if self.modifiers.shift_key() { 1.0 } else { 0.5 };
+                let p = &mut self.path_lines[k];
+                p.points.iter_mut().for_each(|q| *q += d);
+                p.node_pos.iter_mut().for_each(|q| *q += d);
+                p.moved += d;
+                self.rendered = false;
+                self.refresh();
+                // The status text goes blank, as after an object's nudge (real/pathpgup s11).
+                if !reborn_core::envflag::flag("REBORN_NUDGE_INFO") {
+                    self.ws.info = Vec::new();
+                }
+                return true;
+            }
+        }
         if self.modifiers.control_key() || self.rendered || self.sel_all().is_empty() || reborn_core::envflag::flag("REBORN_NONUDGE") {
             return false;
         }
@@ -11080,6 +11109,13 @@ fn main() {
                     }
                     "undo" => app.undo(),
                     "redo" => app.redo(),
+                    // pgup / pgdn: Page Up / Page Down as typed (the nudge keys).
+                    "pgup" => {
+                        app.nudge_key(&winit::keyboard::NamedKey::PageUp);
+                    }
+                    "pgdn" => {
+                        app.nudge_key(&winit::keyboard::NamedKey::PageDown);
+                    }
                     "delete" => app.delete_selected(),
                     "dupl" => app.duplicate_selected(),
                     "form" => {

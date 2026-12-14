@@ -2896,6 +2896,14 @@ fixed:
   (0x629fc0) to 1.0 (0x629fb0), 20 steps per segment, which is statue's 41 points over its
   3 nodes. Real Bryce's save of the 12-node "Water Rafting" path (real/pathlib2) now draws
   with the same curve (REBORN_PATH41: 41 points, as before).
+- **Path nudge** (REBORN_PATH_NONUDGE): the arrow keys and Page Up / Page Down move a selected
+  path as they move objects, half a unit (real/pathpgup: "Path 2" raised by two Page Ups, its
+  translation's y at 0x1cc 16.68 to 17.68, nodes unchanged). The status text goes blank and
+  the land chiclet shows; the whole screen after the second Page Up matches real's
+  (real/pathpgup s11) but for the status text, now blank too. A merged path saved after it
+  moves carries the move in its translation and position key
+  (`br3write::translate_record`, REBORN_PATH_SAVEUNMOVED): its record and tracks match
+  real's save of the same steps but for pointers and the selected bit.
 - **Path rendering** (REBORN_PATH_NORENDER, REBORN_PATH_RENDERALL): a path is rendered only
   when bit 0x00400000 of its record's word 0x110 is clear. Every path real Bryce writes has
   it set (Paths.obp's 30, bouncingbal, statue, real's own save of an added preset) and
@@ -2934,7 +2942,8 @@ fixed:
   preset file has both orders alike. Whole 1280 x 1024 screen against real: added and
   selected 6 pixels more than 16 levels off, deselected 0, clicked again 6.
 Now: 838 OK, 34 WARN, 1 FAIL (User.brt, Bryce's empty user library). What is left:
-- **Paths: moving one, and deleting one that came with the file, are still to do.** A
+- **Paths: dragging one, deleting one that came with the file, and saving a file's own path
+  after the nudge keys moved it are still to do.** A
   path rendered (its 0x110 bit clear, below) has the wireframe's twist; real's render turns
   it differently in places (real/rp_rend: 13 px across on the segment in the sky where ours
   is 10, 3 to 4 over the skull where ours is 6 to 8, at half size).
