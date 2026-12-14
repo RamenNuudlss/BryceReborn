@@ -2896,11 +2896,21 @@ fixed:
   (0x629fc0) to 1.0 (0x629fb0), 20 steps per segment, which is statue's 41 points over its
   3 nodes. Real Bryce's save of the 12-node "Water Rafting" path (real/pathlib2) now draws
   with the same curve (REBORN_PATH41: 41 points, as before).
+- **Path selection** (real/pathlib2, pathlib3: File > New, Objects > Paths, first cell, OK;
+  then a click on empty paper, then on a node): a selected path is drawn in the selection
+  colour with a 3 x 3 pure blue square at each node, its box and handles round its line
+  (`wire::path_box`), its ground shadow in the selection's 0xb09090, the A / family / link /
+  target / M column, and "Path 2" / "1 polygons" in the status line. A path preset comes in
+  selected (REBORN_MERGE_PATHNOSEL); a merged path adds one object and one polygon to the
+  counts ("3 objects" / "2 polygons" on a new document); a click within 4 pixels of a path's
+  line selects it (REBORN_NOPATHPICK; the distance is ours). Presets are listed in descriptor
+  order (REBORN_PRESET_PREVORDER): real's first Paths cell is "Super 8 CrisCross", whose
+  descriptor comes first, where its preview order put "Four Leaf Clover" first; every other
+  preset file has both orders alike. Whole 1280 x 1024 screen against real: added and
+  selected 6 pixels more than 16 levels off, deselected 0, clicked again 6.
 Now: 838 OK, 34 WARN, 1 FAIL (User.brt, Bryce's empty user library). What is left:
-- **Paths are drawn only:** a path preset now adds its path's ribbon (below), but ours has no
-  path object yet: real Bryce adds "Path 2" selected, with its node points, name in the status
-  line and edit buttons (real/pathlib2), and saves it. Selecting, editing and saving paths
-  are still to do.
+- **Paths can be selected, not yet edited or saved:** moving, deleting and saving a merged
+  path (real Bryce writes it into the file, real/pathlib2 probe_path.br3) are still to do.
 - User.brt / User.mat are Bryce's empty user libraries (2248 bytes, nothing to read).
 - Tutorial "Blanket" shows a speck: 400 of its 65536 height cells (a 20 x 20 towel) lie above
   its clip altitude, in a 16-unit box the test frames whole; the same record renders as the

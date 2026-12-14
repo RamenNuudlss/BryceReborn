@@ -62,6 +62,9 @@ pub struct WireStyle {
     pub motion: Vec<(Vec<Vec3>, Vec<Vec3>)>,
     /// Motion paths (C3dPath objects), drawn as ribbons like any object line (see `path_ribbon`).
     pub paths: Vec<PathLine>,
+    /// The selected path, an index into `paths`: drawn in the selection colour with a 3 x 3
+    /// pure blue square at each node (real/pathlib3: "Path 2" added, deselected, clicked).
+    pub sel_path: Option<usize>,
 }
 
 impl WireStyle {
@@ -79,7 +82,7 @@ impl Default for WireStyle {
         // 0xf22f2f (far), 255 + (202 - 255) t / 256 and 202 t / 256 for t 46..60. With (220, 30,
         // 30) the selected skull was 22,761 pixels off real's, 10,593 with this.
         // REBORN_WIRE_SELOLDRED: (220, 30, 30).
-        WireStyle { more_lights: Vec::new(), paper_bg: None, background: [222, 222, 222, 255], object: [90, 90, 90, 255], ground: [210, 120, 210, 255], selected: if crate::envflag::flag("REBORN_WIRE_SELOLDRED") { [220, 30, 30, 255] } else { [255, 0, 0, 255] }, depth_cue: false, locked: Vec::new(), hidden: Vec::new(), origins: Vec::new(), near: 0.01, near_rel: 0.0, paper: false, sel_light: None, half_res: Vec::new(), hide_underground: true, link: None, dragging: false, rest: Vec::new(), shadow_alpha: 0.0, shadow_y: 0.0, camera_obj: None, motion: Vec::new(), paths: Vec::new() }
+        WireStyle { more_lights: Vec::new(), paper_bg: None, background: [222, 222, 222, 255], object: [90, 90, 90, 255], ground: [210, 120, 210, 255], selected: if crate::envflag::flag("REBORN_WIRE_SELOLDRED") { [220, 30, 30, 255] } else { [255, 0, 0, 255] }, depth_cue: false, locked: Vec::new(), hidden: Vec::new(), origins: Vec::new(), near: 0.01, near_rel: 0.0, paper: false, sel_light: None, half_res: Vec::new(), hide_underground: true, link: None, dragging: false, rest: Vec::new(), shadow_alpha: 0.0, shadow_y: 0.0, camera_obj: None, motion: Vec::new(), paths: Vec::new(), sel_path: None }
     }
 }
 
@@ -676,6 +679,15 @@ pub fn light_box(l: &crate::scene::Light) -> [Vec3; 8] {
     }
     let (m, t) = light_frame(l);
     std::array::from_fn(|c| m * Vec3::new(if c & 1 == 0 { -0.5 } else { 0.5 }, if c & 2 == 0 { -0.5 } else { 0.5 }, if c & 4 == 0 { -0.5 } else { 0.5 }) + t)
+}
+
+/// A selected path's box: the world-aligned box round its drawn line (bit 0 = +x, bit 1 = +y,
+/// bit 2 = +z), its handles drawn like an object's (real/pathlib2 s6: the box edge and corner
+/// handles round "Path 2"). Round the line's points: an assumption, checked against the
+/// handles real shows on screen.
+pub fn path_box(p: &PathLine) -> Option<[Vec3; 8]> {
+    let (lo, hi) = p.points.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(a, b), q| (a.min(*q), b.max(*q)));
+    (lo.x <= hi.x).then(|| std::array::from_fn(|c| Vec3::new(if c & 1 == 0 { lo.x } else { hi.x }, if c & 2 == 0 { lo.y } else { hi.y }, if c & 4 == 0 { lo.z } else { hi.z })))
 }
 
 /// The world-aligned box around the selected objects and the selected lights together (real
@@ -1423,6 +1435,10 @@ pub struct PathLine {
     pub points: Vec<Vec3>,
     pub nodes: usize,
     pub colour: Option<[u8; 3]>,
+    /// The nodes in the world, marked when the path is selected.
+    pub node_pos: Vec<Vec3>,
+    /// The record's name ("Path 2"), shown in the status line when selected.
+    pub name: String,
 }
 
 /// A path's ribbon, in real's order (gdb on the line adds of real statue, real/ltstat; the loop at
@@ -2065,9 +2081,10 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             strokes.push((wa, wb, col, i));
         }
     }
-    // Motion paths: ribbons in the path's family colour, depth-faded like object lines.
-    for pl in &style.paths {
-        let col = pl.colour.map_or(style.object, |c| [c[0], c[1], c[2], 255]);
+    // Motion paths: ribbons in the path's family colour, depth-faded like object lines; the
+    // selected one in the selection colour (real/pathlib3).
+    for (pi, pl) in style.paths.iter().enumerate() {
+        let col = if style.sel_path == Some(pi) { style.selected } else { pl.colour.map_or(style.object, |c| [c[0], c[1], c[2], 255]) };
         for (wa, wb) in path_ribbon(pl) {
             base.push(col);
             let mut c = col;
@@ -2236,7 +2253,10 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                 // in real duck the paper drops by (13, 22.5, 23) (real/sp14 s1), where the
                 // selection red faded like a family colour gave (1, 17, 18).
                 // REBORN_WIRE_LIGHTSHRED: that, as before.
-                } else if (selected.contains(i) && *i < nobj) || (*i >= LIGHT_STROKE && style.light_sel(*i - LIGHT_STROKE) && !crate::envflag::flag("REBORN_WIRE_LIGHTSHRED")) {
+                // The selected path's too (real/pathlib2 s6: (183, 160, 160) under "Path 2", where
+                // its red moved toward 0xcacaca gave (209, 172, 172)); its strokes are the ones in
+                // the selection colour.
+                } else if (selected.contains(i) && *i < nobj) || (*i >= LIGHT_STROKE && style.light_sel(*i - LIGHT_STROKE) && !crate::envflag::flag("REBORN_WIRE_LIGHTSHRED")) || (*i == PATH_STROKE && style.sel_path.is_some() && c0 == style.selected) {
                     [0xb0, 0x90, 0x90, c0[3]]
                 } else {
                     let mut o = c0;
@@ -2391,7 +2411,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             // edges ((-12, -19, -19) on paper 222: (102, 32, 32) at opacity 0.1), a black 3 x 3 square
             // on each of the eight corners and a 77 grey one on each face centre. REBORN_WIRE_NOHANDLES:
             // none.
-            let sel_box = if style.more_lights.is_empty() { selection_box_with(scene, selected, as_box, &style.rest).or_else(|| style.sel_light.and_then(|k| scene.lights.get(k)).map(light_box)) } else { selection_box_lights(scene, selected, as_box, &style.rest, &style.more_lights) };
+            let sel_box = if style.more_lights.is_empty() { selection_box_with(scene, selected, as_box, &style.rest).or_else(|| style.sel_light.and_then(|k| scene.lights.get(k)).map(light_box)).or_else(|| style.sel_path.and_then(|k| style.paths.get(k)).and_then(path_box)) } else { selection_box_lights(scene, selected, as_box, &style.rest, &style.more_lights) };
             if let Some(c) = sel_box {
                 // Real draws the box's twelve edges (0x5d4350, adds at 0x5d44ed..0x5d45d6) through the
                 // line-list add like any line, main pass only, in 0xb09090 (view +0x1cc at the add, gdb
@@ -2536,6 +2556,22 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                         if ring && xx == x && yy == y {
                             continue;
                         }
+                        if xx >= 0 && yy >= 0 && (xx as usize) < w && (yy as usize) < h {
+                            px[yy as usize * w + xx as usize] = [0, 0, 255, 255];
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // The selected path's nodes: 3 x 3 pure blue squares (real/pathlib3 s6 and s10, every node
+    // of "Path 2" on screen), placed as the motion keys' squares.
+    if let Some(pl) = style.sel_path.and_then(|k| style.paths.get(k)) {
+        for k in &pl.node_pos {
+            if let Some((x, y)) = pr.point(*k) {
+                let (x, y) = (x.floor() as i32 + 1, y.floor() as i32 + 1);
+                for yy in y - 1..=y + 1 {
+                    for xx in x - 1..=x + 1 {
                         if xx >= 0 && yy >= 0 && (xx as usize) < w && (yy as usize) < h {
                             px[yy as usize * w + xx as usize] = [0, 0, 255, 255];
                         }

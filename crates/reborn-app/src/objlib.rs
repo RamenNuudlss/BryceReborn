@@ -383,6 +383,13 @@ impl ObjLib {
         let Ok(c) = reborn_core::br3::Composite::parse(bytes) else { return };
         let objs = c.objects();
         let mut last_desc = 0;
+        // Shown in descriptor order: real Bryce's Paths library starts with "Super 8 CrisCross"
+        // (the preset added from its first cell, real/pathlib2, is that preset's path, pointer
+        // 0x64147560), whose descriptor comes first; "Four Leaf Clover", whose preview comes
+        // first, has its descriptor last. Every other Bryce preset file has both in one order.
+        // Each preset keeps its preview's index (Src). REBORN_PRESET_PREVORDER: preview order.
+        let mut order: Vec<(u32, Preset)> = Vec::new();
+        let mut pi = 0usize;
         for o in objs.iter().filter(|o| o.class == self.kind.prev_class()) {
             let Some(p) = reborn_core::picture::decode_rle2(&o.data, 96, 96) else { continue };
             let preview = Image { w: p.w, h: p.h, px: p.px.iter().map(|q| [q[0], q[1], q[2], 255]).collect() };
@@ -403,9 +410,16 @@ impl ObjLib {
             let hi = if reborn_core::envflag::flag("REBORN_PRESET_DESCRANGE") { d.map_or(o.id, |d| d.id) } else { o.id };
             let ids = (last_desc + 1, hi);
             last_desc = hi;
-            let src = mk(self.presets.len() - first);
-            self.presets.push(Preset { src, path: path.to_path_buf(), name: name.unwrap_or_default(), desc, ids, thumb: shrink(&preview, 42, 42), preview });
+            let src = mk(pi);
+            pi += 1;
+            let key = d.map_or(u32::MAX, |d| d.id);
+            order.push((key, Preset { src, path: path.to_path_buf(), name: name.unwrap_or_default(), desc, ids, thumb: shrink(&preview, 42, 42), preview }));
         }
+        if !reborn_core::envflag::flag("REBORN_PRESET_PREVORDER") {
+            order.sort_by_key(|(k, _)| *k);
+        }
+        let _ = first;
+        self.presets.extend(order.into_iter().map(|(_, p)| p));
     }
 
     /// `measure(font, text, size)` is the text's width, for wrapping the description.
