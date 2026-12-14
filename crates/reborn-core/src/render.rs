@@ -73,8 +73,17 @@ fn shadow_count(hit: bool) {
 /// `f` run with this thread's ray counts from zero; its result and the counts.
 fn counted<R>(f: impl FnOnce() -> R) -> (R, [u32; 4]) {
     RAYC.with(|c| c.set([0; 4]));
+    crate::scene::TESTC.with(|c| c.set([0; 2]));
     let r = f();
-    (r, RAYC.with(|c| c.get()))
+    let mut n = RAYC.with(|c| c.get());
+    // Hits and misses as Bryce counts them: per object tested, not per ray (Scene::test_counts).
+    // REBORN_REPORT_PERRAY: one per ray, as before.
+    if crate::scene::COUNT_TESTS.load(std::sync::atomic::Ordering::Relaxed) {
+        let t = crate::scene::TESTC.with(|c| c.get());
+        n[2] = t[0];
+        n[3] = t[1];
+    }
+    (r, n)
 }
 
 static SHADE_PROBE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -2693,7 +2702,12 @@ impl Scene {
         let probe: Option<Vec<usize>> = std::env::var("REBORN_PIXPROBE").ok().map(|pp| pp.split(',').filter_map(|t| t.parse().ok()).collect());
         // The Render Report's counts: each pixel's rays from its last tracing (a pixel traced
         // again with the state in Bryce's order replaces its first counts).
-        let want = WANT_COUNTS.swap(false, std::sync::atomic::Ordering::Relaxed);
+        if crate::envflag::flag("REBORN_BOXCOUNT") {
+        eprintln!("boxcount before: {:?}", crate::scene::BOXCOUNT.iter().map(|c| c.swap(0, std::sync::atomic::Ordering::Relaxed)).collect::<Vec<_>>());
+    }
+    let want_tests = WANT_COUNTS.load(std::sync::atomic::Ordering::Relaxed) && !crate::envflag::flag("REBORN_REPORT_PERRAY");
+    crate::scene::COUNT_TESTS.store(want_tests, std::sync::atomic::Ordering::Relaxed);
+    let want = WANT_COUNTS.swap(false, std::sync::atomic::Ordering::Relaxed);
         let mut pix_counts: Vec<[u32; 4]> = Vec::new();
         let (notes, rowc): (Vec<Vec<(usize, bool, Option<St>)>>, Vec<Vec<[u32; 4]>>) = out
             .par_chunks_mut(w * 3)
@@ -2795,6 +2809,9 @@ impl Scene {
             self.render_pixel(s, q[0], q[1], &probe);
         }
         let finish = |pix: &[[u32; 4]], aa: &[[u32; 4]]| {
+            if crate::envflag::flag("REBORN_BOXCOUNT") {
+                eprintln!("boxcount: rays, own box, world box {:?}", crate::scene::BOXCOUNT.iter().map(|c| c.load(std::sync::atomic::Ordering::Relaxed)).collect::<Vec<_>>());
+            }
             if want {
                 let mut c = RayCounts { pixels: (w * h) as u64, antialiased: aa.len() as u64, ..Default::default() };
                 for k in pix.iter().chain(aa.iter()) {
@@ -2804,6 +2821,7 @@ impl Scene {
                     c.misses += k[3] as u64;
                 }
                 *LAST_COUNTS.lock().unwrap() = Some(c);
+                crate::scene::COUNT_TESTS.store(false, std::sync::atomic::Ordering::Relaxed);
             }
         };
         if !bryce_aa {

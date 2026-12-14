@@ -367,10 +367,13 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
     start-up document every number matches (172800, 958, 179506, 92147, 271653, ...); a
     sphere on it matches in pixels, antialiased pixels, primary and shadow rays (1401,
     182607, 93751); the water plane with a radial light is within 0.01% (21520 / 21522,
-    559683 / 559711, 462397 / 462420). Hits, misses and intersect attempts are per ray here,
-    the original's count with one object only: it counts every object a ray is tested
-    against (two planes: attempts exactly twice the rays), and its spatial grid decides
-    which bounded objects those are, which ours does not follow. Window pixels over 16
+    559683 / 559711, 462397 / 462420). Hits, misses and intersect attempts count every object
+    a ray is tested against, as the original's: planes by every ray, other objects when the
+    ray enters their box padded by 1% before its nearest hit (its k-d tree, read live:
+    docs/re-notes/render-report.md). Ground and sphere: 102781 / 193377 / 296158, two
+    spheres 102781 / 213177 / 315958, both exactly the original's; water and light
+    472539 / 1.57 mil / 2.04 mil against 472514. They had been one per ray (attempts =
+    rays). REBORN_REPORT_PERRAY: as before. Window pixels over 16
     levels on the empty document: 1,713, all glyph shading within 0.3 px. REBORN_NOREPORT:
     no report, as before.
     Only a changed document asks. The program tests bit 0 of the document's flag word (Bryce

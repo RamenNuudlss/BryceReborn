@@ -449,6 +449,27 @@ pub struct Object {
 }
 
 impl Object {
+    /// The world box Bryce's k-d tree keeps for the object: its own box placed, made axis-aligned
+    /// and padded by 1% of its size on each side (real/kd_sph). None for planes, which have no
+    /// bounds and are tested by every ray.
+    pub fn world_box_padded(&self) -> Option<(Vec3, Vec3)> {
+        let (lo, hi) = match &self.shape {
+            Shape::Plane { .. } => return None,
+            Shape::Sphere { center, radius } => (*center - Vec3::splat(*radius), *center + Vec3::splat(*radius)),
+            s => crate::br3::texture_box(s),
+        };
+        let (mut wl, mut wh) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+        let from = self.xform.map(|x| (x.to_local.inverse(), x.origin));
+        for c in 0..8 {
+            let q = Vec3::new(if c & 1 != 0 { hi.x } else { lo.x }, if c & 2 != 0 { hi.y } else { lo.y }, if c & 4 != 0 { hi.z } else { lo.z });
+            let w = from.map_or(q, |(m, o)| m * q + o);
+            wl = wl.min(w);
+            wh = wh.max(w);
+        }
+        let pad = (wh - wl) * 0.01;
+        Some((wl - pad, wh + pad))
+    }
+
     /// Is the world point inside this object's solid? (Planes: below; terrains and meshes: never.)
     pub fn contains(&self, p: Vec3) -> bool {
         let l = match &self.xform {
@@ -1368,7 +1389,56 @@ pub fn ray64_of(ray: &Ray) -> Option<(glam::DVec3, glam::DVec3)> {
 }
 
 impl Scene {
+    /// The object tests Bryce's tracer makes for `ray`, as (hits, misses), for the Render Report.
+    /// Objects with no bounds (planes) are tested by every ray, first; the others sit in a k-d tree
+    /// over their boxes, each padded by 1% of its size on every side, and are tested only when
+    /// the ray enters that box before its nearest hit so far (docs/re-notes/render-report.md:
+    /// real/kd_sph, the start-up ground with a sphere: one leaf, box (-1.02,-0.02,-1.02) ..
+    /// (1.02,2.02,1.02); 19800 sphere tests, exactly the rays meeting that box before the ground).
+    /// A test is a hit when the object is met nearer than the nearest hit so far.
+    pub fn test_counts(&self, ray: &Ray) -> (u32, u32) {
+        let (mut h, mut m) = (0u32, 0u32);
+        let mut best = f32::INFINITY;
+        let mut bounded: Vec<(f32, usize)> = Vec::new();
+        for (i, o) in self.objects.iter().enumerate() {
+            match o.world_box_padded() {
+                None => {
+                    match o.intersect(ray, best) {
+                        Some((t, _)) if t < best => { best = t; h += 1; }
+                        _ => m += 1,
+                    }
+                }
+                Some((lo, hi)) => {
+                    if let Some(t0) = slab_t(ray.o, ray.d, lo, hi) {
+                        bounded.push((t0, i));
+                    }
+                }
+            }
+        }
+        bounded.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (t0, i) in bounded {
+            if t0 > best {
+                break;
+            }
+            match self.objects[i].intersect(ray, best) {
+                Some((t, _)) if t < best => { best = t; h += 1; }
+                _ => m += 1,
+            }
+        }
+        (h, m)
+    }
+
     pub fn intersect(&self, ray: &Ray) -> Option<Hit> {
+        if COUNT_TESTS.load(std::sync::atomic::Ordering::Relaxed) {
+            let (h, m) = self.test_counts(ray);
+            TESTC.with(|c| {
+                let v = c.get();
+                c.set([v[0].wrapping_add(h), v[1].wrapping_add(m)]);
+            });
+        }
+        if boxcount_on() {
+            boxcount(self, ray);
+        }
         let mut best: Option<Hit> = None;
         let mut best64: Option<(usize, f64, glam::DVec3)> = None;
         let mut t_max = f32::INFINITY;
@@ -1895,5 +1965,86 @@ impl Scene {
             t0 = th + eps;
         }
         None
+    }
+}
+
+/// Set while a render keeps its counts for the Render Report: `Scene::intersect` then adds the
+/// object tests Bryce would make (`Scene::test_counts`) to this thread's `TESTC`.
+pub static COUNT_TESTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+thread_local! {
+    /// Object tests of the pixel being traced on this thread: hits, misses.
+    pub static TESTC: std::cell::Cell<[u32; 2]> = const { std::cell::Cell::new([0; 2]) };
+}
+
+/// REBORN_BOXCOUNT (measuring tool): per sphere, the rays that meet its own (oriented) box and
+/// its world-aligned box, summed over a render and printed by `render`.
+pub static BOXCOUNT: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomic::AtomicU64::new(0) }; 5];
+
+fn boxcount_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::envflag::flag("REBORN_BOXCOUNT"))
+}
+
+fn slab(o: Vec3, d: Vec3, lo: Vec3, hi: Vec3) -> bool {
+    let (mut t0, mut t1) = (0.0f32, f32::INFINITY);
+    for k in 0..3 {
+        if d[k].abs() < 1e-12 {
+            if o[k] < lo[k] || o[k] > hi[k] {
+                return false;
+            }
+            continue;
+        }
+        let (a, b) = ((lo[k] - o[k]) / d[k], (hi[k] - o[k]) / d[k]);
+        t0 = t0.max(a.min(b));
+        t1 = t1.min(a.max(b));
+    }
+    t0 <= t1
+}
+
+fn slab_t(o: Vec3, d: Vec3, lo: Vec3, hi: Vec3) -> Option<f32> {
+    let (mut t0, mut t1) = (0.0f32, f32::INFINITY);
+    for k in 0..3 {
+        if d[k].abs() < 1e-12 {
+            if o[k] < lo[k] || o[k] > hi[k] {
+                return None;
+            }
+            continue;
+        }
+        let (a, b) = ((lo[k] - o[k]) / d[k], (hi[k] - o[k]) / d[k]);
+        t0 = t0.max(a.min(b));
+        t1 = t1.min(a.max(b));
+    }
+    (t0 <= t1).then_some(t0)
+}
+
+fn boxcount(scene: &Scene, ray: &Ray) {
+    use std::sync::atomic::Ordering::Relaxed;
+    BOXCOUNT[0].fetch_add(1, Relaxed);
+    let (h, m) = scene.test_counts(ray);
+    BOXCOUNT[3].fetch_add(h as u64, Relaxed);
+    BOXCOUNT[4].fetch_add(m as u64, Relaxed);
+    for obj in &scene.objects {
+        let Shape::Sphere { center, radius } = obj.shape else { continue };
+        let Some(x) = &obj.xform else { continue };
+        let pad: f32 = std::env::var("REBORN_BOXPAD").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0);
+        let (lo, hi) = (center - Vec3::splat(radius * pad), center + Vec3::splat(radius * pad));
+        let lr = (x.to_local * (ray.o - x.origin), x.to_local * ray.d);
+        if slab(lr.0, lr.1, lo, hi) {
+            BOXCOUNT[1].fetch_add(1, Relaxed);
+        }
+        let from = x.to_local.inverse();
+        let mut wl = Vec3::splat(f32::INFINITY);
+        let mut wh = Vec3::splat(f32::NEG_INFINITY);
+        for c in 0..8 {
+            let q = Vec3::new(if c & 1 != 0 { hi.x } else { lo.x }, if c & 2 != 0 { hi.y } else { lo.y }, if c & 4 != 0 { hi.z } else { lo.z });
+            let w = from * q + x.origin;
+            wl = wl.min(w);
+            wh = wh.max(w);
+        }
+        let g = scene.objects.iter().filter(|o| !matches!(o.shape, Shape::Sphere { .. })).filter_map(|o| o.intersect(ray, f32::INFINITY)).map(|h| h.0).fold(f32::INFINITY, f32::min);
+        if slab_t(ray.o, ray.d, wl, wh).is_some_and(|t0| t0 <= g) {
+            BOXCOUNT[2].fetch_add(1, Relaxed);
+        }
     }
 }

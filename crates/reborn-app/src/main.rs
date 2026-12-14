@@ -6680,12 +6680,11 @@ impl App {
     /// The Render Report (reportrender.dat): the document's name, the render time as mm:ss, and
     /// the render's counts (`reborn_core::render::RayCounts`), each with its share per pixel.
     /// Numbers of a million or more read "1.02 mil" and shares two decimals (real/wl1: primary
-    /// 559711 / 3.24, total 1.02 mil / 5.92). Hits, misses and intersect attempts are counted per
-    /// ray here (attempts = hits + misses), which is the original's count with one object (its
-    /// empty document: 92147 + 179506 = 271653). With more objects the original counts each
-    /// object a ray is tested against (two planes: attempts exactly twice the rays; a sphere on
-    /// the ground: 296158 for 276358 rays, its spatial grid sparing most rays the sphere); ours
-    /// does not follow that.
+    /// 559711 / 3.24, total 1.02 mil / 5.92). Hits, misses and intersect attempts count each
+    /// object a ray is tested against, as Bryce's tracer does (`Scene::test_counts`; attempts =
+    /// hits + misses): the start-up ground with a sphere gives 102781 / 193377 / 296158 and with
+    /// two 102781 / 213177 / 315958, as the original's (real/rp_sph2, rep_2sph); water and a
+    /// light 2.73 / 9.10 / 11.83 per pixel as real/wl1. REBORN_REPORT_PERRAY: one per ray.
     fn open_report(&mut self, took: std::time::Duration) {
         let Some(c) = *reborn_core::render::LAST_COUNTS.lock().unwrap() else { return };
         // White where no art lies: the 13 rows between the art (280 high) and the bottom bar
