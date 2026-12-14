@@ -2868,12 +2868,14 @@ fixed:
   (REBORN_MATPRESET_RANGE: by blocks only).
 - Pictures a preset shares with an earlier one (Rocks&Trees "Square 1") were dropped with
   the other presets' records; images are now kept like textures (REBORN_PRESET_DROPIMAGES).
+- **Picture trees** (Rocks&Trees #11..#23, #26..#30) drew as dark or green squares: their
+  materials (flags 0x48) hold the picture in the transparency value block too, and ours read
+  pictures only in the colour and the other value blocks. The channel now takes the picture's
+  fourth byte as its value, min(1, 1 - v + transparency) as for a texture (0x5624e0); the
+  trees match Bryce's preset previews (REBORN_NOTRANSPICT: the constant).
 Now: 807 OK, 36 WARN, 30 FAIL. What is left:
 - **Paths.obp** (29 of 30): a path preset holds a C3dPath alone, and ours has no path object
   to add (paths are only drawn as lines in scenes that have them).
-- **Picture trees** in Rocks&Trees (#13, #19, #20, #23): their shape is the picture's alpha
-  used as transparency, which ours does not do yet for 2D picture objects (the dark or
-  green panels; see the Pictures window notes).
 - User.brt / User.mat are Bryce's empty user libraries (2248 bytes, nothing to read).
 - WARN textures: flat over the sample square (altitude and slope textures need a surface;
   some are approximations, flagged as such).

@@ -874,6 +874,8 @@ struct BrMaterial {
     ambient_pict: Option<u32>,
     trans_col_pict: Option<u32>,
     val_picts: [Option<u32>; 4],
+    /// A picture in the transparency value block (Rocks&Trees' picture trees).
+    trans_pict: Option<u32>,
     diffuse_c: Vec3,
     ambient_c: Vec3,
     specular_c: Vec3,
@@ -977,6 +979,7 @@ fn read_material(d: &[u8]) -> Option<BrMaterial> {
         diffuse_pict: pict_ptr(MAT_DIFFUSE_C - 28),
         ambient_pict: pict_ptr(MAT_AMBIENT_C - 28),
         trans_col_pict: pict_ptr(MAT_TRANS_C - 28),
+        trans_pict: pict_ptr(MAT_VALUES + 40 * 3 - 28),
         val_picts: [pict_ptr(MAT_VALUES - 28), pict_ptr(MAT_VALUES + 40 - 28), pict_ptr(MAT_VALUES + 80 - 28), pict_ptr(MAT_VALUES + 160 - 28)],
         diffuse_tex: tex_ptr(MAT_DIFFUSE_C - 28),
         diffuse_fade: d.get(MAT_DIFFUSE_C - 28..MAT_DIFFUSE_C + 28).and_then(|b| KEYTEX_FADE.with(|m| m.borrow().get(b).copied())),
@@ -1234,6 +1237,12 @@ impl BrMaterial {
         // T = min(1, 1 − v) (sulfurplanet's cloud plane: transparency 0, flags 0x10048).
         if self.transparency > 0.0 || (self.flags & 8 != 0 && !crate::envflag::flag("REBORN_NOTRANSLERP")) {
             m.trans_tex = bind(self.trans_tex).filter(|_| !crate::envflag::flag("REBORN_NOTRANSTEX"));
+            // A picture there drives the channel like a texture, its value being the picture's fourth
+            // byte (the mixer rule above): the picture trees of Rocks&Trees.obp are squares whose
+            // shape is the picture's alpha. REBORN_NOTRANSPICT: the constant, as before.
+            if !crate::envflag::flag("REBORN_NOTRANSPICT") && !crate::envflag::flag("REBORN_NOPICT") {
+                m.trans_pict = self.trans_pict.and_then(|p| picts.get(&p)).map(|p| (p.clone(), Default::default()));
+            }
         }
         if (self.flags & 0x100 != 0 || (self.flags & 0x400 != 0 && !crate::envflag::flag("REBORN_NOBEAMVOL"))) && !crate::envflag::flag("REBORN_NOVOLUME") {
             let base = if self.base_density.is_finite() && self.base_density > 0.0 { self.base_density } else { 0.5 };
@@ -3251,6 +3260,9 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                         if crate::envflag::flag("REBORN_MATDEBUG") {
                             let md = |p: Option<u32>| p.and_then(|p| textures.get(&p)).map(|t| (t.mapping.mode, t.supported(), t.colour_known()));
                             eprintln!("{} ({c}): diff {:?} amb {:?} trans {:?} bump {:?} t={} a={} d={} refl={}", o.name, md(bm.diffuse_tex), md(bm.ambient_tex), md(bm.trans_tex), md(bm.bump_tex), bm.transparency, bm.ambience, bm.diffusion, bm.reflection);
+                        }
+                        if crate::envflag::flag("REBORN_TEXDEBUG") {
+                            eprintln!("material of {}: flags {:#x} transparency {} trans pict {:?} diffuse pict {:?} vals {:?}", o.name, bm.flags, bm.transparency, bm.trans_pict, bm.diffuse_pict, bm.val_picts);
                         }
                         if crate::envflag::flag("REBORN_TEXDEBUG") && (bm.diffuse_pict.is_some() || bm.ambient_pict.is_some()) {
                             eprintln!("picture material on {} ({c}): diffuse {:?} ambient {:?} trans {}", o.name, bm.diffuse_pict, bm.ambient_pict, bm.transparency);

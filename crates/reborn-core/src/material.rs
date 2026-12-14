@@ -413,6 +413,8 @@ pub struct Material {
     /// Pictures driving the diffusion, ambience, specularity and reflection value channels (value = the
     /// picture's value byte).
     pub val_picts: [Option<(Arc<crate::picture::PictTexture>, TexSpace)>; 4],
+    /// Picture driving the transparency channel (its alpha is the channel value).
+    pub trans_pict: Option<(Arc<crate::picture::PictTexture>, TexSpace)>,
     /// Diffuse colour from several of the material's textures (channel selector 2 or 4): the
     /// colours of `a` and `b` mixed by the value of the third.
     pub colour_mix: Option<(MixSrc, MixSrc, MixSrc)>,
@@ -659,6 +661,9 @@ impl Material {
         if let Some((pict, space)) = &mut self.trans_col_pict {
             *space = TexSpace::for_object(&pict.mapping, m, t, lo, hi, shape);
         }
+        if let Some((pict, space)) = &mut self.trans_pict {
+            *space = TexSpace::for_object(&pict.mapping, m, t, lo, hi, shape);
+        }
         for (pict, space) in self.val_picts.iter_mut().flatten() {
             *space = TexSpace::for_object(&pict.mapping, m, t, lo, hi, shape);
         }
@@ -781,9 +786,14 @@ impl Material {
 
     /// Texture-driven transparency, when that channel has a texture (texture value, 0..1).
     pub fn trans_at(&self, p: Vec3, n: Vec3) -> Option<f32> {
-        let (tex, perm, space) = self.trans_tex.as_ref()?;
-        let (v, _) = { let tp = space.apply(p); tex.eval(perm, tp, &globals(n, tp)) };
-        let v = (v as f32).clamp(0.0, 1.0);
+        let v = if let Some((tex, perm, space)) = self.trans_tex.as_ref() {
+            let (v, _) = { let tp = space.apply(p); tex.eval(perm, tp, &globals(n, tp)) };
+            (v as f32).clamp(0.0, 1.0)
+        } else {
+            let (pict, space) = self.trans_pict.as_ref()?;
+            let [u, v, _] = space.apply(p);
+            pict.image.sample_bryce(u, v)[3].clamp(0.0, 1.0)
+        };
         // The texture scales the material's transparency value (b3dboxanim's cloud spheres,
         // thelight's glass, discogateway); the plain texture value left them nearly opaque.
         Some(match std::env::var("REBORN_TRANSMODE").as_deref() {
@@ -829,6 +839,7 @@ impl Material {
             ambient_pict: None,
             trans_col_pict: None,
             val_picts: [None, None, None, None],
+            trans_pict: None,
             colour_mix: None,
             alt_mix: None,
             amb_mix: None,
