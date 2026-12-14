@@ -27,6 +27,10 @@ pub struct Preset {
     pub thumb: Image,
     pub sky: Option<Vec<u8>>,
     pub sun: Option<Vec<u8>>,
+    /// The preset's high and low cloud textures (C3dTexture records): its sky record holds their
+    /// pointers at 500 and 504, in the record's byte order (Sky Presets.bsk, every preset; duck's
+    /// sky likewise points at its "high cloud texture" and "low cloud texture").
+    pub clouds: [Option<Vec<u8>>; 2],
 }
 
 pub struct SkyLib {
@@ -167,11 +171,13 @@ pub fn sky_preview_sized(scene: &reborn_core::scene::Scene, w: usize, h: usize) 
 /// re-read with the two records swapped (same sizes only) and imported. The preset's cloud
 /// textures are not carried over; the scene's own stay.
 pub fn apply(scene: &std::path::Path, p: &Preset) -> Option<reborn_core::sky::Sky> {
-    apply_bytes(std::fs::read(scene).ok()?, p)
+    apply_bytes(std::fs::read(scene).ok()?, p).map(|(sky, _)| sky)
 }
 
 /// `apply` on a document's bytes (the open document as the app holds it, saved or not).
-pub fn apply_bytes(mut bytes: Vec<u8>, p: &Preset) -> Option<reborn_core::sky::Sky> {
+/// Also gives the document's bytes with the preset's records in place (same sizes: every
+/// offset stays), for the app to keep as its document.
+pub fn apply_bytes(mut bytes: Vec<u8>, p: &Preset) -> Option<(reborn_core::sky::Sky, Vec<u8>)> {
     let c = reborn_core::br3::Composite::parse(bytes.clone()).ok()?;
     let mut done = false;
     for o in c.objects() {
@@ -185,19 +191,65 @@ pub fn apply_bytes(mut bytes: Vec<u8>, p: &Preset) -> Option<reborn_core::sky::S
                 eprintln!("sky preset {:?}: {} {} bytes in the document, {} in the preset, chained {}", p.name, o.class, len, new.len(), c.is_chained(o.id));
             }
             if new.len() == len && !c.is_chained(o.id) {
+                // The record keeps its own name and pointer words (cloud textures, its tracks):
+                // real Bryce's save of File > New + "Simple Black Background"
+                // (real/skynew3/probe_sky.br3) has the preset's values everywhere else, and there
+                // the document's (sky: name 8..36, pointers 500..680; sun: 688..696, 884..896) or
+                // a value of its session (sky 864, kept as the document's here).
+                // REBORN_SKYLIB_WHOLEREC: the preset's record whole, as before.
+                let keep: &[(usize, usize, bool)] = if reborn_core::envflag::flag("REBORN_SKYLIB_WHOLEREC") {
+                    &[]
+                } else if o.class == "C3dBaseSky" {
+                    &[(8, 36, false), (500, 680, true), (864, 868, true)]
+                } else {
+                    &[(688, 696, true), (884, 896, true)]
+                };
+                let old = bytes[off..off + len].to_vec();
+                let swap = reborn_core::br3::record_le(&o.class, &old) != reborn_core::br3::record_le(&o.class, new);
                 bytes[off..off + len].copy_from_slice(new);
+                for &(a, b, words) in keep {
+                    let mut v = old[a..b].to_vec();
+                    if words && swap {
+                        for w in v.chunks_mut(4) {
+                            w.reverse();
+                        }
+                    }
+                    bytes[off + a..off + b].copy_from_slice(&v);
+                }
                 done = true;
+            }
+        }
+        // The preset's cloud textures in place of the document's: Bryce's previews of Fall
+        // Weddings and Abisko Winter Dusk show their own cloud patterns, which ours kept from the
+        // document (29 and 37 levels off). REBORN_SKYLIB_NOCLOUDTEX: the document's, as before.
+        let k = match o.name.as_str() {
+            "high cloud texture" => 0,
+            "low cloud texture" => 1,
+            _ => continue,
+        };
+        if o.class != "C3dTexture" || reborn_core::envflag::flag("REBORN_SKYLIB_NOCLOUDTEX") {
+            continue;
+        }
+        if let (Some(new), Some((off, len))) = (p.clouds[k].as_ref(), c.block_range(o.id)) {
+            if new.len() == len && !c.is_chained(o.id) {
+                bytes[off..off + len].copy_from_slice(new);
             }
         }
     }
     done.then_some(())?;
+    // The single-key sky and sun tracks take the preset's values, as real Bryce writes them
+    // (br3::set_single_keys_from_records): a new document's tracks otherwise put its own sky
+    // back when the saved file is opened. REBORN_SKYLIB_NOKEYS: tracks left as they were.
+    if !reborn_core::envflag::flag("REBORN_SKYLIB_NOKEYS") {
+        reborn_core::br3::set_single_keys_from_records(&mut bytes);
+    }
     // The preset's own values, not the document's sky tracks over them (br3::SKY_RECORD_ONLY).
     // REBORN_SKYLIB_TRACKS: tracks applied, as before.
     let rec_only = !reborn_core::envflag::flag("REBORN_SKYLIB_TRACKS");
     reborn_core::br3::SKY_RECORD_ONLY.store(rec_only, std::sync::atomic::Ordering::Relaxed);
-    let sky = reborn_core::br3::import(bytes).ok().map(|i| i.scene.sky);
+    let sky = reborn_core::br3::import(bytes.clone()).ok().map(|i| i.scene.sky);
     reborn_core::br3::SKY_RECORD_ONLY.store(false, std::sync::atomic::Ordering::Relaxed);
-    sky
+    sky.map(|s| (s, bytes))
 }
 
 /// The first preset shown after a click on the scroll arrow (`up`: its upper half while both
@@ -227,7 +279,7 @@ impl SkyLib {
             match e {
                 crate::userpresets::Entry::Add(a) => {
                     let Some(preview) = crate::userpresets::preview(FILE, a.id) else { continue };
-                    presets.push(Preset { src: crate::objlib::Src::User(a.id, a.objects), name: a.name, thumb: shrink(&preview, 63, 42), preview, sky: None, sun: None });
+                    presets.push(Preset { src: crate::objlib::Src::User(a.id, a.objects), name: a.name, thumb: shrink(&preview, 63, 42), preview, sky: None, sun: None, clouds: [None, None] });
                 }
                 crate::userpresets::Entry::Imp(id, hidden) => {
                     let Some(more) = std::fs::read(crate::userpresets::import_path(FILE, id)).ok().and_then(|b| parse(b, |i| crate::objlib::Src::Imp(id, i))) else { continue };
@@ -261,6 +313,16 @@ fn parse(bytes: Vec<u8>, src: impl Fn(usize) -> crate::objlib::Src) -> Option<Ve
                 preview,
                 sky: same("C3dBaseSky").map(|r| r.data.clone()),
                 sun: same("C3dSunLight").map(|r| r.data.clone()),
+                clouds: {
+                    let sky = same("C3dBaseSky");
+                    let tex = |at: usize| -> Option<Vec<u8>> {
+                        let d = &sky?.data;
+                        let w: [u8; 4] = d.get(at..at + 4)?.try_into().ok()?;
+                        let (le, be) = (u32::from_le_bytes(w), u32::from_be_bytes(w));
+                        objs.iter().find(|t| t.class == "C3dTexture" && (t.ptr == le || t.ptr == be)).map(|t| t.data.clone())
+                    };
+                    [tex(500), tex(504)]
+                },
             });
         }
         Some(presets)

@@ -1744,6 +1744,56 @@ fn track_key0(d: &[u8]) -> Option<(&[u8], bool)> {
     None
 }
 
+/// Each sky and sun track holding a single key gets its key's value from the sky or sun
+/// record (in `bytes`, rewritten in place). Real Bryce does this when a Sky & Fog preset is
+/// applied: File > New, "Simple Black Background", Save (real/skynew3/probe_sky.br3) differs
+/// from the new document saved at once (real/nd_save/newdoc.br3) in the key values (bytes
+/// 192..) of the tracks whose fields changed, and nowhere else in its tracks. Tracks with more
+/// keys, chained blocks and channel blocks are left alone. Returns the number of tracks set.
+pub fn set_single_keys_from_records(bytes: &mut [u8]) -> usize {
+    let Ok(c) = Composite::parse(bytes.to_vec()) else { return 0 };
+    let objs = c.objects();
+    let mut n_set = 0;
+    for t in &objs {
+        let owner = if t.class.starts_with("Sky_e") {
+            "C3dBaseSky"
+        } else if t.class.starts_with("SunL_e") {
+            "C3dSunLight"
+        } else {
+            continue;
+        };
+        let Some((off, kind)) = track_target(owner, &t.class) else { continue };
+        let size = match kind {
+            Kind::D => 8,
+            Kind::C3 => 12,
+            Kind::V3 => 24,
+            Kind::F => 4,
+            Kind::Blk(..) => continue,
+        };
+        let Some(rec) = objs.iter().find(|o| o.class == owner) else { continue };
+        let Some((v, tle)) = track_key0(&t.data) else { continue };
+        let keys = {
+            let b = [t.data[8], t.data[9], t.data[10], t.data[11]];
+            if tle { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
+        };
+        if keys != 1 || v.len() < size || rec.data.len() < off + size || c.is_chained(t.id) {
+            continue;
+        }
+        let rle = record_le(owner, &rec.data);
+        let elem = if matches!(kind, Kind::D | Kind::V3) { 8 } else { 4 };
+        let mut val = rec.data[off..off + size].to_vec();
+        if rle != tle {
+            for e in val.chunks_mut(elem) {
+                e.reverse();
+            }
+        }
+        let Some((toff, _)) = c.block_range(t.id) else { continue };
+        bytes[toff + 192..toff + 192 + size].copy_from_slice(&val);
+        n_set += 1;
+    }
+    n_set
+}
+
 #[derive(Clone, Copy)]
 enum Kind {
     D,       // one f64
@@ -1844,7 +1894,7 @@ fn put_f32(b: &mut [u8], o: usize, v: f32, le: bool) {
 }
 
 /// Byte order of a non-track record, using the best evidence for its class.
-pub(crate) fn record_le(class: &str, d: &[u8]) -> bool {
+pub fn record_le(class: &str, d: &[u8]) -> bool {
     match class {
         "C3dBaseSky" => best_endian(d, sky_score),
         "C3dBaseCamera" => best_endian(d, camera_score),

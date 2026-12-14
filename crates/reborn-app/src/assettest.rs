@@ -167,7 +167,15 @@ pub fn run(bryce: &std::path::Path, out: &std::path::Path) {
             for (k, p) in lib.presets.iter().enumerate() {
                 let r = catch(&mut || {
                     let bytes = doc.clone().ok_or("no new document could be made")?;
-                    let sky = skylib::apply_bytes(bytes, p).ok_or("skylib::apply: not applied")?;
+                    let (sky, kept) = skylib::apply_bytes(bytes, p).ok_or("skylib::apply: not applied")?;
+                    // REBORN_ASSET_SKYDUMP: each document as Save would write it, sky_<k>.br3 (measuring tool).
+                    if std::env::var_os("REBORN_ASSET_SKYDUMP").is_some() {
+                        let _ = std::fs::write(out.join(format!("sky_{k}.br3")), &kept);
+                    }
+                    // The document as Save writes it, opened again: its sky against the applied one.
+                    let reopened = reborn_core::br3::import(kept).map_err(|e| format!("saved document unreadable: {e}"))?.scene;
+                    let mut sc2 = base.clone();
+                    sc2.sky = reopened.sky;
                     let mut sc = base.clone();
                     sc.sky = sky;
                     let im = skylib::sky_preview_sized(&sc, W, H);
@@ -192,7 +200,12 @@ pub fn run(bryce: &std::path::Path, out: &std::path::Path) {
                     let mut out_b = format!("P6\n{} {}\n255\n", pv.w * 2, pv.h).into_bytes();
                     out_b.extend_from_slice(&both);
                     let _ = std::fs::write(out.join(format!("skycmp_{k}.ppm")), out_b);
-                    let s = format!("{:.0}% differs from the default sky; {err:.1} levels from Bryce's own preview", ch * 100.0);
+                    let again = skylib::sky_preview_sized(&sc2, pv.w, pv.h);
+                    let err2 = ours.px.iter().zip(again.px.iter()).map(|(a, b)| (0..3).map(|i| a[i].abs_diff(b[i]) as f64).sum::<f64>()).sum::<f64>() / (pv.w * pv.h * 3).max(1) as f64;
+                    let s = format!("{:.0}% differs from the default sky; {err:.1} levels from Bryce's own preview; reopened after save {err2:.1} levels from applied", ch * 100.0);
+                    if err2 > 2.0 {
+                        return Ok(format!("WARN sky changes on reopen; {s}"));
+                    }
                     if err > 25.0 {
                         return Ok(format!("WARN far from Bryce's preview; {s}"));
                     }

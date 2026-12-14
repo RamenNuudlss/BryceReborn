@@ -6830,7 +6830,20 @@ impl App {
                     let sky = match &p.src {
                         objlib::Src::User(id, _) => objlib::user_import(skylib::FILE, *id).map(|i| i.scene.sky),
                         _ => match held {
-                            Some(b) => skylib::apply_bytes(b, p),
+                            // The document keeps the preset's records, so Save writes them: before,
+                            // only the live sky changed and Save wrote the sky the file was opened
+                            // with (save_sky writes field edits against the opened sky). The opened
+                            // sky becomes the preset's, the base for later Sky & Fog edits.
+                            // REBORN_SKYLIB_NOKEEP: the document's bytes stay as opened.
+                            Some(b) => skylib::apply_bytes(b, p).map(|(sky, bytes)| {
+                                if !reborn_core::envflag::flag("REBORN_SKYLIB_NOKEEP") {
+                                    if let Some(src) = self.source.as_mut() {
+                                        src.0 = bytes;
+                                    }
+                                    self.orig_sky = sky.raw;
+                                }
+                                sky
+                            }),
                             None => skylib::apply(std::path::Path::new(&path), p),
                         },
                     };

@@ -2857,8 +2857,21 @@ fixed:
   document's 35 sky tracks, keyed at time 0, put its own sky back over the preset's record;
   the preset is now read without them (br3::SKY_RECORD_ONLY; REBORN_SKYLIB_TRACKS: as
   before). Against Bryce's previews: 57..150 levels off -> mean 7.8 (on duck the same
-  presets were already 0..24 off). Fall Weddings and Abisko Winter Dusk stay 29 and 37 off:
-  the preset's cloud textures are not carried over.
+  presets were already 0..24 off).
+- **Sky presets' clouds:** each preset's sky record points at its own high and low cloud
+  textures (record 500 and 504; Sky Presets.bsk, and duck's sky at its "high cloud texture"
+  and "low cloud texture"). They now replace the document's (REBORN_SKYLIB_NOCLOUDTEX: kept):
+  mean 7.8 -> 2.9 levels, worst 36.8 (Abisko Winter Dusk) -> 12.2 (Fall Weddings).
+- **Sky presets through Save:** the app kept the preset only in the live sky, so Save wrote
+  the sky the file was opened with. The document now keeps the preset's records
+  (REBORN_SKYLIB_NOKEEP). As in real Bryce (File > New, "Simple Black Background", Save:
+  real/skynew3/probe_sky.br3 against real/nd_save/newdoc.br3), each single-key sky and sun
+  track takes the preset's value as its key (br3::set_single_keys_from_records;
+  REBORN_SKYLIB_NOKEYS), and the records keep their own name and pointer words (sky 8..36,
+  500..680, 864; sun 688..696, 884..896; REBORN_SKYLIB_WHOLEREC). Ours against that file: all
+  38 tracks byte-identical; the records differ only in the pointer values, which each session
+  assigns. The asset test opens each saved document again: all 42 skies as applied (before,
+  on a new document, 82 levels off on average: the tracks put the old sky back).
 - **Imported Objects.obp** (all 31) added nothing: their meshes keep 64-byte faces with no
   texture coordinates (length - vertices end = faces x 64 in every record), which the
   importer rejected as a bad layout (REBORN_MESH64_OFF: rejected).
@@ -2877,6 +2890,9 @@ Now: 807 OK, 36 WARN, 30 FAIL. What is left:
 - **Paths.obp** (29 of 30): a path preset holds a C3dPath alone, and ours has no path object
   to add (paths are only drawn as lines in scenes that have them).
 - User.brt / User.mat are Bryce's empty user libraries (2248 bytes, nothing to read).
+- Tutorial "Blanket" shows a speck: 400 of its 65536 height cells (a 20 x 20 towel) lie above
+  its clip altitude, in a 16-unit box the test frames whole; the same record renders as the
+  towel in camerascene. Not a load fault.
 - WARN textures: flat over the sample square (altitude and slope textures need a surface;
   some are approximations, flagged as such).
 
