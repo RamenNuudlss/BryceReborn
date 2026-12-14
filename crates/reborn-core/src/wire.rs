@@ -1441,6 +1441,9 @@ pub struct PathLine {
     pub name: String,
     /// The record's material, for the ribbon real Bryce renders (`path_render_objects`).
     pub material: PathMaterial,
+    /// Whether the path is rendered: bit 0x00400000 of record word 0x110 clear (see
+    /// `path_render_objects`).
+    pub rendered: bool,
 }
 
 /// A path's material; two are equal when they are the same one.
@@ -1489,18 +1492,24 @@ pub fn path_rails(p: &PathLine) -> Vec<(Vec3, Vec3)> {
     out
 }
 
-/// Real Bryce renders a path as its ribbon: the duck saved with "Super 8 CrisCross" added
-/// (real/rp_rend, the render button) shows dark bands over the skull and down to the water
-/// along the wireframe's ribbon, where ours rendered nothing. Each path becomes a strip of
-/// triangles between its rails, in its record's material, for rendering only (not an object
-/// of the scene: not counted, picked or listed). Its width is the wireframe ribbon's, an
-/// assumption the render comparison bears out. REBORN_PATH_NORENDER: paths are not rendered.
+/// A path whose record has bit 0x00400000 of word 0x110 clear is rendered as its ribbon. Every
+/// path real Bryce writes has the bit set (the 30 in Paths.obp, bouncingbal, statue, and
+/// real's own save of an added preset, real/pathlib2 probe_path.br3) and none of them shows
+/// in a render or the nano preview (real/rp_own; real/pathnano: the nano preview redone for a
+/// new sphere shows the sphere and no path). Ours once saved a path with the word cleared;
+/// real rendered that one as dark bands along the wireframe's ribbon, in the nano preview
+/// and the render (real/rp_duck, rp_rend). Each such path becomes a strip of triangles
+/// between its rails, in its record's material, for rendering only (not an object of the
+/// scene: not counted, picked or listed). Its width is the wireframe ribbon's, an
+/// assumption. REBORN_PATH_NORENDER: no path is rendered; REBORN_PATH_RENDERALL: every
+/// path is, whatever its bit.
 pub fn path_render_objects(paths: &[PathLine]) -> Vec<crate::scene::Object> {
     if crate::envflag::flag("REBORN_PATH_NORENDER") {
         return Vec::new();
     }
     paths
         .iter()
+        .filter(|p| p.rendered || crate::envflag::flag("REBORN_PATH_RENDERALL"))
         .filter_map(|p| {
             let mat = p.material.0.as_ref()?;
             let rails = path_rails(p);

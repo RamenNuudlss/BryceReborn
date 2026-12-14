@@ -655,7 +655,12 @@ fn add_object_inner(w: &mut Writer, library: Option<&[Writer]>, class: &str, nam
         let v = r32(&new_rec, 0x10c);
         w32(&mut new_rec, 0x10c, if plain { (v & 0xff00_0000) | 0x40 } else { v & !2 });
         let v = r32(&new_rec, 0x110);
-        w32(&mut new_rec, 0x110, if plain { 0 } else { v & !6 });
+        // A path keeps bit 0x00400000, which keeps it out of renders: every path real Bryce
+        // writes has it, its own save of an added Paths preset too (real/pathlib2
+        // probe_path.br3); ours, saved without it, rendered as a dark ribbon in real
+        // (real/rp_rend). REBORN_PATH_CLEAR110: cleared like any object's, as before.
+        let keep = if class == "C3dPath" && !crate::envflag::flag("REBORN_PATH_CLEAR110") { v & 0x0040_0000 } else { 0 };
+        w32(&mut new_rec, 0x110, if plain { keep } else { v & !6 });
     }
     // A new torus's first matrix is the original's: a quarter the size and stood upright,
     // columns (0.25, 0, 0), (0, 0, -0.25), (0, 0.25, 0), with nothing at 0x164 (real/tor_s, the
