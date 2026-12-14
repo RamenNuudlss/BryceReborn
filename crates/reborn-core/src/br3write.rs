@@ -54,6 +54,10 @@ pub struct Inst {
 
 impl Writer {
     pub fn new(data: Vec<u8>) -> Option<Writer> {
+        Self::new_inner(data)
+    }
+
+    fn new_inner(data: Vec<u8>) -> Option<Writer> {
         if data.len() < 0x1000 || &data[..4] != b"CCmF" {
             return None;
         }
@@ -76,7 +80,7 @@ impl Writer {
                     used.insert(id);
                 }
                 if sz > 0 && off + 12 + sz <= data.len() {
-                    blocks.insert(id, data[off + 12..off + 12 + sz].to_vec());
+                    blocks.insert(id, chained_payload(&data, off, sz));
                     chunks.push((off, Err(id)));
                 }
             }
@@ -458,9 +462,71 @@ pub fn add_square_spotlight(w: &mut Writer, library: Option<&[Writer]>, name: &s
     add_object_as(w, library, "C3dCubeLight", name, Some(("C3dPyrLightType", *b"pyrm")))
 }
 
+/// A block's payload, following the pieces of a chained block: each piece's header holds the
+/// piece's length at +4 and the next piece's file offset at +8 (`br3::Composite::keep_objects`
+/// reads class lists the same way). Paths.obp's Obj_eScale and Obj_eOrigin class lists are
+/// chained; read as one run, their later entries were lost, so "Super 8 CrisCross"'s scale and
+/// origin tracks (blocks 687 and 691) could not be found and the path was saved with a scale
+/// pointer to nothing and another preset's position track as its origin (real Bryce opened the
+/// file as an empty document, real/rp_new). The block is written back as one run.
+/// REBORN_WRITER_NOCHAIN: one run, as before.
+fn chained_payload(data: &[u8], off: usize, size: usize) -> Vec<u8> {
+    let whole = || data[off + 12..off + 12 + size].to_vec();
+    if crate::envflag::flag("REBORN_WRITER_NOCHAIN") {
+        return whole();
+    }
+    let first = be32(data, off + 4) as usize;
+    let link = be32(data, off + 8) as usize;
+    if first >= size || link == 0 {
+        return whole();
+    }
+    let mut out = Vec::with_capacity(size);
+    let (mut o, mut n, mut guard) = (off, first, 0);
+    loop {
+        if o + 12 + n > data.len() {
+            return whole();
+        }
+        out.extend_from_slice(&data[o + 12..o + 12 + n]);
+        let link = be32(data, o + 8) as usize;
+        if out.len() >= size || link == 0 || link + 12 > data.len() || guard > 64 {
+            break;
+        }
+        o = link;
+        n = (be32(data, o + 4) as usize).min(size - out.len());
+        guard += 1;
+    }
+    if out.len() < size {
+        return whole();
+    }
+    out
+}
+
+/// As `add_object_from`, the template always taken from `library`: a merged preset's own
+/// record (a Paths.obp path with its nodes), not a record of that class already in the file.
+/// `range`: the preset's block ids. A preset file is many documents saved one after another,
+/// each with its own pointers, so one pointer names different records in different presets
+/// (Paths.obp: 0x046c4ad8 is one preset's Origin track and another's Position track; taking
+/// the wrong one left "Path 2" saved with a Position track as its origin and no scale track,
+/// and real Bryce opened the file as an empty document, real/rp_new). The record that
+/// template and its tracks point at is taken from inside the range when there is one there.
+pub fn add_object_from_library(w: &mut Writer, library: &[Writer], class: &str, name: &str, range: Option<(u32, u32)>) -> Option<u32> {
+    PREFER_RANGE.with(|r| r.set(range.filter(|_| !crate::envflag::flag("REBORN_PRESET_ANYPTR"))));
+    let out = add_object_inner(w, Some(library), class, name, None, true);
+    PREFER_RANGE.with(|r| r.set(None));
+    out
+}
+
+thread_local! {
+    static PREFER_RANGE: std::cell::Cell<Option<(u32, u32)>> = const { std::cell::Cell::new(None) };
+}
+
 fn add_object_as(w: &mut Writer, library: Option<&[Writer]>, class: &str, name: &str, write_as: Option<(&str, [u8; 4])>) -> Option<u32> {
+    add_object_inner(w, library, class, name, write_as, false)
+}
+
+fn add_object_inner(w: &mut Writer, library: Option<&[Writer]>, class: &str, name: &str, write_as: Option<(&str, [u8; 4])>, lib_only: bool) -> Option<u32> {
     // Template file: this one if it has the class, else the first library file that does.
-    let own = w.instances().contains_key(class);
+    let own = !lib_only && w.instances().contains_key(class);
     let src_owned;
     let src: &Writer = if own {
         src_owned = Writer { header: w.header.clone(), blocks: w.blocks.clone(), used: w.used.clone(), order: w.order.clone(), ntables: w.ntables, allocated: 0, anchor: None };
@@ -488,7 +554,14 @@ fn add_object_as(w: &mut Writer, library: Option<&[Writer]>, class: &str, name: 
             .or_else(|| lib.iter().find(|l| l.instances().contains_key(class)))?
     };
     let sinst = src.instances();
-    let by_ptr: HashMap<u32, (String, Inst)> = sinst.iter().flat_map(|(c, v)| v.iter().map(move |i| (i.ptr, (c.clone(), *i)))).collect();
+    let mut by_ptr: HashMap<u32, (String, Inst)> = sinst.iter().flat_map(|(c, v)| v.iter().map(move |i| (i.ptr, (c.clone(), *i)))).collect();
+    if let Some((lo, hi)) = PREFER_RANGE.with(|r| r.get()) {
+        for (c, v) in sinst.iter() {
+            for i in v.iter().filter(|i| (lo..=hi).contains(&i.ib)) {
+                by_ptr.insert(i.ptr, (c.clone(), *i));
+            }
+        }
+    }
     let entry_of = |i: &Inst| src.block(i.list)[i.at..i.at + 60].to_vec();
     // Prefer a template whose material has no texture slots (a plain material carries over cleanly).
     let tagged = |m: &[u8]| [b"brtx", b"xtrb", b"pctx", b"xtcp"].iter().any(|t| m.windows(4).any(|x| x == *t));
@@ -627,8 +700,31 @@ fn add_object_as(w: &mut Writer, library: Option<&[Writer]>, class: &str, name: 
     e[12..16].fill(0);
     let root = w.instances().get("C3dRootObjList")?.first().copied()?;
     let mut rl = w.block(root.ib).to_vec();
-    let n = r32(&rl, 8);
-    w32(&mut rl, 8, n + 1);
+    // The root list is in the file's own byte order, which a template from a library file
+    // need not share: Paths.obp's records are little-endian ('esab' at 0x114), the duck's
+    // big-endian. Its count and the new entry's four words were read and written in the
+    // template's order, so the duck with "Path 2" saved opened in real Bryce as an empty
+    // document (real/rp_duck). The file's order is that of its other object records.
+    // REBORN_ROOT_TEMPLATEORDER: the template's order, as before.
+    let file_be = if crate::envflag::flag("REBORN_ROOT_TEMPLATEORDER") {
+        be
+    } else {
+        let inst = w.instances();
+        inst.iter()
+            .filter(|(c, _)| c.starts_with("C3d") && !c.contains("List"))
+            .flat_map(|(_, v)| v.iter())
+            .filter(|i| i.ib != ib)
+            .find_map(|i| w.block(i.ib).get(0x114..0x118).and_then(|t| if t == b"base" { Some(true) } else if t == b"esab" { Some(false) } else { None }))
+            .unwrap_or(be)
+    };
+    if file_be != be {
+        for k in 0..4 {
+            e[4 * k..4 * k + 4].reverse();
+        }
+    }
+    let f32w = |d: &[u8], o: usize| if file_be { be32(d, o) } else { le32(d, o) };
+    let n = f32w(&rl, 8);
+    rl[8..12].copy_from_slice(&if file_be { (n + 1).to_be_bytes() } else { (n + 1).to_le_bytes() });
     rl.extend_from_slice(&e);
     w.put_block(root.ib, &rl);
     w.set_list_count(&root, n + 1);

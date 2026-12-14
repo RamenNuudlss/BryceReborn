@@ -2896,6 +2896,17 @@ fixed:
   (0x629fc0) to 1.0 (0x629fb0), 20 steps per segment, which is statue's 41 points over its
   3 nodes. Real Bryce's save of the 12-node "Water Rafting" path (real/pathlib2) now draws
   with the same curve (REBORN_PATH41: 41 points, as before).
+- **Path saving** (REBORN_NOPATHSAVE): a path merged from a preset is written as its preset's
+  own C3dPath record with its five tracks (`br3write::add_object_from_library`). Three fixes
+  made the file one real Bryce opens: the writer follows chained blocks (Paths.obp's
+  Obj_eScale and Obj_eOrigin class lists are chained; REBORN_WRITER_NOCHAIN), a preset's
+  pointers are looked up inside its own block range first (pointers repeat between presets;
+  REBORN_PRESET_ANYPTR), and the root list's count and new entry are written in the file's
+  own byte order, not the little-endian template's (REBORN_ROOT_TEMPLATEORDER). Before,
+  real Bryce opened the new document and the duck with "Path 2" as empty documents
+  (real/rp_new, rp_duck). Now both open, the duck's nano preview showing the path, and ours
+  reopens the duck with "6 objects" / "2325 polygons". The saved record matches real's
+  (probe_path.br3) but for pointers and display bits 268 and 274 (selected).
 - **Path selection** (real/pathlib2, pathlib3: File > New, Objects > Paths, first cell, OK;
   then a click on empty paper, then on a node): a selected path is drawn in the selection
   colour with a 3 x 3 pure blue square at each node, its box and handles round its line
@@ -2909,8 +2920,9 @@ fixed:
   preset file has both orders alike. Whole 1280 x 1024 screen against real: added and
   selected 6 pixels more than 16 levels off, deselected 0, clicked again 6.
 Now: 838 OK, 34 WARN, 1 FAIL (User.brt, Bryce's empty user library). What is left:
-- **Paths can be selected, not yet edited or saved:** moving, deleting and saving a merged
-  path (real Bryce writes it into the file, real/pathlib2 probe_path.br3) are still to do.
+- **Paths can be selected and saved, not yet edited:** moving and deleting a path are still
+  to do, and real Bryce draws a path in the document's nano preview (real/rp_duck) where
+  ours does not.
 - User.brt / User.mat are Bryce's empty user libraries (2248 bytes, nothing to read).
 - Tutorial "Blanket" shows a speck: 400 of its 65536 height cells (a 20 x 20 towel) lie above
   its clip altitude, in a 16-unit box the test frames whole; the same record renders as the
