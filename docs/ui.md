@@ -2918,6 +2918,18 @@ fixed:
   REBORN_UNDO_NOPATHS) match real (real/pathdel: "2 objects" / "1 polygons", then "Path 2"
   selected again): 0 pixels off after the delete, and undo puts the path back (before, undo
   of a path preset left it).
+- **Deleting a file's own path** (REBORN_NOFILEPATHDELETE): real Bryce, its own document
+  with a plane and "Path 2" (real/rp_own), the path clicked and Delete, reads "2 objects" /
+  "1 polygons" from "3 objects" / "2 polygons", and Save writes the file without the path:
+  its root object list goes from 0x12 entries to 0x11 (real/ownpdel s3, saved.br3; real
+  writes the whole file afresh, so its other bytes move). Ours now deletes it the same way,
+  with undo, and Save takes the path's entry out of the root list as it does for a deleted
+  object (`br3write::remove_object`); the loader skips a path no object list holds, as it
+  skips objects (REBORN_PATHUNLISTED: drawn anyway). Real opens our saved file without the
+  path: a click on the plane and Delete leave "2 objects" / "1 polygons" there, as on its
+  own file with the path deleted (real/ownpread, real/ownpctl). Whole screen after the
+  delete, and ours reopening the saved file, against real: 74 pixels off, all in the
+  Keyframe Indicator (real's is lit for this file, ours grey; below).
 - **Path saving** (REBORN_NOPATHSAVE): a path merged from a preset is written as its preset's
   own C3dPath record with its five tracks (`br3write::add_object_from_library`). Three fixes
   made the file one real Bryce opens: the writer follows chained blocks (Paths.obp's
@@ -2942,11 +2954,16 @@ fixed:
   preset file has both orders alike. Whole 1280 x 1024 screen against real: added and
   selected 6 pixels more than 16 levels off, deselected 0, clicked again 6.
 Now: 838 OK, 34 WARN, 1 FAIL (User.brt, Bryce's empty user library). What is left:
-- **Paths: dragging one, deleting one that came with the file, and saving a file's own path
-  after the nudge keys moved it are still to do.** A
+- **Paths: dragging one, and saving a file's own path after the nudge keys moved it, are
+  still to do.** A
   path rendered (its 0x110 bit clear, below) has the wireframe's twist; real's render turns
   it differently in places (real/rp_rend: 13 px across on the segment in the sky where ours
   is 10, 3 to 4 over the skull where ours is 6 to 8, at half size).
+- Keyframe Indicator: real's is lit on opening its own saved new document (real/ownpdel s0),
+  whose tracks all hold one key at 0, as lighttut's and arrangingobjectscompleted's do,
+  which real shows grey. That file has the Sky_e / SunL_e tracks the two grey ones lack
+  (so do calypso, oldcanyon, thelight and statue; the duck has none and is lit by its
+  multi-key tracks), and the document settings tell them apart nowhere. Not yet settled.
 - User.brt / User.mat are Bryce's empty user libraries (2248 bytes, nothing to read).
 - Tutorial "Blanket" shows a speck: 400 of its 65536 height cells (a 20 x 20 towel) lie above
   its clip altitude, in a 16-unit box the test frames whole; the same record renders as the

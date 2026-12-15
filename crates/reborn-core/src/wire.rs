@@ -1447,6 +1447,10 @@ pub struct PathLine {
     /// How far the path was moved since it was read (the nudge keys), added to its record's
     /// translation and position key on Save.
     pub moved: Vec3,
+    /// The record's block id and runtime pointer in the file it was read from (a deleted file
+    /// path leaves the file's object list by them on Save).
+    pub id: u32,
+    pub ptr: u32,
 }
 
 /// A path's material; two are equal when they are the same one.

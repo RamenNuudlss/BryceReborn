@@ -1909,7 +1909,7 @@ struct Snapshot {
     /// The paths, the merged ones' sources and the selected path: undoing a path preset's
     /// add or a path's delete puts them back. Before, they were not kept and the path stayed.
     /// REBORN_UNDO_NOPATHS: not kept, as before.
-    paths: Option<(Vec<reborn_core::wire::PathLine>, Vec<(usize, std::path::PathBuf, (u32, u32))>, Option<usize>)>,
+    paths: Option<(Vec<reborn_core::wire::PathLine>, Vec<(usize, std::path::PathBuf, (u32, u32))>, Option<usize>, usize)>,
 }
 
 /// Where the Object Attributes dialog was opened from (its A chiclet's top left), if not the menu.
@@ -7368,7 +7368,7 @@ impl App {
 
     fn snapshot(&self) -> Snapshot {
         Snapshot {
-            paths: (!reborn_core::envflag::flag("REBORN_UNDO_NOPATHS")).then(|| (self.path_lines.clone(), self.merged_paths.clone(), self.sel_path)),
+            paths: (!reborn_core::envflag::flag("REBORN_UNDO_NOPATHS")).then(|| (self.path_lines.clone(), self.merged_paths.clone(), self.sel_path, self.path_base)),
             light_pos: self.light_pos.clone(),
             light_file: self.light_file.clone(),
             info_base: self.info_base,
@@ -7534,11 +7534,23 @@ impl App {
     fn delete_selected(&mut self) {
         let mut sel = self.sel_all();
         // A selected path merged from a preset is deleted like an object: it leaves the view,
-        // the counts and the saved file. A path that came with the file stays for now (its
-        // record would have to leave the file). REBORN_NOPATHDELETE: none is deleted.
+        // the counts and the saved file. REBORN_NOPATHDELETE: none is deleted.
+        // A path that came with the file goes too and leaves the file's object list on Save:
+        // real Bryce, its own document with a plane and a path, the path clicked and Delete,
+        // reads "2 objects" / "1 polygons" from "3 objects" / "2 polygons" and saves the file
+        // without it (real/ownpdel s3, saved.br3). REBORN_NOFILEPATHDELETE: a file's path stays.
         if let (true, Some(k), false) = (sel.is_empty(), self.sel_path, reborn_core::envflag::flag("REBORN_NOPATHDELETE")) {
-            if k >= self.path_base && k < self.path_lines.len() {
+            let file_path = k < self.path_base && !reborn_core::envflag::flag("REBORN_NOFILEPATHDELETE");
+            if (k >= self.path_base || file_path) && k < self.path_lines.len() {
                 self.checkpoint();
+                if file_path {
+                    self.deleted.push(self.path_lines[k].id);
+                    self.path_base -= 1;
+                    if let Some((n, p)) = &mut self.info_base {
+                        *n -= 1;
+                        *p -= 1;
+                    }
+                }
                 self.path_lines.remove(k);
                 self.merged_paths.retain(|(i, _, _)| *i != k);
                 self.merged_paths.iter_mut().for_each(|(i, _, _)| if *i > k { *i -= 1 });
@@ -7776,10 +7788,11 @@ impl App {
         self.box_chains = s.box_chains;
         self.ungrouped = s.ungrouped;
         self.merged = s.merged;
-        if let Some((p, m, k)) = s.paths {
+        if let Some((p, m, k, b)) = s.paths {
             self.path_lines = p;
             self.merged_paths = m;
             self.sel_path = k;
+            self.path_base = b;
         }
         self.rendered = false;
         self.refresh();
