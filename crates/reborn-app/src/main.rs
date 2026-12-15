@@ -8442,6 +8442,28 @@ impl App {
 
     /// A press in the document on an object: it can now be dragged.
     fn obj_press(&mut self, x: i32, y: i32) {
+        // A press on the selected path starts dragging it like an object: real, its own
+        // document's "Path 2" pressed and dragged, moves the whole path with the cursor
+        // (real/fpdrag s3). The plane goes through the path point nearest the press.
+        // REBORN_NOPATHDRAG: a path cannot be dragged.
+        if !self.rendered && self.sel_all().is_empty() && !self.modifiers.shift_key() && !reborn_core::envflag::flag("REBORN_NOOBJDRAG") && !reborn_core::envflag::flag("REBORN_NOPATHDRAG") {
+            if let (Some(k), Some(scene)) = (self.sel_path, self.scene_data.as_ref()) {
+                let (dx, dy, dw, dh) = doc_rect();
+                let st = self.wire_style();
+                let pr = reborn_core::wire::Projector::new(&scene.camera, dw as usize, dh as usize).with_near(st.near.max(st.near_rel * scene.camera.position.length()));
+                let (cx, cy) = ((x - dx) as f32, (y - dy) as f32);
+                let fwd = (scene.camera.target - scene.camera.position).normalize_or_zero();
+                let best = self.path_lines.get(k).and_then(|pl| {
+                    pl.points.iter().filter_map(|q| pr.point(*q).map(|(a, b)| ((a - cx).powi(2) + (b - cy).powi(2), *q))).min_by(|a, b| a.0.total_cmp(&b.0))
+                });
+                if let Some((d2, q)) = best.filter(|b| b.0 <= 16.0 * 16.0) {
+                    let _ = d2;
+                    self.obj_drag = Some(((x, y), false));
+                    self.drag_depth = Some((q - scene.camera.position).dot(fwd)).filter(|d| *d > 1e-3);
+                }
+            }
+            return;
+        }
         if !self.rendered && !self.sel_all().is_empty() && !self.modifiers.shift_key() && !reborn_core::envflag::flag("REBORN_NOOBJDRAG") {
             self.obj_drag = Some(((x, y), false));
             self.drag_depth = self.scene_data.as_ref().and_then(|scene| {
@@ -8461,6 +8483,30 @@ impl App {
     fn obj_move(&mut self, x: i32, y: i32) {
         let Some(((lx, ly), moved)) = self.obj_drag else { return };
         let sel = self.sel_all();
+        if let (true, Some(k), Some(depth)) = (sel.is_empty(), self.sel_path, self.drag_depth) {
+            let Some(scene) = &self.scene_data else { return };
+            let (dx, dy, dw, dh) = doc_rect();
+            let cam = &scene.camera;
+            let fwd = (cam.target - cam.position).normalize_or_zero();
+            let at = |px: i32, py: i32| {
+                let (u, v) = ((px - dx) as f32 / dw as f32 * 2.0 - 1.0, 1.0 - (py - dy) as f32 / dh as f32 * 2.0);
+                let r = cam.ray(u, v, dw as f32 / dh as f32);
+                r.o + r.d * (depth / r.d.dot(fwd).max(1e-6))
+            };
+            let d = at(x, y) - at(lx, ly);
+            if !moved {
+                self.checkpoint();
+            }
+            if let Some(p) = self.path_lines.get_mut(k) {
+                p.points.iter_mut().for_each(|q| *q += d);
+                p.node_pos.iter_mut().for_each(|q| *q += d);
+                p.moved += d;
+            }
+            self.obj_drag = Some(((x, y), true));
+            self.rendered = false;
+            self.refresh();
+            return;
+        }
         let Some(scene) = &self.scene_data else { return };
         let (dx, dy, dw, dh) = doc_rect();
         let cam = &scene.camera;
@@ -11107,6 +11153,12 @@ fn main() {
                         app.create(arg);
                     }
                     "pick" if nums.len() == 2 => app.pick(nums[0], nums[1]),
+                    // Press on the selection at (x0, y0), move to (x1, y1), release: one object drag.
+                    "objdrag" if nums.len() == 4 => {
+                        app.obj_press(nums[0], nums[1]);
+                        app.obj_move(nums[2], nums[3]);
+                        app.obj_drop();
+                    }
                     "orbit" if nums.len() == 2 => app.drag_camera("trackball control", nums[0], nums[1]),
                     "pan" if nums.len() == 2 => app.drag_camera("camera XY control", nums[0], nums[1]),
                     // hit:x,y prints the palette element at a workspace point.

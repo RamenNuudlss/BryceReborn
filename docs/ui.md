@@ -2945,6 +2945,15 @@ fixed:
   real's own new document in Director's view, one object selected, the sky's 43 tracks keyed
   at 0: lit (kp_duck, kp_tut, kp_own). Ours now reads the sky's and sun's key times too and
   gives real's state in all eight reference scenes.
+- **Path drag** (REBORN_NOPATHDRAG): a press on the selected path and a drag move the whole
+  path with the cursor, as real does (real/fpdrag s3: real's own document's "Path 2" pressed
+  at (735, 470) and dragged up, the whole ribbon moved). Ours moves it like an object, in the
+  plane facing the camera through the path point nearest the press, so that point stays
+  under the cursor; one undo step, and Save writes the move as for the nudge keys (ours,
+  dragged from (735, 470) to (735, 430): translation y 16.68 -> 17.68). The rig's held drag
+  drifts (memory: Wine cursor warp), so real's end state there is not evidence; during the
+  drag real's status reads "Position" / "x: .. y: .. z: .." (s3), which ours does not show
+  yet. Headless op `objdrag:x0,y0,x1,y1`.
 - **A path saved selected opens selected** (REBORN_NOFILEPATHSEL) when no object or light
   is: real opens its own document, whose "Path 2" record has bit 0 of 0x10c set, with the
   path red, its node squares and "Path 2" / "1 polygons" (real/fpdrag s0; gdb counts one
@@ -2975,7 +2984,7 @@ fixed:
   preset file has both orders alike. Whole 1280 x 1024 screen against real: added and
   selected 6 pixels more than 16 levels off, deselected 0, clicked again 6.
 Now: 838 OK, 34 WARN, 1 FAIL (User.brt, Bryce's empty user library). What is left:
-- **Paths: dragging one is still to do.** A
+- **Paths: the "Position" status readout during a drag is not shown yet.** A
   path rendered (its 0x110 bit clear, below) has the wireframe's twist; real's render turns
   it differently in places (real/rp_rend: 13 px across on the segment in the sky where ours
   is 10, 3 to 4 over the skull where ours is 6 to 8, at half size).
