@@ -2959,9 +2959,13 @@ fixed:
   right moves it along the camera's right, real (+0.755, -0.096, +0.755), ours (+0.708, 0,
   +0.708) (real/fpdragh). The line is redrawn through the moved node (`br3::path_points`)
   and Save writes the node (`br3write::move_path_node`). Open: real's first drag event
-  moved the node a little less (0.029 for the first 5 px), and during the drag real's
-  status reads "Position" / "x: .. y: .. z: .." with the node's place, which ours does not
-  show yet. Headless op `objdrag:x0,y0,x1,y1`.
+  moved the node a little differently (+0.046, +0.029, +0.046 for the first 5 px). While a
+  node is dragged the status reads "Position" over "x: .. y: .. z: .." with the node's place
+  in its frame (REBORN_NODE_NOPOSINFO): real's 0x602ce5 writes "%d%s" (16, "Position") and
+  "%dx: %2.2f  y: %2.2f  z: %2.2f" (10); ours draws both lines where real does (real/fpdrag
+  s3: "x: 1.08  y: -10.64  z: 0.18", ours at 34 px "x: 1.03  y: -10.69  z: 0.13", the gap
+  being real's first event). Headless ops `objdrag:x0,y0,x1,y1` and `objdraghold:..` (button
+  still held).
 - **A path saved selected opens selected** (REBORN_NOFILEPATHSEL) when no object or light
   is: real opens its own document, whose "Path 2" record has bit 0 of 0x10c set, with the
   path red, its node squares and "Path 2" / "1 polygons" (real/fpdrag s0; gdb counts one
@@ -2992,7 +2996,7 @@ fixed:
   preset file has both orders alike. Whole 1280 x 1024 screen against real: added and
   selected 6 pixels more than 16 levels off, deselected 0, clicked again 6.
 Now: 838 OK, 34 WARN, 1 FAIL (User.brt, Bryce's empty user library). What is left:
-- **Paths: the "Position" status readout during a drag is not shown yet.** A
+- **Paths: real's first node-drag event moves the node slightly differently (open).** A
   path rendered (its 0x110 bit clear, below) has the wireframe's twist; real's render turns
   it differently in places (real/rp_rend: 13 px across on the segment in the sky where ours
   is 10, 3 to 4 over the skull where ours is 6 to 8, at half size).

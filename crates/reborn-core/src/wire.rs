@@ -1460,6 +1460,8 @@ pub struct PathLine {
     /// How far each node was dragged since the path was read, in the node frame (empty: none);
     /// added to the record's nodes on Save.
     pub node_moved: Vec<Vec3>,
+    /// Each node's place as read, in the node frame (record node +0).
+    pub node_local: Vec<Vec3>,
 }
 
 /// A path's material; two are equal when they are the same one.

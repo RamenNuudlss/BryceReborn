@@ -8545,6 +8545,16 @@ impl App {
             self.obj_drag = Some(((x, y), true));
             self.rendered = false;
             self.refresh();
+            // While a node is dragged the status reads "Position" over the node's place in the
+            // node frame: real's 0x602ce5 writes "%d%s" (16, "Position") and "%dx: %2.2f  y:
+            // %2.2f  z: %2.2f" (10, the node) (real/fpdrag s3 "x: 1.08 y: -10.64 z: 0.16";
+            // gdb real/posp). REBORN_NODE_NOPOSINFO: the usual status.
+            if let (Some(j), false) = (node, reborn_core::envflag::flag("REBORN_NODE_NOPOSINFO")) {
+                if let Some(p) = self.path_lines.get(k) {
+                    let v = p.node_local.get(j).copied().unwrap_or(Vec3::ZERO) + p.node_moved.get(j).copied().unwrap_or(Vec3::ZERO);
+                    self.ws.info = vec!["16Position".to_string(), format!("10x: {:.2}  y: {:.2}  z: {:.2}", v.x, v.y, v.z)];
+                }
+            }
             return;
         }
         let Some(scene) = &self.scene_data else { return };
@@ -11195,6 +11205,11 @@ fn main() {
                     }
                     "pick" if nums.len() == 2 => app.pick(nums[0], nums[1]),
                     // Press on the selection at (x0, y0), move to (x1, y1), release: one object drag.
+                    // As objdrag, the button still held (the snapshot shows the drag).
+                    "objdraghold" if nums.len() == 4 => {
+                        app.obj_press(nums[0], nums[1]);
+                        app.obj_move(nums[2], nums[3]);
+                    }
                     "objdrag" if nums.len() == 4 => {
                         app.obj_press(nums[0], nums[1]);
                         app.obj_move(nums[2], nums[3]);
