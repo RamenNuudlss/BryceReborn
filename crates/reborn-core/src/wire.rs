@@ -1451,6 +1451,8 @@ pub struct PathLine {
     /// path leaves the file's object list by them on Save).
     pub id: u32,
     pub ptr: u32,
+    /// Saved selected (bit 0 of record word 0x10c, `br3::selected_bit`).
+    pub selected: bool,
 }
 
 /// A path's material; two are equal when they are the same one.

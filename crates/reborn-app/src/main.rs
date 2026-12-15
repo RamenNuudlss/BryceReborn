@@ -2231,6 +2231,13 @@ impl App {
                         self.sel_light = Some(k);
                     }
                 }
+                // A path saved selected opens selected when nothing else is: real opens its own
+                // document whose "Path 2" record has bit 0 of 0x10c set with the path red, its
+                // node squares and "Path 2" / "1 polygons" (real/fpdrag s0; gdb: one object
+                // selected, real/kp_own). REBORN_NOFILEPATHSEL: not.
+                if !reborn_core::envflag::flag("REBORN_NOFILESEL") && !reborn_core::envflag::flag("REBORN_NOFILEPATHSEL") && self.selected.is_none() && self.sel_light.is_none() {
+                    self.sel_path = self.path_lines.iter().position(|p| p.selected);
+                }
             }
             Err(e) => eprintln!("bryce-reborn: {e}"),
         }

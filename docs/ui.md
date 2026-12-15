@@ -2945,6 +2945,12 @@ fixed:
   real's own new document in Director's view, one object selected, the sky's 43 tracks keyed
   at 0: lit (kp_duck, kp_tut, kp_own). Ours now reads the sky's and sun's key times too and
   gives real's state in all eight reference scenes.
+- **A path saved selected opens selected** (REBORN_NOFILEPATHSEL) when no object or light
+  is: real opens its own document, whose "Path 2" record has bit 0 of 0x10c set, with the
+  path red, its node squares and "Path 2" / "1 polygons" (real/fpdrag s0; gdb counts one
+  object selected, real/kp_own). Ours opened it with nothing selected and "3 objects"; the
+  whole screen is now 6 pixels off real's. Statue's and bouncingbal's paths have the bit
+  clear.
 - **Path saving** (REBORN_NOPATHSAVE): a path merged from a preset is written as its preset's
   own C3dPath record with its five tracks (`br3write::add_object_from_library`). Three fixes
   made the file one real Bryce opens: the writer follows chained blocks (Paths.obp's
