@@ -1453,6 +1453,13 @@ pub struct PathLine {
     pub ptr: u32,
     /// Saved selected (bit 0 of record word 0x10c, `br3::selected_bit`).
     pub selected: bool,
+    /// Each node's tension, continuity and bias (file node +24/+28/+32).
+    pub tcb: Vec<[f32; 3]>,
+    /// World to the record's node frame (the inverse of its placement's matrix).
+    pub to_local: glam::Mat3,
+    /// How far each node was dragged since the path was read, in the node frame (empty: none);
+    /// added to the record's nodes on Save.
+    pub node_moved: Vec<Vec3>,
 }
 
 /// A path's material; two are equal when they are the same one.

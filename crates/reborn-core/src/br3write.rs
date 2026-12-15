@@ -467,6 +467,26 @@ pub fn add_square_spotlight(w: &mut Writer, library: Option<&[Writer]>, name: &s
 /// two Page Ups and saved (real/pathpgup) differs from its save before (real/pathlib2) only
 /// in y at 0x1cc, 16.68 to 17.68, and the same double in its Obj_ePosition track. Returns
 /// whether the track's key was found.
+/// Add `d` to node `k` of a C3dPath record (100-byte nodes from 0x2bc, position the first three
+/// doubles): a node dragged in the view (real/fpdrag: node 10 of real's own "Path 2" saved at
+/// its dragged place, the other nodes and the translation unchanged).
+pub fn move_path_node(w: &mut Writer, ib: u32, k: usize, d: [f64; 3]) -> bool {
+    let mut rec = w.block(ib).to_vec();
+    let o = 0x2bc + 0x64 * k;
+    if rec.len() < o + 24 {
+        return false;
+    }
+    let be = crate::br3::record_endian(&rec) == Some(false);
+    for (j, dj) in d.iter().enumerate() {
+        let a = o + 8 * j;
+        let b: [u8; 8] = rec[a..a + 8].try_into().unwrap();
+        let v = if be { f64::from_be_bytes(b) } else { f64::from_le_bytes(b) } + dj;
+        rec[a..a + 8].copy_from_slice(&if be { v.to_be_bytes() } else { v.to_le_bytes() });
+    }
+    w.put_block(ib, &rec);
+    true
+}
+
 pub fn translate_record(w: &mut Writer, ib: u32, d: [f64; 3]) -> bool {
     let mut rec = w.block(ib).to_vec();
     if rec.len() < OBJ_TRACKS + 4 {

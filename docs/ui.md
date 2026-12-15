@@ -2951,9 +2951,17 @@ fixed:
   plane facing the camera through the path point nearest the press, so that point stays
   under the cursor; one undo step, and Save writes the move as for the nudge keys (ours,
   dragged from (735, 470) to (735, 430): translation y 16.68 -> 17.68). The rig's held drag
-  drifts (memory: Wine cursor warp), so real's end state there is not evidence; during the
-  drag real's status reads "Position" / "x: .. y: .. z: .." (s3), which ours does not show
-  yet. Headless op `objdrag:x0,y0,x1,y1`.
+  drifts a little (memory: Wine cursor warp); real dragged on its line 40 px up saves
+  translation y 17.7011 (real/fpdragl), ours 17.7015. A press on a node square drags that
+  node alone (REBORN_NONODEDRAG: the whole path): real, node 10 pressed at (735, 470) and
+  dragged up, saves it higher and the rest unchanged (real/fpdrag); gdb at the readout
+  (0x602ce5, real/posp) shows the node 0.12525 higher every 5 px, ours' step too; 40 px
+  right moves it along the camera's right, real (+0.755, -0.096, +0.755), ours (+0.708, 0,
+  +0.708) (real/fpdragh). The line is redrawn through the moved node (`br3::path_points`)
+  and Save writes the node (`br3write::move_path_node`). Open: real's first drag event
+  moved the node a little less (0.029 for the first 5 px), and during the drag real's
+  status reads "Position" / "x: .. y: .. z: .." with the node's place, which ours does not
+  show yet. Headless op `objdrag:x0,y0,x1,y1`.
 - **A path saved selected opens selected** (REBORN_NOFILEPATHSEL) when no object or light
   is: real opens its own document, whose "Path 2" record has bit 0 of 0x10c set, with the
   path red, its node squares and "Path 2" / "1 polygons" (real/fpdrag s0; gdb counts one
