@@ -4319,6 +4319,17 @@ impl App {
                 None => eprintln!("bryce-reborn: can't save {} yet (no object of its kind in the file to copy)", o.name),
             }
         }
+        // A path that came with the file and was moved with the nudge keys: its record's
+        // translation and position key follow, as for a merged path (real/fpgup: real's own
+        // document, its path picked, two Page Ups and Save). REBORN_FILEPATH_SAVEUNMOVED: left.
+        if !fresh && !reborn_core::envflag::flag("REBORN_FILEPATH_SAVEUNMOVED") {
+            for pl in self.path_lines.iter().take(self.path_base).filter(|pl| pl.moved != Vec3::ZERO) {
+                let d = pl.moved.as_dvec3();
+                if !reborn_core::br3write::translate_record(&mut w, pl.id, [d.x, d.y, d.z]) {
+                    eprintln!("bryce-reborn: {} moved, its position key not found", pl.name);
+                }
+            }
+        }
         // Paths merged from a preset: each its preset's own C3dPath record, with its tracks and
         // material, copied in as a new object (real Bryce saves an added Paths preset as "Path 2",
         // real/pathlib2 probe_path.br3). Before, they were left out of the file.

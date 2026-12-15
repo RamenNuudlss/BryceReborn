@@ -2903,7 +2903,11 @@ fixed:
   (real/pathpgup s11) but for the status text, now blank too. A merged path saved after it
   moves carries the move in its translation and position key
   (`br3write::translate_record`, REBORN_PATH_SAVEUNMOVED): its record and tracks match
-  real's save of the same steps but for pointers and the selected bit.
+  real's save of the same steps but for pointers and the selected bit. A path that came
+  with the file saves its move the same way (REBORN_FILEPATH_SAVEUNMOVED): real's own
+  document, its path picked, two Page Ups and Save, writes translation y and position key
+  16.68 -> 17.68, and ours writes the same (real/fpgup); the screen after the second Page Up
+  is 6 pixels off real's.
 - **Path rendering** (REBORN_PATH_NORENDER, REBORN_PATH_RENDERALL): a path is rendered only
   when bit 0x00400000 of its record's word 0x110 is clear. Every path real Bryce writes has
   it set (Paths.obp's 30, bouncingbal, statue, real's own save of an added preset) and
@@ -2965,8 +2969,7 @@ fixed:
   preset file has both orders alike. Whole 1280 x 1024 screen against real: added and
   selected 6 pixels more than 16 levels off, deselected 0, clicked again 6.
 Now: 838 OK, 34 WARN, 1 FAIL (User.brt, Bryce's empty user library). What is left:
-- **Paths: dragging one, and saving a file's own path after the nudge keys moved it, are
-  still to do.** A
+- **Paths: dragging one is still to do.** A
   path rendered (its 0x110 bit clear, below) has the wireframe's twist; real's render turns
   it differently in places (real/rp_rend: 13 px across on the segment in the sky where ours
   is 10, 3 to 4 over the skull where ours is 6 to 8, at half size).
