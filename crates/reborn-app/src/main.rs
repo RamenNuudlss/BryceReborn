@@ -2440,7 +2440,24 @@ impl App {
         if !reborn_core::envflag::flag("REBORN_KEYIND_OFF") {
             let half = 0.5 / self.anim[1].max(1.0) as f64;
             let at = |t: f64| (t - self.time).abs() <= half;
-            let lit = self.key_times.values().any(|v| v.len() >= 2 && v.iter().any(|&t| at(t))) || self.keys.values().any(|v| v.iter().any(|k| at(k.0)));
+            // Real's rule (0x452190): lit when the view is the camera's (doc +0x760 is view camera
+            // 0) and a camera track has a key now; or, with a selection, when a selected object's
+            // first six tracks have one (0x51f9d0); with none, when the sky's or the sun's tracks
+            // have one (doc +0x76c, +0x770; 0x51f980). A track counts with any key (+0x60 is its
+            // key count, track +0x58) within 0x6275f0 of the time (0x51dda0). gdb at open
+            // (real/keyprobe.sh): duck in its camera view, camera keyed at 0, lit; lighttut in
+            // Director's view, nothing selected, sky and sun with no tracks, grey; real's own new
+            // document in Director's view, one object selected, sky keyed at 0, lit (kp_duck,
+            // kp_tut, kp_own). REBORN_KEYIND_OLDRULE: any multi-key track keyed now, as before.
+            let lit = if reborn_core::envflag::flag("REBORN_KEYIND_OLDRULE") {
+                self.key_times.values().any(|v| v.len() >= 2 && v.iter().any(|&t| at(t)))
+            } else {
+                let keyed = |b: u32| self.key_times.get(&b).is_some_and(|v| v.iter().any(|&t| at(t)));
+                let sel = self.sel_all();
+                let blocks: Vec<Option<u32>> = self.source.as_ref().map_or(Vec::new(), |(_, s)| s.iter().map(|s| s.as_ref().map(|s| s.block)).collect());
+                (self.view == 0 && !self.director && keyed(u32::MAX))
+                    || if sel.is_empty() { keyed(u32::MAX - 1) || keyed(u32::MAX - 2) } else { sel.iter().any(|&i| blocks.get(i).copied().flatten().is_some_and(keyed)) }
+            } || self.keys.values().any(|v| v.iter().any(|k| at(k.0)));
             // REBORN_KEYIND_LOG: the key times and the current time (measuring tool).
             if reborn_core::envflag::flag("REBORN_KEYIND_LOG") {
                 let mut v: Vec<_> = self.key_times.iter().map(|(b, t)| (*b, t.clone())).collect();

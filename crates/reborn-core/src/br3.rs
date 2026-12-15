@@ -1961,6 +1961,23 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
                     per.push((t.class.clone(), ts));
                 }
             }
+            // The sky's and the sun's own tracks (Sky_e, SunL_e), for the Keyframe Indicator: real
+            // checks them when nothing is selected (0x452190, doc +0x76c sky, +0x770 sun). Kept
+            // under u32::MAX - 1 and u32::MAX - 2.
+            if o.class == "C3dBaseSky" || o.class == "C3dSunLight" {
+                let mut st: Vec<f64> = Vec::new();
+                for t in tracks.iter().filter(|t| t.class.starts_with("Sky_e") || t.class.starts_with("SunL_e")) {
+                    if let Some((offs, _, le)) = track_key_offsets(&t.data) {
+                        st.extend(offs.iter().enumerate().map(|(k, &o)| if k == 0 { 0.0 } else { get_f64(&t.data, o - 44, le) }).filter(|t| t.is_finite() && *t >= 0.0));
+                    }
+                }
+                if !st.is_empty() {
+                    st.sort_by(|a, b| a.total_cmp(b));
+                    st.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+                    let k = if o.class == "C3dBaseSky" { u32::MAX - 1 } else { u32::MAX - 2 };
+                    KEY_TIMES.with(|m| m.borrow_mut().insert(k, st));
+                }
+            }
             if !times.is_empty() {
                 times.sort_by(|a, b| a.total_cmp(b));
                 times.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
