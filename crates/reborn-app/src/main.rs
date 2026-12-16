@@ -2491,7 +2491,12 @@ impl App {
                 let fwd = (c.target - c.position).normalize_or_zero();
                 let stale = (h.pos.as_vec3() - c.position).length() > 1e-4 * (1.0 + c.position.length())
                     || h.fwd.as_vec3().dot(fwd) < 0.999_999
-                    || c.up.is_some_and(|u| h.up.as_vec3().normalize_or_zero().dot(u.normalize_or_zero()) < 0.999_999)
+                    // The camera's own up from either (a level camera keeps the world's up): see br3's
+                    // REBORN_CAMHI_UPSTRICT, which also restores the stored-vector test here.
+                    || c.up.is_some_and(|u| {
+                        let own = |v: Vec3| if reborn_core::envflag::flag("REBORN_CAMHI_UPSTRICT") { v.normalize_or_zero() } else { fwd.cross(v.cross(fwd)).normalize_or_zero() };
+                        own(h.up.as_vec3()).dot(own(u)) < 0.999_999
+                    })
                     || (h.fov.to_degrees() as f32 - c.fov_deg).abs() > 1e-3
                     // The zoom and 2D pan tools change only the camera's own fields (user report:
                     // after zooming the wireframe, the render still showed the unzoomed view).

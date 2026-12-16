@@ -164,6 +164,10 @@ impl Projector {
 
     /// Camera-space point (x right, y up, z forward).
     fn cam(&self, p: Vec3) -> Vec3 {
+        if let Some(m) = self.hi.as_ref().filter(|_| !crate::envflag::flag("REBORN_WIRE_CAMF32")) {
+            let c = m.map(|(a, t)| (p.x as f64 * a.x + p.y as f64 * a.y + p.z as f64 * a.z) + t);
+            return Vec3::new(c[0] as f32, c[1] as f32, c[2] as f32);
+        }
         let d = p - self.pos;
         Vec3::new(d.dot(self.right), d.dot(self.up), d.dot(self.fwd))
     }
@@ -374,7 +378,12 @@ fn line(px: &mut [[u8; 4]], w: usize, h: usize, pen: Pen, a: (f32, f32), b: (f32
     };
     if crate::envflag::flag("REBORN_WIRE_LINEDUMP") {
         // Measuring aid: each clipped line's ends, as real's 0x5e1490 arguments (rasprobe3.sh).
-        eprintln!("line {:.3} {:.3} {:.3} {:.3} c {:02x}{:02x}{:02x}", a.0, a.1, b.0, b.1, c[0], c[1], c[2]);
+        // REBORN_WIRE_LINEDUMP=9: every digit of the f32 ends (real/rasall3.sh prints %.9g).
+        if std::env::var("REBORN_WIRE_LINEDUMP").as_deref() == Ok("9") {
+            eprintln!("line {:?} {:?} {:?} {:?} c {:02x}{:02x}{:02x}", a.0, a.1, b.0, b.1, c[0], c[1], c[2]);
+        } else {
+            eprintln!("line {:.3} {:.3} {:.3} {:.3} c {:02x}{:02x}{:02x}", a.0, a.1, b.0, b.1, c[0], c[1], c[2]);
+        }
     }
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     // Negative members' dash (2) is the same line-drawer mask (see below), counted from the

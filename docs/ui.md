@@ -594,6 +594,18 @@ outside the repo).
   row rounds away: real tlfov (dr -1.08e-14) keeps both ends on 144 (gdb at 0x5e1490,
   real/rasfov), where thelight (-3.21e-14) and tlzoom (-5.82e-14) step to 143. tlfov
   against real: 68 pixels off -> 0. REBORN_WIRE_HORIZONSPLIT: the floor of the fraction plus dr.
+* **Wire lines from the camera's doubles.** The line ends real hands its line drawer, read to 9
+  digits (real/rasall3.sh on city: real/rascity9), sat a constant 3e-4 px right of and 4.5e-4 px
+  above ours on every line: a rotation of the view frame, not a shift of the camera. Ours built
+  the frame in singles from position and target; the record's doubles (`Camera::hi`) were
+  dropped for city because its single camera keeps the world's up (0, 1, 0) where the record has
+  the camera's own (0.2042, 0.9526, -0.2257), and the import and the app's stale test compared
+  the vectors as stored. They now compare the camera's own up that each gives
+  (REBORN_CAMHI_UPSTRICT: as stored), and with the doubles the wireframe works camera space out
+  in them (`Projector::cam`; REBORN_WIRE_CAMF32: singles). City's ends now agree with real's to
+  2e-6 px on average (3e-5 spread); its edge to x 444.999969 (ours 445.00027 before) starts its
+  anti-aliased body on column 445 as real's does. City 49 -> 38 pixels; the other nine opening
+  screens stay at 0. REBORN_WIRE_LINEDUMP=9 dumps the ends to every digit.
 * **Lights that are off or dark, and square lights made solid.** Real citydesertdusklanding (gdb at
   the line drawer 0x5e1490 on opening, real/rascity) draws every light record as a light. Square
   Light 6 (word 0x110 = 8: switched off, intensity 0) adds its three visible edges just before the

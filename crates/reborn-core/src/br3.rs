@@ -3903,7 +3903,14 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                     }
                     h
                 }).filter(|h| {
-                    h.pos.as_vec3().abs_diff_eq(c.pos, 1e-5 * (1.0 + c.pos.length())) && h.fwd.as_vec3().abs_diff_eq(c.fwd, 1e-5) && h.up.as_vec3().abs_diff_eq(c.up, 1e-5)
+                    // The single camera's up may be the world's (a level-banked camera): compare the
+                    // camera's own up that both give. City's camera, up (0, 1, 0) against the record's
+                    // (0.2042, 0.9526, -0.2257), lost its doubles and drew every line 3e-4 px off the
+                    // original's (real/rascity9, the line drawer's arguments to 9 digits).
+                    // REBORN_CAMHI_UPSTRICT: the up vectors as stored, as before.
+                    let own_up = |up: Vec3, fwd: Vec3| fwd.cross(up.cross(fwd)).normalize_or_zero();
+                    let up_ok = if crate::envflag::flag("REBORN_CAMHI_UPSTRICT") { h.up.as_vec3().abs_diff_eq(c.up, 1e-5) } else { own_up(h.up.as_vec3(), c.fwd).abs_diff_eq(own_up(c.up, c.fwd), 1e-5) };
+                    h.pos.as_vec3().abs_diff_eq(c.pos, 1e-5 * (1.0 + c.pos.length())) && h.fwd.as_vec3().abs_diff_eq(c.fwd, 1e-5) && up_ok
                         && ["REBORN_CAMFLIP", "REBORN_FOVK", "REBORN_FOVV", "REBORN_ZOOMPOW", "REBORN_PANZOOM"].iter().all(|k| std::env::var_os(k).is_none())
                 }),
             }
