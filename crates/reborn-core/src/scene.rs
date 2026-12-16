@@ -828,6 +828,26 @@ fn cyl_cone(ray: &Ray, t_max: f32, cone: bool) -> Option<(f32, Vec3)> {
 /// nothing and the ray goes on to the ball's far side; at pixel (247, 100) the ray lists 0.27727766 and
 /// 0.27737558 and the group's hit is the first. REBORN_MESHCSGWALK keeps the surface rule (a mesh hit counts
 /// inside the intersect members and outside the negative ones).
+/// One crossing in a boolean group's evaluation (Scene::csg_eval).
+#[derive(Clone, Copy)]
+struct CsgE {
+    t: f32,
+    k: u32,
+    removed: bool,
+    n: Vec3,
+    owner: usize,
+    pos: usize,
+    flag80: bool,
+    role: u8,
+    // The member whose crossing this is (pos is renamed to the positive member around it).
+    src: usize,
+}
+
+/// REBORN_CSGNESTCONTAIN: groups holding a group with a role keep the point-containment routine.
+fn nest_contain() -> bool {
+    crate::envflag::flag("REBORN_CSGNESTCONTAIN")
+}
+
 fn mesh_walk() -> bool {
     crate::envflag::flag("REBORN_MESHCSGWALK")
 }
@@ -1609,7 +1629,7 @@ impl Scene {
             }
             // Group 0 = not grouped: the role is kept but does nothing (as in Bryce).
             if let Some((g, role)) = obj.csg.filter(|(g, _)| *g != 0) {
-                if matches!(obj.shape, Shape::Mesh(_)) && (mesh_walk() || self.csg_sub.iter().any(|(c, p, _)| *c == g || *p == g)) {
+                if matches!(obj.shape, Shape::Mesh(_)) && (mesh_walk() || (nest_contain() && self.csg_sub.iter().any(|(c, p, _)| *c == g || *p == g))) {
                     // A mesh is a surface: it shows where the group's other members leave it (inside
                     // some intersect member when there are any, outside every negative one).
                     if role != Role::Negative {
@@ -1718,7 +1738,7 @@ impl Scene {
         if !crate::envflag::flag("REBORN_NOCSG") {
             for g in groups {
                 let interval = std::env::var("REBORN_CSGINTERVAL").ok();
-                let plain = !self.csg_sub.iter().any(|(c, p, _)| *c == g || *p == g);
+                let plain = !nest_contain() || !self.csg_sub.iter().any(|(c, p, _)| *c == g || *p == g);
                 let use_interval = match interval.as_deref() {
                     Some("off") => false,
                     Some("all") => plain,
@@ -1974,20 +1994,50 @@ impl Scene {
     /// REBORN_CSGINTERVAL=all|off widens or disables it.
     fn intersect_csg_interval(&self, ray: &Ray, g: u32, t_max: f32) -> Option<Hit> {
         CSG_GEO.with(|c| c.borrow_mut().clear());
-        #[derive(Clone, Copy)]
-        struct E {
-            t: f32,
-            k: u32,
-            removed: bool,
-            n: Vec3,
-            owner: usize,
-            pos: usize,
-            flag80: bool,
-            role: u8,
-            // The member whose crossing this is (pos is renamed to the positive member around it).
-            src: usize,
+        let pos = self.csg_eval(ray, g)?;
+        let tmin = 1e-4 / ray.d.length().max(1e-9);
+        if crate::envflag::flag("REBORN_CSGDEBUG") {
+            for e in &pos {
+                eprintln!("  csg {g:#x}: t {:.5} k {} owner {} n {:.3}", e.t, e.k, self.objects[e.owner].name, e.n);
+            }
         }
+        pos.iter().find(|e| e.t > tmin && e.t < t_max).map(|e| self.csg_hit(ray, e))
+    }
+
+    /// One group's evaluated crossing list (all of the line, by t). A group inside it with a role takes part
+    /// as one member whose crossings are its own evaluated list (Bryce's group all-hits slot +0x150 =
+    /// 0x54eb80 called on the member like any other; list position = entry/exit parity). gdb ray tree,
+    /// citydesertdusklanding pixel (261, 219) (real/dtree_any.sh): the ray refracted into a dome at
+    /// (21.417168, 2.968104, 24.017768) goes on to the ground at (27.240534, 0.03125, 18.888907), passing
+    /// the switched-off Square Light 5 (a pad inside the dome, in the building group within the dome group).
+    /// Ours took nested groups by point containment, found the point behind the origin outside the dome and
+    /// met the pad 0.0003 on. REBORN_CSGNESTCONTAIN keeps the containment routine for them.
+    fn csg_eval(&self, ray: &Ray, g: u32) -> Option<Vec<CsgE>> {
+        type E = CsgE;
         let mut w: [Vec<E>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+        // A member's crossings join its role's list by t; then the union by depth count: an entry inside
+        // another member of the role and an exit that leaves only one of them are dropped.
+        let add = |v: &mut Vec<E>, es: Vec<E>| {
+            for e in es {
+                let at = v.iter().position(|x| x.t >= e.t).unwrap_or(v.len());
+                v.insert(at, e);
+            }
+            let mut depth: u32 = 0;
+            for e in v.iter_mut() {
+                if e.k & 1 == 1 {
+                    if depth > 1 {
+                        e.removed = true;
+                    }
+                    depth = depth.wrapping_sub(1);
+                } else {
+                    if depth > 0 {
+                        e.removed = true;
+                    }
+                    depth = depth.wrapping_add(1);
+                }
+            }
+            v.retain(|e| !e.removed);
+        };
         let mut present = [false; 3];
         let mut any_pos = false;
         for (i, o) in self.objects.iter().enumerate() {
@@ -2009,26 +2059,25 @@ impl Scene {
             if hits.len() <= 1 {
                 continue;
             }
-            for (k, (t, n)) in hits.into_iter().enumerate() {
-                let e = E { t, k: k as u32, removed: false, n, owner: i, pos: i, flag80: o.material.cut_owner_positive, role: r as u8, src: i };
-                let at = w[r].iter().position(|x| x.t >= t).unwrap_or(w[r].len());
-                w[r].insert(at, e);
-            }
-            let mut depth: u32 = 0;
-            for e in w[r].iter_mut() {
-                if e.k & 1 == 1 {
-                    if depth > 1 {
-                        e.removed = true;
-                    }
-                    depth = depth.wrapping_sub(1);
-                } else {
-                    if depth > 0 {
-                        e.removed = true;
-                    }
-                    depth = depth.wrapping_add(1);
+            let es: Vec<E> = hits.into_iter().enumerate().map(|(k, (t, n))| E { t, k: k as u32, removed: false, n, owner: i, pos: i, flag80: o.material.cut_owner_positive, role: r as u8, src: i }).collect();
+            add(&mut w[r], es);
+        }
+        if !nest_contain() {
+            for &(c, _, role) in self.csg_sub.iter().filter(|(_, p, _)| *p == g) {
+                let r = match role {
+                    Role::Positive => 0usize,
+                    Role::Negative => 1,
+                    Role::Intersect => 2,
+                };
+                present[r] = true;
+                let Some(sub) = self.csg_eval(ray, c) else { continue };
+                any_pos |= r == 0 && !sub.is_empty();
+                if sub.len() <= 1 {
+                    continue;
                 }
+                let es: Vec<E> = sub.into_iter().enumerate().map(|(k, e)| E { k: k as u32, removed: false, role: r as u8, ..e }).collect();
+                add(&mut w[r], es);
             }
-            w[r].retain(|e| !e.removed);
         }
         if !any_pos || w[0].is_empty() {
             return None;
@@ -2098,13 +2147,11 @@ impl Scene {
             v.retain(|e| !e.removed);
             pos = v;
         }
-        let tmin = 1e-4 / ray.d.length().max(1e-9);
-        if crate::envflag::flag("REBORN_CSGDEBUG") {
-            for e in &pos {
-                eprintln!("  csg {g:#x}: t {:.5} k {} owner {} n {:.3}", e.t, e.k, self.objects[e.owner].name, e.n);
-            }
-        }
-        pos.iter().find(|e| e.t > tmin && e.t < t_max).map(|e| {
+        Some(pos)
+    }
+
+    fn csg_hit(&self, ray: &Ray, e: &CsgE) -> Hit {
+        {
             // A face that is a terrain's surface carries the hit triangle's flat normal, like a plain
             // terrain hit, so that shadow rays start on its side (hit + 1e-4 G toward the light). gdb ray
             // tree on eteggs (workdata/disknorm.sh eteggs 258 310): the green shard (Terrain 1 cut by
@@ -2152,7 +2199,7 @@ impl Scene {
             // (terrains, open sheets, keep theirs). REBORN_CSGMEMBERN keeps the member's normal.
             let n = if self.objects[e.pos].csg.is_some_and(|(_, r)| r == Role::Negative) && !matches!(self.objects[e.pos].shape, Shape::Terrain(_) | Shape::Plane { .. }) && !crate::envflag::flag("REBORN_CSGMEMBERN") { -e.n } else { e.n };
             Hit { t: e.t, n, obj: e.owner, front, geo, back: false }
-        })
+        }
     }
 
     fn intersect_csg(&self, ray: &Ray, g: u32, t_max: f32) -> Option<Hit> {
