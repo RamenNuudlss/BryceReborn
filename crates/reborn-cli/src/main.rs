@@ -35,7 +35,11 @@ fn main() {
     // Render at the document's own proportions (Document Setup), keeping the requested width.
     if is_br3 && !reborn_core::envflag::flag("REBORN_KEEPSIZE") {
         if let Some((dw, dh)) = std::fs::read(which).ok().and_then(|b| br3::Composite::parse(b).ok()).and_then(|c| c.doc_size()) {
-            height = ((width as u64 * dh as u64 + dw as u64 / 2) / dw as u64).max(1) as usize;
+            // Truncated: real's Render to Disk of dockworld4 (document 400 x 183) at 640 wide is 292
+            // rows (workdata/refs/dockworld4.png), not 292.8 rounded; at 292 ours matches it to 0
+            // pixels. REBORN_DOCSIZE_ROUND: rounded, as before.
+            let half = if reborn_core::envflag::flag("REBORN_DOCSIZE_ROUND") { dw as u64 / 2 } else { 0 };
+            height = ((width as u64 * dh as u64 + half) / dw as u64).max(1) as usize;
         }
     }
     let aa: usize = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(2);
