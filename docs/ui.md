@@ -939,6 +939,16 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
   * A linked object that keeps its place on its parent has no motion curve or keys of its
     own (Sphere 1, linked to Mesh 1, keyed at 0 and 10.08 s: real shows neither; ours drew
     the curve its parent carries it along). REBORN_MOTION_WORLD: as before.
+  * Keys that do not move still show, all on one spot, with no curve: real kairock's cube
+    (position keys at 0 and 6.66 s in one place) selected has one pure blue 3 x 3 square on
+    its centre, from the key-node handle class (vtable 0x62cfc8, draw 0x602290: colour 0xff)
+    (real/kair s0; deselected, real/kair1, none; neither its role bit nor the document's
+    word 8 changes it, real/kair0, duckd). REBORN_MOTION_NOSTILL: none. Key squares go down
+    before the objects (the cube's red line crosses the square's middle row, red at half
+    over blue) and at floor + 1 of the point in doubles, like the handles; REBORN_MOTION_
+    KEYSLATE: last and in singles. The handles' row is taken in doubles too (the cube's
+    centre is level with the camera: singles put its middle handles a row low);
+    REBORN_HANDLE_F32Y: in singles. kairock against real: 18 pixels off -> 0.
 * **Duplicate** leaves the status text empty (real/keys s7, Ctrl+D with everything
   selected: 1,335 pixels off -> 291; real/tab3 s5, Mesh 2 and the Water Plane: 0). Open in
   the first: a copy of a linked or moving object is neither in ours, so the copies show a

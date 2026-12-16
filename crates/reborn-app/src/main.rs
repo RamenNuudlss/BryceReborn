@@ -8288,7 +8288,14 @@ impl App {
                     }
                 }
             }
-            (spread > 1e-4).then_some((curve, keys))
+            // Keys that do not move still show: real kairock's cube (position keys at 0 and
+            // 6.66 s in one place) selected has a pure blue 3 x 3 square on its centre, drawn
+            // by the key-node handle class (vtable 0x62cfc8, draw 0x602290: 0xff, blue)
+            // (real/kair s0; deselected, real/kair1, none). REBORN_MOTION_NOSTILL: none.
+            if spread <= 1e-4 {
+                return (!reborn_core::envflag::flag("REBORN_MOTION_NOSTILL")).then(|| (Vec::new(), keys));
+            }
+            Some((curve, keys))
         })();
         self.motion_cache.borrow_mut().insert(i, r.clone());
         r

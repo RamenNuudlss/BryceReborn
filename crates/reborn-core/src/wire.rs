@@ -2425,6 +2425,39 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             }
         }
     }
+    // A motion path's key squares go down before the objects: real kairock's still keys
+    // (one square on its cube's centre) have the cube's red line over their middle row, red
+    // at half over blue (real/kair s0). They sit at floor + 1 of the point worked in doubles
+    // like the handles. REBORN_MOTION_KEYSLATE: after everything, in singles, as before.
+    let keys_late = crate::envflag::flag("REBORN_MOTION_KEYSLATE");
+    let key_px = |p: Vec3| -> Option<(i32, i32)> {
+        let (x, y) = pr.point(p)?;
+        let (x, y) = if keys_late { (x as f64, y as f64) } else { pr.point_hi(p).unwrap_or((x as f64, y as f64)) };
+        Some((x.floor() as i32 + 1, y.floor() as i32 + 1))
+    };
+    let draw_keys = |px: &mut [[u8; 4]]| {
+        let cut = style.hide_underground && !crate::envflag::flag("REBORN_MOTION_UNDERGROUND");
+        for (_, keys) in &style.motion {
+            for k in keys {
+                if let Some((x, y)) = key_px(*k) {
+                    let ring = cut && k.y < -1e-4;
+                    for yy in y - 1..=y + 1 {
+                        for xx in x - 1..=x + 1 {
+                            if ring && xx == x && yy == y {
+                                continue;
+                            }
+                            if xx >= 0 && yy >= 0 && (xx as usize) < w && (yy as usize) < h {
+                                px[yy as usize * w + xx as usize] = [0, 0, 255, 255];
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
+    if !keys_late {
+        draw_keys(&mut px);
+    }
     // Negative boolean members are drawn dashed, two pixels on and two off along each line from its
     // start (real/olib: Boolean Lesson #3's negative cube, on both its horizontal and vertical
     // edges; its positive sphere stays solid). REBORN_WIRE_NEGSOLID: solid like the rest.
@@ -2562,10 +2595,17 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                     if let Some((x, y)) = pr.point(p) {
                         // Real handles sit at floor + 1 of the projected point (all eight corners of the
                         // duck scene's new ellipsoid; rounding to nearest misses four of them by one).
-                        let (mut x, y) = (x.floor() as i32 + 1, y.floor() as i32 + 1);
+                        let (mut x, mut y) = (x.floor() as i32 + 1, y.floor() as i32 + 1);
                         // Across, the floor is taken of the point worked in doubles where the
                         // camera has them (`point_hi`). REBORN_HANDLE_F32: in singles, as before.
-                        if let Some((hx, _)) = pr.point_hi(p).filter(|_| !crate::envflag::flag("REBORN_HANDLE_F32")) {
+                        if let Some((hx, hy)) = pr.point_hi(p).filter(|_| !crate::envflag::flag("REBORN_HANDLE_F32")) {
+                            // Down too: real kairock's cube, its centre level with the camera (y exactly at the
+                            // view's middle row in doubles, a hair over in singles), has its middle
+                            // handles on 551..553 where singles put them a row lower (real/kair s0).
+                            // REBORN_HANDLE_F32Y: down in singles.
+                            if !crate::envflag::flag("REBORN_HANDLE_F32Y") {
+                                y = hy.floor() as i32 + 1;
+                            }
                             if std::env::var_os("REBORN_HANDLE_LOG").is_some() {
                                 eprintln!("HANDLE {p:?} -> {x} / {hx:.13}");
                             }
@@ -2648,22 +2688,10 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                 line(&mut px, w, h, pen, a, b, [85, 85, 85, 255]);
             }
         }
-        for k in keys {
-            if let Some((x, y)) = pr.point(*k) {
-                let (x, y) = (x.floor() as i32 + 1, y.floor() as i32 + 1);
-                let ring = cut && k.y < -1e-4;
-                for yy in y - 1..=y + 1 {
-                    for xx in x - 1..=x + 1 {
-                        if ring && xx == x && yy == y {
-                            continue;
-                        }
-                        if xx >= 0 && yy >= 0 && (xx as usize) < w && (yy as usize) < h {
-                            px[yy as usize * w + xx as usize] = [0, 0, 255, 255];
-                        }
-                    }
-                }
-            }
-        }
+        let _ = keys;
+    }
+    if keys_late {
+        draw_keys(&mut px);
     }
     // The selected path's nodes: 3 x 3 pure blue squares (real/pathlib3 s6 and s10, every node
     // of "Path 2" on screen), placed as the motion keys' squares.
