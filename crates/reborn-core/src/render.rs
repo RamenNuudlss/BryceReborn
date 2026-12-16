@@ -855,7 +855,16 @@ impl Scene {
             MEDIA.with(|m| *m.borrow_mut() = seed);
         }
         let parent_mesh = LANE_MESH.with(|c| c.get());
+        // REBORN_TRACETREE=1 prints each traced ray and the colour it returns, in the layout of the gdb ray
+        // tree probes (real/dtree_*.sh), to set ours beside real's ray by ray.
+        let tree = crate::envflag::flag("REBORN_TRACETREE");
+        if tree {
+            eprintln!("{}IN d{depth} o {:.6} dir {:.6}", "  ".repeat(depth as usize + 1), ray.o, ray.d);
+        }
         let c = self.trace_surface(ray, depth, max_depth);
+        if tree {
+            eprintln!("{}OUT d{depth} col {:.4}", "  ".repeat(depth as usize + 1), c);
+        }
         LANE_MESH.with(|c| c.set(parent_mesh));
         if depth > 0 || !self.lights.iter().any(|l| l.visible.is_some() && !l.dark()) {
             return c;
@@ -1206,7 +1215,16 @@ impl Scene {
         // nearby) times 0.37 = e^(-2 (ior - 1)), the cost of a ray that started inside. Ours charged
         // nothing there (lamp T 0.969). REBORN_SHADOWOUTFREE keeps those rays free.
         let out_free = crate::envflag::flag("REBORN_SHADOWOUTFREE");
-        let starts_in = |through_surface: bool| (closed && ((inside && !out_free) || ((inside != through_surface) && (inside || geom_in)))).then_some(hit.obj).or(medium);
+        // A hit seen from inside counts only when the ray is in that object's medium: a shadow ray copies
+        // its parent's medium pointer (ctx+0x128, 0x5e737e..0x5e7392; docs/re-notes/shadow-inside.md), set
+        // only by entering a surface. gdb ray tree, eteggs' Render to Disk pixel (105, 444)
+        // (real/dtree_egn.sh): a ray reflected off the glass shard meets the back of the opaque sand terrain
+        // in the same group at (-2.5859333994212523, 0.08613331526869941, -0.23548534126219875) and comes
+        // back fully lit, (0.6077, 0.5325, 0.3629); ours charged its shadow ray the inside cost of that
+        // terrain (e^(-2 (1.33 - 1)) = 0.517), (0.5298, 0.4649, 0.3314). REBORN_SHADOWINSIDEGEOM keeps the
+        // geometric test.
+        let inside_med = inside && (crate::envflag::flag("REBORN_SHADOWINSIDEGEOM") || MEDIA.with(|md| md.borrow().contains(&hit.obj)));
+        let starts_in = |through_surface: bool| (closed && ((inside_med && !out_free) || ((inside != through_surface) && (inside_med || geom_in)))).then_some(hit.obj).or(medium);
         SHADOW_IN.with(|c| c.set(starts_in(back_sun && through)));
         // On a terrain the shadow ray leaves from the light's side of the hit triangle, P ± 1e-4·G with G
         // the triangle's own normal: sulfurplanet pixel (60, 380), origin − hit = 1.00e-4 × (0.281, −0.894,
