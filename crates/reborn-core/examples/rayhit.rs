@@ -12,7 +12,17 @@ fn main() {
             println!("obj {i} {:?} {:?} t {t:.4} at {p:.4} n {n:.3}", o.name, std::mem::discriminant(&o.shape));
         }
     }
-    println!("nearest {:?}", sc.intersect(&ray).map(|h| (h.obj, h.t)));
+    println!("nearest {:?}", sc.intersect(&ray).map(|h| (h.obj, h.t, h.n, h.front, h.geo)));
+    if let Some(h) = sc.intersect(&ray) { let o = &sc.objects[h.obj]; println!("nearest obj csg {:?} shape {:?} name {:?}", o.csg, std::mem::discriminant(&o.shape), o.name); }
+    println!("csg of 0..3 {:?}", sc.objects.iter().take(4).map(|o| o.csg).collect::<Vec<_>>());
+    for (i, o) in sc.objects.iter().enumerate() {
+        if let (reborn_core::scene::Shape::Terrain(t), Some(x)) = (&o.shape, o.xform) {
+            let tt = x.to_local.transpose();
+            for (th, n, g) in t.all_hits(&reborn_core::scene::Ray { o: x.to_local * (ray.o - x.origin), d: x.to_local * ray.d }) {
+                if th < 60.0 { println!("terr {i} t {th:.5} n {:.4} g {:.4}", (tt * n).normalize(), (tt * g).normalize()); }
+            }
+        }
+    }
     if a.len() > 10 {
         let q = reborn_core::glam::Vec3::new(a[8].parse().unwrap(), a[9].parse().unwrap(), a[10].parse().unwrap());
         let mut near: Vec<_> = sc.objects.iter().enumerate().filter_map(|(i, o)| o.xform.map(|x| (i, o.name.clone(), x.origin, (x.origin - q).length(), x.to_local.inverse()))).collect();

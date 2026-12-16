@@ -1873,6 +1873,8 @@ impl Scene {
             pos: usize,
             flag80: bool,
             role: u8,
+            // The member whose crossing this is (pos is renamed to the positive member around it).
+            src: usize,
         }
         let mut w: [Vec<E>; 3] = [Vec::new(), Vec::new(), Vec::new()];
         let mut present = [false; 3];
@@ -1897,7 +1899,7 @@ impl Scene {
                 continue;
             }
             for (k, (t, n)) in hits.into_iter().enumerate() {
-                let e = E { t, k: k as u32, removed: false, n, owner: i, pos: i, flag80: o.material.cut_owner_positive, role: r as u8 };
+                let e = E { t, k: k as u32, removed: false, n, owner: i, pos: i, flag80: o.material.cut_owner_positive, role: r as u8, src: i };
                 let at = w[r].iter().position(|x| x.t >= t).unwrap_or(w[r].len());
                 w[r].insert(at, e);
             }
@@ -2011,7 +2013,16 @@ impl Scene {
             // normal (-0.786, -0.295, 0.544), 0.037 away from the ray, turned it, bumped it to (0.904,
             // 0.251, -0.347) and lit the wall: (0.1096, 0.0862, 0.0673). REBORN_CSGNOFRONT: side from the
             // smoothed normal.
-            let exact = CSG_GEO.with(|c| c.borrow().iter().find(|g| g.0 == e.pos && g.1 == e.t).map(|g| g.2));
+            // Looked up under the member that made the crossing: a negative terrain's face inside a
+            // positive member is renamed to that member (pos), and the lookup by pos missed it. gdb ray
+            // tree, eteggs' Render to Disk pixel (432, 348) (real/dtree_egn.sh): the crack wall (Terrain 2
+            // cut from the ground plane) at (3.72352226075129, -0.11485453109377541, 2.2117591308761018),
+            // geometric normal (-0.11659326, -0.53508848, -0.83671162) facing the ray, comes back dark
+            // (0.0943, 0.0640, 0.0508); ours took the side from the smoothed normal (0.261, -0.683, 0.682),
+            // facing away, turned it up and lit the wall (0.376, 0.312, 0.222). REBORN_CSGGEOBYPOS: by pos.
+            let src = if crate::envflag::flag("REBORN_CSGGEOBYPOS") { e.pos } else { e.src };
+            let exact = CSG_GEO.with(|c| c.borrow().iter().find(|g| g.0 == src && g.1 == e.t).map(|g| g.2));
+            if crate::envflag::flag("REBORN_CSGDEBUG") { eprintln!("  csg geo src {src} t {} exact {exact:?} have {:?}", e.t, CSG_GEO.with(|c| c.borrow().clone())); }
             let front = exact.filter(|_| !crate::envflag::flag("REBORN_CSGNOFRONT") && !crate::envflag::flag("REBORN_CSGNOGEO")).map(|g| g.dot(ray.d) < 0.0);
             if exact.is_some() && !crate::envflag::flag("REBORN_CSGNOGEO") {
                 geo = exact;
