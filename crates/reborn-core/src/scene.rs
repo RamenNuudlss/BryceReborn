@@ -1293,8 +1293,47 @@ impl Light {
     }
 }
 
+/// A document opened on its last frame (br3 `import_at`) renders at its saved time: real
+/// statue's view opens with the camera at 149/15 s, but its renders (Ctrl+R and Render to Disk;
+/// gdb at the tracer 0x5e3f40, real/crays.sh and real/dtree_st.sh) start every camera ray at
+/// (6.429194132633919, 10.651033338396159, -2.424354835656749): the path's last node at 10 s, 1.5e-5
+/// behind it along the view as every camera ray is. The camera and lights at the saved time, kept
+/// with the view's own so a render takes them only while the view is as it opened.
+#[derive(Clone)]
+pub struct SavedTime {
+    pub view_camera: (Vec3, Vec3, f32),
+    pub view_lights: Vec<Vec3>,
+    pub camera: Camera,
+    pub lights: Vec<Light>,
+}
+
+impl Scene {
+    /// The scene a render traces: with the saved time's camera and lights while the view's are as
+    /// the document opened (`SavedTime`). REBORN_RENDER_LASTFRAME: the view's, as before.
+    pub fn for_render(&self) -> std::borrow::Cow<'_, Scene> {
+        match self.saved_time.as_deref() {
+            Some(st) if !crate::envflag::flag("REBORN_RENDER_LASTFRAME")
+                && (self.camera.position, self.camera.target, self.camera.fov_deg) == st.view_camera
+                && self.lights.len() == st.view_lights.len()
+                && self.lights.iter().zip(&st.view_lights).all(|(l, p)| l.position == *p)
+                && st.lights.len() == self.lights.len() =>
+            {
+                let mut s = self.clone();
+                s.camera = st.camera.clone();
+                for (l, r) in s.lights.iter_mut().zip(&st.lights) {
+                    *l = r.clone();
+                }
+                std::borrow::Cow::Owned(s)
+            }
+            _ => std::borrow::Cow::Borrowed(self),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Scene {
+    /// See `SavedTime`.
+    pub saved_time: Option<std::sync::Arc<SavedTime>>,
     pub objects: Vec<Object>,
     pub sky: Sky,
     pub camera: Camera,

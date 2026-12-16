@@ -594,6 +594,14 @@ outside the repo).
   row rounds away: real tlfov (dr -1.08e-14) keeps both ends on 144 (gdb at 0x5e1490,
   real/rasfov), where thelight (-3.21e-14) and tlzoom (-5.82e-14) step to 143. tlfov
   against real: 68 pixels off -> 0. REBORN_WIRE_HORIZONSPLIT: the floor of the fraction plus dr.
+* **A document opened on its last frame renders at its saved time.** Real statue's view opens with
+  the camera at 149/15 s (the last frame), but its renders start every camera ray at
+  (6.429194132633919, 10.651033338396159, -2.424354835656749) (gdb at the tracer 0x5e3f40 for Ctrl+R,
+  real/crays.sh, and Render to Disk, real/dtree_st.sh): the camera path's last node at 10 s, worked
+  in doubles as (6.429184, 10.651022, -2.424352), 1.5e-5 behind along the view. The import keeps the
+  camera and lights at the saved time (`Scene::saved_time`) and every render takes them while the
+  view's camera and lights are as opened (`Scene::for_render`; REBORN_RENDER_LASTFRAME: the view's).
+  Statue's render 5430 -> 0 pixels off real's; its opening wireframe stays at 0.
 * **Renders take the camera's doubles too.** The camera's own-up test above also gives the
   renderer its doubles where the record's up is tilted. Real's camera rays on calib1 (gdb at
   0x5e3f40, real/crays.sh, 17 digits) start at (9.654466092651733, 5.522847619238653,

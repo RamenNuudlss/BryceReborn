@@ -51,7 +51,8 @@ fn main() {
             eprintln!("  {n}");
         }
         // Paths render as their ribbons, as in real Bryce (`wire::path_render_objects`).
-        let mut sc = imp.scene;
+        // A document opened on its last frame renders at its saved time (Scene::for_render).
+        let mut sc = imp.scene.for_render().into_owned();
         sc.objects.extend(reborn_core::wire::path_render_objects(&imp.path_lines));
         sc
     } else {

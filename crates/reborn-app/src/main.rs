@@ -8343,7 +8343,9 @@ impl App {
 
     /// The scene as rendered: hidden objects left out.
     fn visible_scene(&self) -> Option<std::borrow::Cow<'_, reborn_core::scene::Scene>> {
-        let sc = self.scene_data.as_ref()?;
+        // Every caller renders: a document opened on its last frame renders at its saved time
+        // (Scene::for_render).
+        let base = self.scene_data.as_ref()?.for_render();
         // A render from an orthographic view has no haze, like its preview (update_doc): real
         // duck rendered from the front view (real/orender) shows the skull at full contrast on
         // the flat deep blue, where ours had it washed out. REBORN_ORTHO_HAZE: haze kept.
@@ -8351,9 +8353,9 @@ impl App {
         // Paths render as their ribbons (`wire::path_render_objects`).
         let ribbons = reborn_core::wire::path_render_objects(&self.path_lines);
         if !self.obj_flags.values().any(|f| f[0]) && !clear && self.solo.is_none() && ribbons.is_empty() {
-            return Some(std::borrow::Cow::Borrowed(sc));
+            return Some(base);
         }
-        let mut c = sc.clone();
+        let mut c = base.into_owned();
         if clear {
             c.sky.haze_density = 0.0;
             if let Some(d) = &mut c.sky.bryce {
