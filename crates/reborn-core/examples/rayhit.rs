@@ -17,6 +17,16 @@ fn main() {
             if let Some(x) = o.xform { for k in 0..12 { let t = 0.39 + k as f32 * 0.005; let w = ray.o + ray.d * t; println!("obj {i} t {t:.3} local at {:.4} contains {}", x.to_local * (w - x.origin), o.contains(w)); } }
         }
     }
+    if std::env::var_os("RH_GROUPS").is_some() { for (i, o) in sc.objects.iter().enumerate() { if let Some(c) = o.csg { println!("member {i} {:?} {:?} shape {:?} flags {:#x}", o.name, c, std::mem::discriminant(&o.shape), o.material.bflags); } } }
+    if let Some(i) = std::env::var("RH_WALK").ok().and_then(|v| v.parse::<usize>().ok()) {
+        let mut acc = 0.0f32;
+        for _ in 0..200 {
+            match sc.objects[i].intersect(&reborn_core::scene::Ray { o: ray.o + ray.d * acc, d: ray.d }, f32::INFINITY) {
+                Some((t, n)) => { acc += t; println!("walk {i} t {acc:.6} n {n:.3} dn {:.3}", n.dot(ray.d)); acc += 1e-5; }
+                None => break,
+            }
+        }
+    }
     println!("nearest {:?}", sc.intersect(&ray).map(|h| (h.obj, h.t, h.n, h.front, h.geo)));
     if let Some(h) = sc.intersect(&ray) { let o = &sc.objects[h.obj]; println!("nearest obj csg {:?} shape {:?} name {:?}", o.csg, std::mem::discriminant(&o.shape), o.name); }
     println!("csg of 0..3 {:?}", sc.objects.iter().take(4).map(|o| o.csg).collect::<Vec<_>>());

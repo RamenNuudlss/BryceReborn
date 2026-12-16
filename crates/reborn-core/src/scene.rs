@@ -1721,7 +1721,17 @@ impl Scene {
                     // calypsospacebase, syncrovelo and torusballet got slightly worse).
                     // REBORN_CSGINTERVAL=terrain restores the terrain-only rule.
                     Some("terrain") => plain && self.objects.iter().any(|o| matches!(o.shape, Shape::Terrain(_)) && o.csg.is_some_and(|(gg, _)| gg == g)),
-                    _ => plain && self.objects.iter().any(|o| o.csg.is_some_and(|(gg, r)| gg == g && (matches!(o.shape, Shape::Terrain(_)) || r != Role::Positive))),
+                    // Groups of positive members are evaluated along the ray as well, as Bryce's group hit routine
+                    // does for every group whatever its members' roles (0x54dc40: the members' crossing lists,
+                    // docs/re-notes/terrain-boolean.md §3.1), so a union's inner faces stay hidden; except groups
+                    // with a mesh member, which that evaluation does not take yet (thelight's lightning groups
+                    // lose their shapes). Against the reference renders (pixels more than 16 off): rendertut 27
+                    // -> 10, animatemat 51 -> 10, animatematcompleted 46 -> 8, materialscompleted 50 -> 47;
+                    // syncrovelo 1 -> 2. REBORN_CSGINTERVAL=nonpos keeps positive-only groups on the containment
+                    // routine.
+                    Some("nonpos") => plain && self.objects.iter().any(|o| o.csg.is_some_and(|(gg, r)| gg == g && (matches!(o.shape, Shape::Terrain(_)) || r != Role::Positive))),
+                    _ => plain && (self.objects.iter().any(|o| o.csg.is_some_and(|(gg, r)| gg == g && (matches!(o.shape, Shape::Terrain(_)) || r != Role::Positive)))
+                        || !self.objects.iter().any(|o| o.csg.is_some_and(|(gg, _)| gg == g) && matches!(o.shape, Shape::Mesh(_)))),
                 };
                 let h = if use_interval { self.intersect_csg_interval(ray, g, t_max) } else { self.intersect_csg(ray, g, t_max) };
                 if let Some(h) = h {

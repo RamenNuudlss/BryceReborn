@@ -199,6 +199,10 @@ impl MeshShape {
             }
         }
         let (ti, u, v) = hit?;
+        if crate::envflag::flag("REBORN_MESHHITDBG") {
+            let t = &self.tris[ti as usize];
+            eprintln!("mesh64 hit tri {ti} t {best:.9} u {u:.3e} v {v:.3e} w {:.3e} verts {:?} fnorm {:?} flat {}", 1.0 - u - v, t.v.iter().map(|&k| self.verts64[k as usize]).collect::<Vec<_>>(), t.fnorm, t.flat);
+        }
         Some((best, self.finish(ti, u as f32, v as f32, d.as_vec3())))
     }
 
