@@ -594,6 +594,19 @@ outside the repo).
   row rounds away: real tlfov (dr -1.08e-14) keeps both ends on 144 (gdb at 0x5e1490,
   real/rasfov), where thelight (-3.21e-14) and tlzoom (-5.82e-14) step to 143. tlfov
   against real: 68 pixels off -> 0. REBORN_WIRE_HORIZONSPLIT: the floor of the fraction plus dr.
+* **Renders take the camera's doubles too.** The camera's own-up test above also gives the
+  renderer its doubles where the record's up is tilted. Real's camera rays on calib1 (gdb at
+  0x5e3f40, real/crays.sh, 17 digits) start at (9.654466092651733, 5.522847619238653,
+  -3.6509911413671103): the doubles give the same to 1e-14 and the singles 3e-7 off; and real's
+  first rays fall on its 640/30-pixel grid to 5e-6 of a pixel in the doubles' frame, 5e-5 in the
+  singles'. examples/camframe prints our frame. Sample renders against real's: city 100 -> 58,
+  skeletondream 26 -> 12, technocity 25 -> 5 pixels off by over 16; calib1..14 and earth 5 -> 11
+  (scattered single pixels, left to find).
+* **Cloud wind with a keyed wind track.** A Sky_eWindSpeed track that holds a key (252-byte
+  record) moves the clouds without sky flag 0x200: the sky_m3 / sky_m9 tests (watertest with the
+  flag cleared) render with watertest's wind in real, 214 129 / 207 400 pixels off without it and
+  3 / 1 with; wetdune2, calib and earth (key-less tracks, no flag) have none. Real's sun there is
+  ours (gdb at 0x5e7091, real/sunp.sh). REBORN_WINDBITONLY: the flag alone.
 * **File lights drawn at their record's place.** A light with no lit-volume item was drawn after
   every item. Real draws it where its record is in the scene's list: city's cube light and two
   sphere lights (records 306, 309, 312) go down before Sphere 34 (record 315), whose white lines

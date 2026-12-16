@@ -2993,7 +2993,14 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                                 .map_or(0.0, |speed| speed * (1.0 + (200.0 * now).round()))
                         } else {
                             let speed = r.f64(848);
-                            if r.u32(SKY_FLAGS) & 0x200 != 0 && comp.objects().iter().any(|t| t.class == "Sky_eWindSpeed") && speed.is_finite() && speed.abs() < 1e4 && !crate::envflag::flag("REBORN_NOWINDTIME") {
+                            // A wind track that holds a key (252-byte record) blows the clouds without the bit:
+                            // the sky_m3 / sky_m9 tests (watertest with flag 0x200 cleared, its keyed track
+                            // kept) render with watertest's wind in real (refs; 214 129 / 207 400 pixels off
+                            // without it, 3 / 1 with), while wetdune2, calib1..14 and earth (key-less tracks, no
+                            // bit) have none. The sun is not it: gdb at 0x5e7091 (real/sunp.sh) gives sky_m3's
+                            // sun as ours, (-0.0194, 0.2510, 0.9678). REBORN_WINDBITONLY: the bit alone, as before.
+                            let keyed = !crate::envflag::flag("REBORN_WINDBITONLY") && comp.objects().iter().any(|t| t.class == "Sky_eWindSpeed" && t.data.len() >= 0xfc);
+                            if (r.u32(SKY_FLAGS) & 0x200 != 0 || keyed) && comp.objects().iter().any(|t| t.class == "Sky_eWindSpeed") && speed.is_finite() && speed.abs() < 1e4 && !crate::envflag::flag("REBORN_NOWINDTIME") {
                                 speed * (1.0 + (200.0 * now).round())
                             } else {
                                 0.0
