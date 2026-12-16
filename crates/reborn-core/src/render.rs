@@ -2339,7 +2339,18 @@ impl Scene {
                 let was = MARCHED.with(|m| m.replace(oi));
                 // Before an object inside the volume (one closer than 1e-3 included) the continuation
                 // starts 1e-4 on, as the child ray does (see the inner search, REBORN_VOLINNER1E3).
-                let co = exit + ray.d * if inner_obj && !ex.beam && !crate::envflag::flag("REBORN_VOLINNER1E3") { 1e-4 } else { 1e-3 };
+                // A light beam's child, when an object inside the beam ended the march, starts at the beam's
+                // hit itself (its tmin 1e-4 on), as Bryce's child of that hit does. gdb ray tree,
+                // lightcompleted's Render to Disk pixel (556, 132) (real/dtree_any.sh): the spotlight's cone is
+                // met at (-1.90737737, 3.36234697, 3.47191503) and its child starts there, meeting the lamp
+                // glass's cap (Cylinder 2) at (-1.98368353, 3.40698230, 3.52936636), where Cone 1's base lies in
+                // the same plane; from there (0.1702, 0.2421, 0.2965). Ours started 1e-3 short of the cap and
+                // met the cone's base first: (0.1195, 0.0494, 0.0494). REBORN_VOLCONTEXIT keeps that start.
+                let co = if inner_obj && ex.beam && !crate::envflag::flag("REBORN_VOLCONTEXIT") {
+                    entry + ray.d * 1e-4
+                } else {
+                    exit + ray.d * if inner_obj && !ex.beam && !crate::envflag::flag("REBORN_VOLINNER1E3") { 1e-4 } else { 1e-3 }
+                };
                 // The ray beyond a volume entered from outside is two levels below the one that met it (the
                 // ray inside is one). gdb ray tree, lightcompleted pixel (553, 138) (workdata/disktreep.sh):
                 // inside the lantern a depth-4 ray meets the beam cone at (-2.04416401, 3.36611356,
