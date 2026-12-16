@@ -11222,6 +11222,14 @@ fn main() {
                         app.checkpoint();
                         app.create(arg);
                     }
+                    "dumpobjs" => {
+                        if let Some(sc) = &app.scene_data {
+                            for (i, o) in sc.objects.iter().enumerate() {
+                                let m = &o.material;
+                                eprintln!("OBJ {i} {} shape {:?} xf {:?} tex {:?} diff {:.3} trans {:.3} bflags {:x} vol {} trans_tex {} amb_tex {} tcol_tex {} val {:?} cmix {} amix {}", o.name, std::mem::discriminant(&o.shape), o.xform.map(|x| (x.origin, x.to_local)), std::mem::discriminant(&m.texture), m.diffuse, m.transparency, m.bflags, m.volume.is_some(), m.trans_tex.is_some(), m.ambient_tex.is_some(), m.trans_col_tex.is_some(), [m.diff_val.is_some(), m.amb_val.is_some(), m.spec_val.is_some(), m.refl_val.is_some()], m.colour_mix.is_some(), m.alt_mix.is_some());
+                            }
+                        }
+                    }
                     "pick" if nums.len() == 2 => app.pick(nums[0], nums[1]),
                     // Press on the selection at (x0, y0), move to (x1, y1), release: one object drag.
                     // As objdrag, the button still held (the snapshot shows the drag).

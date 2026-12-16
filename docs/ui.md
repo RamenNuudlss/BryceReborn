@@ -816,15 +816,11 @@ outside the repo).
   real oldcanyon saved before and after one click stores 0.60150 then 0.40100. Ours used to
   multiply by 1.25, which zoomed out. REBORN_ZOOMK=<k> for another step, REBORN_ZOOMBACK for the
   old direction.
-* **Open.**
-  * Real lighttut draws a box around the lighthouse.
-  * Real arrangingobjectscompleted shows no terrain shadows where calypso does; nothing in the
-    file explains the difference yet.
-  * Real calypso's cone lights are much smaller than our white light cones.
-  * Some of oldcanyon's mid-distance terrain rows are missing in real; they lie under the ground
-    (see Underground cut), now matched.
-  * Tried for oldcanyon's near terrains before the underground cut was found, none kept: a line
-    count from the field's resolution, leaving out grid rows or segments by camera depth.
+* **Formerly open, since matched.** Lighttut's lighthouse box and the group boxes (Group
+  boxes below), arrangingobjectscompleted's terrain shadows, calypso's cone lights and
+  oldcanyon's missing terrain rows (Underground cut): the opening screens of lighttut,
+  calypso, arrangingobjectscompleted, oldcanyon, duck, statue, thelight, tlzoom and tlfov all
+  match real's real/wf_ captures to the pixel (rechecked 2026-12-15).
 
 ## Selection in the wireframe view (docwindow.dat chiclets)
 
@@ -1378,9 +1374,13 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
     material, so the plane lost its waves on opening the file. The original opening ours'
     saved water plane and cloud plane against its own, made in the same file (real/ns_sph2,
     saved by the original) and opened again (real/pm_a_*, pm_c_*): 0 pixels on the whole
-    screen, small preview included. Only when the file is in the preset's byte order (the
-    libraries and every file the original saves are little-endian; the big-endian samples,
-    the duck among them, keep the template's material) and the preset has no picture
+    screen, small preview included. In a file of the other byte order the preset goes in
+    in its own: real's save of a new cloud plane in the big-endian duck (real/ns_cld) holds
+    the little-endian LowSmogg2 material and textures byte for byte but for those words;
+    ours had kept the template's material there ("gave up at check 6"), and the original
+    opened ours' save with a thick plain cloud over the skull. Now the original opens ours'
+    and its own save 0 pixels apart (real/cldours, cldreal); REBORN_PRESET_SAMEORDER: only
+    in the file's order, as before. Only when the preset has no picture
     texture. A stone's goes the same way (ours new against ours reopened: 0 pixels, 1,444
     in the small preview before); the original picked another stone in that file, so that
     one is not compared in the original. REBORN_NOPRESETSAVE: as before;
@@ -1448,12 +1448,9 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
   nothing yet.
 * **New ellipsoid.** Upright 1 × 2 × 1 with its base on the ground (box 143 px across its
   diagonal, 203 tall), not lying along x. REBORN_OLDELLIPSOID.
-* **Open.**
-  * Real Bryce picks the umbrella group at a click where our ray pick takes the terrain behind it.
-  * Real draws every group's bounding box in its family colour, selected or not (umbrella,
-    lighttut's lighthouse, thelight).
-  * A selected light is drawn as a red wire sphere with the same box and chiclets; ours shows a
-    star and none of them.
+* **Formerly open, since matched.** The umbrella group pick (Group picking below, real/
+  sel2), group boxes in their family colour (Group boxes) and a selected light's box and
+  chiclets (real/ml5).
 
 ## Window art is copied, not blended
 
@@ -2090,8 +2087,9 @@ ground given Family 13 saves with exactly those 8 bytes changed. The number is t
 the dialog, else the palette's, else the record's. REBORN_NOFAMILYSAVE: not written;
 REBORN_FAMDEBUG prints what is written.
 
-Open: a new object of a kind the file has no record of is still not saved at all (general save
-limit), and with it its family.
+A new object of a kind the file has no record of is saved too (rechecked 2026-12-15: duck with a
+new cube, cone, torus, pyramid, radial light, terrain or stone each saves the new record; real
+opens the cube's save exactly as ours does, 0 pixels apart, real/nsopen).
 
 ## New objects from the Create palette
 

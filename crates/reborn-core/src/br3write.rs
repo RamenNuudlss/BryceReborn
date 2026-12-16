@@ -813,7 +813,7 @@ pub fn new_object_material(w: &mut Writer, obj: u32) -> bool {
 /// texture pointers renumbered, and the preset's 1588-byte texture record with a few words
 /// from 0x578 to 0x59c and at 0x618 filled in (values worked out when the texture is
 /// loaded, zeros or other values in the library: left as the library has them here).
-/// Only when the preset's byte order is the file's, and it has no picture textures.
+/// In the preset's own byte order (real keeps it), and only when it has no picture textures.
 pub fn preset_material_into(w: &mut Writer, obj: u32, src: &Writer, mat_id: u32) -> bool {
     let rec = w.block(obj).to_vec();
     let Some(le) = crate::br3::record_endian(&rec) else { return preset_fail(1) };
@@ -834,7 +834,11 @@ pub fn preset_material_into(w: &mut Writer, obj: u32, src: &Writer, mat_id: u32)
     // the object record's.
     let tagged = |t: &[u8; 4]| (0..m.len().saturating_sub(3)).step_by(4).any(|k| &m[k..k + 4] == t);
     let mle = if tagged(b"xtrb") || tagged(b"xtcp") { true } else if tagged(b"brtx") || tagged(b"pctx") { false } else { crate::br3::record_le("C3dBaseMaterial", &m) };
-    if mle != le {
+    // The record goes in in its own byte order, whatever the object's: real's save of a new
+    // cloud plane in the big-endian duck (real/ns_cld) holds Clouds&Fogs.mat's little-endian
+    // "LowSmogg2" material and textures byte for byte but for the words set below.
+    // REBORN_PRESET_SAMEORDER: only when the orders agree, as before.
+    if mle != le && crate::envflag::flag("REBORN_PRESET_SAMEORDER") {
         if crate::envflag::flag("REBORN_PRESET_LOG") {
             eprintln!("preset little-endian {mle}, object {le}, record {} bytes, head {:02x?}", rec.len(), &rec[..8.min(rec.len())]);
         }
