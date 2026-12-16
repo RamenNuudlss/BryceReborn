@@ -12,6 +12,11 @@ fn main() {
             println!("obj {i} {:?} {:?} t {t:.4} at {p:.4} n {n:.3}", o.name, std::mem::discriminant(&o.shape));
         }
     }
+    for (i, o) in sc.objects.iter().enumerate() {
+        if std::env::var("RAYHIT_OBJ").ok().and_then(|v| v.parse::<usize>().ok()) == Some(i) {
+            if let Some(x) = o.xform { for k in 0..12 { let t = 0.39 + k as f32 * 0.005; let w = ray.o + ray.d * t; println!("obj {i} t {t:.3} local at {:.4} contains {}", x.to_local * (w - x.origin), o.contains(w)); } }
+        }
+    }
     println!("nearest {:?}", sc.intersect(&ray).map(|h| (h.obj, h.t, h.n, h.front, h.geo)));
     if let Some(h) = sc.intersect(&ray) { let o = &sc.objects[h.obj]; println!("nearest obj csg {:?} shape {:?} name {:?}", o.csg, std::mem::discriminant(&o.shape), o.name); }
     println!("csg of 0..3 {:?}", sc.objects.iter().take(4).map(|o| o.csg).collect::<Vec<_>>());

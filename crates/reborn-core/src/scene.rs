@@ -826,6 +826,54 @@ fn xform32() -> bool {
     *F.get_or_init(|| crate::envflag::flag("REBORN_XFORM32"))
 }
 
+/// Every crossing of the line o + t d with the unit-cube cylinder or cone (side within -0.5..0.5, caps
+/// within the radius), sorted along the line, with outward normals.
+fn cyl_cone_all64(o: glam::DVec3, d: glam::DVec3, cone: bool) -> Vec<(f64, glam::DVec3)> {
+    use glam::DVec3;
+    let mut v: Vec<(f64, DVec3)> = Vec::new();
+    let (a, b, c) = if cone {
+        let k = 0.25f64;
+        let oy = 0.5 - o.y;
+        (d.x * d.x + d.z * d.z - k * d.y * d.y, o.x * d.x + o.z * d.z + k * oy * d.y, o.x * o.x + o.z * o.z - k * oy * oy)
+    } else {
+        (d.x * d.x + d.z * d.z, o.x * d.x + o.z * d.z, o.x * o.x + o.z * o.z - 0.25)
+    };
+    if a.abs() > 1e-12 {
+        let disc = b * b - a * c;
+        if disc >= 0.0 {
+            let sq = disc.sqrt();
+            for t in [(-b - sq) / a, (-b + sq) / a] {
+                let p = o + d * t;
+                if p.y >= -0.5 && p.y <= 0.5 {
+                    let n = if cone {
+                        let r = (p.x * p.x + p.z * p.z).sqrt().max(1e-6);
+                        DVec3::new(p.x / r, 0.5, p.z / r)
+                    } else {
+                        DVec3::new(p.x, 0.0, p.z)
+                    };
+                    v.push((t, n.normalize()));
+                }
+            }
+        }
+    }
+    if d.y.abs() > 1e-12 {
+        let t = (-0.5 - o.y) / d.y;
+        let p = o + d * t;
+        if p.x * p.x + p.z * p.z <= 0.25 {
+            v.push((t, -DVec3::Y));
+        }
+        if !cone {
+            let t = (0.5 - o.y) / d.y;
+            let p = o + d * t;
+            if p.x * p.x + p.z * p.z <= 0.25 {
+                v.push((t, DVec3::Y));
+            }
+        }
+    }
+    v.sort_by(|a, b| a.0.total_cmp(&b.0));
+    v
+}
+
 fn cyl_cone64(o: glam::DVec3, d: glam::DVec3, t_max: f64, cone: bool) -> Option<(f64, glam::DVec3)> {
     use glam::DVec3;
     let mut best: Option<(f64, DVec3)> = None;
@@ -1818,6 +1866,28 @@ impl Scene {
             };
             CSG_GEO.with(|c| c.borrow_mut().extend(hits.iter().map(|h| (i, h.0, h.2))));
             return hits.into_iter().map(|(t, n, _)| (t, n)).collect();
+        }
+        // Cylinders and cones list all their crossings in one pass too: the walk below re-intersects 1e-4
+        // past each crossing and steps over a second one closer than that. gdb ray tree, arsaved's Render
+        // to Disk pixel (553, 285) (real/dtree_any.sh): the sun's ray from the sand at (1.5104984263038816,
+        // 1.291840688355551, 1.9039350559102166) clips the rim of the umbrella's Cone 1 (Cone 2 cut from
+        // it), entering its base at t 0.396397 and leaving its side at 0.396469, and is stopped at the
+        // base, (1.8528534220232626, 1.4899647925644697, 1.9297178766231395) (T 0); ours listed the entry
+        // alone, left the cone out of the group and lit the sand. REBORN_CSGPRIMWALK keeps the walk.
+        if let (Shape::Cylinder | Shape::Cone, Some(x), false) = (&o.shape, &o.xform, crate::envflag::flag("REBORN_CSGPRIMWALK")) {
+            let cone = matches!(o.shape, Shape::Cone);
+            let (lo, ld, tl) = match x.hi.filter(|_| !xform32()) {
+                Some((tl, org)) => {
+                    let (ro, rd) = ray64_of(ray).unwrap_or((ray.o.as_dvec3(), ray.d.as_dvec3()));
+                    (tl * (ro - org), tl * rd, tl)
+                }
+                None => {
+                    let tl = x.to_local.as_dmat3();
+                    (tl * (ray.o - x.origin).as_dvec3(), tl * ray.d.as_dvec3(), tl)
+                }
+            };
+            let tt = tl.transpose();
+            return cyl_cone_all64(lo, ld, cone).into_iter().map(|(t, n)| (t as f32, (tt * n).normalize().as_vec3())).collect();
         }
         let step = 1e-4 / ray.d.length().max(1e-9);
         // Both walks start a little beyond the origin on the other side, so that a crossing within the
