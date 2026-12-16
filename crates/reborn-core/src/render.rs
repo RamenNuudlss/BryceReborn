@@ -1956,14 +1956,22 @@ impl Scene {
         // REBORN_VOLSHORT keeps the short march.
         let mut march_end = None;
         let mut inner_obj = false;
+        // The search starts 1e-4 past the entry, the child ray's own minimum distance: gdb ray tree,
+        // materialscompleted pixel (425, 297) (real/dtree_any.sh): the camera ray enters the fire ball at
+        // (2.60229066, 0.39634656, 0.42678510) and the straight child meets log 3 at (2.60136408,
+        // 0.39626197, 0.42657913), 0.00096 on, (0.1744, 0.1481, 0.1339) with no flame. Ours searched from
+        // 1e-3 on, passed the log and marched the flame to the far side (0.5833, 0.2801, 0.0191).
+        // Light beams keep the 1e-3 start, as they keep the short march (with 1e-4 lightcompleted got 29 ->
+        // 32 pixels more than 16 off; their end is not probed yet). REBORN_VOLINNER1E3 keeps the 1e-3 start.
+        let lead = if crate::envflag::flag("REBORN_VOLINNER1E3") || v.exact.is_some_and(|e| e.beam) { 1e-3 } else { 1e-4 };
         let exit_t = if !crate::envflag::flag("REBORN_VOLTHROUGH") {
-            match self.intersect(&Ray { o: entry + ray.d * 1e-3, d: ray.d }) {
-                Some(h) if h.obj != obj && h.t + 1e-3 < exit_t => {
+            match self.intersect(&Ray { o: entry + ray.d * lead, d: ray.d }) {
+                Some(h) if h.obj != obj && h.t + lead < exit_t => {
                     inner_obj = true;
                     // Light beams (0x5e9f20) keep the short march: with the long one lightcompleted got
                     // slightly worse (within 1 level 93.63 % -> 93.35 %); their end sample is not probed yet.
-                    march_end = Some(h.t + 1e-3).filter(|_| !crate::envflag::flag("REBORN_VOLSHORT") && !v.exact.is_some_and(|e| e.beam));
-                    (h.t + 1e-3 - 2e-3).max(0.0)
+                    march_end = Some(h.t + lead).filter(|_| !crate::envflag::flag("REBORN_VOLSHORT") && !v.exact.is_some_and(|e| e.beam));
+                    (h.t + lead - 2e-3).max(0.0)
                 }
                 _ => exit_t,
             }
@@ -2261,7 +2269,9 @@ impl Scene {
                 // The continuation has already been marched through this volume up to `exit`.
                 let oi = self.objects.iter().position(|x| std::ptr::eq(x, o));
                 let was = MARCHED.with(|m| m.replace(oi));
-                let co = exit + ray.d * 1e-3;
+                // Before an object inside the volume (one closer than 1e-3 included) the continuation
+                // starts 1e-4 on, as the child ray does (see the inner search, REBORN_VOLINNER1E3).
+                let co = exit + ray.d * if inner_obj && !ex.beam && !crate::envflag::flag("REBORN_VOLINNER1E3") { 1e-4 } else { 1e-3 };
                 // The ray beyond a volume entered from outside is two levels below the one that met it (the
                 // ray inside is one). gdb ray tree, lightcompleted pixel (553, 138) (workdata/disktreep.sh):
                 // inside the lantern a depth-4 ray meets the beam cone at (-2.04416401, 3.36611356,
