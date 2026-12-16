@@ -3971,13 +3971,17 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
     // meshes have no inside test, so they stay ordinary objects (terrains are solid below their surface).
     {
         use crate::scene::{Role, Shape};
-        // Booleans only act inside groups (ungrouped objects carry the bits but Bryce ignores them).
+        // Booleans only act inside groups (ungrouped objects carry the bits but Bryce ignores them
+        // in renders). An ungrouped object keeps its role as group 0, which the renderer leaves
+        // alone, for the wireframe: real duck with its skull's word 0x110 set to 0x10 draws the
+        // skull dotted (real/duckneg s0), as after the n key. REBORN_FILEROLE_DROP: dropped.
+        let drop_ungrouped = crate::envflag::flag("REBORN_FILEROLE_DROP");
         for o in &mut objects {
             // Meshes keep their role: they have no inside, but the group's other members clip them
             // (thelight's lightning mesh is grouped with an intersect sphere and ends at it in Bryce's
             // render). REBORN_NOMESHCSG drops the role as before.
             let no_inside = (matches!(o.shape, Shape::Mesh(_)) && crate::envflag::flag("REBORN_NOMESHCSG")) || (matches!(o.shape, Shape::Terrain(_)) && crate::envflag::flag("REBORN_NOTERRCSG"));
-            if no_inside || o.csg.is_some_and(|(g, _)| g == 0) {
+            if no_inside || (drop_ungrouped && o.csg.is_some_and(|(g, _)| g == 0)) {
                 o.csg = None;
             }
         }

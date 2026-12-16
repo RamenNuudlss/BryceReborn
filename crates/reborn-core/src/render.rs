@@ -332,7 +332,7 @@ impl Scene {
         if m.volume.is_some() || m.bflags & 0x2000 == 0 || crate::envflag::flag("REBORN_SHADOW2000") || crate::envflag::flag("REBORN_SHADOW2008") {
             return false;
         }
-        let inside = entered.is_some_and(|e| e == obj || self.objects[e].csg.is_some_and(|(g, _)| self.objects[obj].csg.is_some_and(|(g2, _)| g == g2)));
+        let inside = entered.is_some_and(|e| e == obj || self.objects[e].csg.is_some_and(|(g, _)| g != 0 && self.objects[obj].csg.is_some_and(|(g2, _)| g == g2)));
         !(first && inside)
     }
 }
@@ -1239,7 +1239,7 @@ impl Scene {
         // below, met the plane itself (T 0) and kept only the floor, (0.7320, 0.0557, 0).
         // Not for boolean faces owned by a plane (eteggs's crack walls). REBORN_FARSIDESHADOW traces the
         // ray as before.
-        let far_side = matches!(obj.shape, crate::scene::Shape::Plane { .. }) && obj.csg.is_none() && m.volume.is_none() && ndotl > 0.0 && n.dot(self.sky.sun_dir) < 0.0 && !crate::envflag::flag("REBORN_FARSIDESHADOW");
+        let far_side = matches!(obj.shape, crate::scene::Shape::Plane { .. }) && obj.csg.is_none_or(|(g, _)| g == 0) && m.volume.is_none() && ndotl > 0.0 && n.dot(self.sky.sun_dir) < 0.0 && !crate::envflag::flag("REBORN_FARSIDESHADOW");
         let (vis, sun_tint) = if ndotl <= 0.0 {
             (0.0, Vec3::ONE)
         } else if far_side {

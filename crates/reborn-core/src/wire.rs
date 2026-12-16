@@ -2463,8 +2463,8 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
     // edges; its positive sphere stays solid). REBORN_WIRE_NEGSOLID: solid like the rest.
     let neg_dash = !crate::envflag::flag("REBORN_WIRE_NEGSOLID");
     // The dashes follow the role, in a group or not: real duck's skull, ungrouped, is dotted
-    // after the n key and dashed after i (real/pk3 s2, pk2 s10). (A file's ungrouped object
-    // has no role in ours, see br3.) REBORN_WIRE_ROLEGROUPED: only in a group, as before.
+    // after the n key and dashed after i (real/pk3 s2, pk2 s10); a file's ungrouped object
+    // too (real/duckneg). REBORN_WIRE_ROLEGROUPED: only in a group, as before.
     let grouped_only = crate::envflag::flag("REBORN_WIRE_ROLEGROUPED");
     let negative = |i: usize| neg_dash && i < nobj && scene.objects[i].csg.is_some_and(|(g, r)| (g != 0 || !grouped_only) && r == crate::scene::Role::Negative);
     // Intersect members (word 0x110 bit 0x20) are dashed by the rasteriser's mask: real thelight's

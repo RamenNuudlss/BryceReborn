@@ -1000,8 +1000,10 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
   only brings the status text back (ours does the same when there is nothing to undo;
   REBORN_UNDO_NOINFO). Against real: n 0, n n i 0, p 0, i 0, then Ctrl+Z 0, o 0 pixels.
   REBORN_NOROLEKEYS: none. REBORN_WIRE_ROLEGROUPED: dashes only for group members;
-  REBORN_WIRE_SHSOLID: solid shadows, both as before. A file's ungrouped object with a role
-  still loads without it in ours (open).
+  REBORN_WIRE_SHSOLID: solid shadows, both as before. A file's ungrouped object keeps its
+  role (as group 0, which renders leave alone): real duck with its skull's word 0x110 set to
+  0x10 opens with the skull dotted (real/duckneg s0), ours 3,741 pixels off -> 0.
+  REBORN_FILEROLE_DROP: dropped, as before.
 * **Time/Selection palette.** The time palette's file (timepalette.dat) holds both: the
   containers "time controls" and "key controls" are placed, "selection container" and "vcr
   container" are not (bit 0 of the kind). The button at the right end ("page flip") and the s
