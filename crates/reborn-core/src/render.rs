@@ -1494,7 +1494,15 @@ impl Scene {
             // normal still facing the viewer keeps the bumped cosine (taking G there made watertest worse:
             // more than 16 off 0.215 % -> 0.849 %). REBORN_WEIGHTNS keeps the bumped normal's cosine.
             let swap = !crate::envflag::flag("REBORN_BUMPREFL") && !crate::envflag::flag("REBORN_WEIGHTNS") && (-ray.d).dot(ns) < 0.0;
-            let (n_r, n_t) = if swap { (n, n) } else { (ns, ns) };
+            // On a terrain the geometric normal is the hit triangle's own (Hit::geo), as for the reflected
+            // ray below, not the smoothed one. gdb ray tree, eteggs' Render to Disk pixel (105, 444)
+            // (real/dtree_egn.sh): a ray inside the glass shard leaves it at (-2.6847200095377532,
+            // 0.02974923391032258, -0.4970199716695949), G (0.130546, 0.535926, 0.834111), and its reflected
+            // child is the mirror about G; the hit returns (0.3055, 0.3206, 0.2052) from children (0.7036,
+            // 0.6460, 0.4676) and (0.1856, 0.3361, 0.1510). Ours weighted them by the smoothed normal's
+            // cosine (0.444 against G's 0.237): (0.2338, 0.2747, 0.1592). REBORN_WEIGHTSMOOTH keeps that.
+            let g_w = hit.geo.filter(|_| !crate::envflag::flag("REBORN_WEIGHTSMOOTH")).unwrap_or(n);
+            let (n_r, n_t) = if swap { (g_w, g_w) } else { (ns, ns) };
             let tm_of = |nn: Vec3| kt * (1.0 + c * ((0.98 * ray.d.dot(nn).abs()).powf(0.8) - 1.0));
             kr = if m.fresnel { m.min_reflect } else { kr } + kt - tm_of(n_r);
             kt = tm_of(n_t);
