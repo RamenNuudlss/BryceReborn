@@ -1011,7 +1011,22 @@ impl Scene {
         // (-0.267385, 0.586189, 0.764779), lit; ours bumped the turned normal to (-0.101, -0.551, 0.828),
         // facing away from the sun. REBORN_MESHBACKBUMP bumps the turned normal as before.
         let back = hit.back && !crate::envflag::flag("REBORN_MESHBACKBUMP");
-        let ns = if (inside || back) && !crate::envflag::flag("REBORN_BUMPFLIPFIRST") { -m.bumped_normal(p, -n) } else { m.bumped_normal(p, n) };
+        crate::material::BUMP64.with(|c| c.set(None));
+        crate::material::P64.with(|c| c.set(h64.filter(|_| !crate::envflag::flag("REBORN_BUMP32")).map(|h| h.2)));
+        let flipped = (inside || back) && !crate::envflag::flag("REBORN_BUMPFLIPFIRST");
+        let ns = if flipped { -m.bumped_normal(p, -n) } else { m.bumped_normal(p, n) };
+        // The bumped normal in doubles, for a ray in the precision lane: the double normal minus the bump
+        // vector worked in doubles. gdb ray tree, discogateway's Render to Disk pixel (274, 304)
+        // (real/dtree_any.sh): Sphere 1's bumped normal at (-5.14293064, 3.50490953, -15.22861170) is
+        // (-0.17222627771, 0.04001961275, -0.98424414647); ours, normalised in f32, (-0.17222637,
+        // 0.04001969, -0.98424411), and over the 221.66 to the water the reflected ray's hit moved by 3e-3,
+        // enough for the water's ripples to send its reflection to another part of the sky: (0.2566,
+        // 0.2566, 0.2165) where Bryce has (0.9401, 0.6550, 0.5257). REBORN_BUMP32 keeps the f32 normal.
+        let ns64 = h64.filter(|_| !crate::envflag::flag("REBORN_BUMP32")).and_then(|h| {
+            let b = crate::material::BUMP64.with(|c| c.take())?;
+            let g = if h.3.as_vec3().dot(n) < 0.0 { -h.3 } else { h.3 };
+            Some(if flipped { (g + b).normalize() } else { (g - b).normalize() })
+        });
         let mut fuzzy: Option<(f32, Vec3)> = None;
         // The flag-8 lerp toward the unweighted continuation, applied after the haze (see below).
         let mut late_lerp: Option<(Vec3, f32)> = None;
@@ -1604,7 +1619,7 @@ impl Scene {
                 // normal used is the geometric one.
                 let lane = h64.map(|h| {
                     let g = if h.3.as_vec3().dot(n) < 0.0 { -h.3 } else { h.3 };
-                    let nn = if (g.as_vec3() - rn).length() < 1e-4 { g } else { rn.as_dvec3().normalize() };
+                    let nn = if (g.as_vec3() - rn).length() < 1e-4 { g } else if let Some(s64) = ns64.filter(|_| rn == ns) { s64 } else { rn.as_dvec3().normalize() };
                     (h.2, (h.4 - nn * (2.0 * h.4.dot(nn))).normalize())
                 });
                 let rd = lane.map_or(rd, |l| l.1.as_vec3());

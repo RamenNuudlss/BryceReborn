@@ -40,6 +40,12 @@ pub struct TexSpace {
 thread_local! {
     /// The hit normal the mapping routine sees (hit+0x30), set by the tracer before a material is evaluated.
     pub static MAP_NORMAL: std::cell::Cell<Vec3> = const { std::cell::Cell::new(Vec3::Y) };
+    /// The last exact bump's offset (the vector subtracted from the normal before normalising) in
+    /// doubles, for rays in the precision lane (see render's reflected ray).
+    pub static BUMP64: std::cell::Cell<Option<glam::DVec3>> = const { std::cell::Cell::new(None) };
+    /// The hit point in doubles when the ray is in the precision lane; texture spaces map it in place of
+    /// its f32 rounding (only while it rounds to the point asked for).
+    pub static P64: std::cell::Cell<Option<glam::DVec3>> = const { std::cell::Cell::new(None) };
 }
 
 /// Primitive kinds for parametric (u, v). Local points are in Bryce's [-1, 1] cube.
@@ -258,8 +264,9 @@ impl TexSpace {
     }
 
     pub fn apply(&self, p: Vec3) -> [f64; 3] {
+        let pd = P64.with(|c| c.get()).filter(|q| q.as_vec3() == p).unwrap_or(p.as_dvec3());
         if let Some((inv, t, lo, hi, thr, true)) = self.top {
-            let l = inv * (p.as_dvec3() - t);
+            let l = inv * (pd - t);
             if l.z > thr {
                 return [self.b.x, self.b.y, 1.0];
             }
@@ -269,7 +276,7 @@ impl TexSpace {
             return [u, v, 1.0];
         }
         if let Some((inv, t, lo, hi, thr, _)) = self.top {
-            let l = inv * (p.as_dvec3() - t);
+            let l = inv * (pd - t);
             if l.y < thr {
                 return [self.b.x, self.b.y, 1.0];
             }
@@ -281,7 +288,7 @@ impl TexSpace {
         if let Some((mode, inv, t)) = self.special {
             let (u, v) = if mode == 6 {
                 use std::f64::consts::PI;
-                let l = inv * (p.as_dvec3() - t);
+                let l = inv * (pd - t);
                 let th = if l.z == 0.0 { if l.x < 0.0 { 0.0 } else { PI / 2.0 } } else { (-l.x / l.z).atan() + if l.z < 0.0 { PI } else { 0.0 } };
                 (th / (2.0 * PI), (l.y + 1.0) * 0.5)
             } else if mode == 7 {
@@ -302,7 +309,7 @@ impl TexSpace {
                 let ph = if n.y == 0.0 { 0.0 } else { ((1.0 - n.y * n.y).max(0.0).sqrt() / n.y).atan() + if n.y < 0.0 { PI } else { 0.0 } };
                 (th / (2.0 * PI), (PI - ph) / PI)
             } else {
-                let l = inv * (p.as_dvec3() - t) * std::env::var("REBORN_MODE8K").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(1.0);
+                let l = inv * (pd - t) * std::env::var("REBORN_MODE8K").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(1.0);
                 if crate::envflag::flag("REBORN_MODE8DEBUG") {
                     eprintln!("mode8 local {l:.5}");
                 }
@@ -315,11 +322,11 @@ impl TexSpace {
             return [q.x, q.y, 1.0];
         }
         if let Some((shape, inv, t)) = self.param {
-            let (u, v) = shape.uv(inv * (p.as_dvec3() - t));
+            let (u, v) = shape.uv(inv * (pd - t));
             let q = self.a * glam::DVec3::new(u, v, 1.0) + self.b;
             return [q.x, q.y, 1.0];
         }
-        let q = self.a * p.as_dvec3() + self.b;
+        let q = self.a * pd + self.b;
         if self.flat { [q.x, q.z, 1.0] } else { q.to_array() }
     }
 }
@@ -1018,7 +1025,9 @@ impl Material {
             // The texture's bump vector (verified against Bryce's evaluator, tools/re/bumpcheck.py)
             // is used as it is for object and world mappings (0x5b12d8).
             let g = { let tp = space.apply(p); tex.bump(perm, tp, &globals(n, tp)) };
+            let g64 = glam::DVec3::new(g[0], g[1], g[2]);
             let g = Vec3::new(g[0] as f32, g[1] as f32, g[2] as f32);
+            let plain = !crate::envflag::flag("REBORN_FLATBUMPRAW") && !space.flat && !matches!(space.special, Some((6 | 7 | 8, ..)));
             // The flattened modes turn the texture's (x, y) slope into a vector with the mode's tangents
             // U, V (0x5b12e7: U·g.x + V·g.y; docs/re-notes/mapping-modes-478.md): mode 4 leaves a procedural
             // texture's U = V = 0, so no bump at all; mode 7 has U = (−nz, 0, nx), V = (−nx, −1, −nz) of the
@@ -1052,6 +1061,7 @@ impl Material {
             if crate::envflag::flag("REBORN_BUMPDEBUG") {
                 eprintln!("bump vec {g:.6} tp {:?}", space.apply(p));
             }
+            BUMP64.with(|c| c.set(Some(if plain { g64 } else { g.as_dvec3() } * (b.amount * sgn) as f64)));
             return (n - g * b.amount * sgn).normalize_or_zero();
         }
         if let Some((tex, perm, space)) = &b.tex {
