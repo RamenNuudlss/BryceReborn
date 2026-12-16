@@ -8517,12 +8517,24 @@ impl App {
             let (dx, dy, dw, dh) = doc_rect();
             let cam = &scene.camera;
             let fwd = (cam.target - cam.position).normalize_or_zero();
-            let at = |px: i32, py: i32| {
-                let (u, v) = ((px - dx) as f32 / dw as f32 * 2.0 - 1.0, 1.0 - (py - dy) as f32 / dh as f32 * 2.0);
+            let atf = |px: f32, py: f32| {
+                let (u, v) = ((px - dx as f32) / dw as f32 * 2.0 - 1.0, 1.0 - (py - dy as f32) / dh as f32 * 2.0);
                 let r = cam.ray(u, v, dw as f32 / dh as f32);
                 r.o + r.d * (depth / r.d.dot(fwd).max(1e-6))
             };
-            let d = at(x, y) - at(lx, ly);
+            let at = |px: i32, py: i32| atf(px as f32, py as f32);
+            let mut d = at(x, y) - at(lx, ly);
+            // A dragged node goes to the cursor, not by the cursor's steps: real's first readout
+            // after node 10 was pressed at (735, 470), 2.1 px right of and 3.3 px under its
+            // square, and the cursor went to (735, 465) moved it (+0.0465, +0.0292, +0.0465)
+            // (gdb real/posp), the node landing on the cursor's pixel centre (x + 0.5, y + 0.5)
+            // to 0.01 px; 40 px right without the snap is 0.708 across and 0 in y, real 0.755
+            // and -0.096 (real/fpdragh), the same snap. REBORN_NODE_KEEPOFFSET: by the steps.
+            if let (Some(j), false) = (self.node_drag, reborn_core::envflag::flag("REBORN_NODE_KEEPOFFSET")) {
+                if let Some(q) = self.path_lines.get(k).and_then(|p| p.node_pos.get(j)) {
+                    d = atf(x as f32 + 0.5, y as f32 + 0.5) - *q;
+                }
+            }
             if !moved {
                 self.checkpoint();
             }

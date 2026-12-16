@@ -2958,8 +2958,11 @@ fixed:
   (0x602ce5, real/posp) shows the node 0.12525 higher every 5 px, ours' step too; 40 px
   right moves it along the camera's right, real (+0.755, -0.096, +0.755), ours (+0.708, 0,
   +0.708) (real/fpdragh). The line is redrawn through the moved node (`br3::path_points`)
-  and Save writes the node (`br3write::move_path_node`). Open: real's first drag event
-  moved the node a little differently (+0.046, +0.029, +0.046 for the first 5 px). While a
+  and Save writes the node (`br3write::move_path_node`). Real's drag events
+  put the node under the cursor's pixel centre (x + 0.5, y + 0.5), not by the cursor's steps:
+  its first step (+0.0465, +0.0292, +0.0465) is that snap to 0.01 px (REBORN_NODE_KEEPOFFSET:
+  by the steps); with it ours saves node 10 as real does to 4 places, up (1.0807, -10.6383,
+  0.1769) and right (1.7892, -11.6402, 0.8854). While a
   node is dragged the status reads "Position" over "x: .. y: .. z: .." with the node's place
   in its frame (REBORN_NODE_NOPOSINFO): real's 0x602ce5 writes "%d%s" (16, "Position") and
   "%dx: %2.2f  y: %2.2f  z: %2.2f" (10); ours draws both lines where real does (real/fpdrag
@@ -2996,7 +2999,7 @@ fixed:
   preset file has both orders alike. Whole 1280 x 1024 screen against real: added and
   selected 6 pixels more than 16 levels off, deselected 0, clicked again 6.
 Now: 838 OK, 34 WARN, 1 FAIL (User.brt, Bryce's empty user library). What is left:
-- **Paths: real's first node-drag event moves the node slightly differently (open).** A
+- **Paths: a rendered path's twist (open).** A
   path rendered (its 0x110 bit clear, below) has the wireframe's twist; real's render turns
   it differently in places (real/rp_rend: 13 px across on the segment in the sky where ours
   is 10, 3 to 4 over the skull where ours is 6 to 8, at half size).
