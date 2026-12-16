@@ -22,6 +22,9 @@ thread_local! {
     /// straight-continuation child of a hit that enters object X has X pushed, one that leaves X has it
     /// removed. Used for the refraction ratio n(innermost before) / n(innermost after).
     static MEDIA: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The index of the medium a ray travels in when it is not the one its hit tells: the ray behind a
+    /// volume (a visible light's cone) carries the volume's (see trace_volume); a transmitted child clears it.
+    static CUR_IOR: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
     /// Set by trace_volume for trace_volume_exact: where the march ends when an object stands inside the volume.
     static MARCH_END: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
     /// Set by trace_volume for trace_volume_exact: an object stands inside the volume on this ray.
@@ -367,9 +370,10 @@ impl Scene {
 }
 
 /// Pushes (entering) or removes (leaving) `obj` on the MEDIA list for a child ray; restores it on drop.
-struct MediaGuard(Option<Vec<usize>>);
+struct MediaGuard(Option<Vec<usize>>, Option<f32>);
 impl MediaGuard {
     fn new(obj: usize, inside: bool) -> Self {
+        let cur = CUR_IOR.with(|c| c.replace(None));
         MediaGuard(Some(MEDIA.with(|m| {
             let mut m = m.borrow_mut();
             let old = m.clone();
@@ -381,7 +385,7 @@ impl MediaGuard {
                 m.push(obj);
             }
             old
-        })))
+        })), cur)
     }
 }
 impl Drop for MediaGuard {
@@ -389,7 +393,30 @@ impl Drop for MediaGuard {
         if let Some(old) = self.0.take() {
             MEDIA.with(|m| *m.borrow_mut() = old);
         }
+        CUR_IOR.with(|c| c.set(self.1));
     }
+}
+
+/// Traces `f` (the straight continuation behind a volume) with the volume's index as the ray's medium.
+/// gdb ray tree, lightcompleted's Render to Disk pixel (556, 133) (real/dtree_any.sh): a ray transmitted
+/// into the lamp's glass (Cylinder 2, memory 0x334 = 0.83) crosses the spotlight's cone (index 1) at
+/// (-1.91047652, 3.35153161, 3.47304418); behind it the glass's cap at (-2.00578407, 3.40698230,
+/// 3.54456606) and its side at (-2.10657044, 3.34834399, 3.62019962) are left with no bend, (-0.72516156,
+/// 0.42190476, 0.54418479) and (-0.72516156, -0.42190476, 0.54418479): ratio 1 / 1. Ours took the glass as
+/// the current medium (0.83 / 1) and bent both. REBORN_VOLMEDIUMKEEP keeps that.
+/// Only while the ray is still inside the volume (an object inside it ended the march): one that crossed
+/// the cone and left it is back in the glass. Same scene, pixel (555, 141): a ray reflected inside the glass
+/// enters the cone at (-2.04213387, 3.40580914, 3.55035581), leaves it at (-1.91615293, 3.33988209,
+/// 3.47557436) and is bent leaving the glass at (-1.86079726, 3.31091393, 3.44271560), (0.78417355,
+/// -0.41036567, -0.46548025) -> (0.81206813, -0.34060352, -0.47385082): 0.83 / 1.
+fn with_vol_medium<T>(inner: bool, ior: f32, f: impl FnOnce() -> T) -> T {
+    if !inner || crate::envflag::flag("REBORN_VOLMEDIUMKEEP") {
+        return f();
+    }
+    let was = CUR_IOR.with(|c| c.replace(Some(ior)));
+    let v = f();
+    CUR_IOR.with(|c| c.set(was));
+    v
 }
 
 /// Puts a straight continuation of a lane hit (same direction, started `off` along) into the precision lane.
@@ -1757,7 +1784,7 @@ impl Scene {
                     // takes any: thelight within 1 level 95.75 -> 95.73, unproven). REBORN_LEAVEAIR: the hit
                     // object's index over air; REBORN_ENTERAIR: air over the hit object's on entering;
                     // REBORN_LEAVENOENCL: air outside whatever holds the point.
-                    let cur = medium_in.filter(|&mo| crate::envflag::flag("REBORN_LEAVEANYMEDIUM") || self.objects[mo].material.bflags & 0x2000 != 0).map_or(m.ior_raw, |mo| self.objects[mo].material.ior_raw);
+                    let cur = CUR_IOR.with(|c| c.get()).unwrap_or_else(|| medium_in.filter(|&mo| crate::envflag::flag("REBORN_LEAVEANYMEDIUM") || self.objects[mo].material.bflags & 0x2000 != 0).map_or(m.ior_raw, |mo| self.objects[mo].material.ior_raw));
                     let next = if crate::envflag::flag("REBORN_LEAVENOENCL") { 1.0 } else { self.enclosing_ior(hit.obj, p + ray.d * 1e-3) };
                     cur / next
                 } else {
@@ -1768,7 +1795,7 @@ impl Scene {
                     // 24.82071399) going (-0.35534645, -0.54207119, -0.76150359) on both sides: ratio 1, no
                     // bend; ours bent it by 1 / 1.02 to (-0.348, -0.584, -0.733) and missed the floor point
                     // behind. REBORN_AIRMEDIUM takes the outside as air.
-                    medium_in.map_or(1.0, |mo| self.objects[mo].material.ior_raw) / m.ior_raw
+                    CUR_IOR.with(|c| c.get()).unwrap_or_else(|| medium_in.map_or(1.0, |mo| self.objects[mo].material.ior_raw)) / m.ior_raw
                 };
                 // Total internal reflection: Bryce still traces the transmitted ray, straight on in the
                 // incoming direction (gdb ray tree, syncrovelo's glass at pixel (330, 10): the ray
@@ -2073,7 +2100,7 @@ impl Scene {
         }
         let behind = if trans > 0.01 && depth < max_depth + 8 {
             let co = entry + ray.d * (exit_t + 1e-3);
-            with_vol_haze(vol_haze, ray.o, co, || self.trace(&Ray { o: co, d: ray.d }, depth + 1, max_depth))
+            with_vol_medium(inner_obj, self.objects[obj].material.ior_raw, || with_vol_haze(vol_haze, ray.o, co, || self.trace(&Ray { o: co, d: ray.d }, depth + 1, max_depth)))
         } else {
             Vec3::ZERO
         };
@@ -2322,7 +2349,7 @@ impl Scene {
                 // crossing and reflected once more, out to the lit sand. REBORN_VOLDEPTH0 keeps one level.
                 // (An object standing inside the volume is met by the inside ray itself: one level.)
                 let dn = if entry != ray.o && !inner_obj && !crate::envflag::flag("REBORN_VOLDEPTH0") { depth + 2 } else { depth + 1 };
-                let c = with_vol_haze(vol_haze, ray.o, co, || self.trace(&Ray { o: co, d: ray.d }, dn, max_depth));
+                let c = with_vol_medium(inner_obj, o.material.ior_raw, || with_vol_haze(vol_haze, ray.o, co, || self.trace(&Ray { o: co, d: ray.d }, dn, max_depth)));
                 MARCHED.with(|m| m.set(was));
                 c
             }
