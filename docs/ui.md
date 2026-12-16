@@ -594,6 +594,13 @@ outside the repo).
   row rounds away: real tlfov (dr -1.08e-14) keeps both ends on 144 (gdb at 0x5e1490,
   real/rasfov), where thelight (-3.21e-14) and tlzoom (-5.82e-14) step to 143. tlfov
   against real: 68 pixels off -> 0. REBORN_WIRE_HORIZONSPLIT: the floor of the fraction plus dr.
+* **File lights drawn at their record's place.** A light with no lit-volume item was drawn after
+  every item. Real draws it where its record is in the scene's list: city's cube light and two
+  sphere lights (records 306, 309, 312) go down before Sphere 34 (record 315), whose white lines
+  then cross their green (real/rascity9, the line drawer's calls in order). Each such light now
+  goes before the first item whose record key comes after its own, carried in
+  `Scene::light_made` like a light made in the app (REBORN_WIRE_FILELIGHTSLAST: after every item).
+  City's opening screen 38 -> 0 pixels; all ten compared opening screens now match real's.
 * **Wire lines from the camera's doubles.** The line ends real hands its line drawer, read to 9
   digits (real/rasall3.sh on city: real/rascity9), sat a constant 3e-4 px right of and 4.5e-4 px
   above ours on every line: a rotation of the view frame, not a shift of the camera. Ours built
