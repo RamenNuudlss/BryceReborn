@@ -738,6 +738,12 @@ fn torus(ray: &Ray, t_max: f32, rr: f64, r: f64) -> Option<(f32, Vec3)> {
         let q = p.length_squared() + rr * rr - r * r;
         q * q - 4.0 * rr * rr * (p.x * p.x + p.z * p.z)
     };
+    // f's slope along the ray.
+    let slope = |t: f64| {
+        let p = o + d * t;
+        let q = p.length_squared() + rr * rr - r * r;
+        2.0 * q * 2.0 * p.dot(d) - 8.0 * rr * rr * (p.x * d.x + p.z * d.z)
+    };
     // Step no larger than a fraction of the tube so thin rings are not skipped.
     let len = d.length();
     let step = (r * 0.25 / len).max((b - a) / 4096.0);
@@ -765,7 +771,14 @@ fn torus(ray: &Ray, t_max: f32, rr: f64, r: f64) -> Option<(f32, Vec3)> {
         // lit the floor. REBORN_TORUSNOGRAZE keeps the plain walk.
         if fa > 0.0 && fb > 0.0 && !crate::envflag::flag("REBORN_TORUSNOGRAZE") {
             let fm = f(0.5 * (a + nb));
-            if fm < fa.min(fb) {
+            // The dip can sit near either end of the step, its middle then above that end: real
+            // eteggs' pixel (486, 252) (gdb ray tree, real/dtree_eg9.sh) meets Torus 41 at
+            // (5.750467543488692, 1.558523066324664, 3.066866797748143), on its surface (f 0) with the
+            // ray inside the tube by 2.5e-5 there; ours stepped past to the terrain. A falling slope at
+            // the step's start and a rising one at its end bracket a minimum too.
+            // REBORN_TORUSMIDDIP: the middle test alone, as before.
+            let turns = !crate::envflag::flag("REBORN_TORUSMIDDIP") && slope(a) < 0.0 && slope(nb) > 0.0;
+            if fm < fa.min(fb) || turns {
                 // Ternary search for the minimum of f on [a, nb].
                 let (mut lo, mut hi) = (a, nb);
                 for _ in 0..48 {
