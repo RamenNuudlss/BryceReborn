@@ -821,6 +821,17 @@ fn cyl_cone(ray: &Ray, t_max: f32, cone: bool) -> Option<(f32, Vec3)> {
 }
 
 /// REBORN_XFORM32: ignore the double-precision placements.
+/// A mesh member of a boolean group takes part in the group's evaluation along the ray like any member, by
+/// its face crossings of the whole line (Mesh::all_hits64; a member with fewer than two is left out, Bryce's
+/// 0x54ed66). gdb, thelight's lightning group (real/glist.sh): at pixel (387, 189) the ray refracted into the
+/// glass ball at (-31.738143, 40.298287, 58.169793) crosses the mesh once (0.66267318), the group lists
+/// nothing and the ray goes on to the ball's far side; at pixel (247, 100) the ray lists 0.27727766 and
+/// 0.27737558 and the group's hit is the first. REBORN_MESHCSGWALK keeps the surface rule (a mesh hit counts
+/// inside the intersect members and outside the negative ones).
+fn mesh_walk() -> bool {
+    crate::envflag::flag("REBORN_MESHCSGWALK")
+}
+
 fn xform32() -> bool {
     static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *F.get_or_init(|| crate::envflag::flag("REBORN_XFORM32"))
@@ -1598,7 +1609,7 @@ impl Scene {
             }
             // Group 0 = not grouped: the role is kept but does nothing (as in Bryce).
             if let Some((g, role)) = obj.csg.filter(|(g, _)| *g != 0) {
-                if matches!(obj.shape, Shape::Mesh(_)) {
+                if matches!(obj.shape, Shape::Mesh(_)) && (mesh_walk() || self.csg_sub.iter().any(|(c, p, _)| *c == g || *p == g)) {
                     // A mesh is a surface: it shows where the group's other members leave it (inside
                     // some intersect member when there are any, outside every negative one).
                     if role != Role::Negative {
@@ -1731,6 +1742,7 @@ impl Scene {
                     // routine.
                     Some("nonpos") => plain && self.objects.iter().any(|o| o.csg.is_some_and(|(gg, r)| gg == g && (matches!(o.shape, Shape::Terrain(_)) || r != Role::Positive))),
                     _ => plain && (self.objects.iter().any(|o| o.csg.is_some_and(|(gg, r)| gg == g && (matches!(o.shape, Shape::Terrain(_)) || r != Role::Positive)))
+                        || !mesh_walk()
                         || !self.objects.iter().any(|o| o.csg.is_some_and(|(gg, _)| gg == g) && matches!(o.shape, Shape::Mesh(_)))),
                 };
                 let h = if use_interval { self.intersect_csg_interval(ray, g, t_max) } else { self.intersect_csg(ray, g, t_max) };
@@ -1899,6 +1911,25 @@ impl Scene {
             let tt = tl.transpose();
             return cyl_cone_all64(lo, ld, cone).into_iter().map(|(t, n)| (t as f32, (tt * n).normalize().as_vec3())).collect();
         }
+        if let (Shape::Mesh(m), false) = (&o.shape, mesh_walk()) {
+            if !m.verts64.is_empty() {
+                let (lo, ld, tl) = match &o.xform {
+                    Some(x) => match x.hi.filter(|_| !xform32()) {
+                        Some((tl, org)) => {
+                            let (ro, rd) = ray64_of(ray).unwrap_or((ray.o.as_dvec3(), ray.d.as_dvec3()));
+                            (tl * (ro - org), tl * rd, tl)
+                        }
+                        None => {
+                            let tl = x.to_local.as_dmat3();
+                            (tl * (ray.o - x.origin).as_dvec3(), tl * ray.d.as_dvec3(), tl)
+                        }
+                    },
+                    None => (ray.o.as_dvec3(), ray.d.as_dvec3(), glam::DMat3::IDENTITY),
+                };
+                let tt = tl.transpose();
+                return m.all_hits64(lo, ld).into_iter().map(|(t, n)| (t as f32, (tt * n.as_dvec3()).normalize().as_vec3())).collect();
+            }
+        }
         let step = 1e-4 / ray.d.length().max(1e-9);
         // Both walks start a little beyond the origin on the other side, so that a crossing within the
         // intersection routine's own minimum distance of the origin (a shadow ray starts 1e-4 off the
@@ -1961,7 +1992,7 @@ impl Scene {
         let mut any_pos = false;
         for (i, o) in self.objects.iter().enumerate() {
             let Some((gg, role)) = o.csg else { continue };
-            if gg != g || matches!(o.shape, Shape::Mesh(_)) {
+            if gg != g || (matches!(o.shape, Shape::Mesh(_)) && mesh_walk()) {
                 continue;
             }
             let r = match role {

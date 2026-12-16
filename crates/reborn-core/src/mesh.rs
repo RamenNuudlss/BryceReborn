@@ -206,7 +206,50 @@ impl MeshShape {
         Some((best, self.finish(ti, u as f32, v as f32, d.as_vec3())))
     }
 
+    /// Every crossing of the whole line o + t·d (local frame, doubles) with the mesh's faces, behind the origin
+    /// included, sorted by t, each face once (Bryce's all-hits slot +0x150 = 0x5bb4c0: the face tests of
+    /// intersect64 without the t range; the box clip does not clamp to the origin). gdb, thelight's lightning
+    /// in its boolean group (real/glist.sh, pixel (247, 100)): the ray from (-30.941776, 40.795529, 58.109630)
+    /// along (0.484587, 0.208608, -0.849505) lists 0.27727766 and 0.27737558, two faces 1e-4 apart.
+    pub fn all_hits64(&self, o: glam::DVec3, d: glam::DVec3) -> Vec<(f64, Vec3)> {
+        let mut out: Vec<(f64, Vec3)> = Vec::new();
+        if self.nodes.is_empty() || self.verts64.len() != self.verts.len() {
+            return out;
+        }
+        let inv = glam::DVec3::ONE / d;
+        let mut stack = [0u32; 64];
+        let mut sp = 1;
+        while sp > 0 {
+            sp -= 1;
+            let ni = stack[sp] as usize;
+            let n = self.nodes[ni];
+            let pad = glam::DVec3::splat(1e-4);
+            let t0 = (n.lo.as_dvec3() - pad - o) * inv;
+            let t1 = (n.hi.as_dvec3() + pad - o) * inv;
+            if t0.min(t1).max_element() > t0.max(t1).min_element() {
+                continue;
+            }
+            if n.count > 0 {
+                for &ti in &self.order[n.a as usize..(n.a + n.count) as usize] {
+                    if let Some((t, u, v)) = self.tri_hit64_in(ti, o, d, f64::NEG_INFINITY, f64::INFINITY) {
+                        out.push((t, self.finish(ti, u as f32, v as f32, d.as_vec3())));
+                    }
+                }
+            } else if sp + 2 <= stack.len() {
+                stack[sp] = n.a;
+                stack[sp + 1] = ni as u32 + 1;
+                sp += 2;
+            }
+        }
+        out.sort_by(|a, b| a.0.total_cmp(&b.0));
+        out
+    }
+
     fn tri_hit64(&self, ti: u32, o: glam::DVec3, d: glam::DVec3, t_max: f64) -> Option<(f64, f64, f64)> {
+        self.tri_hit64_in(ti, o, d, 1e-4, t_max)
+    }
+
+    fn tri_hit64_in(&self, ti: u32, o: glam::DVec3, d: glam::DVec3, t_min: f64, t_max: f64) -> Option<(f64, f64, f64)> {
         let t = &self.tris[ti as usize];
         let a = self.verts64[t.v[0] as usize];
         let b = self.verts64[t.v[1] as usize];
@@ -219,7 +262,7 @@ impl MeshShape {
                 return None;
             }
             let tt = n.dot(a - o) / den;
-            if !(tt > 1e-4 && tt < t_max) {
+            if !(tt > t_min && tt < t_max) {
                 return None;
             }
             let q = o + d * tt - a;
@@ -253,7 +296,7 @@ impl MeshShape {
             return None;
         }
         let tt = e2.dot(q) * id;
-        (tt > 1e-4 && tt < t_max).then_some((tt, u, v))
+        (tt > t_min && tt < t_max).then_some((tt, u, v))
     }
 
     fn finish(&self, ti: u32, u: f32, v: f32, rd: Vec3) -> Vec3 {
