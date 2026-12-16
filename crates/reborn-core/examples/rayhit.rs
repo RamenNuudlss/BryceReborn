@@ -28,7 +28,7 @@ fn main() {
         }
     }
     println!("nearest {:?}", sc.intersect(&ray).map(|h| (h.obj, h.t, h.n, h.front, h.geo)));
-    if let Some(h) = sc.intersect(&ray) { let o = &sc.objects[h.obj]; println!("nearest obj csg {:?} shape {:?} name {:?}", o.csg, std::mem::discriminant(&o.shape), o.name); }
+    if let Some(h) = sc.intersect(&ray) { let o = &sc.objects[h.obj]; println!("nearest obj csg {:?} shape {:?} name {:?} xform {} hi {}", o.csg, std::mem::discriminant(&o.shape), o.name, o.xform.is_some(), o.xform.as_ref().is_some_and(|x| x.hi.is_some())); }
     println!("csg of 0..3 {:?}", sc.objects.iter().take(4).map(|o| o.csg).collect::<Vec<_>>());
     for (i, o) in sc.objects.iter().enumerate() {
         if let (reborn_core::scene::Shape::Terrain(t), Some(x)) = (&o.shape, o.xform) {

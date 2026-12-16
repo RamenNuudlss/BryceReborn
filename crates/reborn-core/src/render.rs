@@ -1762,7 +1762,16 @@ impl Scene {
                 // (0.754, 0.762, 0.835)). REBORN_TIRSKIP drops it as before.
                 // Likewise the transmitted ray uses the geometric normal when the bumped one faces away
                 // from the viewer (0x5e6016..0x5e60ef, render flag 0x20).
-                let nt = if (-ray.d).dot(ns) < 0.0 && !crate::envflag::flag("REBORN_BUMPREFL") { n } else { ns };
+                // On a terrain that geometric normal is the hit triangle's own (Hit::geo), as for the
+                // reflected ray. gdb ray tree, eteggs' Render to Disk pixel (30, 503) (real/dtree_any.sh):
+                // the camera ray (0.00111360, -0.35893650, 0.93336132) enters the egg (ior 1.33) at
+                // (-3.52640826, 0.31588827, -2.55221013) and its transmitted child leaves along
+                // (-0.06489857, -0.48870785, 0.87003035): bent by 1 / 1.33 about the triangle's normal
+                // (0.23166, 0.77119, -0.59296), which mirrors it to the reflected child. Ours bent it about
+                // the smoothed normal (-0.249, 0.884, 0.396): (0.1753, -0.8884, 0.4243).
+                // REBORN_TRANSSMOOTHG keeps the smoothed normal.
+                let g_t = hit.geo.filter(|_| !crate::envflag::flag("REBORN_TRANSSMOOTHG")).map_or(n, |g| if g.dot(n) < 0.0 { -g } else { g });
+                let nt = if (-ray.d).dot(ns) < 0.0 && !crate::envflag::flag("REBORN_BUMPREFL") { g_t } else { ns };
                 let td = (if eta == 1.0 || !eta.is_finite() { None } else { refract(ray.d, nt, eta).filter(|v| v.is_finite()) }).or_else(|| (eta == 1.0 || !crate::envflag::flag("REBORN_TIRSKIP")).then_some(ray.d));
                 if SHADE_PROBE.load(std::sync::atomic::Ordering::Relaxed) && crate::envflag::flag("REBORN_PROBEALL") {
                     eprintln!("  transmit[d{depth}]: inside {inside} eta {eta} nt {nt:.5} n {n:.5} in {:.6} out {td:?} medium_in {medium_in:?}", ray.d);
