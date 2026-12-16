@@ -11,4 +11,20 @@ fn main() {
         let row: Vec<String> = [-3.0f32, -1.0, 1.0, 3.0].iter().map(|&x| { let c = m.color_at(glam::Vec3::new(x, y, z), glam::Vec3::Y); format!("({:.2},{:.2},{:.2})", c.x, c.y, c.z) }).collect();
         println!("z {z:>4}: {}", row.join(" "));
     }
+    // Transparency (texture-driven channels) over a wider grid, with the min/max seen.
+    let (mut lo, mut hi, mut sum, mut n) = (f32::MAX, f32::MIN, 0.0f32, 0);
+    for zi in -40..=40 {
+        for xi in -40..=40 {
+            let p = glam::Vec3::new(xi as f32 * 0.5, y, zi as f32 * 0.5);
+            if let Some(t) = m.trans_at(p, -glam::Vec3::Y) {
+                lo = lo.min(t);
+                hi = hi.max(t);
+                sum += t;
+                n += 1;
+            }
+        }
+    }
+    if n > 0 {
+        println!("transparency over 81x81 (step 0.5): min {lo:.3} max {hi:.3} mean {:.3}", sum / n as f32);
+    }
 }

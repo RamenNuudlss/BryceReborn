@@ -1053,7 +1053,16 @@ impl Scene {
                         }
                     });
                 }
-                return b;
+                // A plane met from below (the eye inside its half-space) is shaded and laid over the
+                // continuation as when it is met from above. gdb ray tree on the original's Render to
+                // Disk of the duck with a new Clouds&Fogs "LowSmogg2" cloud plane at y = 4 (real/
+                // dtree_cld.sh cldtree 514 58): the camera ray hits the plane from below at (-9.042, 4,
+                // 5.412), its straight continuation returns the sky (0.1491, 0.1598, 0.7544) and the hit
+                // (0.1649, 0.1720, 0.5641): opacity 0.3405 over a grey 0.1955. Ours returned the sky.
+                // REBORN_PLANEFUZZYEXIT: the continuation alone, as before.
+                if !matches!(obj.shape, crate::scene::Shape::Plane { .. }) || crate::envflag::flag("REBORN_PLANEFUZZYEXIT") {
+                    return b;
+                }
             }
             let t_tex = m.trans_at(p, n).unwrap_or(m.transparency);
             let a = self.fuzzy_opacity(hit.obj, p, q, t_tex);

@@ -2205,6 +2205,14 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
     after. Left over there: the sky behind the last sphere is (0.3021, 0.2976, 0.2598) in Bryce's tree and
     (0.3268, 0.3214, 0.2809) in ours (x 1.08, all channels), not explained yet.
   * discogateway 0.9829/4.13 -> 0.9938/3.30, sulfurplanet 0.9702/3.97 -> 0.9924/3.18, nothing worse.
+  * A fuzzy plane met from below is shaded and laid over its continuation as one met from above. The
+    eye below the plane is inside its half-space, so the hit is an exit; ours returned the continuation
+    alone there and a new Clouds&Fogs cloud plane over the duck did not show. gdb ray tree on the
+    original's Render to Disk of that file (real/dtree_cld.sh cldtree 514 58, LowSmogg2 at y = 4): the
+    camera ray meets the plane at (-9.042, 4, 5.412), its straight continuation returns the sky (0.1491,
+    0.1598, 0.7544) and the hit (0.1649, 0.1720, 0.5641), opacity 0.3405 over a grey 0.1955; ours now
+    (0.165, 0.172, 0.560). The original's render and ours of that file: 1,978 pixels over 16 apart before,
+    0 after, and the small preview 24 -> 0 (real/cldreal). REBORN_PLANEFUZZYEXIT.
 
 - Obj_eShear, all three components: rows = diag(S) . [[1, 0, 0], [sh0, 1, 0], [sh1, sh2, 1]] . R (R from
   Obj_eOrient, S from Obj_eScale). discogateway's Sphere 14 and Sphere 15 both carry shear (-0.018987,
