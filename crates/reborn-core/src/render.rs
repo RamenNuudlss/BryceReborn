@@ -1514,8 +1514,13 @@ impl Scene {
             let g_w = hit.geo.filter(|_| !crate::envflag::flag("REBORN_WEIGHTSMOOTH")).unwrap_or(n);
             let (n_r, n_t) = if swap { (g_w, g_w) } else { (ns, ns) };
             let tm_of = |nn: Vec3| kt * (1.0 + c * ((0.98 * ray.d.dot(nn).abs()).powf(0.8) - 1.0));
-            // R is the sample's reflection (S+0x78): the textured value times the channel constant.
-            let r0 = if f8_plain && m.value_ch(3, p, nt).is_some() { kr * m.min_reflect } else if m.fresnel { m.min_reflect } else { kr };
+            // R is the sample's reflection (S+0x78): the textured value times the channel constant, for
+            // every refracting material. gdb, channelmarker pixel (185, 479) (real/rwin.sh): the water's
+            // weight at (-0.55857051, 0.80479613, -7.40902857) is 0.1333118 = R 0.0015594 + T 0.2542 x c
+            // 0.9631 x (1 - (0.98 x 0.38859)^0.8); ours took the constant (0.0039) for R: 0.1357.
+            // REBORN_FRESNELRCONST keeps the constant.
+            let textured_r = (f8_plain || !crate::envflag::flag("REBORN_FRESNELRCONST")) && m.value_ch(3, p, nt).is_some();
+            let r0 = if m.fresnel && textured_r { kr * m.min_reflect } else if m.fresnel { m.min_reflect } else { kr };
             kr = r0 + kt - tm_of(n_r);
             kt = tm_of(n_t);
         } else if m.fresnel {
