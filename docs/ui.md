@@ -594,6 +594,17 @@ outside the repo).
   row rounds away: real tlfov (dr -1.08e-14) keeps both ends on 144 (gdb at 0x5e1490,
   real/rasfov), where thelight (-3.21e-14) and tlzoom (-5.82e-14) step to 143. tlfov
   against real: 68 pixels off -> 0. REBORN_WIRE_HORIZONSPLIT: the floor of the fraction plus dr.
+* **Lights that are off or dark, and square lights made solid.** Real citydesertdusklanding (gdb at
+  the line drawer 0x5e1490 on opening, real/rascity) draws every light record as a light. Square
+  Light 6 (word 0x110 = 8: switched off, intensity 0) adds its three visible edges just before the
+  sphere lights; ours had left switched-off and zero-intensity lights out of the scene. They are now
+  lights again, `off` or at intensity 0, and `Light::dark` keeps them out of every render loop.
+  REBORN_NODARKLIGHT: left out, as before. Square Light 4 and 5, switched off in a boolean group,
+  render as solid pads (C3dCube, see br3's `square_solids`) but are drawn as the parallel lights
+  they are: twelve edges, face by face, and the axis from the centre down one box height (thirteen
+  segments, `light_solid_edges`), where ours drew a cube's 48-segment lattice.
+  REBORN_WIRE_LIGHTSOLID_LATTICE: the lattice, as before. City's opening screen against real's:
+  252 pixels off -> 49.
 * **Lights in the draw order.** Real draws each light where its record sits in the scene's list,
   so later objects cover its lines (calypso: each dish's rings go over its two cone lights' white
   strokes). Ours draws a light at its lit-volume item (`Scene::light_slots`, matched by the light

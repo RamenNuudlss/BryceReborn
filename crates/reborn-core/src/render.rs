@@ -857,7 +857,7 @@ impl Scene {
         let parent_mesh = LANE_MESH.with(|c| c.get());
         let c = self.trace_surface(ray, depth, max_depth);
         LANE_MESH.with(|c| c.set(parent_mesh));
-        if depth > 0 || !self.lights.iter().any(|l| l.visible.is_some()) {
+        if depth > 0 || !self.lights.iter().any(|l| l.visible.is_some() && !l.dark()) {
             return c;
         }
         let tmax = self.intersect(ray).map_or(f32::INFINITY, |h| h.t);
@@ -873,7 +873,7 @@ impl Scene {
         let steps = envk("REBORN_GLOWN", 48.0) as usize;
         let reach = envk("REBORN_GLOWR", 30.0);
         let mut sum = Vec3::ZERO;
-        for l in self.lights.iter() {
+        for l in self.lights.iter().filter(|l| !l.dark()) {
             let Some(r) = l.visible else { continue };
             let r = r.max(1e-3);
             // Segment of the ray within `reach` light radii of the light.
@@ -1334,7 +1334,7 @@ impl Scene {
         let mut lit = Vec3::ZERO;
         let mut lit_spec = Vec3::ZERO;
         let lk = envk("REBORN_LIGHTK", if crate::envflag::flag("REBORN_OLDFALL") { 0.6 } else { 1.0 });
-        for l in &self.lights {
+        for l in self.lights.iter().filter(|l| !l.dark()) {
             let to = l.position - p;
             // Parallel lights: a fixed direction, no distance falloff (lit as if at unit distance).
             let (d2, ld, far) = match l.parallel {
@@ -2133,7 +2133,7 @@ impl Scene {
                 let mut colp = glam::DVec3::ONE;
                 let mut ls = 0.0f64;
                 if alpha > 0.0 {
-                    for l in &self.lights {
+                    for l in self.lights.iter().filter(|l| !l.dark()) {
                         let (ld, d2, far) = match l.parallel {
                             Some(dir) => (-dir, 1.0, true),
                             None => {

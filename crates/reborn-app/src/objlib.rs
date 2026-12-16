@@ -211,7 +211,7 @@ fn preview_scene(kind: Kind) -> reborn_core::scene::Scene {
     let mut sc = reborn_core::presets::classic();
     sc.objects.clear();
     sc.lights.clear();
-    sc.objects.push(Object { csg: None, name: "floor".into(), shape: Shape::Plane { y: 0.0 }, material: reborn_core::material::Material::matte(Vec3::splat(g(0, 0.8))), xform: Xform::from_world(Mat3::IDENTITY, Vec3::ZERO), wire: None });
+    sc.objects.push(Object { csg: None, name: "floor".into(), shape: Shape::Plane { y: 0.0 }, material: reborn_core::material::Material::matte(Vec3::splat(g(0, 0.8))), xform: Xform::from_world(Mat3::IDENTITY, Vec3::ZERO), light_box: false, wire: None });
     sc.sky.zenith = Vec3::new(0.01, 0.12, 0.72);
     sc.sky.horizon = Vec3::new(0.35, 0.6, 0.95);
     sc.sky.haze_density = 0.0;
@@ -228,7 +228,7 @@ fn preview_scene(kind: Kind) -> reborn_core::scene::Scene {
             // sky's sun direction (0.707, 0.707, 0). The sun is white: the real preview's floor is
             // neutral grey (151). REBORN_OBJLIB_OLDPREV keeps the earlier fitted view.
             let m = Mat3::from_diagonal(Vec3::splat(2.5));
-            sc.objects.push(Object { csg: None, name: "ball".into(), shape: Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, material: reborn_core::material::Material::matte(Vec3::splat(g(3, 0.7))), xform: Xform::from_world(m, Vec3::new(0.0, 1.26, 0.0)), wire: None });
+            sc.objects.push(Object { csg: None, name: "ball".into(), shape: Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, material: reborn_core::material::Material::matte(Vec3::splat(g(3, 0.7))), xform: Xform::from_world(m, Vec3::new(0.0, 1.26, 0.0)), light_box: false, wire: None });
             sc.camera = Camera::look(Vec3::new(3.25, 1.25, -3.25), Vec3::new(0.0, 1.25, 0.0), 48.0);
             sc.sky.sun_dir = Vec3::new(1.0, 1.0, 0.0).normalize();
             sc.sky.sun_color = Vec3::ONE;
@@ -250,7 +250,7 @@ fn preview_scene(kind: Kind) -> reborn_core::scene::Scene {
             }
         } else {
         let m = Mat3::from_diagonal(Vec3::splat(2.0));
-        sc.objects.push(Object { csg: None, name: "ball".into(), shape: Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, material: reborn_core::material::Material::matte(Vec3::splat(g(3, 0.7))), xform: Xform::from_world(m, Vec3::new(0.0, 1.0, 0.0)), wire: None });
+        sc.objects.push(Object { csg: None, name: "ball".into(), shape: Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, material: reborn_core::material::Material::matte(Vec3::splat(g(3, 0.7))), xform: Xform::from_world(m, Vec3::new(0.0, 1.0, 0.0)), light_box: false, wire: None });
         sc.camera = Camera::look(Vec3::new(0.0, g(4, 1.1), 3.4), Vec3::new(0.0, 1.0, 0.0), g(5, 50.0));
         }
     } else if !reborn_core::envflag::flag("REBORN_OBJLIB_FITVIEW") && k.is_empty() {

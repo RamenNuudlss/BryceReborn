@@ -3276,7 +3276,7 @@ impl App {
             };
             let lname = if reborn_core::envflag::flag("REBORN_LIGHT_NONAME") { String::new() } else { format!("{label} {}", scene.lights.iter().filter(|l| l.name.starts_with(label)).count() + 1) };
             scene.light_made.push((scene.lights.len(), scene.objects.len()));
-            scene.lights.push(reborn_core::scene::Light { name: lname, no_shadow: false, position: Vec3::new(0.0, y, 0.0), color: Vec3::ONE, intensity: if parallel.is_some() && !reborn_core::scene::parallel_columns() { 0.5 } else { 5.0 }, cone, parallel, softness: 0.0, falloff: new_falloff, gel: None, visible: None, apex: if sq_apex { Some(Vec3::new(0.0, y + 1.0, 0.0)) } else { new_apex }, mat: None, mat_frame: if sq_apex { (Mat3::from_diagonal(Vec3::splat(2.0)), Vec3::new(0.0, y, 0.0)) } else { (reborn_core::glam::Mat3::IDENTITY, Vec3::ZERO) }, wire: None, wire_hidden: false, kind, edge: [0.0; 2] });
+            scene.lights.push(reborn_core::scene::Light { name: lname, off: false, no_shadow: false, position: Vec3::new(0.0, y, 0.0), color: Vec3::ONE, intensity: if parallel.is_some() && !reborn_core::scene::parallel_columns() { 0.5 } else { 5.0 }, cone, parallel, softness: 0.0, falloff: new_falloff, gel: None, visible: None, apex: if sq_apex { Some(Vec3::new(0.0, y + 1.0, 0.0)) } else { new_apex }, mat: None, mat_frame: if sq_apex { (Mat3::from_diagonal(Vec3::splat(2.0)), Vec3::new(0.0, y, 0.0)) } else { (reborn_core::glam::Mat3::IDENTITY, Vec3::ZERO) }, wire: None, wire_hidden: false, kind, edge: [0.0; 2] });
             self.rendered = false;
             self.refresh();
             return true;
@@ -3660,7 +3660,7 @@ impl App {
             // lie over the duck's paper, solving real's pixels for the line colour gives 85.1
             // in each channel (quartiles 84.7..86.2, about 1,500 pixels a channel; real/sp10
             // s8). REBORN_NEW_WIRE90: no colour, as before.
-            wire: stone_at.map(|_| [126, 0, 57]).or((!reborn_core::envflag::flag("REBORN_NEW_WIRE90")).then_some([85, 85, 85])),
+            light_box: false, wire: stone_at.map(|_| [126, 0, 57]).or((!reborn_core::envflag::flag("REBORN_NEW_WIRE90")).then_some([85, 85, 85])),
         });
         // A new stone wears a random material from Bryce's Rocks&Stones.mat library: two real stones
         // in one session (real/labstone, labstone3 lab dumps) carried the textures "Stormy19" and
@@ -6377,7 +6377,7 @@ impl App {
                         material: reborn_core::material::Material::matte(Vec3::splat(0.6)),
                         // Sit the object on the ground like new Bryce objects.
                         xform: Xform::from_world(Mat3::IDENTITY, Vec3::new(0.0, -lo.y, 0.0)),
-                        wire: None,
+                        light_box: false, wire: None,
                     });
                     self.links.push(None);
                     self.groups.push(0);

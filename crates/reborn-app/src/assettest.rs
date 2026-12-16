@@ -102,7 +102,7 @@ pub fn run(bryce: &std::path::Path, out: &std::path::Path) {
         // The material test ball and its look with the lab's default material.
         let mut ball = reborn_core::presets::classic();
         ball.objects.clear();
-        ball.objects.push(Object { csg: None, name: "ball".into(), shape: Shape::Sphere { center: Vec3::ZERO, radius: 1.0 }, material: crate::matlab::MatLab::lab_default(), xform: Xform::from_world(Mat3::IDENTITY, Vec3::new(0.0, 1.0, 0.0)), wire: None });
+        ball.objects.push(Object { csg: None, name: "ball".into(), shape: Shape::Sphere { center: Vec3::ZERO, radius: 1.0 }, material: crate::matlab::MatLab::lab_default(), xform: Xform::from_world(Mat3::IDENTITY, Vec3::new(0.0, 1.0, 0.0)), light_box: false, wire: None });
         ball.camera = frame(Vec3::new(-1.0, 0.0, -1.0), Vec3::new(1.0, 2.0, 1.0));
         let ball_ref = render(&ball);
         for cat in 0..lib.files.len() {

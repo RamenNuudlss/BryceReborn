@@ -939,6 +939,37 @@ fn outline(shape: &Shape) -> Vec<(Vec3, Vec3)> {
 
 /// The twelve edges of the box from `a` to `b` (an object drawn as its box; a cube itself has
 /// face lines too, see `outline_n`).
+/// A square light that the file makes a solid (br3's `square_solids`) is still drawn as the light
+/// it is: its box's twelve edges and its axis, not a cube's lattice. Real citydesertdusklanding's
+/// Square Light 4 and 5 (real/rascity, gdb at the line drawer 0x5e1490 on opening): thirteen
+/// segments, in the cube lattice's coordinates (u, v, w) with v down (see the Shape::Cube outline):
+/// the face w = -1 round from (-1, -1) by (1, -1), (1, 1) and (-1, 1), the four edges along w from
+/// those corners, the face w = 1 the same way, then the axis from the centre down one box height
+/// to (0, 2, 0), as a parallel light's (`light_outline`). Ours drew the 3 x 3 x 3 lattice.
+/// REBORN_WIRE_LIGHTSOLID_LATTICE: that, as before.
+fn light_solid_edges(a: Vec3, b: Vec3) -> Vec<(Vec3, Vec3)> {
+    let map = std::env::var("REBORN_WIRE_CUBEMAP").ok().and_then(|v| v.parse::<u8>().ok()).unwrap_or(CUBE_MAP);
+    let at = |u: i32, v: i32, w: i32| {
+        let f = |lo: f32, hi: f32, k: i32| lo + (hi - lo) * (k + 1) as f32 * 0.5;
+        let (su, sw) = (if map & 2 != 0 { -u } else { u }, if map & 4 != 0 { -w } else { w });
+        let (x, z) = if map & 1 != 0 { (sw, su) } else { (su, sw) };
+        Vec3::new(f(a.x, b.x, x), f(a.y, b.y, -v), f(a.z, b.z, z))
+    };
+    let face = [(-1, -1), (1, -1), (1, 1), (-1, 1)];
+    let mut s = Vec::new();
+    for k in 0..4 {
+        s.push((at(face[k].0, face[k].1, -1), at(face[(k + 1) % 4].0, face[(k + 1) % 4].1, -1)));
+    }
+    for (u, v) in [(-1, -1), (1, -1), (-1, 1), (1, 1)] {
+        s.push((at(u, v, -1), at(u, v, 1)));
+    }
+    for k in 0..4 {
+        s.push((at(face[k].0, face[k].1, 1), at(face[(k + 1) % 4].0, face[(k + 1) % 4].1, 1)));
+    }
+    s.push((at(0, 0, 0), at(0, 2, 0)));
+    s
+}
+
 fn box_edges(a: Vec3, b: Vec3) -> Vec<(Vec3, Vec3)> {
     let p = |i: u8| Vec3::new(if i & 1 != 0 { b.x } else { a.x }, if i & 2 != 0 { b.y } else { a.y }, if i & 4 != 0 { b.z } else { a.z });
     let mut s = Vec::new();
@@ -1552,7 +1583,7 @@ pub fn path_render_objects(paths: &[PathLine]) -> Vec<crate::scene::Object> {
                 shape: crate::scene::Shape::Mesh(std::sync::Arc::new(crate::mesh::MeshShape::new(verts, Vec::new(), Vec::new(), tris))),
                 material: (**mat).clone(),
                 xform: None,
-                wire: p.colour,
+                light_box: false, wire: p.colour,
             })
         })
         .collect()
@@ -2102,7 +2133,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         // (32: full detail).
         let underground_cut = !crate::envflag::flag("REBORN_WIRE_UNDERGROUND");
         let dragn = (style.dragging || style.link.is_some()).then(|| std::env::var("REBORN_WIRE_DRAGN").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(8));
-        let mut edges = if as_box.contains(&i) { box_edges(Vec3::splat(-0.5), Vec3::splat(0.5)) } else if let Some(n) = dragn.filter(|n| *n < 32) { outline_n(&o.shape, n) } else if style.half_res.contains(&i) && !crate::envflag::flag("REBORN_WIRE_NOHALF") { outline_n(&o.shape, 16) } else { outline(&o.shape) };
+        let mut edges = if as_box.contains(&i) { box_edges(Vec3::splat(-0.5), Vec3::splat(0.5)) } else if let (true, Shape::Cube { min, max }) = (o.light_box && !crate::envflag::flag("REBORN_WIRE_LIGHTSOLID_LATTICE"), &o.shape) { light_solid_edges(*min, *max) } else if let Some(n) = dragn.filter(|n| *n < 32) { outline_n(&o.shape, n) } else if style.half_res.contains(&i) && !crate::envflag::flag("REBORN_WIRE_NOHALF") { outline_n(&o.shape, 16) } else { outline(&o.shape) };
         // A group's box is its twelve edges, without a cube's face lines (12 segments for each
         // group, vtable 0x628d30, where a cube adds 48: gdb on real rendertut, real/cubeprobe).
         if i >= scene.objects.len() + scene.wire_only.len().saturating_sub(scene.group_boxes) {

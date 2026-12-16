@@ -126,9 +126,9 @@ pub fn sky_preview_sized(scene: &reborn_core::scene::Scene, w: usize, h: usize) 
         // The world's plane does not show: both real previews have sky and haze below the horizon
         // (with the lab floor, duck 0.00 -> 69.86). REBORN_SKYLIB_FLOOR adds it.
         if reborn_core::envflag::flag("REBORN_SKYLIB_FLOOR") {
-            sc.objects.push(Object { csg: None, name: "floor".into(), shape: Shape::Plane { y: 0.0 }, material: crate::matlab::MatLab::lab_floor(), xform: Xform::from_world(Mat3::IDENTITY, Vec3::ZERO), wire: None });
+            sc.objects.push(Object { csg: None, name: "floor".into(), shape: Shape::Plane { y: 0.0 }, material: crate::matlab::MatLab::lab_floor(), xform: Xform::from_world(Mat3::IDENTITY, Vec3::ZERO), light_box: false, wire: None });
         }
-        sc.objects.push(Object { csg: None, name: "ball".into(), shape: Shape::Sphere { center: Vec3::ZERO, radius: 1.0 }, material: crate::matlab::MatLab::lab_default(), xform: Xform::from_world(Mat3::from_diagonal(Vec3::splat(0.2)), Vec3::new(0.0, 0.8, 0.0)), wire: None });
+        sc.objects.push(Object { csg: None, name: "ball".into(), shape: Shape::Sphere { center: Vec3::ZERO, radius: 1.0 }, material: crate::matlab::MatLab::lab_default(), xform: Xform::from_world(Mat3::from_diagonal(Vec3::splat(0.2)), Vec3::new(0.0, 0.8, 0.0)), light_box: false, wire: None });
         let vfov = 2.0 * ((24.0f32).to_radians().tan() * h as f32 / w as f32).atan();
         sc.camera = Camera::look(Vec3::new(3.25, 1.25, -3.25), Vec3::new(0.0, 1.25, 0.0), vfov.to_degrees());
         // A sky with Link Sun to View (flag 0x200) keeps its sun in camera space, so here it follows
@@ -161,7 +161,7 @@ pub fn sky_preview_sized(scene: &reborn_core::scene::Scene, w: usize, h: usize) 
     let eye = Vec3::new(0.0, camh, 0.0);
     let yaw = g(6, 315.0).to_radians();
     let fwd = Vec3::new(-yaw.sin(), 0.0, -yaw.cos());
-    sc.objects.push(Object { csg: None, name: "ball".into(), shape: Shape::Sphere { center: Vec3::ZERO, radius: 1.0 }, material: reborn_core::material::Material::matte(Vec3::splat(grey)), xform: Xform::from_world(Mat3::from_diagonal(Vec3::splat(radius)), eye + fwd * dist + Vec3::new(0.0, -below, 0.0)), wire: None });
+    sc.objects.push(Object { csg: None, name: "ball".into(), shape: Shape::Sphere { center: Vec3::ZERO, radius: 1.0 }, material: reborn_core::material::Material::matte(Vec3::splat(grey)), xform: Xform::from_world(Mat3::from_diagonal(Vec3::splat(radius)), eye + fwd * dist + Vec3::new(0.0, -below, 0.0)), light_box: false, wire: None });
     sc.camera = Camera::look(eye, eye + fwd, fov);
     let rgb = sc.render(&reborn_core::render::RenderSettings { width: w, height: h, aa: 1, max_depth: 2 });
     Image { w, h, px: rgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect() }

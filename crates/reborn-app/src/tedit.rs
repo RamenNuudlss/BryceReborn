@@ -1076,7 +1076,7 @@ fn preview3d(f: &HeightField, w: usize, h: usize) -> Image {
         shape: Shape::Terrain(TerrainShape::new(f.clone(), Vec3::splat(-0.5), Vec3::ONE)),
         material: reborn_core::material::Material::matte(Vec3::new(0.75, 0.7, 0.62)),
         xform: Xform::from_world(Mat3::from_diagonal(Vec3::new(10.0, 3.0, 10.0)), Vec3::new(0.0, 1.5, 0.0)),
-        wire: None,
+        light_box: false, wire: None,
     });
     sc.camera = Camera::look(Vec3::new(0.0, 9.0, 13.0), Vec3::new(0.0, 0.5, 0.0), 45.0);
     let rgb = sc.render(&RenderSettings { width: w, height: h, aa: 1, max_depth: 1 });

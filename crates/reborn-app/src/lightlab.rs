@@ -95,9 +95,9 @@ impl LightLab {
         let p: Vec<f32> = std::env::var("REBORN_LLP").ok().map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_default();
         let g = |k: usize, d: f32| p.get(k).copied().unwrap_or(d);
         let mut sc = reborn_core::presets::classic();
-        sc.objects = vec![Object { csg: None, name: "floor".into(), shape: Shape::Plane { y: 0.0 }, material: reborn_core::material::Material::matte(Vec3::splat(if ball { 0.7 } else { g(5, 0.7) })), xform: None, wire: None }];
+        sc.objects = vec![Object { csg: None, name: "floor".into(), shape: Shape::Plane { y: 0.0 }, material: reborn_core::material::Material::matte(Vec3::splat(if ball { 0.7 } else { g(5, 0.7) })), xform: None, light_box: false, wire: None }];
         if ball {
-            sc.objects.push(Object { csg: None, name: "ball".into(), shape: Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, material: reborn_core::material::Material::matte(Vec3::splat(0.8)), xform: Xform::from_world(Mat3::from_diagonal(Vec3::splat(2.0)), Vec3::new(0.0, 1.0, 0.0)), wire: None });
+            sc.objects.push(Object { csg: None, name: "ball".into(), shape: Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, material: reborn_core::material::Material::matte(Vec3::splat(0.8)), xform: Xform::from_world(Mat3::from_diagonal(Vec3::splat(2.0)), Vec3::new(0.0, 1.0, 0.0)), light_box: false, wire: None });
         }
         let mut l = self.light.clone();
         if !ball {

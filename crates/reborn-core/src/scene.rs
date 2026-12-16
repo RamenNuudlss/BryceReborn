@@ -446,6 +446,9 @@ pub struct Object {
     /// Wireframe colour: the object's family colour (record word 0x1e0, 0x00RRGGBB; family number at
     /// 0x1dc). None: the view's default colour.
     pub wire: Option<[u8; 3]>,
+    /// A square light that the file makes a solid (see br3's `square_solids`): rendered as a box,
+    /// drawn in the wireframe as the light it is.
+    pub light_box: bool,
 }
 
 impl Object {
@@ -1071,6 +1074,8 @@ impl Camera {
 /// Bryce light object (radial, spot, square spot): colour (record 644) times intensity (656).
 #[derive(Clone)]
 pub struct Light {
+    /// Switched off in the file (no bit 0x100 in word 0x110): drawn and picked, never lit with (`dark`).
+    pub off: bool,
     /// The record's name ("Spotlight 1"), shown in the status line while it is selected; empty for
     /// lights made in the app.
     pub name: String,
@@ -1132,6 +1137,11 @@ pub fn parallel_columns() -> bool {
 }
 
 impl Light {
+    /// A light switched off or at intensity 0 (kept for the wireframe, see br3): no part of a render.
+    pub fn dark(&self) -> bool {
+        self.off || self.intensity <= 0.0
+    }
+
     /// A parallel light's beam at world point `p`. Bryce's cube light (0x543380): in the light's frame
     /// (its record cube, +-0.5) a point is lit when local y <= 0.5 (anywhere below the top face, the
     /// rays parallel) and |x|, |z| <= 0.5, by (1 - 4x^2)^a (1 - 4z^2)^b with the record's edge exponents

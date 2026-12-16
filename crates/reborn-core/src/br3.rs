@@ -3380,7 +3380,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                     (if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }) & 0x80 != 0
                 };
                 centres.insert(o.ptr, x.origin);
-                let ob = Object { csg, name: o.name.clone(), shape, material, xform: Some(x), wire: family_colour(&o.data, le) };
+                let ob = Object { csg, name: o.name.clone(), shape, material, xform: Some(x), light_box: square_solids.contains(&o.ptr), wire: family_colour(&o.data, le) };
                 // Hidden (the rule above): kept for the wireframe only, which still draws it.
                 // REBORN_WIRE_NOHIDDEN drops it altogether, as before.
                 let hidden = {
@@ -3477,7 +3477,13 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                         }
                     }
                     let intensity = r.f64(656) as f32;
-                    if pos.is_finite() && intensity.is_finite() && intensity > 0.0 && intensity < 1000.0 {
+                    // A light at intensity 0 is still drawn in the wireframe and picked as an object: real
+                    // citydesertdusklanding's Square Light 6 (intensity 0, word 0x110 = 8) hands the line
+                    // drawer 0x5e1490 its three visible edges between the boolean pads and the sphere lights
+                    // (real/rascity, segments 65788..65790). It adds nothing to a render (`Light::dark`).
+                    // REBORN_NODARKLIGHT: left out, as before.
+                    let dark_ok = !crate::envflag::flag("REBORN_NODARKLIGHT");
+                    if pos.is_finite() && intensity.is_finite() && (intensity > 0.0 || (dark_ok && intensity == 0.0)) && intensity < 1000.0 {
                         // Parallel lights shine down their local −Y axis everywhere, with no falloff.
                         let parallel = par.then(|| (mw * Vec3::NEG_Y).normalize_or_zero()).filter(|d| *d != Vec3::ZERO);
                         let flags = r.u32(0x110);
@@ -3553,7 +3559,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                                 } else {
                                     x
                                 };
-                                Some(Object { csg: None, name: o.name.clone(), shape, material: mat, xform: Some(x), wire: None })
+                                Some(Object { csg: None, name: o.name.clone(), shape, material: mat, xform: Some(x), light_box: false, wire: None })
                             });
                         let visible = if beam_obj.is_some() { None } else { visible };
                         let beam_item = beam_obj.is_some().then_some(objects.len());
@@ -3568,8 +3574,13 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                         // dome lights (0x908) light the buildings under the domes: Bryce's pixel (416, 352) is
                         // (51, 112, 34) where ours, shadowed, was (36, 14, 7). REBORN_LIGHTOFFLIT / REBORN_LIGHT800SHADOW
                         // keep the old behaviour.
-                        if flags & 0x100 == 0 && !crate::envflag::flag("REBORN_LIGHTOFFLIT") {
+                        // A switched-off light is still drawn and picked (see `dark_ok` above): it stays a
+                        // light, `off`, and adds nothing to a render. REBORN_NODARKLIGHT: left out, as before.
+                        let off = flags & 0x100 == 0 && !crate::envflag::flag("REBORN_LIGHTOFFLIT");
+                        if off {
                             notes.push(format!("light {} is switched off (flags {flags:#x})", o.name));
+                        }
+                        if (off || intensity == 0.0) && !dark_ok {
                             // Still a light object to Fit in View: real citydesertdusklanding's fit loop
                             // takes Square Light 6 (flags 0x8, rows 64) with box y -51 .. 45 (fitprobe7.sh).
                             light_fit.extend(box_pts.into_iter().flatten());
@@ -3586,7 +3597,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                         light_order.push(objects.len());
                         light_blocks.push(o.id);
                         light_tracks.push(obj_tracks.get(&o.id).cloned().unwrap_or([None, None, None]));
-                        lights.push(crate::scene::Light { name: o.name.clone(), no_shadow, position, color, intensity, cone, parallel, softness, falloff, gel: None, visible, apex: apex_w, mat: light_mat, mat_frame: (mw, centre), wire: family_colour(&o.data, le),
+                        lights.push(crate::scene::Light { name: o.name.clone(), off, no_shadow, position, color, intensity, cone, parallel, softness, falloff, gel: None, visible, apex: apex_w, mat: light_mat, mat_frame: (mw, centre), wire: family_colour(&o.data, le),
                             // Every light is drawn: gdb at 0x5d322b on real statue (segprobe.sh) has both of
                             // its cone lights (words 0x110 0x1104) add their 13 segments in the visible pass.
                             // They had looked hidden because they were placed at the path camera's stale
@@ -4215,7 +4226,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                 box_chains.push(chain);
                 group_ticks.push(group_has_ticks(o.ptr, &raw, &groups.parent, 0));
                 box_ptrs.push(o.ptr);
-                boxes.push(Object { csg: None, name: o.name.clone(), shape: Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) }, material: crate::material::Material::matte(Vec3::splat(0.5)), xform: Some(x), wire: family_colour(&o.data, le) });
+                boxes.push(Object { csg: None, name: o.name.clone(), shape: Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) }, material: crate::material::Material::matte(Vec3::splat(0.5)), xform: Some(x), light_box: false, wire: family_colour(&o.data, le) });
             }
         }
         group_boxes = boxes.len();
