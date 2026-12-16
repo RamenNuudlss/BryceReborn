@@ -2075,6 +2075,9 @@ impl Scene {
                 continue;
             }
             let (acc, a) = self.march_exact(ray, o, ray.o, seg, v, &ex, sphere, depth);
+            if SHADE_PROBE.load(std::sync::atomic::Ordering::Relaxed) {
+                eprintln!("  start-inside march of {} over {seg:.3}: acc {acc:.4} a {a:.4} additive {} behind {out:.4}", o.name, ex.additive);
+            }
             out = if ex.additive { out + acc * a } else { out * (1.0 - a) + acc * a };
         }
         out
@@ -2195,6 +2198,12 @@ impl Scene {
                         ls = (ls + 0.02 * k_sun as f64 * vis as f64 * alpha).min(1.0);
                     }
                 }
+                if let Ok(q) = std::env::var("REBORN_BEAMAT") {
+                    let q: Vec<f32> = q.split(',').filter_map(|x| x.parse().ok()).collect();
+                    if q.len() == 4 && (p - Vec3::new(q[0], q[1], q[2])).length() < q[3] {
+                        eprintln!("BEAMSUM p {p:.4} ls {ls:.5} colp {colp:.4} col {:.4} exp {:.4} a_sum {a_sum:.5}", base_col() * colp, cur * 10.0);
+                    }
+                }
                 (1.0 - (1.0 - ls).powf(cur * 10.0), Some(colp))
             } else {
                 (1.0 - (1.0 - alpha).powf(exp20), None)
@@ -2239,7 +2248,15 @@ impl Scene {
         let march_end = MARCH_END.with(|m| m.take());
         let inner_obj = INNER_OBJ.with(|m| m.replace(false));
         let (acc, a) = self.march_exact(ray, o, entry, march_end.unwrap_or(exit_t), v, ex, sphere, md);
-        let behind = if a < 0.999 && depth < max_depth + 8 {
+        // An additive volume (flag 0x2000) adds its colour to what lies behind it whatever its opacity: the
+        // caller's composition is R = behind + A·C (docs/re-notes/volume-marches.md §1, 0x5e4777). gdb ray
+        // tree with the beam march's samples (real/dtree_vol.sh), lightcompleted's Render to Disk pixel
+        // (548, 135): the ray reflected off the lantern glass down the spotlight's beam saturates (A 0.999
+        // after 508 samples; C (0.0536, 0.0781, 0.2202), ours the same sample for sample) and returns
+        // (0.2176, 0.2462, 0.4486), the sky plus C; ours dropped what lay behind a saturated volume and
+        // returned C. REBORN_ADDITIVECUT keeps the cut.
+        let additive_behind = ex.additive && !crate::envflag::flag("REBORN_ADDITIVECUT");
+        let behind = if (a < 0.999 || additive_behind) && depth < max_depth + 8 {
             {
                 // The continuation has already been marched through this volume up to `exit`.
                 let oi = self.objects.iter().position(|x| std::ptr::eq(x, o));
@@ -2261,6 +2278,9 @@ impl Scene {
         } else {
             Vec3::ZERO
         };
+        if SHADE_PROBE.load(std::sync::atomic::Ordering::Relaxed) {
+            eprintln!("  volume {} entry {entry:.4} over {exit_t:.3}: acc {acc:.4} a {a:.4} additive {} behind {behind:.4}", o.name, ex.additive);
+        }
         if ex.additive { behind + acc * a } else { behind * (1.0 - a) + acc * a }
     }
 
