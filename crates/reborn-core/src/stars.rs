@@ -6,6 +6,18 @@
 use glam::{DVec3, Vec3};
 use std::f64::consts::PI;
 
+thread_local! {
+    /// The double direction of the sky ray being shaded (the precision lane, scene::RAY64), set by the
+    /// tracer's miss path. Bryce tests the star discs with the ray context's doubles (0x59387b..0x593897);
+    /// a core disc's edge is within 1e-8 of cosInner over a few pixels, and our f32 direction moves the
+    /// dot product by about that much. gdb, calib4's Render to Disk pixel (306, 475): Bryce's first ray
+    /// (-0.8381501187429072, -0.5436639322595038, 0.043976211880790685), our f32 one (-0.838150144,
+    /// -0.543663919, 0.043976210). Our samples (0.25, 0.25) and (0, 0.5) of that pixel fell inside
+    /// star 613's core by 1.4e-9 and 2.1e-8 and made it (84, 87, 81) against Bryce's (28, 29, 27).
+    /// REBORN_STARF32 tests with the f32 direction.
+    pub static DIR64: std::cell::Cell<Option<DVec3>> = const { std::cell::Cell::new(None) };
+}
+
 #[derive(Clone, Debug)]
 pub struct Star {
     /// 4 = star, 2 = comet.
@@ -145,7 +157,10 @@ impl StarField {
     /// `sun` is the sun direction (sky+0x348), `haze` the haze amount (sky+0x238), `c574` / `c568`
     /// the haze extinction and colour.
     pub fn apply(&self, mut col: Vec3, d: Vec3, f: f32, sun: Vec3, haze: f32, c574: Vec3, c568: Vec3) -> Vec3 {
-        let dd3 = d.as_dvec3();
+        let dd3 = DIR64
+            .with(|c| c.get())
+            .filter(|v| (v.as_vec3() - d).abs().max_element() < 1e-6 && !crate::envflag::flag("REBORN_STARF32"))
+            .unwrap_or(d.as_dvec3());
         let (c, r, _, _) = cell_rect(dd3, 0.0, self.cols, self.rows);
         // A ray straight up indexes one past the grid in Bryce; clamp.
         let idx = (r.clamp(0, self.rows as i64 - 1) as usize) * self.cols + c.clamp(0, self.cols as i64 - 1) as usize;

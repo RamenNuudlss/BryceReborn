@@ -971,7 +971,12 @@ impl Scene {
             // 1.00000), from the sphere's far side (0.45717, 0.70533, 0.98172). The origin lies on the same
             // line, so everything else the sky reads is unchanged. REBORN_SKYOWNORIGIN keeps the ray's own.
             let o = HAZE_FROM.with(|h| h.get()).1.filter(|_| !crate::envflag::flag("REBORN_SKYOWNORIGIN")).unwrap_or(ray.o);
-            return self.sky.background(o, ray.d);
+            // The star discs are tested with the ray's double direction (0x59387b..0x593897: dot product
+            // of ray+0x18 doubles and the star's doubles, 80-bit, compared with cosInner); see stars::DIR64.
+            crate::stars::DIR64.with(|c| c.set(crate::scene::ray64_of(ray).map(|r| r.1)));
+            let c = self.sky.background(o, ray.d);
+            crate::stars::DIR64.with(|c| c.set(None));
+            return c;
         };
         let obj = &self.objects[hit.obj];
         let m = &obj.material;
