@@ -1687,8 +1687,23 @@ impl Scene {
                 // its child (0.7703, 0.0202, 0.8509) is added as (0.6601, 0.0172, 0.7156), weights (0.857,
                 // 0.851, 0.841) = the ball's interior colour (0.859, 0.867, 0.843) (the inner sphere's own
                 // reflection weight is 1). REBORN_NOMEDIUMREFL keeps the plain weight.
+                // When the last surface the ray crossed is a mesh (a sheet, not a solid), the solid is the
+                // innermost one on the ray's inside list: same scene, pixel (313, 310) (real/dtree_any.sh):
+                // the ray in the ball crosses the lightning mesh twice (straight children) and reflects off the
+                // inner sphere at (-31.06396064, 39.68555360, 57.58746782); its child (0.9878, 1.3385, 0.7380)
+                // comes back as (0.8481, 1.1597, 0.6220) = x the ball's interior. Ours filtered it by the
+                // mesh's. REBORN_MEDIUMREFLLAST keeps that.
+                let is_mesh = |o: usize| matches!(self.objects[o].shape, crate::scene::Shape::Mesh(_));
+                let medium_r = if medium_in.is_some_and(is_mesh) && !crate::envflag::flag("REBORN_MEDIUMREFLLAST") {
+                    MEDIA.with(|md| md.borrow().iter().rev().copied().find(|&mo| {
+                        let mm = &self.objects[mo].material;
+                        mo != hit.obj && !is_mesh(mo) && mm.volume.is_none() && !matches!(self.objects[mo].shape, crate::scene::Shape::Plane { .. })
+                    }))
+                } else {
+                    medium_in
+                };
                 if !inside && !crate::envflag::flag("REBORN_NOMEDIUMREFL") && !crate::envflag::flag("REBORN_NOINTERIOR") {
-                    if let Some(mo) = medium_in {
+                    if let Some(mo) = medium_r {
                         let mm = &self.objects[mo].material;
                         if mm.bflags & 0xc000 == 0 {
                             r *= mm.interior * self.absorb(mm, &Ray { o: ro, d: rd });
