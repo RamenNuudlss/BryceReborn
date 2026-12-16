@@ -594,6 +594,15 @@ outside the repo).
   row rounds away: real tlfov (dr -1.08e-14) keeps both ends on 144 (gdb at 0x5e1490,
   real/rasfov), where thelight (-3.21e-14) and tlzoom (-5.82e-14) step to 143. tlfov
   against real: 68 pixels off -> 0. REBORN_WIRE_HORIZONSPLIT: the floor of the fraction plus dr.
+* **Renders place objects by their tracks.** The view draws each object from its record (real
+  statue's Sphere 1 on the wireframe's matrix stack), but real's renders place it by its tracks at
+  the document's time: torusballet's tori sit between keys at the saved 10.04 s (fractions 0.986,
+  0.972) and real's render shows them there. `import_at` imports a second time with the objects'
+  tracks evaluated (tracking objects keep their records, as storm's render needs) and keeps each
+  changed placement in `Scene::render_poses`; renders take it while the object is where it opened
+  (`Scene::for_render`; REBORN_RENDER_OBJREC: records). Sample renders against real's: torusballet
+  71 581 -> 28 pixels off, syncrovelo 341 -> 1, eteggs 103 -> 104, lightcompleted 79 -> 78, the
+  rest unchanged; all ten compared opening wireframes stay at 0.
 * **A document opened on its last frame renders at its saved time.** Real statue's view opens with
   the camera at 149/15 s (the last frame), but its renders start every camera ray at
   (6.429194132633919, 10.651033338396159, -2.424354835656749) (gdb at the tracer 0x5e3f40 for Ctrl+R,

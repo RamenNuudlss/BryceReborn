@@ -2051,6 +2051,7 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
         // by more than 3 -> 38). REBORN_OBJTRACK: evaluate non-tracking objects' tracks as before.
         let obj_saved = o.class != "C3dBaseCamera"
             && !EXPLICIT_TIME.load(std::sync::atomic::Ordering::Relaxed)
+            && (!OBJ_TRACKS.load(std::sync::atomic::Ordering::Relaxed) || (trackers.contains(&o.ptr) && !crate::envflag::flag("REBORN_TRACKERKEYS")))
             && (!crate::envflag::flag("REBORN_OBJTRACK") || crate::envflag::flag("REBORN_OBJREC") || (trackers.contains(&o.ptr) && !crate::envflag::flag("REBORN_TRACKERKEYS")));
         // Scale tracks run linearly between keys. gdb on storm's Render to Disk (workdata/diskmat.sh storm
         // 405 380): Cone 147's world matrix rows have lengths 0.0992170 and 0.396868 at 6.708333 s, between
@@ -2519,8 +2520,25 @@ pub fn preset_material(bytes: Vec<u8>, id: u32) -> Option<Material> {
 }
 
 pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
-    import_at_inner(bytes, at, true)
+    let keep = (at.is_none() && !crate::envflag::flag("REBORN_RENDER_OBJREC")).then(|| bytes.clone());
+    let mut imp = import_at_inner(bytes, at, true)?;
+    // Each object's placement by its tracks at the document's time, for renders (Scene::for_render).
+    if let Some(b) = keep {
+        OBJ_TRACKS.store(true, std::sync::atomic::Ordering::Relaxed);
+        let r = import_at_inner(b, None, false);
+        OBJ_TRACKS.store(false, std::sync::atomic::Ordering::Relaxed);
+        if let Some(r) = r.ok().filter(|r| r.scene.objects.len() == imp.scene.objects.len()) {
+            imp.scene.render_poses = imp.scene.objects.iter().zip(&r.scene.objects).enumerate()
+                .filter(|(_, (a, b))| !crate::scene::xform_eq(&a.xform, &b.xform))
+                .map(|(i, (a, b))| (i, a.xform, b.xform))
+                .collect();
+        }
+    }
+    Ok(imp)
 }
+
+/// Set while `import_at` evaluates the objects' tracks for renders.
+static OBJ_TRACKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<Import, String> {
     let keep = if allow_last && at.is_none() { Some(bytes.clone()) } else { None };
@@ -4372,7 +4390,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
         })
         .collect();
     let box_groups: Vec<u32> = box_tops.iter().map(|t| tops.iter().position(|x| x == t).map_or(0, |k| k as u32 + 1)).collect();
-    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, render_opts: comp.render_opts(), jitter_grid: comp.sample_word() == 2, csg_sub, wire_only, group_boxes, group_ticks, light_volumes, light_fit, wire_order, light_slots, light_made, saved_time: None, origin_lines }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, in_director, camera_flags: persp_flags, camera_family: persp_family, camera_hidden: persp_flags.is_some_and(|f| f & 0x14 != 0) && !crate::envflag::flag("REBORN_CAMSHOWN"), path_lines: { let mut seen = std::collections::HashSet::new(); raw.iter().filter(|o| seen.insert(o.ptr) || crate::envflag::flag("REBORN_PATHDUP")).filter(|o| !unlisted(o) || crate::envflag::flag("REBORN_PATHUNLISTED")).filter_map(|o| { let nodes = path_nodes.get(&o.ptr)?; let steps = path_steps(nodes.len()); Some(crate::wire::PathLine { node_pos: nodes.iter().map(|n| n.p).collect(), name: o.name.clone(), points: (0..=steps).map(|k| path_eval(nodes, (nodes.len() - 1) as f64 * k as f64 / steps as f64)).collect(), nodes: nodes.len(), colour: family_colour(&o.data, record_le(&o.class, &o.data)), material: crate::wire::PathMaterial(material_for(o.id).map(|bm| Arc::new(bm.to_material(&textures, perm.as_ref(), &picts)))), rendered: o.data.get(0x110..0x114).is_some_and(|b| { let b: [u8; 4] = b.try_into().unwrap(); let v = if record_le(&o.class, &o.data) { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }; v & 0x0040_0000 == 0 }), moved: glam::Vec3::ZERO, id: o.id, ptr: o.ptr, selected: selected_bit(&o.data) == Some(true), tcb: nodes.iter().map(|n| n.tcb).collect(), to_local: { let r = Rec { d: &o.data, le: record_le(&o.class, &o.data) }; let (pm, pt) = r.placement(); groups.to_world(o.ptr, pm, pt).0.inverse() }, node_moved: Vec::new(), node_local: { let r = Rec { d: &o.data, le: record_le(&o.class, &o.data) }; (0..nodes.len()).map(|k| r.vec3(0x2bc + 0x64 * k)).collect() }, stored_box: { let r = Rec { d: &o.data, le: record_le(&o.class, &o.data) }; let (pm, pt) = r.placement(); let (m, t) = groups.to_world(o.ptr, pm, pt); let (lo, hi) = (r.vec3(0x28c), r.vec3(0x2a4)); (lo.x <= hi.x && lo.is_finite() && hi.is_finite()).then(|| std::array::from_fn(|c| m * glam::Vec3::new(if c & 1 == 0 { lo.x } else { hi.x }, if c & 2 == 0 { lo.y } else { hi.y }, if c & 4 == 0 { lo.z } else { hi.z }) + t)) } }) }).collect() }, other_camera, view_cameras, sky_chips, info, sky_widgets, object_groups, box_groups, object_chains, box_chains, group_names: raw.iter().filter(|o| o.class == "C3dGroupType").map(|o| (o.ptr, o.name.clone())).collect(), selected, selected_lights, light_order, light_blocks, light_tracks, locked, link_parent, camera_lights, key_times: KEY_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())), track_times: TRACK_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())) })
+    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, render_opts: comp.render_opts(), jitter_grid: comp.sample_word() == 2, csg_sub, wire_only, group_boxes, group_ticks, light_volumes, light_fit, wire_order, light_slots, light_made, saved_time: None, render_poses: Vec::new(), origin_lines }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, in_director, camera_flags: persp_flags, camera_family: persp_family, camera_hidden: persp_flags.is_some_and(|f| f & 0x14 != 0) && !crate::envflag::flag("REBORN_CAMSHOWN"), path_lines: { let mut seen = std::collections::HashSet::new(); raw.iter().filter(|o| seen.insert(o.ptr) || crate::envflag::flag("REBORN_PATHDUP")).filter(|o| !unlisted(o) || crate::envflag::flag("REBORN_PATHUNLISTED")).filter_map(|o| { let nodes = path_nodes.get(&o.ptr)?; let steps = path_steps(nodes.len()); Some(crate::wire::PathLine { node_pos: nodes.iter().map(|n| n.p).collect(), name: o.name.clone(), points: (0..=steps).map(|k| path_eval(nodes, (nodes.len() - 1) as f64 * k as f64 / steps as f64)).collect(), nodes: nodes.len(), colour: family_colour(&o.data, record_le(&o.class, &o.data)), material: crate::wire::PathMaterial(material_for(o.id).map(|bm| Arc::new(bm.to_material(&textures, perm.as_ref(), &picts)))), rendered: o.data.get(0x110..0x114).is_some_and(|b| { let b: [u8; 4] = b.try_into().unwrap(); let v = if record_le(&o.class, &o.data) { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }; v & 0x0040_0000 == 0 }), moved: glam::Vec3::ZERO, id: o.id, ptr: o.ptr, selected: selected_bit(&o.data) == Some(true), tcb: nodes.iter().map(|n| n.tcb).collect(), to_local: { let r = Rec { d: &o.data, le: record_le(&o.class, &o.data) }; let (pm, pt) = r.placement(); groups.to_world(o.ptr, pm, pt).0.inverse() }, node_moved: Vec::new(), node_local: { let r = Rec { d: &o.data, le: record_le(&o.class, &o.data) }; (0..nodes.len()).map(|k| r.vec3(0x2bc + 0x64 * k)).collect() }, stored_box: { let r = Rec { d: &o.data, le: record_le(&o.class, &o.data) }; let (pm, pt) = r.placement(); let (m, t) = groups.to_world(o.ptr, pm, pt); let (lo, hi) = (r.vec3(0x28c), r.vec3(0x2a4)); (lo.x <= hi.x && lo.is_finite() && hi.is_finite()).then(|| std::array::from_fn(|c| m * glam::Vec3::new(if c & 1 == 0 { lo.x } else { hi.x }, if c & 2 == 0 { lo.y } else { hi.y }, if c & 4 == 0 { lo.z } else { hi.z }) + t)) } }) }).collect() }, other_camera, view_cameras, sky_chips, info, sky_widgets, object_groups, box_groups, object_chains, box_chains, group_names: raw.iter().filter(|o| o.class == "C3dGroupType").map(|o| (o.ptr, o.name.clone())).collect(), selected, selected_lights, light_order, light_blocks, light_tracks, locked, link_parent, camera_lights, key_times: KEY_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())), track_times: TRACK_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())) })
 }
 
 /// Terrain record: 900-byte header then an N×N grid of 16-bit heights.

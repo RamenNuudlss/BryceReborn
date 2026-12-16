@@ -403,6 +403,15 @@ pub enum Shape {
     Square,
 }
 
+/// Whether two placements are the same, doubles included.
+pub fn xform_eq(a: &Option<Xform>, b: &Option<Xform>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.to_local == b.to_local && a.origin == b.origin && a.hi == b.hi,
+        _ => false,
+    }
+}
+
 /// Affine placement of a shape: local = to_local * (world - origin).
 #[derive(Clone, Copy)]
 pub struct Xform {
@@ -1311,6 +1320,32 @@ impl Scene {
     /// The scene a render traces: with the saved time's camera and lights while the view's are as
     /// the document opened (`SavedTime`). REBORN_RENDER_LASTFRAME: the view's, as before.
     pub fn for_render(&self) -> std::borrow::Cow<'_, Scene> {
+        // The view draws each object from its record, but a render places it by its tracks at the
+        // document's time: real torusballet's tori sit between keys at the saved 10.04 s (fractions
+        // 0.986 and 0.972) and real's render shows them there, not where their records hold them
+        // (sample renders against real's: torusballet 71 581 -> 28 pixels off, syncrovelo 341 -> 1;
+        // eteggs 103 -> 104, lightcompleted 79 -> 78, the other 82 unchanged). Statue's wireframe keeps
+        // the record (its Sphere 1, gdb on the line adds). Only while the object is where it opened.
+        // REBORN_RENDER_OBJREC: records, as before.
+        let poses: Vec<_> = if crate::envflag::flag("REBORN_RENDER_OBJREC") {
+            Vec::new()
+        } else {
+            self.render_poses.iter().filter(|(i, v, _)| self.objects.get(*i).is_some_and(|o| xform_eq(&o.xform, v))).collect()
+        };
+        if !poses.is_empty() {
+            let mut s = match self.with_saved_time() {
+                std::borrow::Cow::Owned(s) => s,
+                std::borrow::Cow::Borrowed(s) => s.clone(),
+            };
+            for (i, _, r) in poses {
+                s.objects[*i].xform = *r;
+            }
+            return std::borrow::Cow::Owned(s);
+        }
+        self.with_saved_time()
+    }
+
+    fn with_saved_time(&self) -> std::borrow::Cow<'_, Scene> {
         match self.saved_time.as_deref() {
             Some(st) if !crate::envflag::flag("REBORN_RENDER_LASTFRAME")
                 && (self.camera.position, self.camera.target, self.camera.fov_deg) == st.view_camera
@@ -1334,6 +1369,9 @@ impl Scene {
 pub struct Scene {
     /// See `SavedTime`.
     pub saved_time: Option<std::sync::Arc<SavedTime>>,
+    /// Objects whose animation tracks at the document's time place them elsewhere than their
+    /// records do: (index, the view's placement, the render's). See `for_render`.
+    pub render_poses: Vec<(usize, Option<Xform>, Option<Xform>)>,
     pub objects: Vec<Object>,
     pub sky: Sky,
     pub camera: Camera,
