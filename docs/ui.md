@@ -2969,6 +2969,12 @@ fixed:
   s3: "x: 1.08  y: -10.64  z: 0.18", ours at 34 px "x: 1.03  y: -10.69  z: 0.13", the gap
   being real's first event). Headless ops `objdrag:x0,y0,x1,y1` and `objdraghold:..` (button
   still held).
+- **The selected path's box** is the one its record keeps (+0x28c low, +0x2a4 high, node frame),
+  centred on the path's origin: real's own "Path 2" keeps x -8.0344 .. 8.0344 where its nodes
+  reach -8.0344 .. 7.7024. Ours drew the curve's extent, the bottom handle one pixel left;
+  with the record's box the opening screen matches real/fpdrag s0 to the pixel (was 6 px).
+  Used until a node is dragged (what real draws then is not known). REBORN_PATHBOX_CURVE:
+  the curve's extent.
 - **A path saved selected opens selected** (REBORN_NOFILEPATHSEL) when no object or light
   is: real opens its own document, whose "Path 2" record has bit 0 of 0x10c set, with the
   path red, its node squares and "Path 2" / "1 polygons" (real/fpdrag s0; gdb counts one

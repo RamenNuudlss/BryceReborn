@@ -686,6 +686,13 @@ pub fn light_box(l: &crate::scene::Light) -> [Vec3; 8] {
 /// handles round "Path 2"). Round the line's points: an assumption, checked against the
 /// handles real shows on screen.
 pub fn path_box(p: &PathLine) -> Option<[Vec3; 8]> {
+    // Real draws the box its record keeps at +0x28c / +0x2a4, centred on the path's origin
+    // (real's own "Path 2": x -8.0344 .. 8.0344 where its nodes reach -8.0344 .. 7.7024), not
+    // the curve's extent. Ours uses it while no node has been moved (what real does after a
+    // node drag is not known). REBORN_PATHBOX_CURVE: the curve's extent, as before.
+    if let (Some(b), true, false) = (p.stored_box, p.node_moved.iter().all(|v| *v == Vec3::ZERO), crate::envflag::flag("REBORN_PATHBOX_CURVE")) {
+        return Some(b.map(|c| c + p.moved));
+    }
     let (lo, hi) = p.points.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(a, b), q| (a.min(*q), b.max(*q)));
     (lo.x <= hi.x).then(|| std::array::from_fn(|c| Vec3::new(if c & 1 == 0 { lo.x } else { hi.x }, if c & 2 == 0 { lo.y } else { hi.y }, if c & 4 == 0 { lo.z } else { hi.z })))
 }
@@ -1462,6 +1469,8 @@ pub struct PathLine {
     pub node_moved: Vec<Vec3>,
     /// Each node's place as read, in the node frame (record node +0).
     pub node_local: Vec<Vec3>,
+    /// The box the record keeps (+0x28c low, +0x2a4 high, in the node frame), in world.
+    pub stored_box: Option<[Vec3; 8]>,
 }
 
 /// A path's material; two are equal when they are the same one.
