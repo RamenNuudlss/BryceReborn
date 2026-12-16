@@ -590,6 +590,10 @@ outside the repo).
   the view matrix: the left end is stored as a float, the right one kept in the FPU, both truncated.
   For a level camera the residues decide the row (thelight: 144 on the left, 143 on the right).
   Ported for level cameras (REBORN_WIRE_HORIZONOLD: the old ends); thelight 0.274 -> 0.264.
+  The right end is floor(base + dr) in doubles, so a dr under half a double's step at the
+  row rounds away: real tlfov (dr -1.08e-14) keeps both ends on 144 (gdb at 0x5e1490,
+  real/rasfov), where thelight (-3.21e-14) and tlzoom (-5.82e-14) step to 143. tlfov
+  against real: 68 pixels off -> 0. REBORN_WIRE_HORIZONSPLIT: the floor of the fraction plus dr.
 * **Lights in the draw order.** Real draws each light where its record sits in the scene's list,
   so later objects cover its lines (calypso: each dish's rings go over its two cone lights' white
   strokes). Ours draws a light at its lit-volume item (`Scene::light_slots`, matched by the light

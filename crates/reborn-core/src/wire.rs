@@ -1734,7 +1734,11 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                     let dr = (f * m7 + cx * m1) / m4;
                     let l = ((cy + dl) as f32) as f64 + pan;
                     let base = cy + pan;
-                    let r = base.floor() + (base - base.floor() + dr).floor();
+                    // The right end is the sum in doubles, then the floor: dr under half a double's
+                    // step at the row rounds away (real tlfov, dr -1.08e-14: both ends on 144,
+                    // gdb at 0x5e1490, real/rasfov; thelight -3.21e-14 and tlzoom -5.82e-14 step
+                    // to 143). REBORN_WIRE_HORIZONSPLIT: the floor of the fraction plus dr.
+                    let r = if crate::envflag::flag("REBORN_WIRE_HORIZONSPLIT") { base.floor() + (base - base.floor() + dr).floor() } else { (base + dr).floor() };
                     let (nl, nr) = (l.trunc() as f32, r as f32);
                     if crate::envflag::flag("REBORN_WIRE_HORIZONDUMP") {
                         eprintln!("horizon old {ya} {yb} exact {nl} {nr} (y0 {} yw {} dl {dl:e} dr {dr:e})", y_at(0.0), y_at(w as f32));
