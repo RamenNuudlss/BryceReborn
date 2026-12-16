@@ -1476,13 +1476,23 @@ impl Scene {
         // arrangingobjectscompleted's beach ball: S flags 0x10040, T 0.3729. REBORN_TRANSLERPALL keeps
         // the old lerp for every non-refracting material.
         let flag8_rule = !crate::envflag::flag("REBORN_TRANSLERPALL") && m.bflags != 0;
-        let lerp_t = !crate::envflag::flag("REBORN_NOTRANSLERP") && !m.fresnel && (!flag8_rule || m.bflags & 8 != 0);
+        // A refracting material with flag 8 is shaded as one without an index: the tracer sets the sample's
+        // index to 1 and its weight constant c (S+0xc0, from memory 0x350) to 0 when the material's flags
+        // have 8 (0x5e4d4c..0x5e4d98), so the reflection weight is R and the transmission T (0x5e3480), and
+        // the flag-8 lerp toward a straight child follows. gdb, channelmarker's Render to Disk pixel (185,
+        // 479) (real/rwin.sh, real/dtree_ra.sh): the lamp glass (flags 0x10048, T 0.8305, ior 1.78, memory
+        // c 0.9996) has S c = 0 at every hit and weights R = 0.00266, 0.0898, 0.0848 (its textured
+        // reflection), and each hit spawns the refraction child (0x5e65d2) and the straight one (0x5e68f9);
+        // the reflected ray's colour there is (7.9634, 2.8057, 1.7443). Ours weighted by Fresnel (R 0.271)
+        // with no lerp: (3.1864, 1.8492, 1.7050). REBORN_FLAG8FRESNEL keeps the Fresnel weights.
+        let f8_plain = m.fresnel && m.bflags & 8 != 0 && !crate::envflag::flag("REBORN_FLAG8FRESNEL");
+        let lerp_t = !crate::envflag::flag("REBORN_NOTRANSLERP") && (!m.fresnel || f8_plain) && (!flag8_rule || m.bflags & 8 != 0);
         let weighted = m.fresnel || (flag8_rule && !lerp_t);
         if weighted && !crate::envflag::flag("REBORN_SCHLICK") && (m.fresnel || kt > 0.0) {
             // Bryce's reflection/transmission weights (0x5e3480 / 0x5e3630): with
             // c = 1 − e^(−10·(ior − 1)) and p = (0.98·|cos|)^0.8, transmission T·(1 + c·(p − 1)),
             // and reflection gains what transmission lost: R + T − that.
-            let c = 1.0 - (-10.0 * (m.ior - 1.0).max(0.0)).exp();
+            let c = if f8_plain { 0.0 } else { 1.0 - (-10.0 * (m.ior - 1.0).max(0.0)).exp() };
             // Where the bumped normal faces away from the viewer ((-d)·N < 0) both weights take the geometric
             // normal's cosine: the tracer has replaced the shading normal by then (ctx+0x168 = G, see the
             // reflection below). gdb ray tree, watertest's far water (workdata/disktreep.sh watertest 115
@@ -1504,7 +1514,9 @@ impl Scene {
             let g_w = hit.geo.filter(|_| !crate::envflag::flag("REBORN_WEIGHTSMOOTH")).unwrap_or(n);
             let (n_r, n_t) = if swap { (g_w, g_w) } else { (ns, ns) };
             let tm_of = |nn: Vec3| kt * (1.0 + c * ((0.98 * ray.d.dot(nn).abs()).powf(0.8) - 1.0));
-            kr = if m.fresnel { m.min_reflect } else { kr } + kt - tm_of(n_r);
+            // R is the sample's reflection (S+0x78): the textured value times the channel constant.
+            let r0 = if f8_plain && m.value_ch(3, p, nt).is_some() { kr * m.min_reflect } else if m.fresnel { m.min_reflect } else { kr };
+            kr = r0 + kt - tm_of(n_r);
             kt = tm_of(n_t);
         } else if m.fresnel {
             let f = schlick((-ray.d).dot(ns).clamp(0.0, 1.0), m.ior);
