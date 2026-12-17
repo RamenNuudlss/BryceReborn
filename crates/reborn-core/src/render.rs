@@ -2455,13 +2455,15 @@ impl Scene {
                 let v = 1.0 - fy / s.height as f64 * 2.0;
                 let ray = self.camera.ray64(u, v, aspect as f64);
                 let before = crate::btexture::STALE.with(|c| c.get());
+                let lane_before = crate::scene::RAY64.with(|r| r.get());
                 let c = self.trace(&ray, 0, s.max_depth);
                 if let Some(q) = probe {
                     if q.len() == 2 && q[0] == x && q[1] == y && sx == 0 && sy == 0 {
                         let hit = self.intersect(&ray);
-                        eprintln!("pixprobe {x},{y}: colour {c:.3} hit {:?}", hit.map(|h| (ray.o + ray.d * h.t, h.obj)));
+                        eprintln!("pixprobe {x},{y}: ray {:?} {:?} lane {:?} colour {c:.6} hit", ray.o, ray.d, crate::scene::ray64_of(&ray)); eprintln!("pixprobe hit {:?}", hit.map(|h| (ray.o + ray.d * h.t, h.obj)));
                         eprintln!("  shifted-point state before {before:?}");
                         let after = crate::btexture::STALE.with(|c| c.replace(before));
+                        crate::scene::RAY64.with(|r| r.set(lane_before));
                         SHADE_PROBE.store(true, std::sync::atomic::Ordering::Relaxed);
                         self.trace(&ray, 0, s.max_depth);
                         SHADE_PROBE.store(false, std::sync::atomic::Ordering::Relaxed);

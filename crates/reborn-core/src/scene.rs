@@ -1314,7 +1314,14 @@ impl Light {
             }
             let c = -l.y / n;
             const EDGE: f32 = 0.894_427_2;
-            if c < EDGE {
+            // A point on the beam's own cone (a light volume's march ends on its surface, which is this
+            // cone) counts as inside, as Bryce's doubles have it: gdb, lightcompleted's Render to Disk pixel
+            // (143, 381) (real/dtree_vol.sh): the beam march's last sample, at the exit (-2.452, 0.4843,
+            // -1.0278), takes the spotlight with L 0.0152728 like the sample before it (0.0152748); ours,
+            // its cosine 0.894427061 in f32 (1.4e-7 under the edge), dropped it (L 0.00344, the pixel's blue
+            // byte 80 against 81, which then set off the antialiasing). REBORN_EDGEF32 keeps the plain test.
+            let edge = if crate::envflag::flag("REBORN_EDGEF32") { EDGE } else { EDGE - 4.0 * f32::EPSILON };
+            if c < edge {
                 return 0.0;
             }
             let s = self.softness;
@@ -1424,7 +1431,14 @@ impl Scene {
         let poses: Vec<_> = if crate::envflag::flag("REBORN_RENDER_OBJREC") {
             Vec::new()
         } else {
-            self.render_poses.iter().filter(|(i, v, _)| self.objects.get(*i).is_some_and(|o| xform_eq(&o.xform, v))).collect()
+            // A pose that only re-derives the record (the track's value at the saved time, off by our f32
+            // evaluation's rounding) keeps the record. gdb, lightcompleted's Render to Disk pixel (189, 316)
+            // (real/dtree_any.sh): the ray enters Spotlight 0007's beam at (-0.7574754, 0.9233008, -0.7904407),
+            // on the record's cone; our pose, 1.5e-5 off around a pivot 102 units away, entered 8e-6 later,
+            // marched the beam to 0.548682 (byte 139 against Bryce's 140) and set off the antialiasing of
+            // (188, 315) (160 against 139, more than 20 apart). REBORN_POSEROUND keeps such poses.
+            let keep_rec = !crate::envflag::flag("REBORN_POSEROUND");
+            self.render_poses.iter().filter(|(i, v, r)| self.objects.get(*i).is_some_and(|o| xform_eq(&o.xform, v)) && !(keep_rec && pose_rounding(v, r))).collect()
         };
         if !poses.is_empty() {
             let mut s = match self.with_saved_time() {
@@ -2325,4 +2339,12 @@ fn boxcount(scene: &Scene, ray: &Ray) {
             BOXCOUNT[2].fetch_add(1, Relaxed);
         }
     }
+}
+
+/// Whether a render pose differs from the record only by rounding: each axis within 1e-5 of its own
+/// length, the origin within 1e-6 of its distance from the world origin (at least 1).
+fn pose_rounding(v: &Option<Xform>, r: &Option<Xform>) -> bool {
+    let (Some(v), Some(r)) = (v, r) else { return false };
+    let cols_close = (0..3).all(|k| (r.to_local.col(k) - v.to_local.col(k)).length() <= 1e-5 * v.to_local.col(k).length());
+    cols_close && (r.origin - v.origin).length() <= 1e-6 * v.origin.length().max(1.0)
 }
