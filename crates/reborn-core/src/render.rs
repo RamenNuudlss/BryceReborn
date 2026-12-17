@@ -1301,7 +1301,15 @@ impl Scene {
         };
         // A ray started on the far side of a closed object runs inside it and meets its own far face.
         let far_start = |l: Vec3, fallback: Vec3| any_side && hit.geo.is_none() && fallback.dot(l) < 0.0 && fallback.dot(n).abs() > 0.999 && m.volume.is_none() && !matches!(obj.shape, crate::scene::Shape::Plane { .. });
-        if far_start(self.sky.sun_dir, sun_n) {
+        // Not for surface materials with flag 0x2000: Bryce's shadow test of those (0x5e4e7b) asks the
+        // object's counter parity, which the shaded hit itself leaves at 0 (its continuation is traced and
+        // undone before the light loop). gdb, calypsospacebase's Render to Disk pixel (448, 40)
+        // (real/lightloop.sh, real/dtree_any.sh): Sphere 2 (flags 0x12040) hit at (33.4724, 47.2643,
+        // 233.0661), N.L of the sun 0.3425, geometric N.L −0.0102; its shadow ray starts 1e-4 inside, meets
+        // the sphere 1.0 on and returns T 1 (I stays 1.1255); the far-side hit's shadow ray (parity 1) T 0.
+        // Ours stopped the first one and left the streaks of that texture unlit. REBORN_FARSTART2000 keeps it.
+        let pass_free = obj.material.bflags & 0x2000 != 0 && obj.material.volume.is_none() && !crate::envflag::flag("REBORN_FARSTART2000");
+        if far_start(self.sky.sun_dir, sun_n) && !pass_free {
             crate::scene::ENTERED.with(|e| e.set(Some(hit.obj)));
         }
         let sun_n = light_side(self.sky.sun_dir, sun_n);
