@@ -1843,6 +1843,21 @@ impl Scene {
                 let g_t = hit.geo.filter(|_| !crate::envflag::flag("REBORN_TRANSSMOOTHG")).map_or(n, |g| if g.dot(n) < 0.0 { -g } else { g });
                 let nt = if (-ray.d).dot(ns) < 0.0 && !crate::envflag::flag("REBORN_BUMPREFL") { g_t } else { ns };
                 let td = (if eta == 1.0 || !eta.is_finite() { None } else { refract(ray.d, nt, eta).filter(|v| v.is_finite()) }).or_else(|| (eta == 1.0 || !crate::envflag::flag("REBORN_TIRSKIP")).then_some(ray.d));
+                // A refracted direction that comes back out on the viewer's side of the geometric surface is
+                // refracted again about the geometric normal facing the viewer (0x5e6262..0x5e631b, render flag
+                // 0x20: dot([esp+0xc4] refracted, [esp+0xdc]) > 0 -> ctx+0x168 = that normal, 0x5e6f40 again);
+                // total internal reflection there keeps the incoming direction (0x5e6fcc). gdb ray tree,
+                // renderanimate's Render to Disk pixel (546, 404) (real/dtree_any.sh): the bumped water slab
+                // (ratio 1.686) bent the camera ray up to (0.6243, 0.3867, 0.6787); about (0, 1, 0) it is
+                // totally reflected, and Bryce's child keeps (0.448839, -0.261746, 0.854419), meeting the
+                // terrain 0.015 on: (0.4035, 0.4267, 0.3258). REBORN_NOTRANSREDO keeps the first direction.
+                let g_v = if g_t.dot(-ray.d) < 0.0 { -g_t } else { g_t };
+                let td = match td {
+                    Some(v) if eta != 1.0 && eta.is_finite() && v.dot(g_v) > 0.0 && !crate::envflag::flag("REBORN_NOTRANSREDO") => {
+                        refract(ray.d, g_v, eta).filter(|v| v.is_finite()).or_else(|| (!crate::envflag::flag("REBORN_TIRSKIP")).then_some(ray.d))
+                    }
+                    t => t,
+                };
                 if SHADE_PROBE.load(std::sync::atomic::Ordering::Relaxed) && crate::envflag::flag("REBORN_PROBEALL") {
                     eprintln!("  transmit[d{depth}]: inside {inside} eta {eta} nt {nt:.5} n {n:.5} in {:.6} out {td:?} medium_in {medium_in:?}", ray.d);
                 }
