@@ -504,6 +504,17 @@ impl Scene {
     /// transparent colour, and T by transparency·(1 + c·((0.98·|cos|)^0.8 − 1))·(1 + c·|cos|⁴),
     /// with c = 1 − e^(−10·(ior − 1)) (gdb: c = 0.99448 at ior 1.52, 0.09516 at 1.01). T can exceed 1:
     /// Bryce's glass brightens what lies behind it. Opaque surfaces stop the light; volumes pass it.
+    /// A shadow walk's intersection; its first segment takes spheres from t > 0 (see scene::SHADOW_T0).
+    fn intersect_shadow(&self, ray: &Ray, first: bool) -> Option<crate::scene::Hit> {
+        if !first || crate::envflag::flag("REBORN_SHADOWTMIN") {
+            return self.intersect(ray);
+        }
+        crate::scene::SHADOW_T0.with(|c| c.set(true));
+        let h = self.intersect(ray);
+        crate::scene::SHADOW_T0.with(|c| c.set(false));
+        h
+    }
+
     fn transmit(&self, o: Vec3, d: Vec3, max_t: f32) -> (f32, Vec3) {
         let r = self.transmit_ray(o, d, max_t);
         shadow_count(r.0 != 1.0 || r.1 != Vec3::ONE);
@@ -521,8 +532,8 @@ impl Scene {
         let mut outer: Vec<usize> = Vec::new();
         let mut reached = true;
         let mut met = 0u32;
-        for _ in 0..shadow_walk_max() {
-            let Some(h) = self.intersect(&ray) else { break };
+        for si in 0..shadow_walk_max() {
+            let Some(h) = self.intersect_shadow(&ray, si == 0) else { break };
             if travelled + h.t >= max_t {
                 break;
             }
@@ -622,8 +633,8 @@ impl Scene {
     fn light_blocked_ray(&self, o: Vec3, d: Vec3, max_t: f32) -> bool {
         let mut ray = Ray { o, d };
         let mut travelled = 0.0;
-        for _ in 0..shadow_walk_max() {
-            let Some(h) = self.intersect(&ray) else { return false };
+        for si in 0..shadow_walk_max() {
+            let Some(h) = self.intersect_shadow(&ray, si == 0) else { return false };
             if travelled + h.t >= max_t {
                 return false;
             }
@@ -707,8 +718,8 @@ impl Scene {
         let mut cur_in = SHADOW_IN.with(|c| c.take());
         let mut outer: Vec<usize> = Vec::new();
         let mut met = 0u32;
-        for _ in 0..shadow_walk_max() {
-            let hit = self.intersect(&ray);
+        for si in 0..shadow_walk_max() {
+            let hit = self.intersect_shadow(&ray, si == 0);
             met += 1;
             // A volume on the way dims the sun by what its march lets through, not by the material's
             // transparency. gdb: the shadow ray through animatemat's fire ball (flags 0x10140, T 0) comes back

@@ -553,11 +553,12 @@ impl Object {
                     return None;
                 }
                 let sq = disc.sqrt();
+                let tmin = if SHADOW_T0.with(|c| c.get()) { 0.0 } else { 1e-4 };
                 let mut t = (-b - sq) / a;
-                if t < 1e-4 {
+                if t <= tmin {
                     t = (-b + sq) / a;
                 }
-                if t < 1e-4 || t > t_max {
+                if t <= tmin || t > t_max {
                     return None;
                 }
                 Some((t, (oc + d * t) / r))
@@ -646,11 +647,12 @@ impl Object {
                     return None;
                 }
                 let sq = disc.sqrt();
+                let tmin = if SHADOW_T0.with(|c| c.get()) { 0.0 } else { 1e-4 };
                 let mut t = (-b - sq) / a;
-                if t < 1e-4 {
+                if t <= tmin {
                     t = (-b + sq) / a;
                 }
-                if t < 1e-4 || t > t_max as f64 {
+                if t <= tmin || t > t_max as f64 {
                     return None;
                 }
                 Some((t as f32, ((oc + d * t) / r).as_vec3()))
@@ -1547,6 +1549,13 @@ thread_local! {
     /// (storm 94.43 % -> 94.55 % within 1 level); with the camera in doubles and its measured ray origin
     /// (Camera::ray64) storm goes 96.94 % -> 99.64 %, discogateway 98.11 -> 99.30, no scene worse.
     pub static RAY64: std::cell::Cell<Option<(Vec3, Vec3, glam::DVec3, glam::DVec3)>> = const { std::cell::Cell::new(None) };
+    /// Set for the first segment of a shadow ray from a surface: Bryce builds it with the range {0, tmax}
+    /// from hit + 1e-4·n (0x5e736e, docs/re-notes/shadow-inside.md 1.2), so a sphere met right away still
+    /// counts; our spheres otherwise drop roots under 1e-4 (local units). gdb, drsaved's Render to Disk
+    /// pixel (268, 378): its antialias sample (0.25, 0.75) meets the floor (y 0.0009765625) where Sphere 1
+    /// dips below it; the shadow ray to the red lamp enters the sphere 1e-4 on (ours missed it and lit the
+    /// spot, sample (1.1264, 0.3284, 0.1145); pixel 46 against Bryce's 29). REBORN_SHADOWTMIN keeps 1e-4.
+    pub static SHADOW_T0: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Set by Object::intersect when it solved in the lane: distance and world normal in doubles.
     static LAST64: std::cell::Cell<Option<(f64, glam::DVec3)>> = const { std::cell::Cell::new(None) };
     /// The last Scene::intersect's hit in the lane: object, f32 distance, hit point, normal, ray direction.
