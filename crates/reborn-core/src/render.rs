@@ -904,7 +904,7 @@ impl Scene {
         // tree probes (real/dtree_*.sh), to set ours beside real's ray by ray.
         let tree = crate::envflag::flag("REBORN_TRACETREE");
         if tree {
-            eprintln!("{}IN d{depth} o {:.6} dir {:.6}", "  ".repeat(depth as usize + 1), ray.o, ray.d);
+            eprintln!("{}IN d{depth} o {:.6} dir {:.6} lane {:?}", "  ".repeat(depth as usize + 1), ray.o, ray.d, crate::scene::ray64_of(ray));
         }
         let c = self.trace_surface(ray, depth, max_depth);
         if tree {
@@ -1075,6 +1075,7 @@ impl Scene {
         let ns64 = h64.filter(|_| !crate::envflag::flag("REBORN_BUMP32")).and_then(|h| {
             let b = crate::material::BUMP64.with(|c| c.take())?;
             let g = if h.3.as_vec3().dot(n) < 0.0 { -h.3 } else { h.3 };
+            if crate::envflag::flag("REBORN_REFLDEBUG") { eprintln!("ns64 g {g:?} b {b:?}"); }
             Some(if flipped { (g + b).normalize() } else { (g - b).normalize() })
         });
         let mut fuzzy: Option<(f32, Vec3)> = None;
@@ -1678,6 +1679,7 @@ impl Scene {
                 let lane = h64.map(|h| {
                     let g = if h.3.as_vec3().dot(n) < 0.0 { -h.3 } else { h.3 };
                     let nn = if (g.as_vec3() - rn).length() < 1e-4 { g } else if let Some(s64) = ns64.filter(|_| rn == ns) { s64 } else { rn.as_dvec3().normalize() };
+                    if crate::envflag::flag("REBORN_REFLDEBUG") { eprintln!("refl nn {nn:?} ns64 {ns64:?} rn {rn:?} p64 {:?}", h.2); }
                     (h.2, (h.4 - nn * (2.0 * h.4.dot(nn))).normalize())
                 });
                 let rd = lane.map_or(rd, |l| l.1.as_vec3());

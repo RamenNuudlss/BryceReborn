@@ -3367,7 +3367,9 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                             "C3dPlane" | "C3dDisc" => P::Plane,
                             _ => P::Other,
                         };
+                        crate::material::PLACE64.with(|c| c.set(x.hi));
                         mat.place_textures(m, t, blo, bhi, ps);
+                        crate::material::PLACE64.with(|c| c.set(None));
                         if crate::envflag::flag("REBORN_MATDEBUG") {
                             let md = |p: Option<u32>| p.and_then(|p| textures.get(&p)).map(|t| (t.mapping.mode, t.supported(), t.colour_known()));
                             eprintln!("{} ({c}): diff {:?} amb {:?} trans {:?} bump {:?} t={} a={} d={} refl={}", o.name, md(bm.diffuse_tex), md(bm.ambient_tex), md(bm.trans_tex), md(bm.bump_tex), bm.transparency, bm.ambience, bm.diffusion, bm.reflection);

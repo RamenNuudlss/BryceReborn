@@ -899,6 +899,12 @@ A + clamp(q², 0, 1)·(B − A). Both mixes now drive the diffuse and ambient co
   (tools/re/bumpcheck.py, examples/bumpval).
 - The texture hands the vector on unchanged for object and world mappings; other mappings use
   n.x·U + n.y·V (surface tangents).
+- The mixer 0x561540 reads the channel descriptor (slot pointers at +0/+4/+8, mode bits at +0xc,
+  amount at +0x10) and the per-texture records (+0x144 + 48·i: value at +0x150, vector at +0x158).
+  Mode &6: vector = A + (B − A)·w; &4: w = clamp(C's value, 0, 1) (constants 0 and 1 at 0x629640,
+  0x629660), &2: w = (0x380)² clamped. gdb, ui/real/bmix.sh, b3dboxanim (614, 290): slots
+  (3, 1, 2), A's vector (-0.0096554, 0.0218721, 0.0711311), B's (0, 0, 0) (its leopard component,
+  type 23, value 0.719213, is flat there), C's value 1, result 0.
 - The material (0x561540) mixes its bump slots' vectors with the colour mixer's weights, then
   normal' = normalize(normal − 20·bump·vector); material flag 0x10 also fades it with distance
   (not modelled). Texture point for object mapping: hit local point (±0.5 of the memory matrix)

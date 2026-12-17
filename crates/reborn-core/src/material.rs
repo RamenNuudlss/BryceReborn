@@ -46,6 +46,8 @@ thread_local! {
     /// The hit point in doubles when the ray is in the precision lane; texture spaces map it in place of
     /// its f32 rounding (only while it rounds to the point asked for).
     pub static P64: std::cell::Cell<Option<glam::DVec3>> = const { std::cell::Cell::new(None) };
+    /// The placement (to_local, origin) in doubles for the next `place_textures`, set by the importer.
+    pub static PLACE64: std::cell::Cell<Option<(glam::DMat3, glam::DVec3)>> = const { std::cell::Cell::new(None) };
 }
 
 /// Primitive kinds for parametric (u, v). Local points are in Bryce's [-1, 1] cube.
@@ -133,6 +135,13 @@ impl TexSpace {
     /// Build the placement the original renderer uses for this texture on an object
     /// with world = m * local + t and local bounds lo..hi.
     pub fn for_object(map: &crate::btexture::Mapping, m: glam::Mat3, t: Vec3, lo: Vec3, hi: Vec3, shape: ParamShape) -> Self {
+        // The object's placement in doubles, when the importer kept the record's (see Xform::hi): Bryce
+        // maps the hit point through its double matrices. gdb ray tree, discogateway pixel (149, 298)
+        // (dtree_any.sh, bvec14.sh): Sphere 1's bump component point (-0.505381465, -0.632398902,
+        // -1.881882866) for hit (-5.3771949345, 3.5099080901, -15.1586084111); ours through the f32
+        // matrix was off by 7e-7, which moved the bumped normal by 5e-8 and the mirror ray by 8e-8, and
+        // 550 units on, the water hit by 1e-2. REBORN_TEXPLACE32 keeps the f32 placement.
+        let (inv64, t64) = PLACE64.with(|c| c.get()).filter(|_| !crate::envflag::flag("REBORN_TEXPLACE32")).unwrap_or_else(|| (m.as_dmat3().inverse(), t.as_dvec3()));
         let r = map.rotation();
         // Bryce turns the point with the row-vector product p·R(q) (0x5c9360 builds R by rows, 0x5c8c00
         // multiplies), i.e. R(q)ᵀ·p; `rotation()` returns R(q)ᵀ's rows, so they are this matrix's rows.
@@ -151,22 +160,22 @@ impl TexSpace {
                 let ext = (hi - lo).as_dvec3();
                 let inv = |e: f64| if e == 0.0 { 1.0 } else { 1.0 / e };
                 let s = glam::DMat3::from_diagonal(f * glam::DVec3::new(inv(ext.x), inv(ext.y), inv(ext.z)));
-                let to_local = m.as_dmat3().inverse();
+                let to_local = inv64;
                 let a = s * rot * to_local;
-                TexSpace { a, b: off - a * t.as_dvec3(), flat: false, param: None, top: None, special: None }
+                TexSpace { a, b: off - a * t64, flat: false, param: None, top: None, special: None }
             }
             9 => {
                 // Object Top (0x560a1e): above the threshold (bounding-box bottom; a sphere's middle)
                 // the local (x, z) is placed, then normalised to the local box and clamped.
                 let (lo, hi) = (lo.as_dvec3(), hi.as_dvec3());
                 let thr = if shape == ParamShape::Sphere { 0.5 * (lo.y + hi.y) } else { lo.y };
-                let to_local = m.as_dmat3().inverse();
+                let to_local = inv64;
                 TexSpace {
                     a: glam::DMat3::from_diagonal(f) * rot,
                     b: off,
                     flat: false,
                     param: None,
-                    top: Some((to_local, t.as_dvec3(), lo, hi, thr, false)),
+                    top: Some((to_local, t64, lo, hi, thr, false)),
                     special: None,
                 }
             }
@@ -179,13 +188,13 @@ impl TexSpace {
                 // REBORN_NOMODE10: world space, as before.
                 let (lo, hi) = (lo.as_dvec3(), hi.as_dvec3());
                 let thr = if shape == ParamShape::Sphere { 0.5 * (lo.z + hi.z) } else { hi.z };
-                let to_local = m.as_dmat3().inverse();
+                let to_local = inv64;
                 TexSpace {
                     a: glam::DMat3::from_diagonal(f) * rot,
                     b: off,
                     flat: false,
                     param: None,
-                    top: Some((to_local, t.as_dvec3(), lo, hi, thr, true)),
+                    top: Some((to_local, t64, lo, hi, thr, true)),
                     special: None,
                 }
             }
@@ -215,8 +224,8 @@ impl TexSpace {
                 } else {
                     glam::DVec3::splat(2.0)
                 };
-                let to_local = glam::DMat3::from_diagonal(k) * m.as_dmat3().inverse();
-                TexSpace { a: glam::DMat3::from_diagonal(f) * rot, b: off, flat: false, param: Some((shape, to_local, t.as_dvec3())), top: None, special: None }
+                let to_local = glam::DMat3::from_diagonal(k) * inv64;
+                TexSpace { a: glam::DMat3::from_diagonal(f) * rot, b: off, flat: false, param: Some((shape, to_local, t64)), top: None, special: None }
             }
             // Modes 7 and 8 (docs/re-notes/mapping-modes-478.md, static decode of 0x560593..0x560842 and
             // 0x560847..0x560a19): the point is (u, v, 1)·R·diag(f) + O with no half. Mode 7: u, v are the
@@ -236,7 +245,7 @@ impl TexSpace {
                 flat: false,
                 param: None,
                 top: None,
-                special: Some((6, glam::DMat3::from_diagonal(glam::DVec3::splat(2.0)) * m.as_dmat3().inverse(), t.as_dvec3())),
+                special: Some((6, glam::DMat3::from_diagonal(glam::DVec3::splat(2.0)) * inv64, t64)),
             },
             7 | 8 if !map.picture && !crate::envflag::flag("REBORN_NOMODE78") => TexSpace {
                 a: glam::DMat3::from_diagonal(f) * rot,
@@ -244,7 +253,7 @@ impl TexSpace {
                 flat: false,
                 param: None,
                 top: None,
-                special: Some((map.mode as u8, glam::DMat3::from_diagonal(glam::DVec3::splat(2.0)) * m.as_dmat3().inverse(), t.as_dvec3())),
+                special: Some((map.mode as u8, glam::DMat3::from_diagonal(glam::DVec3::splat(2.0)) * inv64, t64)),
             },
             mode => {
                 // World space: scene units are 20.48 of the renderer's world units (empirical; unconfirmed).
@@ -450,7 +459,13 @@ impl ChanMix {
     /// Mixed bump vector (0x561540 mixes the slots' vectors with the colour mixer's weights).
     pub fn bump(&self, p: Vec3, n: Vec3) -> Vec3 {
         match self {
-            ChanMix::Value(a, b, c) => a.bump(p, n).lerp(b.bump(p, n), c.eval(p, n).0.clamp(0.0, 1.0)),
+            ChanMix::Value(a, b, c) => {
+                let (va, vb, cv) = (a.bump(p, n), b.bump(p, n), c.eval(p, n).0);
+                if crate::envflag::flag("REBORN_BUMPDEBUG") {
+                    eprintln!("bump mix a {va:?} b {vb:?} c {cv}");
+                }
+                va.lerp(vb, cv.clamp(0.0, 1.0))
+            }
             ChanMix::Alt(a, b, top) => {
                 let q = if *top != 0.0 { p.y / *top } else { 0.0 };
                 a.bump(p, n).lerp(b.bump(p, n), (q * q).clamp(0.0, 1.0))
