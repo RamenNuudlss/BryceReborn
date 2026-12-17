@@ -2732,6 +2732,9 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
     let mut cams: Vec<BrCamera> = Vec::new();
     // World centre of every placed object, by runtime pointer (targets of tracking links).
     let mut centres: HashMap<u32, Vec3> = HashMap::new();
+    // The same centres in the records' doubles where the placement keeps them (Xform::hi), for aiming
+    // a tracking camera in doubles.
+    let mut centres64: HashMap<u32, glam::DVec3> = HashMap::new();
     // Runtime pointer of each imported object (same order as `objects`).
     let mut object_ptrs: Vec<u32> = Vec::new();
     // Record pointers of the `wire_only` entries (hidden objects, then group boxes), for the
@@ -3415,6 +3418,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                     (if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }) & 0x80 != 0
                 };
                 centres.insert(o.ptr, x.origin);
+                centres64.insert(o.ptr, x.hi.map_or(x.origin.as_dvec3(), |h| h.1));
                 let ob = Object { csg, name: o.name.clone(), shape, material, xform: Some(x), light_box: square_solids.contains(&o.ptr), wire: family_colour(&o.data, le) };
                 // Hidden (the rule above): kept for the wireframe only, which still draws it.
                 // REBORN_WIRE_NOHIDDEN drops it altogether, as before.
@@ -3783,6 +3787,21 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                 if f != Vec3::ZERO {
                     c.fwd = f;
                     c.up = Vec3::Y;
+                    // The camera's doubles aimed the same way: from its double position at the target's
+                    // double centre. gdb, drsaved's Render to Disk pixel (453, 256) (real/dtree_any.sh): Bryce's
+                    // ray (0.21235931914720196, -0.37203390943300574, -0.9036007358359837) from
+                    // (-11.32493489009361, 10.161413627495763, 14.495466885076208), the record's double
+                    // position less 5e-6 / hy along the axis; ours, from the f32 aim, was 1e-7 off, and on
+                    // Sphere 1 the two bump components' values (0.2954391 / 0.2954378 in Bryce) swapped
+                    // order: a bright spike where Bryce is dark. REBORN_CAMTRACK32 drops the doubles as before.
+                    let t64 = track_links.iter().find(|(a, _)| *a == c.ptr).and_then(|(_, b)| centres64.get(b)).copied();
+                    if let (Some(h), Some(t64)) = (c.hi.as_mut(), t64.filter(|_| !crate::envflag::flag("REBORN_CAMTRACK32"))) {
+                        let f64d = (t64 - h.pos).normalize_or_zero();
+                        if f64d != glam::DVec3::ZERO {
+                            h.fwd = f64d;
+                            h.up = glam::DVec3::Y;
+                        }
+                    }
                     notes.push(format!("camera tracks an object at {:.2}", t));
                 }
             }

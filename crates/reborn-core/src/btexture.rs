@@ -417,7 +417,11 @@ impl Texture {
                 q = q.map(|v| v as f32 as f64);
             }
         }
+        let q_in = q;
         let raw = accumulate(pm, c.ntype, &mut q, c.mode, c.octaves, c.acc).unwrap_or(0.0);
+        if crate::envflag::flag("REBORN_COMPDEBUG") {
+            eprintln!("comp q {:.12?} type {} mode {} oct {} raw {:.12} -> {:.12}", q_in, c.ntype, c.mode, c.octaves, raw, filter(raw, &c.filter, g));
+        }
         (filter(raw, &c.filter, g), q)
     }
 
@@ -479,7 +483,7 @@ impl Texture {
             }
             let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] + 0.5 / (c.octaves as f64 + 1.0)).sqrt();
             if crate::envflag::flag("REBORN_BUMPDEBUG") {
-                eprintln!("bump comp v0 {v0:.5} d {d:?} oct {}", c.octaves);
+                eprintln!("bump comp v0 {v0:.12} d {d:?} oct {} q {:?}", c.octaves, warp(p));
             }
             (v0, d.map(|x| x / len))
         };

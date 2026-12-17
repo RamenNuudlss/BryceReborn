@@ -1059,7 +1059,7 @@ impl Material {
                 }
             };
             if crate::envflag::flag("REBORN_BUMPDEBUG") {
-                eprintln!("bump vec {g:.6} tp {:?}", space.apply(p));
+                eprintln!("bump vec {g:.6} tp {:?} p {:?} P64 {:?}", space.apply(p), p, P64.with(|c| c.get()));
             }
             BUMP64.with(|c| c.set(Some(if plain { g64 } else { g.as_dvec3() } * (b.amount * sgn) as f64)));
             return (n - g * b.amount * sgn).normalize_or_zero();
