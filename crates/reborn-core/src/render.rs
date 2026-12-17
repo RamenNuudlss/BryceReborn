@@ -597,8 +597,15 @@ impl Scene {
                 }
                 shadow_mark(&h, d, guard.0);
             }
-            travelled += h.t + 1e-3;
-            ray.o = ray.o + ray.d * (h.t + 1e-3);
+            // The next segment starts at the hit itself, its intersections from 1e-4 on, as Bryce's child
+            // shadow ray does. gdb ray tree, thelight's Render to Disk pixel (345, 167) (real/dtree_any.sh):
+            // the lamp's ray from (-30.794662, 39.115146, 57.434233) meets Mesh 1 at (-31.13675330,
+            // 39.71419168, 57.81719701), its child starts there and meets the mesh's other face 0.00048 on
+            // (-31.13716624, 39.71491474, 57.81765932): T 0.6441 x 0.6313 = 0.4065, tint (0.697, 0.751,
+            // 0.695); ours stepped 1e-3 past that face (T 0.679). REBORN_SHADOWSTEP1E3 keeps the 1e-3 step.
+            let step = if crate::envflag::flag("REBORN_SHADOWSTEP1E3") { 1e-3 } else { 0.0 };
+            travelled += h.t + step;
+            ray.o = ray.o + ray.d * (h.t + step);
             reached = true;
         }
         // Diagnostic, not Bryce's rule (thelight within 1 level 95.7 -> 79.9): REBORN_LAMPREACHFREE lets a lamp's
@@ -1487,7 +1494,7 @@ impl Scene {
             let tcol = if crate::envflag::flag("REBORN_NOSHADOWLERP") { tcol } else { tcol + (Vec3::ONE - tcol) * x };
             let tint = l.gel_tint(-ld) * tcol * l.mat_tint(p);
             if SHADE_PROBE.load(std::sync::atomic::Ordering::Relaxed) {
-                eprintln!("  light at {:.3}: nl {nl:.4} dist {:.4} tr {tr:.3} beam {beam:.3} fall {:.4} colour {:.4} tint {tint:.4} I {}", l.position, d2.sqrt(), l.falloff(d2), l.color, l.intensity);
+                eprintln!("  light ld {ld:?} ns {ns:?} p {p:?}"); eprintln!("  light at {:.3}: nl {nl:.4} dist {:.4} tr {tr:.3} beam {beam:.3} fall {:.4} colour {:.4} tint {tint:.4} I {}", l.position, d2.sqrt(), l.falloff(d2), l.color, l.intensity);
             }
             if !blocked {
                 // A parallel light (Bryce's C3dCubeLight) still falls off with the distance from its centre:
