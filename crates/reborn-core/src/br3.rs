@@ -3813,6 +3813,18 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                         c.pos = t;
                         c.fwd = (m * c.fwd).normalize_or_zero();
                         c.up = (m * c.up).normalize_or_zero();
+                        // The same in doubles: the parent's double frame on the record's double camera.
+                        // gdb ray tree, eteggs's Render to Disk pixel (232, 284) (real/dtree_any.sh):
+                        // Bryce's ray from (-3.5330198901, 2.4469446280, -8.0937071767) along
+                        // (0.3093130377, -0.0916300636, 0.9465354595) misses Sphere 4 (an intersect
+                        // member) and meets the egg at t 16.09; ours, through the f32 frame, started
+                        // 1.8e-7 off, grazed the sphere and shaded it bright. REBORN_CAMPARENT32 keeps it.
+                        if let Some(h) = c.hi.as_mut().filter(|_| !crate::envflag::flag("REBORN_CAMPARENT32")) {
+                            let (m64, t64) = groups.to_world64(c.ptr, glam::DMat3::IDENTITY, h.pos);
+                            h.pos = t64;
+                            h.fwd = (m64 * h.fwd).normalize_or_zero();
+                            h.up = (m64 * h.up).normalize_or_zero();
+                        }
                         notes.push(format!("camera linked to an object, at {:.2} (parent frame {:.3?})", c.pos, m));
                     }
                 }
