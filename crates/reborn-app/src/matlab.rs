@@ -366,7 +366,7 @@ impl MatLab {
             m.bump = base.bump.clone();
         } else if bump > 0.01 {
             let amount = if bump_tex.is_some() { bump * 0.3 } else { (bump * 0.15).min(0.6) };
-            m.bump = Some(reborn_core::material::Bump { amount, scale: 1.0, tex: bump_tex, exact: false, mix: None, cube_local: None });
+            m.bump = Some(reborn_core::material::Bump { amount, scale: 1.0, tex: bump_tex, exact: false, mix: None, cube_local: None, mix_off: [false; 2] });
         } else {
             m.bump = None;
         }

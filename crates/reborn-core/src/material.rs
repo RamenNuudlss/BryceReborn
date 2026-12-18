@@ -354,6 +354,8 @@ pub struct Bump {
     /// kairock: hit+0x30 is (1,0,0) on both x faces), so the bump is applied to the inward normal on
     /// the negative faces before the normal is turned towards the viewer.
     pub cube_local: Option<glam::Mat3>,
+    /// Mix slots A and B whose texture carries no bump vector (see the importer's bump_shared).
+    pub mix_off: [bool; 2],
 }
 
 #[derive(Clone)]
@@ -458,17 +460,23 @@ pub enum ChanMix {
 impl ChanMix {
     /// Mixed bump vector (0x561540 mixes the slots' vectors with the colour mixer's weights).
     pub fn bump(&self, p: Vec3, n: Vec3) -> Vec3 {
+        self.bump_off(p, n, [false; 2])
+    }
+    /// The mixed bump vector with slots A / B (`off`) contributing no vector.
+    pub fn bump_off(&self, p: Vec3, n: Vec3, off: [bool; 2]) -> Vec3 {
+        let sb = |s: &MixSrc, o: bool| if o { Vec3::ZERO } else { s.bump(p, n) };
         match self {
             ChanMix::Value(a, b, c) => {
-                let (va, vb, cv) = (a.bump(p, n), b.bump(p, n), c.eval(p, n).0);
+                let (va, vb, cv) = (sb(a, off[0]), sb(b, off[1]), c.eval(p, n).0);
                 if crate::envflag::flag("REBORN_BUMPDEBUG") {
-                    eprintln!("bump mix a {va:?} b {vb:?} c {cv}");
+                    let id = if let MixSrc::Proc((t, _, _)) = b { Some(t.raw.iter().enumerate().fold(0u64, |h, (i, &x)| h.wrapping_mul(1099511628211).wrapping_add(x as u64 ^ i as u64))) } else { None };
+                    eprintln!("bump mix a {va:?} b {vb:?} c {cv} bid {id:?}");
                 }
                 va.lerp(vb, cv.clamp(0.0, 1.0))
             }
             ChanMix::Alt(a, b, top) => {
                 let q = if *top != 0.0 { p.y / *top } else { 0.0 };
-                a.bump(p, n).lerp(b.bump(p, n), (q * q).clamp(0.0, 1.0))
+                sb(a, off[0]).lerp(sb(b, off[1]), (q * q).clamp(0.0, 1.0))
             }
         }
     }
@@ -920,7 +928,7 @@ impl Material {
             transparency: 0.0,
             ior: 1.33,
             fresnel: true,
-            bump: Some(Bump { amount: 0.05, scale: 6.0, tex: None, exact: false, mix: None, cube_local: None }),
+            bump: Some(Bump { amount: 0.05, scale: 6.0, tex: None, exact: false, mix: None, cube_local: None, mix_off: [false; 2] }),
             min_reflect: 0.35,
             ..Self::base(Texture::Solid(Vec3::new(0.02, 0.10, 0.16)))
         }
@@ -932,7 +940,7 @@ impl Material {
 
     pub fn mountain(min_y: f32, max_y: f32) -> Self {
         Material {
-            bump: Some(Bump { amount: 0.25, scale: 3.0, tex: None, exact: false, mix: None, cube_local: None }),
+            bump: Some(Bump { amount: 0.25, scale: 3.0, tex: None, exact: false, mix: None, cube_local: None, mix_off: [false; 2] }),
             ..Self::base(Texture::Altitude {
                 stops: vec![
                     (0.00, Vec3::new(0.62, 0.55, 0.40)),
@@ -1034,7 +1042,7 @@ impl Material {
             None => 1.0,
         };
         if let (true, Some(mx)) = (b.exact, &b.mix) {
-            return (n - mx.bump(p, n) * b.amount * sgn).normalize_or_zero();
+            return (n - mx.bump_off(p, n, b.mix_off) * b.amount * sgn).normalize_or_zero();
         }
         if let (true, Some((tex, perm, space))) = (b.exact, &b.tex) {
             // The texture's bump vector (verified against Bryce's evaluator, tools/re/bumpcheck.py)

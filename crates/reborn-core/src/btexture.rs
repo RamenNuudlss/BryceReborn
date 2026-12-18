@@ -148,6 +148,8 @@ pub struct Texture {
     pub mapping: Mapping,
     /// The texture record's name (the Materials Lab tray shows it), empty when not known.
     pub name: String,
+    /// The file record (for comparing textures by content).
+    pub raw: Vec<u8>,
 }
 
 /// Texture placement stored ahead of the evaluator block (renderer routine 0x55f440).
@@ -291,6 +293,7 @@ impl Texture {
             .collect();
         let comps_first: Component = comps[0].clone();
         Some(Texture {
+            raw: Vec::new(),
             ncomp: ncomp as usize,
             outputs: r.i(4),
             blend: [r.i(8), r.i(0xc)],

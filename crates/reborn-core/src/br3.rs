@@ -856,6 +856,21 @@ struct BrMaterial {
     /// Specular colour channel: its three texture slots and selector word.
     spec_slots: ([Option<u32>; 3], u32),
     bump_slots: ([Option<u32>; 3], u32),
+    /// Texture pointers of the channels before the bump channel. Bryce's material keeps one texture
+    /// list for all channels (+0x378) and prepares its entries with their bump words cleared (0x568100
+    /// calls 0x5a5600 with 0, which zeroes comp+4 at 0x5a566c); only the bump channel's own A and B
+    /// objects (+0x2d0, +0x2d4) are prepared with 1. The mixer reads each slot's vector from the list
+    /// entry, so a bump slot B whose texture equals another channel's (a different record with the same
+    /// texture block, bump words and last word aside) mixes in that entry's vector, none. gdb
+    /// (ui/real/bmix2.sh): b3dboxanim's Terrain 10, pixel (614, 290): bump slots (list 3, 1, 2), entry
+    /// 3 = +0x2d0 with bump words (4, 4, 4), entry 1 (0x2535f68) is not +0x2d4 (0x25371b0) and has
+    /// (0, 0, 0), so B's vector is 0 and the mixed vector 0 at w 1; the bump channel's B record differs
+    /// from the colour channel's only in the bump words and the last word. At (369, 402) another terrain's
+    /// B also differs at block +0x384.. and has its own entry 4 with bump words (4, 0, 4). kairock (86,
+    /// 277): the bump and colour channels share the records, entries 0 and 1 are +0x2d0 and +0x2d4.
+    /// Slot A always had its own entry (b3dboxanim's equals the colour channel's record and is entry
+    /// 3). REBORN_BUMPSHARED keeps every slot's vector.
+    bump_earlier: Vec<u32>,
     /// Texture driving the bump channel.
     bump_tex: Option<u32>,
     ambient_tex: Option<u32>,
@@ -988,6 +1003,12 @@ fn read_material(d: &[u8]) -> Option<BrMaterial> {
         ambient_slots: slots(MAT_AMBIENT_C - 28),
         spec_slots: slots(MAT_SPECULAR_C - 28),
         bump_slots: slots(MAT_VALUES + 40 * 5 - 28),
+        bump_earlier: [MAT_DIFFUSE_C, MAT_AMBIENT_C, MAT_SPECULAR_C, MAT_SPECULAR_C + 56, MAT_TRANS_C]
+            .into_iter()
+            .chain((0..5).map(|j| MAT_VALUES + 40 * j))
+            .flat_map(|b| slots(b - 28).0)
+            .flatten()
+            .collect(),
         bump_tex: tex_ptr(MAT_VALUES + 40 * 5 - 28),
         ambient_tex: tex_ptr(MAT_AMBIENT_C - 28),
         trans_tex: tex_ptr(MAT_VALUES + 40 * 3 - 28),
@@ -1294,6 +1315,29 @@ impl BrMaterial {
             let exact = tex.is_some() && !crate::envflag::flag("REBORN_OLDBUMP");
             let amount = if exact { self.bump * 20.0 } else if tex.is_some() { self.bump * k } else { (self.bump * 0.15).min(0.6) };
             // Two- or three-slot bump channels mix the slots' vectors like the colour mixer.
+            let mix_off = [0, 1].map(|k| {
+                if k == 0 {
+                    return false;
+                }
+                let Some(t) = self.bump_slots.0[k].and_then(|p| textures.get(&p)) else { return false };
+                let by_name = std::env::var("REBORN_SHARERULE").as_deref() == Ok("name");
+                let same = |e: &crate::btexture::Texture| {
+                    if by_name {
+                        return e.name == t.name;
+                    }
+                    // From the texture block on, the components' bump words (c+4) aside.
+                    let skip = |i: usize| [0x50usize, 0x160, 0x270].iter().any(|&c| (0x1f8 + c + 4..0x1f8 + c + 8).contains(&i));
+                    let end = if std::env::var("REBORN_SHARERULE").as_deref() == Ok("comps") { (0x1f8 + 0x380).min(t.raw.len()) } else { (0x1f8 + 0x41c).min(t.raw.len()) };
+                    e.raw.len() == t.raw.len() && (0x1f8..end).all(|i| skip(i) || e.raw[i] == t.raw[i])
+                };
+                let own = self.bump_slots.0[k];
+                let hit = !self.bump_earlier.iter().any(|p| Some(*p) == own) && self.bump_earlier.iter().filter_map(|p| textures.get(p)).any(|e| same(e));
+                if crate::envflag::flag("REBORN_SHAREDEBUG") {
+                    let best = self.bump_earlier.iter().filter_map(|p| textures.get(p)).map(|e| (0..e.raw.len().min(t.raw.len())).filter(|&i| e.raw[i] != t.raw[i]).collect::<Vec<_>>()).min_by_key(|d| d.len());
+                    eprintln!("bump slot {k} shared {hit} earlier {} tex {} id {:?} best {:?}", self.bump_earlier.len(), t.name, t.raw.iter().enumerate().fold(0u64, |h, (i, &x)| h.wrapping_mul(1099511628211).wrapping_add(x as u64 ^ i as u64)), best.map(|d| d.into_iter().take(16).collect::<Vec<_>>()));
+                }
+                hit && !crate::envflag::flag("REBORN_BUMPSHARED")
+            });
             let mix = perm.filter(|_| exact && !crate::envflag::flag("REBORN_NOBUMPMIX")).and_then(|perm| {
                 let (sl, sel) = self.bump_slots;
                 let src = |k: usize| -> Option<crate::material::MixSrc> {
@@ -1312,7 +1356,7 @@ impl BrMaterial {
                     _ => None,
                 }
             });
-            m.bump = Some(crate::material::Bump { amount, scale: 1.0, tex, exact, mix, cube_local: None });
+            m.bump = Some(crate::material::Bump { amount, scale: 1.0, tex, exact, mix, cube_local: None, mix_off });
         }
         m
     }
@@ -2509,6 +2553,7 @@ pub fn preset_material(bytes: Vec<u8>, id: u32) -> Option<Material> {
     for o in raw.iter().filter(|o| o.class == "C3dTexture" && o.data.len() >= 4) {
         if let Some(mut t) = crate::btexture::Texture::parse(&o.data, o.data[0] == 1) {
             t.name = o.name.clone();
+            t.raw = o.data.clone();
             textures.insert(o.ptr, Arc::new(t));
         }
     }
@@ -2783,6 +2828,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
             let le = o.data[0] == 1;
             if let Some(mut t) = crate::btexture::Texture::parse(&o.data, le) {
                 t.name = o.name.clone();
+                t.raw = o.data.clone();
                 if crate::envflag::flag("REBORN_SLOTDEBUG") {
                     eprintln!("texture {:#x} {} mapping {:?}", o.ptr, o.name, t.mapping);
                 }

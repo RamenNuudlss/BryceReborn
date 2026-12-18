@@ -104,6 +104,7 @@ pub fn default_component() -> Component {
 /// A new one-component texture placed in object space (for objects without a texture).
 pub fn new_texture() -> Texture {
     Texture {
+        raw: Vec::new(),
         ncomp: 1,
         outputs: 2,
         blend: [0, 0],
