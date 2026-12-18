@@ -1042,7 +1042,11 @@ impl Material {
             None => 1.0,
         };
         if let (true, Some(mx)) = (b.exact, &b.mix) {
-            return (n - mx.bump_off(p, n, b.mix_off) * b.amount * sgn).normalize_or_zero();
+            let r = (n - mx.bump_off(p, n, b.mix_off) * b.amount * sgn).normalize_or_zero();
+            if crate::envflag::flag("REBORN_BUMPDEBUG") {
+                eprintln!("bump mixed p {p:?} n {n:?} sgn {sgn} -> {r:?}");
+            }
+            return r;
         }
         if let (true, Some((tex, perm, space))) = (b.exact, &b.tex) {
             // The texture's bump vector (verified against Bryce's evaluator, tools/re/bumpcheck.py)

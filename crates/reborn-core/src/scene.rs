@@ -32,6 +32,10 @@ thread_local! {
     static TERRAIN_FRONT: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     /// The hit triangle's geometric normal in the terrain's local frame (upper side).
     static TERRAIN_GEO: std::cell::Cell<Option<Vec3>> = const { std::cell::Cell::new(None) };
+    /// The nearest hit's triangle in the walk's lattice frame (not set for a mirrored hit).
+    static TERRAIN_TRI: std::cell::Cell<Option<[Vec3; 3]>> = const { std::cell::Cell::new(None) };
+    /// The triangles of `all_hits`' crossings, in order.
+    static TERRAIN_TRIS: std::cell::RefCell<Vec<[Vec3; 3]>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Grid units per box width. Bryce's heightfield vertex i sits at local x = -128 + i of its
@@ -158,6 +162,7 @@ impl TerrainShape {
     /// Intersect a world ray: walk the grid cells the ray crosses (2D DDA) and
     /// test the two triangles in each.
     fn intersect(&self, ray: &Ray, t_max: f32) -> Option<(f32, Vec3)> {
+        TERRAIN_TRI.with(|c| c.set(None));
         let a = self.intersect_impl(ray, t_max, None);
         if !self.mirror {
             return a;
@@ -172,6 +177,7 @@ impl TerrainShape {
                 Some(a)
             }
             (_, Some(b)) => {
+                TERRAIN_TRI.with(|c| c.set(None));
                 TERRAIN_GEO.with(|f| f.set(f.get().map(|g| Vec3::new(g.x, -g.y, g.z))));
                 Some((b.0, Vec3::new(b.1.x, -b.1.y, b.1.z)))
             }
@@ -185,6 +191,46 @@ impl TerrainShape {
         }
     }
 
+    /// The last hit's distance re-solved in doubles on the walk's triangle, for a local ray in doubles.
+    /// Bryce walks the lattice in doubles: gdb ray tree, eteggs's Render to Disk pixel (232, 319)
+    /// (real/dtree_any.sh): its camera ray meets Terrain 4 at (-1.3135155145, 0.3807976775, 7.5373180433);
+    /// ours, solved in single precision on the same triangle (same normal), at z 7.537305, 1.3e-5 further,
+    /// and its reflections and the antialiasing flag went another way. REBORN_TERRT32 keeps the f32 t.
+    fn refine64(&self, o: glam::DVec3, d: glam::DVec3) -> Option<(f64, Vec3)> {
+        self.refine64_on(TERRAIN_TRI.with(|f| f.get())?, o, d)
+    }
+
+    fn refine64_on(&self, tri: [Vec3; 3], o: glam::DVec3, d: glam::DVec3) -> Option<(f64, Vec3)> {
+        if crate::envflag::flag("REBORN_TERRT32") {
+            return None;
+        }
+        let [a, b, c] = tri;
+        let g = grid_scale(self.field.res) as f64;
+        let scale = glam::DVec3::new(g / self.size.x as f64, 1.0 / self.size.y as f64, g / self.size.z as f64);
+        let (o, d) = ((o - self.min.as_dvec3()) * scale, d * scale);
+        let (a, b, c) = (a.as_dvec3(), b.as_dvec3(), c.as_dvec3());
+        let n = (b - a).cross(c - a);
+        let dn = d.dot(n);
+        if dn == 0.0 {
+            return None;
+        }
+        let t = (a - o).dot(n) / dn;
+        if !t.is_finite() {
+            return None;
+        }
+        // The smoothed normal at the double hit point, as the walk blends it (0x5dec50..0x5ded46): near a
+        // ridge single precision moves it by 3e-4 (eteggs (113, 319): Bryce's (-0.4445497, 0.8954250,
+        // 0.0242809), ours from the f32 point (-0.4446134, 0.8954019, 0.0239695)).
+        let q = o + d * t;
+        let (ux, uz) = (a.x.min(b.x).min(c.x) as usize, a.z.min(b.z).min(c.z) as usize);
+        let (fx, fz) = ((q.x - ux as f64).clamp(0.0, 1.0), (q.z - uz as f64).clamp(0.0, 1.0));
+        let v = |x: usize, z: usize| self.vnormal(x, z).as_dvec3();
+        let bl = ((v(ux, uz) * (1.0 - fx) + v(ux + 1, uz) * fx) * (1.0 - fz) + (v(ux, uz + 1) * (1.0 - fx) + v(ux + 1, uz + 1) * fx) * fz).normalize_or_zero();
+        let nl = glam::DVec3::new(bl.x * g, bl.y * 65535.0, bl.z * g);
+        let nw = glam::DVec3::new(nl.x / self.size.x as f64, nl.y / self.size.y as f64, nl.z / self.size.z as f64).normalize();
+        Some((t, nw.as_vec3()))
+    }
+
     /// The ray mirrored in the lattice's floor altitude (`mirror`).
     fn mirrored(&self, ray: &Ray) -> Ray {
         let ym = self.min.y + self.clip.0 * self.size.y;
@@ -195,8 +241,28 @@ impl TerrainShape {
     /// all-hits routine for a terrain as a boolean member (0x5543d0: the line clipped to the box, every
     /// triangle crossing collected, a hit whose t equals the previous one's skipped, sorted).
     pub fn all_hits(&self, ray: &Ray) -> Vec<(f32, Vec3, Vec3)> {
+        self.all_hits64(ray, None)
+    }
+
+    /// `all_hits`, each crossing's distance re-solved in doubles on its triangle from the local ray in
+    /// doubles `r64` (see `refine64`).
+    pub fn all_hits64(&self, ray: &Ray, r64: Option<(glam::DVec3, glam::DVec3)>) -> Vec<(f32, Vec3, Vec3)> {
         let mut v = Vec::new();
+        TERRAIN_TRIS.with(|f| f.borrow_mut().clear());
         self.intersect_impl(ray, f32::INFINITY, Some(&mut v));
+        if let Some((o, d)) = r64 {
+            let tris = TERRAIN_TRIS.with(|f| std::mem::take(&mut *f.borrow_mut()));
+            if tris.len() == v.len() {
+                for (h, tri) in v.iter_mut().zip(tris) {
+                    if let Some((t, n)) = self.refine64_on(tri, o, d).filter(|r| (r.0 - h.0 as f64).abs() < 1e-3) {
+                        h.0 = t as f32;
+                        if !crate::envflag::flag("REBORN_TERRN32") && !crate::envflag::flag("REBORN_TERRNORMOLD") {
+                            h.1 = n;
+                        }
+                    }
+                }
+            }
+        }
         if self.mirror {
             let mut m = Vec::new();
             self.intersect_impl(&self.mirrored(ray), f32::INFINITY, Some(&mut m));
@@ -329,10 +395,12 @@ impl TerrainShape {
                                 geo = -geo;
                             }
                             if let Some(v) = all.as_deref_mut() {
+                                TERRAIN_TRIS.with(|f| f.borrow_mut().push([a, b, c]));
                                 v.push((t, nw, (geo * scale).normalize()));
                                 continue;
                             }
                             best = Some((t, nw));
+                            TERRAIN_TRI.with(|f| f.set(Some([a, b, c])));
                             TERRAIN_FRONT.with(|f| f.set(Some(geo.dot(d) < 0.0)));
                             TERRAIN_GEO.with(|f| f.set(Some((geo * scale).normalize())));
                         }
@@ -531,7 +599,16 @@ impl Object {
                 // Ray parameter t is preserved because the direction is not renormalised.
                 let local = Ray { o: x.to_local * (ray.o - x.origin), d: x.to_local * ray.d };
                 let (t, n) = self.intersect_local(&local, t_max)?;
-                Some((t, (x.to_local.transpose() * n).normalize()))
+                let nw = (x.to_local.transpose() * n).normalize();
+                if let (Shape::Terrain(ts), Some((ro, rd))) = (&self.shape, r64) {
+                    let tl = x.to_local.as_dmat3();
+                    if let Some((t64, n64)) = ts.refine64(tl * (ro - x.origin.as_dvec3()), tl * rd).filter(|r| (r.0 - t as f64).abs() < 1e-3) {
+                        let nw = if crate::envflag::flag("REBORN_TERRN32") || crate::envflag::flag("REBORN_TERRNORMOLD") { nw } else { (x.to_local.transpose() * n64).normalize() };
+                        LAST64.with(|l| l.set(Some((t64, nw.as_dvec3()))));
+                        return Some((t64 as f32, nw));
+                    }
+                }
+                Some((t, nw))
             }
         }
     }
@@ -1925,11 +2002,14 @@ impl Scene {
             let hits: Vec<(f32, Vec3, Vec3)> = match &o.xform {
                 Some(x) => {
                     let tt = x.to_local.transpose();
-                    t.all_hits(&Ray { o: x.to_local * (ray.o - x.origin), d: x.to_local * ray.d }).into_iter().map(|(t, n, g)| (t, (tt * n).normalize(), (tt * g).normalize())).collect()
+                    let tl64 = x.to_local.as_dmat3();
+                    let r64 = ray64_of(ray).map(|(ro, rd)| (tl64 * (ro - x.origin.as_dvec3()), tl64 * rd));
+                    t.all_hits64(&Ray { o: x.to_local * (ray.o - x.origin), d: x.to_local * ray.d }, r64).into_iter().map(|(t, n, g)| (t, (tt * n).normalize(), (tt * g).normalize())).collect()
                 }
                 None => t.all_hits(ray),
             };
             CSG_GEO.with(|c| c.borrow_mut().extend(hits.iter().map(|h| (i, h.0, h.2))));
+            if crate::envflag::flag("REBORN_CSGDEBUG") { eprintln!("  terr hits {:?}", hits); }
             return hits.into_iter().map(|(t, n, _)| (t, n)).collect();
         }
         // Cylinders and cones list all their crossings in one pass too: the walk below re-intersects 1e-4
@@ -2021,7 +2101,7 @@ impl Scene {
         let tmin = 1e-4 / ray.d.length().max(1e-9);
         if crate::envflag::flag("REBORN_CSGDEBUG") {
             for e in &pos {
-                eprintln!("  csg {g:#x}: t {:.5} k {} owner {} n {:.3}", e.t, e.k, self.objects[e.owner].name, e.n);
+                eprintln!("  csg {g:#x}: t {:.5} k {} owner {} n {:?}", e.t, e.k, self.objects[e.owner].name, e.n);
             }
         }
         pos.iter().find(|e| e.t > tmin && e.t < t_max).map(|e| self.csg_hit(ray, e))

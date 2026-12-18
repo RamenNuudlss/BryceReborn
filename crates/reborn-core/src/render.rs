@@ -1674,6 +1674,7 @@ impl Scene {
                 let away = ns.dot(ray.d) > 0.0 && !crate::envflag::flag("REBORN_AWAYREFL");
                 let rn = if below { g } else if away { n } else { ns };
                 let rd = reflect(ray.d, rn).normalize();
+                if crate::envflag::flag("REBORN_REFLDEBUG") { eprintln!("refl32 n {n:?} ns {ns:?} g {g:?} rn {rn:?} below {below} away {away} geo {:?}", hit.geo); }
                 // In the lane the mirror direction is worked in doubles, from the double normal when the
                 // normal used is the geometric one.
                 let lane = h64.map(|h| {
