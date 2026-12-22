@@ -1174,7 +1174,20 @@ impl Camera {
         let t = (fov * 0.5).tan();
         let (mut hx, mut hy) = if self.fov_horizontal && !crate::envflag::flag("REBORN_FOVDIAG") {
             let hx = (fov * 0.4).tan();
-            (hx, hx / aspect)
+            // Bryce keeps the image plane's extents in single precision: 0x52e15b..0x52e192 stores
+            // f32(1e-5 * w / h) and f32(1e-5) (constant 1e-5 at 0x627b98, times the camera's +0xb38),
+            // and 0x52e195..0x52e1b9 divides the half width by tan(0.4 fov) in doubles. So hx is
+            // tan(0.4 fov) and hy is hx * f32(1e-5) / f32(1e-5 * aspect): at 4:3, 2.274e-8 of itself
+            // short of hx / aspect. Bryce's camera rays projected on the camera's axes (real/dtree_any.sh)
+            // agree: discogateway (470, 303) and (149, 298) vertical offsets 2.29e-8 and 2.26e-8 short,
+            // sky_m9_e5 (257, 194) 2.28e-8, horizontal ones to 1e-11. At discogateway (470, 303) the
+            // 2e-9 in the ray reached the water 231 units on, 1.6e-4 off. REBORN_HY64 keeps hx / aspect.
+            let hy = if crate::envflag::flag("REBORN_HY64") {
+                hx / aspect
+            } else {
+                hx * ((1e-5f64 as f32) as f64 / ((1e-5 * aspect) as f32) as f64)
+            };
+            (hx, hy)
         } else if self.fov_horizontal {
             let a = if crate::envflag::flag("REBORN_FOV43") { 4.0 / 3.0 } else { aspect };
             let diag = (1.0 + a * a).sqrt();
