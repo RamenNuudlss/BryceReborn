@@ -1167,8 +1167,8 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
   presses and every one adds. The box and handles are drawn over unselected lights as well
   (real/ml5 s5: the box's faint edge crosses the lights' yellow; 105 pixels before).
   REBORN_LIGHT_SINGLE, REBORN_SELA_NOLIGHTS, REBORN_WIRE_HANDLES_SELLIGHT.
-  Not done: moving, resizing and the other edits do not reach the lights of such a
-  selection; Shift and a click on a light.
+  Not done: Shift and a click on a light. (Moving and the other edits: see "Edits reach
+  lights" at the end.)
   A file's lights behave the same. Real duck saved with a spotlight and a square spotlight
   and opened again (real/fl1): Tab over and over gives Sphere 1, Water Plane 1, Mesh 2,
   Spotlight 1, Square Spotlight 1, Mesh 1 (s1..s6), the lights where their records stand
@@ -1987,7 +1987,7 @@ REBORN_NOUNGROUPSAVE: not written.
 - **Motion paths.** A selected object animated in the file shows its path (real/sel_
   animatetutorcompleted: the bouncing ball): a grey curve drawn like an object line (85 at half
   opacity) and a 3 x 3 pure blue square at each key. Ours samples the object's position from the
-  first to the last key (64 steps plus the keys, one file import each, cached until the next
+  first to the last key (20 steps from key to key, one file import each, cached until the next
   edit) and its key squares land on real's (all six). The Animation tab's "never" hides it.
   REBORN_NOMOTIONPATH: none.
 
@@ -3482,3 +3482,56 @@ and were exact already. REBORN_FORM_OKBLEND: blended always.
 - Checked and matching real: Select All's "4 objects" on duck (real/selall), the Terrain
   Editor's Invert with its clipped white block preview (real/terinv), the Sky&Fog options menu and
   Environmental Attributes tabs, the native File / Edit / Objects / Help menus.
+
+## Edits reach lights, and stay when the time changes (2026-12-22)
+
+- **Lights are moved, turned, resized, landed, copied, cut, pasted and duplicated** like objects,
+  alone or with objects. Real duck with a new radial light, against ours (pixels more than 16
+  off): arrow and page keys (real/lm1 s1..s4) 0, a drag (real/lm2 s4) 0, Select All moved
+  (real/lm3) 0, a 30 degree turn (real/lm8 s5) 0. Landed (real/lm5 s2) 48, thin lines of the ball
+  less than a pixel off, not explained. A radial light's selection box stays upright when the
+  light is turned (real/lm8 s5). REBORN_LIGHT_NOEDIT, REBORN_LIGHTBOX_OWN.
+- **Saved:** a moved file light, a turned and resized new spotlight and the Light Lab's colour,
+  intensity, falloff and softness go into the file; the spotlight opens in the original 1 pixel
+  from ours (real/lq2, first run). REBORN_LIGHT_NOLABSAVE.
+- **Time:** what was moved stays moved when the time changes, and new lights stay. An object the
+  file animates keeps the change at the key it was made at and is back on the file's path at the
+  next one, its key's blue square moved with it: real duck's skull and a new light moved at time 0,
+  then the last frame and the first (real/lm6 s5..s7): the document is 0 pixels off in all three.
+  The last frame is the animation's 20.05 s, which the readout shows as 20.00. Between two keys
+  ours fades the change evenly; the original's curve there is not captured.
+  REBORN_TIME_RESET, REBORN_MOTION_FILEKEYS.
+- **Paste empties the status text** as Duplicate does (real/lm5 s6). REBORN_DUP_INFO.
+- **Cubes and pyramids made here and then resized or turned were saved half their size.** Every
+  kind of the Create palette was made, moved, resized, stretched, turned, saved and opened again
+  (31 kinds, 6 edits): the wireframes are now the same. REBORN_NEWCUBE_HALF.
+- **Known, not done:** lights cannot be keyed; the velocity curve (ease) is not saved.
+
+## Animation keys, Document Setup and the time in the file (2026-12-22)
+
+- **An object moved at another time gets a key by itself**, only in the track that changed, and
+  the keys are saved (`objkeys.rs`). Real duck with a new sphere moved at the end (real/kk5) and
+  the skull moved at 0 and at the end (real/kk1, kk4): the document 0 pixels off in every step,
+  the saved position tracks the same numbers. Real/kk4's file has one key more at the end than
+  ours, the same time twice. REBORN_NOOBJKEYS, REBORN_NOKEYSAVE.
+- **Previous / Next Keyframe** go along the selection's keys, or to the end when there are no more
+  (real/kk4, kk5); with nothing selected the original stops with a program error (real/kk6) and
+  ours does nothing. The square button stops ("Stop" is its help). REBORN_VCR_FRAMES,
+  REBORN_STOP_AUTOKEY.
+- **The motion path** is drawn with 20 steps from key to key, pales with the distance, lies just
+  under its own object and over the rest, and has a ground shadow: animatetutorcompleted
+  (real/ap1) 1530 -> 7 pixels off in the document. REBORN_MOTION_64, REBORN_MOTION_CURVELATE,
+  REBORN_MOTION_NOSHADOW.
+- **What a click changed puts the document's status text up** over the button's help (real/kk4
+  s2). REBORN_HELP_STAYS.
+- **Saving away from time 0** wrote linked objects in the wrong place: the file was read at 0 and
+  the scene stood at another time. Each record now gets the pose of the current time and the keys
+  stay, as in the original's file (real/tsv, opened again in real/tso: ours 0 off).
+  REBORN_SAVE_ATZERO.
+- **Document Setup and Animation Setup are saved:** size, render size, antialiasing, Report Render
+  Time, duration, frame rate, current time and range (`br3::save_doc`), word for word the
+  original's (real/dsv, aa1, aa2, asv, tsv). Repeat and Frame Count are not in the file. Ticking
+  AntiAliasing picks Normal, and Superfine is kept. REBORN_DOC_NOSAVE, REBORN_DSET_AAOLD.
+- **A new terrain or lattice saved from a scene without a plain one** took its template's shear key
+  along and came back slanted, in the original too; the key is now zero. 31 kinds and 6 edits:
+  wireframe and render the same after opening again. REBORN_NEWREC_SHEAR.

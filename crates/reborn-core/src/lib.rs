@@ -17,6 +17,7 @@ pub mod btexture;
 pub mod labthumbs;
 pub mod picture;
 pub mod noise;
+pub mod objkeys;
 pub mod render;
 pub mod scene;
 pub mod sky;

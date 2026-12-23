@@ -99,7 +99,7 @@ Element names are Bryce's own internal identifiers.
 | skyfogpalette | randomize button | random sun angle, clouds, haze and fog | script: click:randomize button |
 | skyfogpalette | sun / moon | switches between day (sun) and night (moon) | script: click:sun / moon |
 | timepalette | time controls | time palette body: start, previous frame, play/stop, next frame, end buttons | script: time:2 (time_button start/prev/play/next/end) |
-| timepalette | auto key | toggles auto-key: edits record a keyframe at the current time | script: click:auto key |
+| timepalette | auto key | the Stop button: ends playing | script: mouse:click |
 | timepalette | play | plays the animation in real time | manual (headless: time:t) |
 | timepalette | time room button | opens the Time Room | script: click:time room button |
 | timepalette | key controls | adds a key for the selection at the current time (option-click removes it) | script: key |

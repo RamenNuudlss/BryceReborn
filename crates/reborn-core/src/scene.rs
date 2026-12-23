@@ -1308,6 +1308,11 @@ pub struct Light {
     /// Parallel light: the beam's edge exponents across local x and z (record 840 / 844, memory 0xb64 / 0xb68, f32; 0 a
     /// hard edge). See `column`.
     pub edge: [f32; 2],
+    /// What the app's edits have done to the light since it was read or made: world point p is now
+    /// at matrix * p + vector (`transform`). None: left where it was.
+    pub moved: Option<(Mat3, Vec3)>,
+    /// Its colour, brightness or beam were changed in the Light Lab.
+    pub relit: bool,
 }
 
 /// Bryce's light objects as the Create palette makes them (real duck, each button then Fit in View
@@ -1330,6 +1335,27 @@ pub fn parallel_columns() -> bool {
 }
 
 impl Light {
+    /// Turn, scale and move the light: `d` applied about its record's centre, which goes to `to`. The
+    /// beam's frame, apex, direction and own texture go with it, as they are read from the record's
+    /// matrix and centre when a file is opened (br3's light import).
+    pub fn transform(&mut self, d: Mat3, to: Vec3) {
+        let (mw, c) = crate::wire::light_record(self);
+        if d.determinant().abs() < 1e-12 || !d.is_finite() || !to.is_finite() {
+            return;
+        }
+        let (a, b) = self.moved.unwrap_or((Mat3::IDENTITY, Vec3::ZERO));
+        self.moved = Some((d * a, d * b + to - d * c));
+        self.position = to + d * (self.position - c);
+        self.apex = self.apex.map(|a| to + d * (a - c));
+        self.cone = self.cone.map(|(tl, sq)| (tl * d.inverse(), sq));
+        self.parallel = self.parallel.map(|p| (d * p).normalize_or(p));
+        self.visible = self.visible.map(|r| r * d.determinant().abs().cbrt());
+        self.mat_frame = (d * mw, to);
+        if let Some(m) = &mut self.mat {
+            std::sync::Arc::make_mut(m).place_textures(d * mw * 2.0, to, Vec3::splat(-0.5), Vec3::splat(0.5), crate::material::ParamShape::Sphere);
+        }
+    }
+
     /// A light switched off or at intensity 0 (kept for the wireframe, see br3): no part of a render.
     pub fn dark(&self) -> bool {
         self.off || self.intensity <= 0.0

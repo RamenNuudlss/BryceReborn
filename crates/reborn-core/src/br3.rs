@@ -564,6 +564,83 @@ pub fn save_new_light(out: &mut [u8], r: usize, len: usize, l: &crate::scene::Li
     }
 }
 
+/// Write a file light's new place into its record at `r`: world point p has gone to `e`.0 * p + `e`.1
+/// since the file was read, when the light's world matrix and centre were `world`. The light's second
+/// matrix and translation and the keys of its tracks change, as `save_edits` changes an object's; the
+/// frame of the groups it is in comes from `world` against the record's own placement.
+pub fn save_light_place(out: &mut [u8], r: usize, len: usize, tracks: &[Option<(Vec<usize>, bool)>; 3], world: (Mat3, Vec3), e: (Mat3, Vec3)) {
+    let Some(le) = out.get(r..r + len).and_then(record_endian) else { return };
+    if len < 0x1dc {
+        return;
+    }
+    let v3 = |out: &[u8], o: usize| Vec3::new(f64_at(out, r + o, le) as f32, f64_at(out, r + o + 8, le) as f32, f64_at(out, r + o + 16, le) as f32);
+    let m3 = |out: &[u8], o: usize| Mat3::from_cols(v3(out, o), v3(out, o + 24), v3(out, o + 48));
+    let (m1, t1, m2, t2) = (m3(out, 0x11c), v3(out, 0x164), m3(out, 0x17c), v3(out, 0x1c4));
+    let own = m2 * m1;
+    if own.determinant().abs() < 1e-12 {
+        return;
+    }
+    let g = world.0 * own.inverse();
+    let gt = world.1 - g * (m2 * t1 + t2);
+    if g.determinant().abs() < 1e-12 {
+        return;
+    }
+    let gi = g.inverse();
+    let n2 = gi * e.0 * g * m2;
+    let nt = gi * (e.0 * (g * t2 + gt) + e.1 - gt);
+    let cols = [n2.x_axis, n2.y_axis, n2.z_axis];
+    for (i, c) in cols.iter().enumerate() {
+        for j in 0..3 {
+            put_f64(out, r + 0x17c + 24 * i + 8 * j, c[j] as f64, le);
+        }
+    }
+    for j in 0..3 {
+        put_f64(out, r + 0x1c4 + 8 * j, nt[j] as f64, le);
+    }
+    let sc = cols.map(|c| c.length());
+    let q = sc.iter().all(|v| *v > 1e-9).then(|| rows_quat(Mat3::from_cols(cols[0] / sc[0], cols[1] / sc[1], cols[2] / sc[2])));
+    for (k, t) in tracks.iter().enumerate() {
+        for (off, le) in t.iter().flat_map(|(v, le)| v.iter().map(move |o| (*o, *le))) {
+            match k {
+                0 => (0..3).for_each(|j| put_f64(out, off + 8 * j, nt[j] as f64, le)),
+                1 => q.iter().for_each(|q| (0..4).for_each(|j| put_f64(out, off + 8 * j, q[j] as f64, le))),
+                _ => (0..3).for_each(|j| put_f64(out, off + 8 * j, sc[j] as f64, le)),
+            }
+        }
+    }
+}
+
+/// Write a light's Light Lab settings into its record at `r`: `was` is the light as that record reads
+/// now, `l` as it is in the app. Colour at 0x284 (its material's tint, which the import multiplies in,
+/// stays apart), intensity at 0x290, the falloff bits of word 0x110 (0x400 none, 0x80000000 squared)
+/// and a cone light's softness at 0x344: the fields the light import reads them from.
+pub fn save_light_lab(out: &mut [u8], r: usize, len: usize, was: &crate::scene::Light, l: &crate::scene::Light) {
+    let Some(le) = out.get(r..r + len).and_then(record_endian) else { return };
+    if len < 0x298 {
+        return;
+    }
+    for j in 0..3 {
+        if (was.color[j] - l.color[j]).abs() > 1e-6 {
+            let b: [u8; 4] = out[r + 0x284 + 4 * j..r + 0x288 + 4 * j].try_into().unwrap();
+            let rec = if le { f32::from_le_bytes(b) } else { f32::from_be_bytes(b) };
+            let tint = if rec.abs() > 1e-6 { was.color[j] / rec } else { 1.0 };
+            put_f32(out, r + 0x284 + 4 * j, if tint.abs() > 1e-6 { l.color[j] / tint } else { l.color[j] }, le);
+        }
+    }
+    if was.intensity != l.intensity {
+        put_f64(out, r + 0x290, l.intensity as f64, le);
+    }
+    if was.falloff != l.falloff {
+        let b: [u8; 4] = out[r + 0x110..r + 0x114].try_into().unwrap();
+        let v = if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) } & !0x8000_0400;
+        let v = v | match l.falloff { 0 => 0x400, 2 | 4 => 0x8000_0000, _ => 0 };
+        out[r + 0x110..r + 0x114].copy_from_slice(&if le { v.to_le_bytes() } else { v.to_be_bytes() });
+    }
+    if was.softness != l.softness && l.kind == crate::scene::LightKind::Spot && len >= 0x34c {
+        put_f64(out, r + 0x344, l.softness as f64, le);
+    }
+}
+
 /// The copied tracks of a light written by `save_new_light`: every key of its position track
 /// the light's centre, of its scale track 1 and of its orientation track no turn, as
 /// `save_edits` writes an object's.
@@ -1428,7 +1505,7 @@ fn orient_slerp(d: &[u8]) -> Option<[f64; 4]> {
     Some([0, 1, 2, 3].map(|i| wa * a[i] + wb * b[i]))
 }
 
-fn quat_rows(q: [f32; 4]) -> Mat3 {
+pub(crate) fn quat_rows(q: [f32; 4]) -> Mat3 {
     // Interpolated keys are not unit length: normalise so the rotation stays a rotation.
     let len = q.iter().map(|v| v * v).sum::<f32>().sqrt();
     let [x, y, z, w] = if len > 1e-6 { q.map(|v| v / len) } else { [0.0, 0.0, 0.0, 1.0] };
@@ -1585,6 +1662,19 @@ fn track_bracket_fle(d: &[u8], fle_flip: bool) -> Option<Option<(Vec<(&[u8], boo
         _ => 0.0,
     };
     Some(Some((keys, k, f, tcb)))
+}
+
+/// The first `n` doubles of a track's value at `t`: an orientation track's by its own slerp.
+pub(crate) fn track_doubles_at(d: &[u8], orient: bool, n: usize, t: f64) -> Option<[f64; 4]> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let keep = EVAL_TIME.swap(t.to_bits(), Relaxed);
+    let r = if orient {
+        orient_slerp(d)
+    } else {
+        track_value(d, Lerp::F64(n)).filter(|(v, _)| v.len() >= 8 * n).map(|(v, le)| std::array::from_fn(|j| if j < n { get_f64(&v, 8 * j, le) } else { 0.0 }))
+    };
+    EVAL_TIME.store(keep, Relaxed);
+    r
 }
 
 /// A track's value at the evaluation time. Between keys Bryce moves smoothly through them: a
@@ -3684,7 +3774,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                         light_order.push(objects.len());
                         light_blocks.push(o.id);
                         light_tracks.push(obj_tracks.get(&o.id).cloned().unwrap_or([None, None, None]));
-                        lights.push(crate::scene::Light { name: o.name.clone(), off, no_shadow, position, color, intensity, cone, parallel, softness, falloff, gel: None, visible, apex: apex_w, mat: light_mat, mat_frame: (mw, centre), wire: family_colour(&o.data, le),
+                        lights.push(crate::scene::Light { moved: None, relit: false, name: o.name.clone(), off, no_shadow, position, color, intensity, cone, parallel, softness, falloff, gel: None, visible, apex: apex_w, mat: light_mat, mat_frame: (mw, centre), wire: family_colour(&o.data, le),
                             // Every light is drawn: gdb at 0x5d322b on real statue (segprobe.sh) has both of
                             // its cone lights (words 0x110 0x1104) add their 13 segments in the visible pass.
                             // They had looked hidden because they were placed at the path camera's stale
@@ -4985,7 +5075,7 @@ fn group_parents(raw: &[RawObject]) -> Groups {
 }
 
 /// Inverse of `quat_rows`: the (x, y, z, w) whose rotation rows give `g`.
-fn rows_quat(g: Mat3) -> [f32; 4] {
+pub(crate) fn rows_quat(g: Mat3) -> [f32; 4] {
     // quat_rows builds glam columns from the standard matrix's rows, so g is that matrix transposed.
     let q = glam::Quat::from_mat3(&g.transpose());
     // glam's from_mat3 expects a column-vector rotation; quat_rows' rows equal the standard
@@ -4993,15 +5083,80 @@ fn rows_quat(g: Mat3) -> [f32; 4] {
     [q.x, q.y, q.z, q.w]
 }
 
+/// The document settings block as the dialogs leave it, for `save_doc`; None: as the file has it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DocSave {
+    /// Document resolution.
+    pub size: Option<(u32, u32)>,
+    /// The on-screen render's resolution.
+    pub render: Option<(u32, u32)>,
+    /// Antialiasing: 0 none, 1 normal, 2 superfine.
+    pub aa: Option<u32>,
+    pub report: Option<bool>,
+    /// Duration, frames per second, current time, range start, range end.
+    pub anim: [Option<f32>; 5],
+}
+
+/// Write Document Setup, Animation Setup and the current time into the file's settings block, word
+/// by word as the original's own saves have them: size in words 0 and 1, the render size in 2 and
+/// 3 and turned round in 6 and 7, bit 0x2000 of word 14 for normal antialiasing only, the
+/// animation in 15 to 19, the antialiasing in 20 and Report Render Time in 22 (real/dsv, aa1, aa2,
+/// asv, tsv; Repeat and Frame Count are not in the file). False: the file has no such block.
+pub fn save_doc(out: &mut [u8], s: &DocSave) -> bool {
+    let Some((at, len, le)) = Composite::parse(out.to_vec()).ok().and_then(|c| {
+        let (d, le) = c.doc_block()?;
+        Some((d.as_ptr() as usize - c.raw().as_ptr() as usize, d.len(), le))
+    }) else {
+        return false;
+    };
+    let mut put = |w: usize, v: u32| {
+        if 4 * w + 4 <= len {
+            out[at + 4 * w..at + 4 * w + 4].copy_from_slice(&if le { v.to_le_bytes() } else { v.to_be_bytes() });
+        }
+    };
+    if let Some((w, h)) = s.size {
+        put(0, w);
+        put(1, h);
+    }
+    if let Some((w, h)) = s.render {
+        put(2, w);
+        put(3, h);
+        put(6, h);
+        put(7, w);
+    }
+    for (i, v) in s.anim.iter().enumerate() {
+        if let Some(v) = v {
+            put(15 + i, v.to_bits());
+        }
+    }
+    if let Some(a) = s.aa {
+        put(20, a);
+    }
+    if let Some(r) = s.report {
+        put(22, r as u32);
+    }
+    if let Some(a) = s.aa {
+        let b: [u8; 4] = out[at + 56..at + 60].try_into().unwrap();
+        let f = if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) };
+        let f = if a == 1 { f | 0x2000 } else { f & !0x2000 };
+        out[at + 56..at + 60].copy_from_slice(&if le { f.to_le_bytes() } else { f.to_be_bytes() });
+    }
+    true
+}
+
 /// Write edited object placements back into a copy of the original .br3 bytes (round-trip save).
 /// Each saved object gets M2 (0x17c) and t2 (0x1c4) solved from its world placement with M1/t1
 /// kept, and its single-key Obj_ePosition / Obj_eOrient / Obj_eScale tracks updated to match
-/// (tracks override records on load).
-pub fn save_edits(source: &[u8], sources: &[Option<SaveInfo>], objects: &[Object]) -> Vec<u8> {
+/// (tracks override records on load). `posed`: the sources were read at the document's own time and
+/// not at 0. The original saves each record's matrix as the object stands at that time, keys left
+/// alone (real/tsv: duck saved at its last frame), and opens the file in that pose again
+/// (real/tso), so an object that was only carried along by the time has its matrix written too.
+pub fn save_edits(source: &[u8], sources: &[Option<SaveInfo>], objects: &[Object], posed: bool) -> Vec<u8> {
     let mut out = source.to_vec();
     for (o, s) in objects.iter().zip(sources) {
         let (Some(s), Some(x)) = (s, &o.xform) else { continue };
-        if s.loaded.is_some_and(|(l, t)| l.abs_diff_eq(x.to_local, 1e-6 * l.abs().to_cols_array().iter().fold(1.0f32, |a, &b| a.max(b))) && (t - x.origin).length() <= 1e-6 * t.length().max(1.0)) {
+        let still = s.loaded.is_some_and(|(l, t)| l.abs_diff_eq(x.to_local, 1e-6 * l.abs().to_cols_array().iter().fold(1.0f32, |a, &b| a.max(b))) && (t - x.origin).length() <= 1e-6 * t.length().max(1.0));
+        if still && !posed {
             continue;
         }
         let (m, t) = (x.to_local.inverse(), x.origin);
@@ -5046,6 +5201,9 @@ pub fn save_edits(source: &[u8], sources: &[Option<SaveInfo>], objects: &[Object
         }
         for j in 0..3 {
             put_f64(&mut out, s.record + 0x1c4 + 8 * j, t2[j] as f64, s.le);
+        }
+        if still {
+            continue;
         }
         for (off, le) in s.position.iter().flat_map(|(v, le)| v.iter().map(move |o| (*o, *le))) {
             for j in 0..3 {

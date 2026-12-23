@@ -683,6 +683,18 @@ fn add_object_inner(w: &mut Writer, library: Option<&[Writer]>, class: &str, nam
             if !single(&data) && !crate::envflag::flag("REBORN_NEWREC_TRACKS") {
                 if let Some(alt) = sinst.get(c.as_str()).into_iter().flatten().map(|i| src.block(i.ib)).find(|d| single(d)) {
                     data = alt.to_vec();
+                } else if let Some((_, vlen, le)) = crate::br3::track_key_offsets(&data).filter(|(_, v, _)| data.len() >= 192 + v) {
+                    // No such track in the source: the template's own cut to its first key,
+                    // shear and origin at zero. A new terrain copied from a library scene with
+                    // one sheared terrain came back slanted when the file was opened, in the
+                    // original too. REBORN_NEWREC_SHEAR: the template's, as before.
+                    if !crate::envflag::flag("REBORN_NEWREC_SHEAR") {
+                        data.truncate(192 + vlen);
+                        data[8..12].copy_from_slice(&if le { 1u32.to_le_bytes() } else { 1u32.to_be_bytes() });
+                        if k >= 3 {
+                            data[192..192 + vlen.min(24)].fill(0);
+                        }
+                    }
                 }
             }
             let p = fresh();

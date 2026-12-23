@@ -22,6 +22,10 @@ pub struct Form {
     pub checks: Vec<(String, bool)>,
     /// Groups of check names that act as radio buttons (one on at a time).
     radios: Vec<Vec<String>>,
+    /// A check that owns a radio group (Document Setup's AntiAliasing over Normal and Superfine):
+    /// ticked, it picks the group's first choice; while it is off the group takes no clicks
+    /// (real/aa1 s2, dsv s3). Unticked, the group is empty again, as it is in a new dialog.
+    pub owner: Option<(String, Vec<String>)>,
     /// Clickable elements that are neither fields nor checks (presets); a click is left in `fired`.
     pub actions: Vec<String>,
     pub fired: Option<String>,
@@ -182,6 +186,7 @@ impl Form {
             texts: Vec::new(),
             labels: Vec::new(),
             checks: checks.iter().map(|(n, v)| (n.to_string(), *v)).collect(),
+            owner: None,
             radios: radios.iter().map(|g| g.iter().map(|s| s.to_string()).collect()).collect(),
             actions: Vec::new(),
             fired: None,
@@ -746,6 +751,19 @@ impl Form {
             if inside(self.rect(&self.checks[i].0)) {
                 let (n, on) = self.checks[i].clone();
                 let radio = self.radios.iter().any(|g| g.contains(&n));
+                if let Some((o, g)) = self.owner.clone() {
+                    if g.contains(&n) && !self.check(&o) {
+                        return LabResult::Redraw;
+                    }
+                    if n == o {
+                        for m in &g {
+                            self.set_check(m, false);
+                        }
+                        if let Some(m) = g.first().filter(|_| !on) {
+                            self.set_check(m, true);
+                        }
+                    }
+                }
                 self.set_check(&n, radio || !on);
                 return LabResult::Redraw;
             }

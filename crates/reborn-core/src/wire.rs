@@ -60,6 +60,8 @@ pub struct WireStyle {
     /// (real/sel_animatetutorcompleted: a grey curve like an object line, 3 x 3 pure blue squares
     /// at the keys).
     pub motion: Vec<(Vec<Vec3>, Vec<Vec3>)>,
+    /// The object each entry of `motion` belongs to: its keys and curve go down just before it.
+    pub motion_of: Vec<usize>,
     /// Motion paths (C3dPath objects), drawn as ribbons like any object line (see `path_ribbon`).
     pub paths: Vec<PathLine>,
     /// The selected path, an index into `paths`: drawn in the selection colour with a 3 x 3
@@ -82,7 +84,7 @@ impl Default for WireStyle {
         // 0xf22f2f (far), 255 + (202 - 255) t / 256 and 202 t / 256 for t 46..60. With (220, 30,
         // 30) the selected skull was 22,761 pixels off real's, 10,593 with this.
         // REBORN_WIRE_SELOLDRED: (220, 30, 30).
-        WireStyle { more_lights: Vec::new(), paper_bg: None, background: [222, 222, 222, 255], object: [90, 90, 90, 255], ground: [210, 120, 210, 255], selected: if crate::envflag::flag("REBORN_WIRE_SELOLDRED") { [220, 30, 30, 255] } else { [255, 0, 0, 255] }, depth_cue: false, locked: Vec::new(), hidden: Vec::new(), origins: Vec::new(), near: 0.01, near_rel: 0.0, paper: false, sel_light: None, half_res: Vec::new(), hide_underground: true, link: None, dragging: false, rest: Vec::new(), shadow_alpha: 0.0, shadow_y: 0.0, camera_obj: None, motion: Vec::new(), paths: Vec::new(), sel_path: None }
+        WireStyle { more_lights: Vec::new(), paper_bg: None, background: [222, 222, 222, 255], object: [90, 90, 90, 255], ground: [210, 120, 210, 255], selected: if crate::envflag::flag("REBORN_WIRE_SELOLDRED") { [220, 30, 30, 255] } else { [255, 0, 0, 255] }, depth_cue: false, locked: Vec::new(), hidden: Vec::new(), origins: Vec::new(), near: 0.01, near_rel: 0.0, paper: false, sel_light: None, half_res: Vec::new(), hide_underground: true, link: None, dragging: false, rest: Vec::new(), shadow_alpha: 0.0, shadow_y: 0.0, camera_obj: None, motion: Vec::new(), motion_of: Vec::new(), paths: Vec::new(), sel_path: None }
     }
 }
 
@@ -661,6 +663,15 @@ fn light_outline(l: &crate::scene::Light) -> Vec<(Vec3, Vec3)> {
 
 /// The eight world corners of a light's box (bit 0 = +x, bit 1 = +y, bit 2 = +z).
 pub fn light_box(l: &crate::scene::Light) -> [Vec3; 8] {
+    // A radial light's box is world-aligned round its ball: real duck's new radial light turned 30
+    // degrees about y (real/lm8 s5) shows its lines turned and the box as it was. REBORN_LIGHTBOX_OWN:
+    // turned with it.
+    if l.kind == LightKind::Radial && !crate::envflag::flag("REBORN_LIGHTBOX_OWN") {
+        let (mw, c) = light_record(l);
+        let r = mw.transpose();
+        let h = Vec3::new(r.x_axis.length(), r.y_axis.length(), r.z_axis.length());
+        return std::array::from_fn(|k| c + h * Vec3::new(if k & 1 == 0 { -1.0 } else { 1.0 }, if k & 2 == 0 { -1.0 } else { 1.0 }, if k & 4 == 0 { -1.0 } else { 1.0 }));
+    }
     // A cone light's selection box is world-aligned around its cone (real statue, Spotlight 1
     // selected, gdb at 0x5d44f2..0x5d45db (box corners projected for 0x5ef749): x 4.906 .. 7.472,
     // y 5.538 .. 7.359, z -2.955 .. -1.005, the bounds of the apex (0, 1, 0), the axis end
@@ -1466,6 +1477,33 @@ fn outline_n(shape: &Shape, N: usize) -> Vec<(Vec3, Vec3)> {
         Shape::Plane { .. } => {}
     }
     s
+}
+
+/// A motion curve's segments. Under the ground the curve is cut like any line and a key is a ring
+/// like a handle: real duck's Mesh 1 selected (real/tab s4; its path lies 1.3 units under the
+/// ground) shows no curve between its keys and the keys hollow, where ours drew a dark line across
+/// the view. REBORN_MOTION_UNDERGROUND: uncut and solid, as before.
+fn motion_segs(curve: &[Vec3], style: &WireStyle) -> Vec<(Vec3, Vec3)> {
+    let cut = style.hide_underground && !crate::envflag::flag("REBORN_MOTION_UNDERGROUND");
+    const Y0: f32 = -0.01;
+    curve
+        .windows(2)
+        .filter_map(|seg| {
+            let (mut wa, mut wb) = (seg[0], seg[1]);
+            if cut {
+                let (ya, yb) = (wa.y, wb.y);
+                if ya < Y0 && yb < Y0 {
+                    return None;
+                }
+                if ya < Y0 {
+                    wa = wa.lerp(wb, (Y0 - ya) / (yb - ya));
+                } else if yb < Y0 {
+                    wb = wb.lerp(wa, (Y0 - yb) / (ya - yb));
+                }
+            }
+            Some((wa, wb))
+        })
+        .collect()
 }
 
 /// Stroke index of the camera drawn in Director's View, and of its body.
@@ -2376,6 +2414,18 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                 }
             }
         }
+        // A motion curve drops its shadow with its object's, in the selection's shadow colour:
+        // real animatetutorcompleted has a faint red line on the ground from the ball to its last
+        // key (real/ap1 s0, rows 666 and 667). REBORN_MOTION_NOSHADOW: none, as before.
+        if bryce_shadow && !crate::envflag::flag("REBORN_MOTION_NOSHADOW") && !crate::envflag::flag("REBORN_MOTION_CURVELATE") {
+            for (m, (curve, _)) in style.motion.iter().enumerate() {
+                let Some(&i) = style.motion_of.get(m).filter(|i| **i < nobj) else { continue };
+                let at = sh_strokes.iter().position(|s| s.3 == i).unwrap_or(sh_strokes.len());
+                let segs = motion_segs(curve, style);
+                sh_base.splice(at..at, segs.iter().map(|_| style.selected));
+                sh_strokes.splice(at..at, segs.into_iter().map(|(a, b)| (a, b, style.selected, i)));
+            }
+        }
         let (strokes, base) = (&sh_strokes, &sh_base);
         // The camera's rays cast their shadow like any line: 0xa1a3d2 depth-faded at the flattened
         // ends' depths (gdb at the fade, 0x5d328b, real arrangingobjectscompleted: depths 3.897,
@@ -2479,9 +2529,34 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         let (x, y) = if keys_late { (x as f64, y as f64) } else { pr.point_hi(p).unwrap_or((x as f64, y as f64)) };
         Some((x.floor() as i32 + 1, y.floor() as i32 + 1))
     };
-    let draw_keys = |px: &mut [[u8; 4]]| {
+    // Each object's keys and then its curve go down just before the object, over whatever is
+    // behind it in the document's order: real duck's new sphere, keyed at 0 and at the end, has
+    // its lines over the curve ((209, 102, 102) where they cross) and the curve over its key's blue
+    // square ((15, 15, 234)), while the squares cover the duck and the water plane's grid
+    // (real/kk5 s6, s7). The curve is (85, 85, 85), paled with the distance like any line.
+    // REBORN_MOTION_CURVELATE: the curve over the objects, unpaled, and the squares under them
+    // all, as before.
+    let curve_late = crate::envflag::flag("REBORN_MOTION_CURVELATE");
+    let draw_curves = |px: &mut [[u8; 4]], of: &[(Vec<Vec3>, Vec<Vec3>)]| {
+        for (curve, _) in of {
+            for (wa, wb) in motion_segs(curve, style) {
+                if let Some((a, b)) = pr.segment(wa, wb) {
+                    let mut col = [85, 85, 85, 255];
+                    if let Some((near, k)) = fade.filter(|_| !curve_late) {
+                        let zm = ((wa - pr.pos).dot(pr.fwd) + (wb - pr.pos).dot(pr.fwd)) * 0.5;
+                        let t = (((zm - near) * k * 256.0) as i32).clamp(0, 256);
+                        for ch in 0..3 {
+                            col[ch] = (col[ch] as i32 + ((202 - col[ch] as i32) * t >> 8)) as u8;
+                        }
+                    }
+                    line(px, w, h, pen, a, b, col);
+                }
+            }
+        }
+    };
+    let draw_keys = |px: &mut [[u8; 4]], of: &[(Vec<Vec3>, Vec<Vec3>)]| {
         let cut = style.hide_underground && !crate::envflag::flag("REBORN_MOTION_UNDERGROUND");
-        for (_, keys) in &style.motion {
+        for (_, keys) in of {
             for k in keys {
                 if let Some((x, y)) = key_px(*k) {
                     let ring = cut && k.y < -1e-4;
@@ -2499,9 +2574,23 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             }
         }
     };
-    if !keys_late {
-        draw_keys(&mut px);
+    if !keys_late && curve_late {
+        draw_keys(&mut px, &style.motion);
     }
+    let mut motion_left: Vec<usize> = if curve_late { Vec::new() } else { (0..style.motion.len()).collect() };
+    let mut draw_motion = |px: &mut [[u8; 4]], i: Option<usize>| {
+        motion_left.retain(|&m| {
+            let now = i.is_none_or(|i| style.motion_of.get(m) == Some(&i));
+            if now {
+                let of = std::slice::from_ref(&style.motion[m]);
+                if !keys_late {
+                    draw_keys(px, of);
+                }
+                draw_curves(px, of);
+            }
+            !now
+        });
+    };
     // Negative boolean members are drawn dashed, two pixels on and two off along each line from its
     // start (real/olib: Boolean Lesson #3's negative cube, on both its horizontal and vertical
     // edges; its positive sphere stays solid). REBORN_WIRE_NEGSOLID: solid like the rest.
@@ -2536,6 +2625,10 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         let chunk = &strokes[at..end];
         let group = &front[at..end];
         at = end;
+        if style.motion_of.contains(&i) {
+            layer.next(i, &mut px);
+            draw_motion(&mut px, Some(i));
+        }
         for pass in [false, true] {
             if pass && !group.iter().any(|g| *g) {
                 break;
@@ -2558,6 +2651,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         }
     }
     layer.next(usize::MAX, &mut px);
+    draw_motion(&mut px, None);
     if let Some((_, cur)) = style.link {
         // From the middle of the selection to the cursor.
         if let Some(c) = selection_box_with(scene, selected, as_box, &style.rest) {
@@ -2708,34 +2802,11 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             }
         }
     }
-    for (curve, keys) in &style.motion {
-        // Under the ground the curve is cut like any line and a key is a ring like a handle:
-        // real duck's Mesh 1 selected (real/tab s4; its path lies 1.3 units under the ground)
-        // shows no curve between its keys and the keys hollow, where ours drew a dark line
-        // across the view. REBORN_MOTION_UNDERGROUND: uncut and solid, as before.
-        let cut = style.hide_underground && !crate::envflag::flag("REBORN_MOTION_UNDERGROUND");
-        for seg in curve.windows(2) {
-            let (mut wa, mut wb) = (seg[0], seg[1]);
-            if cut {
-                const Y0: f32 = -0.01;
-                let (ya, yb) = (wa.y, wb.y);
-                if ya < Y0 && yb < Y0 {
-                    continue;
-                }
-                if ya < Y0 {
-                    wa = wa.lerp(wb, (Y0 - ya) / (yb - ya));
-                } else if yb < Y0 {
-                    wb = wb.lerp(wa, (Y0 - yb) / (ya - yb));
-                }
-            }
-            if let Some((a, b)) = pr.segment(wa, wb) {
-                line(&mut px, w, h, pen, a, b, [85, 85, 85, 255]);
-            }
-        }
-        let _ = keys;
+    if curve_late {
+        draw_curves(&mut px, &style.motion);
     }
     if keys_late {
-        draw_keys(&mut px);
+        draw_keys(&mut px, &style.motion);
     }
     // The selected path's nodes: 3 x 3 pure blue squares (real/pathlib3 s6 and s10, every node
     // of "Path 2" on screen), placed as the motion keys' squares.
