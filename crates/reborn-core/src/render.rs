@@ -1200,6 +1200,15 @@ impl Scene {
         // globals) cannot see the bumped normal. REBORN_TEXBUMPN passes the bumped one as before.
         let nt = if crate::envflag::flag("REBORN_TEXBUMPN") { ns } else { n };
         let base = m.color_at(p, nt);
+        // A terrain with a gradient of its own has that for its diffuse colour (0x5e4860..0x5e4928,
+        // over the material's before the material routine puts its textures' over either).
+        // REBORN_NOGRADIENT: the material's.
+        let base = match &obj.shape {
+            crate::scene::Shape::Terrain(t) if t.gradient.is_some() && m.plain_colour() && !crate::envflag::flag("REBORN_NOGRADIENT") => {
+                obj.xform.as_ref().and_then(|x| t.gradient_at((x.to_local * (p - x.origin)).y)).unwrap_or(base)
+            }
+            _ => base,
+        };
 
         // Material flag 4 (0x5e4c1a..0x5e4d41, right after the material routine): the shading sample is
         // rewritten to a glow: flags = 0xa0, diffusion 0, ambient colour = diffuse colour, ambience =

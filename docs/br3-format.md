@@ -53,7 +53,20 @@ CPictTexture 636 · C3dHeightField 900 + 2·N² · C3dCImage and C3dTriMeshType2
 ### C3dHeightField (confirmed)
 900-byte header, then an N×N grid of u16 heights (N = 128, 256 or 512). The local bounds at 0x288
 are (-128, -32768, -128) to (128, 32768, 128), and M1 = diag(1/256, 1/65536, 1/256) maps the grid into the unit cube.
-Grid row/column orientation is **likely** z-rows, x-columns; this needs checking against real Bryce renders.
+Rows go along z, columns along x.
+
+| At | Word | |
+|---|---|---|
+| 0x2d0, 0x2d8 | f64 | the clip altitudes, 0 to 1 of the height (−0.00001 and 1.00001: all of it) |
+| 0x2e0 | u32 | the grid's side |
+| 0x2e4 | u32 | 1 for a symmetrical lattice |
+| 0x2e8, 0x2ec | tag, u32 | "rle_" / "_elr" and the packed size |
+| 0x304 | u32 | closed sides that show: 1 floor, 2 lid at the upper clip altitude, 4 / 8 walls at high / low x, 0x20 / 0x10 at high / low z. The Terrain Editor's "Solid" sets or clears all six (0x4ea9d9) |
+| 0x308 | u32 | the same six, made for booleans; they show only where 0x304 has them (0x5525e0). New terrains have 0x3f |
+| 0x30c | u32 | not 0: "Smooth" is off, each triangle is shaded with its own normal |
+
+A side counts only where the terrain is behind it: under the surface's triangle and between the clip
+altitudes (0x551960, 0x5deed0). All sample terrains have 0 at 0x304 and 0x30c; only kairock has 0x3f at 0x308.
 
 ### C3dBaseCamera (likely)
 Placement as above. M2 rows are right/up/forward, and t2 is the position. 0x2d4 = field of view in radians
@@ -3622,6 +3635,21 @@ word 20 the play mode: 0 once, 1 circular, 2 pendulum, 3 repeat; the first key's
 then the first value, then for each further key 44 bytes (its time an f64) and its value. Position and
 Origin take 48 bytes, Orient 36, Scale and Shear 24. The time map: words 1, 0, the number of points at
 8, and from 44 on 28 bytes a point (x and y f32, a word, 2 = curved).
+
+### Terrains
+
+A terrain's own tracks (pointers in the table above) hold, after the head of 192 bytes:
+
+- **HF_eHFMem**, the heights: per key four words in the track's byte order (bytes of the grid, 0, 0, the grid's
+  side), then the grid as unsigned 16-bit numbers that are always big-endian (real/uj4). Keys of one track can
+  have grids of different sizes, so this is the one track whose keys are not all as long. Head word 156 is 0.
+  Between keys the heights are mixed point by point (0x515b40).
+- **HF_eClipMin, HF_eClipMax**: f64. **HF_eGradShift**: i32.
+- **HF_eGradient**: 16 bytes (00 04 00 00, then zeros) and 256 colours of 4 bytes, ff R G B, lowest height first.
+  A terrain with one takes its diffuse colour from it, by height (0x558600, 0x5e4860), unless the material has a
+  texture there. The colours and their shift are kept only in these tracks. No sample scene has one.
+
+Sample scenes with height keys: eteggs and etw (Terrain 2), lavalake (Terrain 5), brycetitleart (Terrain 1).
 
 ### Lights
 

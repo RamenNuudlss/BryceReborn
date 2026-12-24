@@ -262,9 +262,19 @@ pub struct TimeControls {
     /// The time the guide starts at, and how far the scrubber was pushed over its end.
     start: std::cell::Cell<f64>,
     over: std::cell::Cell<i32>,
+    /// After "next" or "prev" the guide stays as it was drawn: that code (0x4f2e20, 0x4f2c40) moves
+    /// only the scrubber (real/ulh s11). REBORN_LAB_GUIDEFOLLOW: it goes along.
+    still: std::cell::Cell<bool>,
 }
 
 impl TimeControls {
+    /// Button `n` was pressed, or the scrubber: whether it goes from key to key.
+    pub fn used(&self, n: &str) -> bool {
+        let keys = matches!(n, "next" | "prev") && !crate::numbox::MODS.get().shift;
+        self.still.set(keys && !reborn_core::envflag::flag("REBORN_LAB_GUIDEFOLLOW"));
+        keys
+    }
+
     pub fn load(data: &std::path::Path) -> Option<TimeControls> {
         let ui = UiFile::load(&data.join("timecontrols.dat")).ok()?;
         let smpte = (|| {
@@ -273,7 +283,7 @@ impl TimeControls {
             let e = ui.elements.iter().find(|e| e.name == "smpte")?;
             Some((st.font.clone(), st.size, st.argb, *flags, [e.rect.left, e.rect.top, e.rect.right, e.rect.bottom]))
         })();
-        Some(TimeControls { ui, smpte, start: Default::default(), over: Default::default() })
+        Some(TimeControls { ui, smpte, start: Default::default(), over: Default::default(), still: Default::default() })
     }
 
     /// The guide, the workspace's own kind (main.rs time_guide): 0.01 s a pixel from the "guideline"
@@ -291,6 +301,7 @@ impl TimeControls {
         let mut start = self.start.get();
         if reborn_core::envflag::flag("REBORN_LAB_GUIDEFIT") {
             start = 0.0;
+        } else if self.still.get() {
         } else if now > start + span {
             start = now - span;
         } else if now < start {
@@ -306,8 +317,13 @@ impl TimeControls {
             blit_k(px, w, h, &tile, ox + gl, top + gt + 1, OPAQUE, false);
         }
         let tick = Image { w: 1, h: 5, px: vec![[255, 255, 255, 127]; 5] };
-        for c in (25 - (start / spp) as i32 % 25..len).step_by(25) {
-            blit_k(px, w, h, &tick, ox + gl + c, top + gt, 256, true);
+        // 0x4f3080, as the main window's (0x451c00).
+        let step = (crate::tick_secs() / spp).max(1.0);
+        let whole = step as i32;
+        let mut c = (whole - (start / spp) as i32 % whole) as f64;
+        while (c as i32) < len {
+            blit_k(px, w, h, &tick, ox + gl + c as i32, top + gt, 256, true);
+            c += step;
         }
         if (1..=len).contains(&endpx) {
             if let Some(i) = img_of(t, "guide working cap right") {
@@ -337,6 +353,31 @@ impl TimeControls {
     }
 
     /// The number of the lab's status text for the control at (x, y), which its record has at 0x194.
+    /// The control `name` lit by `k` 256ths.
+    pub fn draw_lit(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, top: i32, name: &str, k: u32) {
+        let r = el_of(&self.ui, name);
+        if let Some(i) = lit_image(&self.ui, name) {
+            reborn_core::ui::blit_k(px, w, h, i, ox + r.0, top + r.1, k, true);
+        }
+    }
+
+    /// The control the pointer lights by half (real/li2 s8 to s28).
+    pub fn hover_at(&self, x: i32, y: i32) -> Option<&'static str> {
+        if inside(el_of(&self.ui, "scale right"), x, y) {
+            return Some("scale right");
+        }
+        self.hit(x, y).filter(|n| matches!(*n, "add key" | "del key" | "start" | "prev" | "stop" | "play" | "next" | "end" | "time options"))
+    }
+
+    pub fn draw_dots(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, top: i32, dots: &[usize; 7]) {
+        for (k, on) in dots.iter().enumerate().filter(|(_, on)| **on > 0) {
+            let r = el_of(&self.ui, &format!("memory dot {}", k + 1));
+            if let Some(i) = img_of(&self.ui, if *on == 2 { "mem dot active" } else { "mem dot recorded" }) {
+                blit(px, w, h, i, ox + r.0, top + r.1);
+            }
+        }
+    }
+
     pub fn note_at(&self, x: i32, y: i32) -> Option<usize> {
         let of = |n: &str| self.ui.elements.iter().find(|e| e.name == n).map(|e| e.pos[0] as usize).filter(|k| *k > 0);
         match self.hit(x, y) {
@@ -595,6 +636,19 @@ impl MatLab {
     }
 
     /// Something was changed at this time.
+    /// The lab material's key times with what was done here: one without any has keys at 0.
+    pub fn keys_now(&self) -> Vec<f64> {
+        let mut v = if self.key_times.is_empty() { vec![0.0] } else { self.key_times.clone() };
+        for s in &self.steps {
+            v.retain(|t| (t - s.time).abs() >= 1e-4);
+            if !s.drop && (s.key || s.all) || !s.drop && self.key_times.iter().any(|t| (t - s.time).abs() < 1e-4) {
+                v.push(s.time);
+            }
+        }
+        v.sort_by(f64::total_cmp);
+        v
+    }
+
     pub fn touched(&self) -> bool {
         differs(&self.rec, &self.start)
     }
@@ -1486,9 +1540,13 @@ impl MatLab {
             match n {
                 "ok" => return LabResult::Ok,
                 "cancel" => return LabResult::Cancel,
-                "time options" => self.menu("mat time".into(), vec!["Animation Setup...".into()], Vec::new(), x, y),
-                "scrubber" | "guideline" => self.hold = Some(Hold::Scrub { x }),
+                "time options" => self.menu("mat time".into(), ["Animation Setup...", "-", "Ticker Marks>"].map(String::from).to_vec(), Vec::new(), x, y),
+                "scrubber" | "guideline" => {
+                    self.time.as_ref().map(|t| t.used("scrubber"));
+                    self.hold = Some(Hold::Scrub { x });
+                }
                 n => {
+                    self.time.as_ref().map(|t| t.used(n));
                     self.hold = Some(Hold::Button);
                     self.request = Some(Ask::Time(n));
                 }
@@ -1877,10 +1935,7 @@ impl MatLab {
             return Some(Lit { file: 0, name: "standard mat", x: r.0, y: r.1, k: 256 });
         }
         let t = self.time.as_ref()?;
-        if inside(el_of(&t.ui, "scale right"), x, y - TC_Y) {
-            return Some(self.time_lit("scale right", 128));
-        }
-        t.hit(x, y - TC_Y).filter(|n| matches!(*n, "add key" | "del key" | "start" | "prev" | "stop" | "play" | "next" | "end" | "time options")).map(|n| self.time_lit(n, 128))
+        t.hover_at(x, y - TC_Y).map(|n| self.time_lit(n, 128))
     }
 
     // ---- scripts ----
@@ -2006,12 +2061,7 @@ impl MatLab {
         self.draw_trays(px, w, h, ox, oy, &styled);
         if let Some(tc) = &self.time {
             tc.draw_guide(px, w, h, ox, oy + TC_Y, self.guide, self.key_here, matches!(self.hold, Some(Hold::Scrub { .. })));
-            for (k, on) in self.dots.iter().enumerate().filter(|(_, on)| **on > 0) {
-                let r = el_of(&tc.ui, &format!("memory dot {}", k + 1));
-                if let Some(i) = img_of(&tc.ui, if *on == 2 { "mem dot active" } else { "mem dot recorded" }) {
-                    blit(px, w, h, i, ox + r.0, oy + TC_Y + r.1);
-                }
-            }
+            tc.draw_dots(px, w, h, ox, oy + TC_Y, &self.dots);
             if !tc.draw_clock(px, ox, oy + TC_Y, &self.clock, false, ftext) {
                 text(px, ox + 498, oy + 452, &self.clock, [230, 230, 230, 255]);
             }

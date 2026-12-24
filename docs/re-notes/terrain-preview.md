@@ -64,4 +64,16 @@ A gdb dump of each 0x509ec0 call (args, [obj+0x410..0x428]) shows 41 draws while
 * The map (dumped) is the field x 65535, rows as the field; the palette (dumped) is a near-grey
   ramp, fitted 4 + 251 (i/255)^0.635 (mean 0.30).
 
-Port: tedit::preview_vox / vox_shadow. On oldcanyon 78% of preview pixels exact, mean 1.21.
+Two corrections: the map is flipped (0xffff - map), the palette is the ramp beside the 2D view, colour for
+colour (0x4ea3f0), and heights under the bracket are not drawn (thr), those over it cut (min).
+
+## In other sizes and poses
+
+* 0x509ec0 works for any target: plate half side = width x size [0x418]; 5 width / 2 over z after four widths;
+  the shadows' 15, 5 and 10 pixels stay. While something is held (mode 0, 0x5f4e30): at most 192 rows
+  (0x62ce40), no cast shadows.
+* 0x4e0ff0: with Ctrl held, Realtime Linking on, or while moving, heights more than 128 across are first
+  brought to 128 (0x5562f0).
+* Rip To Screen 0x4eb120: see docs/ui.md.
+
+Port: `tview.rs`; exact on every recording (real/te1 to ted, uf1).

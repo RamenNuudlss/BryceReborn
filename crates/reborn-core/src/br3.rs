@@ -1829,7 +1829,9 @@ fn track_bracket_fle(d: &[u8], fle_flip: bool) -> Option<Option<(Vec<(&[u8], boo
         })
     };
     let valid = |vlen: usize| valid_w(vlen, &[2]);
-    let vlen = if crate::envflag::flag("REBORN_TRACKMARK") {
+    let vlen = if let Some((v, _)) = height_key(d, fle).filter(|v| 192 + n_all * v.0 + (n_all - 1) * 44 <= d.len()) {
+        v
+    } else if crate::envflag::flag("REBORN_TRACKMARK") {
         let Some(mark) = (196..d.len().saturating_sub(4)).step_by(4).find(|&p| u32at(p) == 2 && f64at(p - 8) > 0.0) else {
             return None;
         };
@@ -1938,6 +1940,39 @@ pub(crate) fn track_doubles_at(d: &[u8], orient: bool, n: usize, t: f64) -> Opti
         orient_slerp(d)
     } else {
         track_value(d, Lerp::F64(n)).filter(|(v, _)| v.len() >= 8 * n).map(|(v, le)| std::array::from_fn(|j| if j < n { get_f64(&v, 8 * j, le) } else { 0.0 }))
+    };
+    EVAL_TIME.store(keep, Relaxed);
+    r
+}
+
+/// A track's value at `t` as the bytes of a key's own numbers, by the same rules `materialize`
+/// goes by, and their byte order.
+pub(crate) fn track_now(class: &str, d: &[u8], t: f64) -> Option<(Vec<u8>, bool)> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let keep = EVAL_TIME.swap(t.to_bits(), Relaxed);
+    let le = track_key_offsets(d).map(|o| o.2);
+    let put = |v: &[f64], le: bool| v.iter().flat_map(|v| if le { v.to_le_bytes() } else { v.to_be_bytes() }).collect::<Vec<u8>>();
+    let r = if class == "Obj_eOrient" || class == "Btx_eTrnRot" {
+        orient_slerp(d).zip(le).map(|(q, le)| (put(&q, le), le))
+    } else {
+        let (kind, n, line) = match class {
+            "Obj_ePosition" | "Obj_eOrigin" | "Cam_eCraOrient" => (Lerp::F64(3), 24, false),
+            "Obj_eScale" | "Obj_eShear" | "SunL_eSunVctr" => (Lerp::F64(3), 24, true),
+            "Obj_ePathT" => (Lerp::F64(1), 8, false),
+            "Light_C" | "SunL_eDiscClr" | "SunL_eHaloClr" => (Lerp::F32(0, 3), 12, true),
+            c if c.starts_with("Sky_e") && c.ends_with('C') => (Lerp::F32(0, 3), 12, true),
+            c if c.starts_with("CubeL_") || c.starts_with("PyrL_") => (Lerp::F32(0, 1), 4, true),
+            _ => (Lerp::F64(1), 8, true),
+        };
+        track_value_mode(d, kind, line.then_some("linear")).filter(|(v, _)| v.len() >= n).map(|(v, le)| {
+            let v = v[..n].to_vec();
+            if class != "SunL_eSunVctr" {
+                return (v, le);
+            }
+            let p = [0, 1, 2].map(|i| get_f64(&v, 8 * i, le));
+            let l = p.iter().map(|x| x * x).sum::<f64>().sqrt();
+            (if l > 1e-9 { put(&p.map(|x| x / l), le) } else { v }, le)
+        })
     };
     EVAL_TIME.store(keep, Relaxed);
     r
@@ -2112,6 +2147,9 @@ thread_local! {
     static PLAY_MODES: std::cell::RefCell<HashMap<u32, u32>> = std::cell::RefCell::new(HashMap::new());
     /// The live camera's field of view by its track, when its record's own was kept (`cam_saved`).
     static CAM_FOV: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
+    /// The terrains' own gradients and their shifts at the evaluation time, by block id. They are
+    /// in no record, only in the tracks HF_eGradient and HF_eGradShift.
+    static GRADIENTS: std::cell::RefCell<HashMap<u32, (Option<[[u8; 3]; 256]>, i32)>> = std::cell::RefCell::new(HashMap::new());
     static KEY_TIMES: std::cell::RefCell<HashMap<u32, Vec<f64>>> = std::cell::RefCell::new(HashMap::new());
     /// The same per track: (track class, key times), in file order.
     static TRACK_TIMES: std::cell::RefCell<HashMap<u32, Vec<(String, Vec<f64>)>>> = std::cell::RefCell::new(HashMap::new());
@@ -2245,6 +2283,87 @@ enum Kind {
     Blk(usize, usize), // channel block (length, number of f32 values at +28)
 }
 
+/// The length of a height key's value: the grid's bytes, 0, 0, its side, then the grid.
+fn height_key(d: &[u8], le: bool) -> Option<(usize, usize)> {
+    let at = |o: usize| d.get(o..o + 4).map(|b| if le { u32::from_le_bytes(b.try_into().unwrap()) } else { u32::from_be_bytes(b.try_into().unwrap()) } as usize);
+    let (len, side) = (at(192)?, at(204)?);
+    ((16..=4096).contains(&side) && len == 2 * side * side && d.len() >= 192 + 16 + len).then_some((16 + len, side))
+}
+
+/// A terrain's gradient or its shift at the evaluation time, out of its track. A gradient's value
+/// is 16 bytes, the first word its length 0x400, then 256 colours of 4 bytes (0, r, g, b with the
+/// first unused), mixed by 256ths of the way between two keys (0x5163d0).
+fn gradient_track(id: u32, class: &str, t: &[u8]) -> Option<()> {
+    let (keys, k, f, _) = track_bracket_tcb(t)?;
+    if class == "HF_eGradShift" {
+        let at = |k: usize| keys.get(k).filter(|v| v.0.len() >= 4).map(|(v, le)| { let b = v[..4].try_into().unwrap(); if *le { i32::from_le_bytes(b) } else { i32::from_be_bytes(b) } });
+        let a = at(k)?;
+        let v = at(k + 1).filter(|_| f > 0.0).map_or(a, |b| a + ((b - a) as f64 * f) as i32);
+        GRADIENTS.with(|m| m.borrow_mut().entry(id).or_default().1 = v);
+        return Some(());
+    }
+    let at = |k: usize| keys.get(k).filter(|v| v.0.len() >= 16 + 1024).map(|(v, _)| std::array::from_fn::<[u8; 3], 256, _>(|i| [v[17 + 4 * i], v[18 + 4 * i], v[19 + 4 * i]]));
+    let a = at(k)?;
+    let w = (f * 256.0) as i32;
+    let v = at(k + 1).filter(|_| w > 0).map_or(a, |b| std::array::from_fn(|i| std::array::from_fn(|j| (a[i][j] as i32 + ((b[i][j] as i32 - a[i][j] as i32) * w >> 8)) as u8)));
+    GRADIENTS.with(|m| m.borrow_mut().entry(id).or_default().0 = Some(v));
+    Some(())
+}
+
+/// A terrain's heights at the evaluation time, out of its HF_eHFMem track into its record as a plain
+/// grid (0x515b40): with f the way from one key to the next in 65536ths, a + ((b - a) f >> 16),
+/// taken at the greater side of the two by nearest rows and columns. No easing: its keys carry no
+/// handles.
+fn heights_track(d: &mut Vec<u8>, t: &[u8]) -> Option<()> {
+    if d.len() < 900 {
+        return None;
+    }
+    let tr = crate::tracks::Track::parse(t)?;
+    let grid = |v: &[u8], le: bool| crate::terrsave::heights(v, le);
+    let one = tr.keys.iter().all(|k| k.2.len() == tr.keys[0].2.len());
+    let h = match track_bracket_tcb(t).filter(|_| one) {
+        Some((keys, k, f, _)) => {
+            let a = keys.get(k).and_then(|v| grid(v.0, v.1))?;
+            match keys.get(k + 1).filter(|_| f > 0.0).and_then(|v| grid(v.0, v.1)) {
+                Some(b) => crate::terrsave::between(&a, &b, f),
+                None => a,
+            }
+        }
+        // Grids of several sizes.
+        None => {
+            let (k, f) = crate::terrsave::way(&tr, f64::from_bits(EVAL_TIME.load(std::sync::atomic::Ordering::Relaxed)));
+            let a = grid(&tr.keys[k].2, tr.le())?;
+            match tr.keys.get(k + 1).filter(|_| f > 0.0).and_then(|v| grid(&v.2, tr.le())) {
+                Some(b) => crate::terrsave::between(&a, &b, f),
+                None => a,
+            }
+        }
+    };
+    let (h, n) = (h.v, h.n);
+    let le = record_le("C3dHeightField", d);
+    let tagged = match &d[0x2e8..0x2ec] {
+        b"_elr" => Some(true),
+        b"rle_" => Some(false),
+        _ => None,
+    };
+    let was = {
+        let b: [u8; 4] = d[0x2e0..0x2e4].try_into().unwrap();
+        (if tagged.unwrap_or(le) { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }) as usize
+    };
+    d[0x2e0..0x2e4].copy_from_slice(&if le { (n as u32).to_le_bytes() } else { (n as u32).to_be_bytes() });
+    d[0x2e8..0x2f0].fill(0);
+    if (2..=4096).contains(&was) && was != n {
+        // The box stays the unit it is for its side (0x558ef0).
+        for o in [0x11c, 0x15c] {
+            let v = get_f64(d, o, le);
+            put_f64(d, o, v * was as f64 / n as f64, le);
+        }
+    }
+    d.truncate(900);
+    d.extend(h.iter().flat_map(|v| if le { v.to_le_bytes() } else { v.to_be_bytes() }));
+    Some(())
+}
+
 fn track_target(owner: &str, track: &str) -> Option<(usize, Kind)> {
     use Kind::*;
     Some(match (owner, track) {
@@ -2284,6 +2403,13 @@ fn track_target(owner: &str, track: &str) -> Option<(usize, Kind)> {
             "CubeL_eFalloffY" | "PyrL_eFallOffY" if !crate::envflag::flag("REBORN_NOSOFTTRACK") => (840, Kind::F),
             _ => return None,
         },
+        // A terrain's clip altitudes and a torus's radii (their tracks made at 0x558970, 0x5b8700).
+        // REBORN_TERR_STILL: terrains and tori as their records are, as before.
+        ("C3dHeightField" | "C3dTorusType", _) if crate::envflag::flag("REBORN_TERR_STILL") => return None,
+        ("C3dHeightField", "HF_eClipMin") => (0x2d0, D),
+        ("C3dHeightField", "HF_eClipMax") => (0x2d8, D),
+        ("C3dTorusType", "Tor_eMinorRad") => (0x284, D),
+        ("C3dTorusType", "Tor_eMajorRad") => (0x28c, D),
         ("C3dBaseCamera", t) => match t {
             "Cam_eFOV" => (0x2d4, D),
             "Cam_ePanX" => (0x2ec, D),
@@ -2443,9 +2569,12 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
             // under u32::MAX - 1 and u32::MAX - 2.
             if o.class == "C3dBaseSky" || o.class == "C3dSunLight" {
                 let mut st: Vec<f64> = Vec::new();
+                let mut per: Vec<(String, Vec<f64>)> = Vec::new();
                 for t in tracks.iter().filter(|t| t.class.starts_with("Sky_e") || t.class.starts_with("SunL_e")) {
                     if let Some((offs, _, le)) = track_key_offsets(&t.data) {
-                        st.extend(offs.iter().enumerate().map(|(k, &o)| if k == 0 { first_key_time(&t.data, offs.get(1).map(|o| get_f64(&t.data, o - 44, le)), le) } else { get_f64(&t.data, o - 44, le) }).filter(|t| t.is_finite() && *t >= 0.0));
+                        let ts: Vec<f64> = offs.iter().enumerate().map(|(k, &o)| if k == 0 { first_key_time(&t.data, offs.get(1).map(|o| get_f64(&t.data, o - 44, le)), le) } else { get_f64(&t.data, o - 44, le) }).filter(|t| t.is_finite() && *t >= 0.0).collect();
+                        st.extend(ts.iter().copied());
+                        per.push((t.class.clone(), ts));
                     }
                 }
                 if !st.is_empty() {
@@ -2453,6 +2582,7 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
                     st.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
                     let k = if o.class == "C3dBaseSky" { u32::MAX - 1 } else { u32::MAX - 2 };
                     KEY_TIMES.with(|m| m.borrow_mut().insert(k, st));
+                    TRACK_TIMES.with(|m| m.borrow_mut().insert(k, per));
                 }
             }
             if !crate::envflag::flag("REBORN_NOPLAYMODE") {
@@ -2589,6 +2719,14 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
                     let v = track_value_mode(&t.data, Lerp::F64(1), Some("linear")).filter(|(v, _)| v.len() >= 8).map(|(v, l)| get_f64(&v, 0, l));
                     CAM_FOV.with(|c| c.set(v.or(c.get())));
                 }
+                continue;
+            }
+            if t.class == "HF_eHFMem" && !crate::envflag::flag("REBORN_TERR_STILL") {
+                heights_track(d, &t.data);
+                continue;
+            }
+            if t.class == "HF_eGradient" || t.class == "HF_eGradShift" {
+                gradient_track(o.id, &t.class, &t.data);
                 continue;
             }
             let Some((off, kind)) = track_target(&o.class, &t.class) else { continue };
@@ -3366,6 +3504,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
     let mut sources: Vec<Option<SaveInfo>> = Vec::new();
     KEY_TIMES.with(|m| m.borrow_mut().clear());
     CAM_FOV.with(|c| c.set(None));
+    GRADIENTS.with(|m| m.borrow_mut().clear());
     PLAY_MODES.with(|m| m.borrow_mut().clear());
     TRACK_TIMES.with(|m| m.borrow_mut().clear());
     let (mut raw, applied) = materialize(comp.objects());
@@ -4039,6 +4178,14 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                             let (lo, hi) = (r.f64(720), r.f64(728));
                             if lo.is_finite() && hi.is_finite() && lo < hi && (-0.01..=1.0).contains(&lo) && (0.0..=1.01).contains(&hi) {
                                 ts.clip = (lo as f32, hi as f32);
+                            }
+                            // Closed sides and "Smooth" (0x559130, sub-record words 0x84 to 0x8c).
+                            if !crate::envflag::flag("REBORN_TERR_OPEN") {
+                                (ts.faces, ts.made, ts.flat) = ((r.u32(0x304) & 0x3f) as u8, (r.u32(0x308) & 0x3f) as u8, r.u32(0x30c) != 0);
+                            }
+                            // The gradient "Keep Gradient" left it (real/ufa).
+                            if let Some((Some(g), s)) = GRADIENTS.with(|m| m.borrow().get(&o.id).copied()) {
+                                ts.gradient = Some(std::sync::Arc::new((g, s)));
                             }
                             Shape::Terrain(ts)
                         }
@@ -6277,6 +6424,29 @@ pub fn save_sky(out: &mut [u8], sky_save: Option<(usize, bool)>, old: &crate::sk
             put_f64(out, r + o, b, le);
         }
     }
+}
+
+/// A terrain's record with the altitudes it is cut at (0x2d0, 0x2d8): a hundred thousandth over
+/// either end when it is all there, as the Terrain Editor's OK writes them (0x4e1c60).
+pub fn clipped_record(mut rec: Vec<u8>, le: bool, clip: (f32, f32)) -> Vec<u8> {
+    let exact = |v: f32, whole: f64| if (v as f64 - whole).abs() < 1e-7 { whole } else { v as f64 };
+    if rec.len() >= 900 && clip.0 >= -0.5 && clip.1 <= 1.5 {
+        for (at, v) in [(0x2d0, exact(clip.0, -0.00001)), (0x2d8, exact(clip.1, 1.00001))] {
+            rec[at..at + 8].copy_from_slice(&if le { v.to_le_bytes() } else { v.to_be_bytes() });
+        }
+    }
+    rec
+}
+
+/// A terrain's "Solid" and "Smooth" and the sides a boolean makes for it, into its record
+/// (0x304 .. 0x30c, see TerrainShape).
+pub fn sided_record(mut rec: Vec<u8>, le: bool, t: &crate::scene::TerrainShape) -> Vec<u8> {
+    if rec.len() >= 900 {
+        for (at, v) in [(0x304, t.faces as u32), (0x308, t.made as u32), (0x30c, t.flat as u32)] {
+            rec[at..at + 4].copy_from_slice(&if le { v.to_le_bytes() } else { v.to_be_bytes() });
+        }
+    }
+    rec
 }
 
 /// Rebuild a C3dHeightField record around an edited grid, keeping its 900-byte header.

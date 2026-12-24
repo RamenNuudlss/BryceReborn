@@ -1701,36 +1701,59 @@ the Create palette (785, 295), then the light's E button (709, 575): `real/ll/s2
 
 ## Terrain Editor (terraineditor.dat)
 
-* A modal 640×480 panel. Background is "terrain editor bk", with "elev background" at (14, 0); the elevation-panel element rects are relative to that panel.
-* Views:
-  * 2D height view: 256×256 at (338, 7). Painting raises the terrain; the right button or Alt lowers it.
-  * 3D preview: re-drawn after each operation or stroke (`REBORN_TEDIT_RENDERPREVIEW`: the earlier ray-traced 256×192 at (21, 242)).
-* Brush size, hardness and flow are drag controls whose state images follow their values.
-* **Matched to the real editor** (oldcanyon, terrain 5 selected, Ctrl+E; real-Bryce capture at 1280×1024, editor at screen (320, 272)):
-  * Black around the editor, as with the lab (`REBORN_TEDIT_OVERWS`).
-  * The art is copied exactly; blending had left it 2 levels dark (`REBORN_TEDIT_BLENDART`).
-  * 2D view:
-    * The field is drawn with its last row at the top: correlation with the capture is 0.98 flipped and 0.61 as stored (`REBORN_TEDIT_ZDOWN`).
-    * Grey is 255·h^0.6, with mean error 3.1 (`REBORN_TEDIT_LINEAR2D`). Painting and cropping use the same flip.
-    * There is no "512x512" label (`REBORN_TEDIT_RESTEXT`).
-  * Height legend and bracket in the "bracket area" (594, 6, 28, 257) (`REBORN_TEDIT_NOLEGEND`):
-    * A black-framed 12 px ramp at x 596..607, grey 255·((263.5 − y)/256)^0.6.
-    * The bracket images at x 609 over the full range: top at y 6, centre at 128, bottom ending at 262, middle pieces between.
-  * 3D preview: Bryce's own voxel renderer, ported (`tedit::preview_vox`, notes in docs/re-notes/terrain-preview.md; `REBORN_TEDIT_ISOPREVIEW` keeps the earlier fitted triangles):
-    * The terrain is a 256-unit plate turned 42° and tilted 30°, projected into a 256×192 target at (21, 242). The plate's 16.16 corners and map coordinates come from a gdb dump of 0x5f58a0 and are the same for every terrain.
-    * Spans step 1/896 of the plate's height, bottom first. Each column samples a 512×512 16-bit height map bilinearly and rises k·H >> 17 px (k = 42566) above a per-column y-buffer.
-    * Shading: 255 − clamp(16·(h − h_left), −64, 192), with a cast-shadow scan to the left. Colour is a near-grey ramp, 4 + 251·(H/255)^0.635 (fitted to the dumped table).
-    * Two shadow passes first darken the art under the plate (moved down 15, then right 5 and down 10) by b − ⌈50b/256⌉.
-    * Result on oldcanyon: 78% of the preview's pixels are exact, mean error 1.21. Lab area error 1.37 (was 3.17).
-  * Default brush: Size, Hard and Flow open on states 2, 9 and 5, exact image matches (`REBORN_TEDIT_OLDBRUSH`).
-  * Level marker: a 3×3 red square centred at the top of "level control" (`REBORN_TEDIT_OLDLEVEL`). What Bryce's level does is not established.
-  * Time controls: timecontrols.dat at y 415 (green guide rows 444..447) with the scrubber and the guide (`REBORN_TEDIT_NOGUIDE`). The clock is at 413 + 45, as in the lab. The key stays the grey one in the art.
-  * Result: 5.2% of pixels off by more than 16 levels (was 36.6%); 29% differ at all (was 95%). Nearly all of the rest is the 3D preview's fine shading.
-* Elevation buttons: New, Invert, Undo, Erode, Fractal, Eroded, Raise/Lower, Sharpening, Smoothing, the three edge shapes, the three noise kinds, and the "2" effects (spikes, mounds, dampen, equalize, posterize, sawtooth, subcontours).
-* ✓/Enter applies the edit to the terrain, ✗/Esc cancels.
-* Saving rebuilds the C3dHeightField record (`br3::heightfield_record`), keeping run-length grids run-length. All 90 terrains in the samples re-encode exactly.
-* Checked in Bryce: the inverted beach dunes drop below the water there too.
-* Opened from Objects ▸ Edit Object… (edit). Not built yet: the Filtering and Pictures tabs, resolution, and the zoom area.
+Rewritten after the program's own code (`tedit.rs` the editor, `tview.rs` the 3D view, `core/hfops.rs` the
+height tools, `tedui.rs` what the app does for it) and checked step by step against 13 recorded sessions
+(real/te1 to te9, tea to ted: every step the same but for the menus' font and what goes by the clock). There
+is no switch for the earlier editor.
+
+* 640×480 on black, at (320, 272) of 1280×1024. The left panel's elements are relative to (14, 0).
+* **The four heights kept** (0x4e17a0): as opened, before the last tool, the tool's full effect, and now. Undo
+  swaps "now" and "before", again and again. OK always writes (0x4e1c60); clip altitudes of 0 and 1 are
+  written as −0.00001 and 1.00001.
+* **Elevation tab** (0x4e4210): a click does a tool in full, a drag mixes it in or out by the way gone, and the
+  shaped tools (edges, posterize, noise, ridges) are made anew for every place of the pointer. Erode goes on
+  while held. Ctrl or Realtime Linking has the 3D view follow. Space keeps the effect for the brush only; Alt
+  makes Posterize a mosaic; Ctrl + New is the terrain as opened. "elev switch" shows the second set.
+* **rand()** is the C library's from state 1 (0x509ae0 seeds only the other generator), so each tool's first
+  result in a session is always the same one.
+* **Brush**: size, hardness and flow dials step one state for 5 pixels; the level control only acts when dragged.
+  Behaviours: Elevation, Paint Effect, Unpaint Effect, Erosion, Minimum, Maximum. Shift keeps a stroke
+  level, upright or at 45°. Space over the 2D view takes the height there.
+* **Filtering tab**: the curve is drawn by hand or taken from the nine "ramp k" pictures, twice smoothed. The
+  small result picture is made when the tab opens and when the curve changes, not after Apply (0x4e6996).
+* **Pictures tab**: two pictures and what they make: Blend, Minimum, Subtract, Add, Pict Blend. Load opens a
+  file, with Ctrl held the Pictures window (`REBORN_TPIC_FILE`). Apply takes no snapshot (0x4e774b).
+* **Bracket and colours**: heights outside the bracket are cut away and left alone by the tools; Alt puts it
+  back. The ramp's colours shift when dragged; the ball in the colour icon goes back to greys.
+* **Zoom Area**: Crop makes the framed part the terrain, Fit puts the terrain into the frame.
+* **3D view**: a drag turns it, Ctrl goes on turning, Shift sizes, Ctrl+Shift raises, for as long as held. With
+  Ctrl held or Realtime Linking it is drawn from 128 heights across (0x4e0ff0).
+* **Rip To Screen** (0x4eb120): the 3D view on a grey (50) sheet over the whole window, half its shorter side
+  tall, 4 : 3, half again as high, until the next click; turning if Auto Rotate is on (real/uf1).
+* **Solid** and **Smooth** (0x4ea820): walls and a floor for the terrain, and each triangle's own normal. In the
+  file, see br3-format.md. `REBORN_TERR_OPEN` ignores the words.
+* **Keys** (0x4ed9a0, table 0x4eef44), with Ctrl: A the whole bracket, C copy as a picture, E Erode (Shift: Eroded),
+  F the colours end for end, I Invert, L level at the top (Shift: bottom), N New (Alt: as opened), O a picture
+  from a file, V paste a picture, W Rip To Screen, X all down by the level (Shift: up), Z Undo. Tab goes to the
+  next tab, Shift+Tab to the other set of tools.
+* **Bracket ends** open as the terrain has them, −0.00001 and 1.00001, and not cut to 0 and 1 (0x4ef09a). Space
+  with a press on the 2D view takes the height there and paints as well (0x4e0220).
+* **Time controls** (0x4ef6e0 to 0x4f3240, the same as the Materials Lab's): a new time shows the terrain as its
+  own keys have it (0x4ef060). With Auto-Key an edit keys all of the terrain's properties at that time; without
+  it only the terrain changes. + makes those keys, − takes them away, Shift and − the whole tracks (0x4ef190).
+  The key is lit when there is one at that time. New terrains and lattices get their keys at the time they are
+  made whatever Auto-Key says (0x41a0b9, 0x41a529). `REBORN_TERR_STILL`: keyed terrains stand still;
+  `REBORN_TERR_NOKEYS`: new ones have none.
+* **Keep Gradient**: choosing the ball or a column of the colour strip gives the terrain those 256 colours, lowest
+  height first (0x5587c0). OK drops them without Keep Gradient and keeps them and their shift with it. A terrain
+  that has colours opens with the last column and Keep Gradient on (real/ufa).
+* **After OK or Cancel** the status text is blank until something is said, unless the pointer is on a control then;
+  the same after the Materials Lab. `REBORN_CANCEL_COUNTS`: the counts at once.
+* **Not done**: Unify Timeline and the numpad's + (all height keys to one grid size), Ctrl+Alt + Load (a texture
+  made in the Deep Texture Editor), Alt + Load (the picture's colours in the 3D view), the turning of "elev
+  switch", Rip To Screen playing a keyed terrain.
+* Saving rebuilds the C3dHeightField record (`br3::heightfield_record`), keeping run-length grids run-length.
+  All 90 terrains in the samples re-encode exactly.
 
 ## Undo, selection and groups
 
@@ -1812,12 +1835,6 @@ the Create palette (785, 295), then the light's E button (709, 575): `real/ll/s2
 * **Convert** swaps the selection's shape for sphere, cube, cylinder, cone, torus or plane, keeping its placement and material.
 * **Land** (script `land`) drops each selected object onto whatever lies below it, or onto the ground at y = 0.
 * All four are undoable.
-* **Terrain Editor Filtering tab** ("filter background").
-  * The nine filter buttons pick a height curve (`tedit::filter_curve`): identity, invert, square, square root, smooth step, terraces, ridge, plateau, spikes.
-  * Source and filtered previews (128×128) sit in the "filter src image" / "filter dest image" rects.
-  * Apply runs the curve over the grid; Smooth smooths it; Reset returns to the identity curve.
-  * The curve shapes are Bryce Reborn's own approximations of Bryce's icons; Bryce's filter is a hand-drawn curve.
-* **Terrain resolution.** The resolution control cycles the grid through 16, 32, 64, 128, 256, 512 and 1024, resampling bilinearly. Saving a resized grid hasn't been checked in Bryce yet. Run-length records store the side at 0x2e0; plain records may keep it elsewhere in the header.
 * **Materials Lab volume mode.**
   * Clicking the surface knob beside "SURFACE" (37×37, at (183, 126)) switches to volume mode. The knob then shows the "volume pre" art.
   * Volume mode keeps Diffusion, Ambience and Specularity and replaces the other rows with Base Density, Edge Softness, Fuzzy Factor and Quality/Speed, at the density, edge, fuzziness and quality slider rects (y 68, 86, 104, 122).
@@ -2892,8 +2909,8 @@ renaming dialog's box font (Windows' own, substituted under Wine).
   The result is shown over a checkerboard of 8 px squares.
 - Load (picture, alpha, both), copy and paste, black and white, invert, rename, delete, save list and
   open list (added to what there is) work as the original's; delete, paste, black and white ask
-  first. The Windows clipboard takes part (clipboard.rs). Files are BMP and PNG; the original's are
-  BMP, PSD and TIFF.
+  first. The Windows clipboard takes part (clipboard.rs). Files are BMP, PSD and TIFF as in
+  the original (`picfile.rs`: TIFF uncompressed, LZW or PackBits; PSD's merged picture), and PNG.
 - A **list file** (.lst) is a preset file of CPictTexture records with their C3dCImage pictures.
 - The status line has the original's soft shadow, the only text that has one (its style's words
   0xd8 to 0x108; Axiom 0x100747f0).
@@ -3493,7 +3510,7 @@ and were exact already. REBORN_FORM_OKBLEND: blended always.
 - **Cubes and pyramids made here and then resized or turned were saved half their size.** Every
   kind of the Create palette was made, moved, resized, stretched, turned, saved and opened again
   (31 kinds, 6 edits): the wireframes are now the same. REBORN_NEWCUBE_HALF.
-- **Known, not done:** lights cannot be keyed; the velocity curve (ease) is not saved.
+- (Lights are keyed since, by Auto-Key and the key buttons, and velocity curves are saved.)
 
 ## Animation keys, Document Setup and the time in the file (2026-12-22)
 
@@ -3502,10 +3519,33 @@ and were exact already. REBORN_FORM_OKBLEND: blended always.
   the skull moved at 0 and at the end (real/kk1, kk4): the document 0 pixels off in every step,
   the saved position tracks the same numbers. Real/kk4's file has one key more at the end than
   ours, the same time twice. REBORN_NOOBJKEYS, REBORN_NOKEYSAVE.
-- **Previous / Next Keyframe** go along the selection's keys, or to the end when there are no more
-  (real/kk4, kk5); with nothing selected the original stops with a program error (real/kk6) and
-  ours does nothing. The square button stops ("Stop" is its help). REBORN_VCR_FRAMES,
+- **Inside the Terrain Editor and the Materials Lab** the same two buttons (0x4f2c40, 0x4f2e20) know
+  only the keys of what is being edited (0x4ef190, 4 and 5; 0x4bc750, 0x4bc7ce), leave the guide's
+  stretch and tick marks as they were (real/ulh s11), and the 3D view is drawn at rest again when the
+  button or the scrubber is let go (real/uli s11, ulj s11). "start", "end" and the memory dots leave it
+  as while something is held, without cast shadows (0x4ef060, real/ulh s5). Off with REBORN_LAB_OBJKEYS
+  and REBORN_LAB_GUIDEFOLLOW.
+  *Deliberate difference:* a clicked button stays lit in the original until the pointer has been over it
+  again (0x636924 is lost with the click); ours goes dark.
+- A **new path's** Geometry key (0x41cc6x) exists only while the program runs: the track's class has no
+  name and is in none of 1190 recorded saves.
+- **Previous / Next Keyframe** (0x44ed60, 0x44f280) go along the selection's own keys, with nothing
+  selected along those of the camera (in its view), the sky and the sun, and to the start or the end
+  when there are no more (real/kk4, kk5, kn1 to kn3, uj7). Held, they go on every third of a second.
+  The square button stops ("Stop" is its help). REBORN_VCR_FRAMES, REBORN_VCR_SELONLY,
   REBORN_STOP_AUTOKEY.
+- **The + and − buttons** (0x44fd40, 0x452280; `keymenu.rs`, `core/propkeys.rs`). Let go at once, + makes
+  keys at this time on the selected things' place, turn, size, shear and origin; with nothing selected on
+  all of the sky and the sun and, in its view, the camera. A property without a track gets one, with
+  that one key. − takes the keys at this time away, with Shift the whole tracks; what has no track left
+  stays as it is. A track that repeats or goes back and forth gets the key at the time it shows (real/ukb:
+  5.467 s is 0.653 s). A key counts as "at this time" when it is the last one not after it and within
+  0.0001 s. There is no Undo for either, as in the original.
+  Held for ten ticks they open a menu: Camera, Sky, Sun, then the selected things by name, each with "All
+  Timelines" and its properties; − lists only what has a key now. The saved tracks are the original's in
+  real/uk2 to uk5, uka to ukd and ukg. REBORN_KEYS_OBJONLY, REBORN_KEYS_UNPLAYED.
+- **Time options** (the arrow at the time palette's right, 0x44e0d0): Auto-Key, and Ticker Marks with six
+  spacings. The labs' own arrow has Animation Setup and Ticker Marks (0x4f1150). REBORN_NOTIMEMENU.
 - **The motion path** is drawn with 20 steps from key to key, pales with the distance, lies just
   under its own object and over the rest, and has a ground shadow: animatetutorcompleted
   (real/ap1) 1530 -> 7 pixels off in the document. REBORN_MOTION_64, REBORN_MOTION_CURVELATE,

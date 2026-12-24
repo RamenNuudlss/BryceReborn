@@ -6,6 +6,8 @@
 mod matlab;
 mod matui;
 mod tedit;
+mod tedui;
+mod tview;
 mod attrs;
 mod fly;
 mod movie;
@@ -43,6 +45,7 @@ mod disperse;
 mod convert;
 mod patch;
 mod riders;
+mod keymenu;
 mod stretch;
 mod crash;
 
@@ -546,6 +549,8 @@ struct Workspace {
     docwin: Option<UiFile>,
     /// Animation duration and current time shown by the time guide.
     guide_time: (f32, f64),
+    /// Seconds from one ticker mark to the next.
+    guide_ticks: f64,
     guide_range: Option<(f64, f64)>,
     /// The length's cap is held (`time_guide` leaves the scrubber out).
     guide_cap: bool,
@@ -574,7 +579,7 @@ impl Workspace {
         let tabs = ["editpalette.dat", "skyfogpalette.dat"].iter().filter_map(|f| UiFile::load(&data.join(f)).ok()).collect();
         let menus = reborn_core::ui::load_menus(&data.join("menus.dat")).unwrap_or_default();
         let docwin = UiFile::load(&data.join("docwindow.dat")).ok();
-        let mut ws = Workspace { inset: None, chip_pick: None, paper: None, marker: None, convert: None, type_there: false, picture: false, readout: None, film: Vec::new(), help_under: false, tool_left: false, palettes, menus, menubar: false, open_menu: None, menu_hover: None, tabs, doc: None, chiclets: Vec::new(), marquee: None, nano: None, status: Vec::new(), info: Vec::new(), hover: None, pointer: None, pressed_part: None, pressed: None, help_gone: None, part_since: None, alt: false, tools: (false, false), hover_since: None, hover_ms: None, options_on: ["plop render mode".to_string(), "hide underground shadows".to_string()].into_iter().collect(), states: Default::default(), chips: Vec::new(), widgets: Vec::new(), docwin, guide_time: (0.0, 0.0), guide_range: None, guide_cap: false, guide_scale: 100.0, guide_start: 0.0, guide_scrub: 0, fonts: Default::default() };
+        let mut ws = Workspace { guide_ticks: 0.25, inset: None, chip_pick: None, paper: None, marker: None, convert: None, type_there: false, picture: false, readout: None, film: Vec::new(), help_under: false, tool_left: false, palettes, menus, menubar: false, open_menu: None, menu_hover: None, tabs, doc: None, chiclets: Vec::new(), marquee: None, nano: None, status: Vec::new(), info: Vec::new(), hover: None, pointer: None, pressed_part: None, pressed: None, help_gone: None, part_since: None, alt: false, tools: (false, false), hover_since: None, hover_ms: None, options_on: ["plop render mode".to_string(), "hide underground shadows".to_string()].into_iter().collect(), states: Default::default(), chips: Vec::new(), widgets: Vec::new(), docwin, guide_time: (0.0, 0.0), guide_range: None, guide_cap: false, guide_scale: 100.0, guide_start: 0.0, guide_scrub: 0, fonts: Default::default() };
         for n in ["helvetica", "helvetica bold"] {
             if let Some(f) = reborn_core::font::OutlineFont::load(&data.join("system.dat"), n) {
                 ws.fonts.insert(n.to_string(), f);
@@ -751,7 +756,9 @@ impl Workspace {
         o.insert("scrubber".into(), if self.guide_cap && !reborn_core::envflag::flag("REBORN_CAP_SCRUBBER") { r(-100, -100, 0, 0) } else { r(tg.left + c - 16, tg.top + 7, 32, 13) });
         // 0x451c00: tick spacing = tick seconds (0.25 in this mode, 0x515ac0) / scale; the first
         // tick at spacing - ftol(start / scale) mod spacing, then first + k * spacing (truncated).
-        let step = 0.25 / spp;
+        let step = self.guide_ticks / spp;
+        // 0x451c2c: not less than a pixel.
+        let step = step.max(1.0);
         let istep = ftol(step).max(1);
         let first = istep - ftol(start / spp) % istep;
         let mut ticks = Image { w: len as usize, h: 5, px: vec![[0, 0, 0, 0]; len as usize * 5] };
@@ -1942,6 +1949,8 @@ struct App {
     popup_row: Option<usize>,
     /// The open popup's submenu: the row it hangs from and its items (see `popup_track`).
     popup_sub: Option<(usize, Vec<String>)>,
+    /// What the rows of the key buttons' menu stand for (`keymenu`).
+    key_rows: Vec<Option<(keymenu::Thing, Vec<reborn_core::propkeys::Prop>)>>,
     /// A plane icon of the Create palette being held: its name, when it was pressed and where
     /// (see `plane_menu`).
     plane_hold: Option<(String, std::time::Instant, i32, i32)>,
@@ -2000,7 +2009,7 @@ struct App {
     /// Randomize's icon held: where its next step counts from, whether it has made one.
     disperse_from: Option<(i32, bool)>,
     /// Shift held on "prev" or "next": which way, and when it last stepped.
-    frame_hold: Option<(bool, std::time::Instant)>,
+    frame_hold: Option<(bool, bool, std::time::Instant)>,
     past_end: bool,
     /// The scene was read again at another time since the file was opened (`import_here`).
     timed: bool,
@@ -3349,9 +3358,16 @@ impl App {
         let clock = self.film_clock.unwrap_or(shown);
         let range = self.work_range.map(|_| self.working_range());
         let cap = self.guide_hold.is_some_and(|h| h.is_cap());
-        if self.ws.guide_time != (self.anim[0] as f32, shown) || self.ws.guide_range != range || self.ws.guide_cap != cap {
+        self.tell_ticks();
+        let marks = tick_secs();
+        if self.ws.guide_ticks != marks || self.ws.guide_time != (self.anim[0] as f32, shown) || self.ws.guide_range != range || self.ws.guide_cap != cap {
+            self.ws.guide_ticks = marks;
             self.ws.guide_cap = cap;
-            self.ws.guide_time = (self.anim[0] as f32, shown);
+            // The Materials Lab and the Terrain Editor move their own guide alone: afterwards this
+            // one goes on from the stretch it had (real/um3 s26). REBORN_GUIDE_INLAB: with them.
+            if self.tedit.is_none() && self.matlab.is_none() || reborn_core::envflag::flag("REBORN_GUIDE_INLAB") {
+                self.ws.guide_time = (self.anim[0] as f32, shown);
+            }
             self.ws.guide_range = range;
             self.ws.time_guide();
         }
@@ -4156,6 +4172,10 @@ impl App {
     /// REBORN_NOSLABMENU: a press makes the plane at once.
     /// A plane icon clicked (let go before its menu opened): see the release handler.
     fn plane_click(&mut self, name: &str) {
+        if name == "add key" || name == "del key" {
+            self.key_button(name == "add key");
+            return;
+        }
         if name == "image mode" {
             self.palette_action(name, 0, 0, false);
             return;
@@ -4172,6 +4192,10 @@ impl App {
     const RENDERERS: [&'static str; 5] = ["Default Wireframe", "-", "OpenGL", "Sree3D", "Direct3D"];
 
     fn plane_menu(&mut self, name: &str, x: i32, y: i32) {
+        if name == "add key" || name == "del key" {
+            self.key_menu(name == "add key", x, y);
+            return;
+        }
         if name == "image mode" {
             self.popup = Some(("renderer".into(), Self::RENDERERS.map(String::from).to_vec(), x, y));
             self.popup_ticks = vec![0];
@@ -4395,6 +4419,8 @@ impl App {
                     (Shape::Terrain(ts), Vec3::new(8.0, if old { 3.0 } else { 2.0 }, 8.0))
                 } else {
                     ts.clip = (-1e-5, 1.00001);
+                    ts.made = 0x3f;
+                    ts.born = Some(self.time);
                     (Shape::Terrain(ts), Vec3::new(7.998_750_2, 1.999_999_4, 7.998_750_2))
                 }
             }
@@ -4463,6 +4489,8 @@ impl App {
                 let mut ts = reborn_core::scene::TerrainShape::new(field, Vec3::new(-0.5 * k, 0.0, -0.5 * k), Vec3::new(k, ky, k));
                 ts.mirror = true;
                 ts.clip = (0.03, 1.00001);
+                ts.made = 0x3f;
+                ts.born = Some(self.time);
                 (Shape::Terrain(ts), Vec3::splat(2.0))
             }
             "sym lattice" => {
@@ -5874,8 +5902,9 @@ impl App {
             if let (reborn_core::scene::Shape::Terrain(t), None) = (&scene.objects[i].shape, std::env::var_os("REBORN_NOHFREC")) {
                 let old = w.block(ib).to_vec();
                 if let Some(le) = br3::record_endian(&old) {
-                    let rec = br3::heightfield_record_new(&old, le, t);
+                    let rec = br3::sided_record(br3::heightfield_record_new(&old, le, t), le, t);
                     w.put_block(ib, &rec);
+                    reborn_core::terrsave::write_new(&mut w, ib, t);
                 }
             }
         }
@@ -5904,7 +5933,7 @@ impl App {
             if let Some(Some(si)) = sources.get(k) {
                 let old = w.block(si.block).to_vec();
                 if let Some(le) = br3::record_endian(&old) {
-                    let rec = br3::heightfield_record(&old, le, &t.field);
+                    let rec = br3::sided_record(br3::clipped_record(br3::heightfield_record(&old, le, &t.field), le, t.clip), le, t);
                     if reborn_core::envflag::flag("REBORN_HFDEBUG") {
                         eprintln!("terrain {} record {} -> {} bytes, size word {:02x?}", o.name, old.len(), rec.len(), &rec[0x2ec..0x2f0]);
                     }
@@ -6640,10 +6669,10 @@ impl App {
                     "open" => ("Open Scene", &["br3"]),
                     "mrge" => ("Merge Scene", &["br3"]),
                     "impt" => ("Import Object", &["obj", "dxf"]),
-                    "gelp" => ("Picture Gel", &["bmp", "png"]),
-                    "tpic" => ("Terrain Picture Source", &["bmp", "png"]),
-                    c if c.starts_with("pe_") => ("Load Picture", &["bmp", "png"]),
-                    _ => ("Open Image", &["bmp", "png"]),
+                    "gelp" => ("Picture Gel", &["bmp", "png", "psd", "tif", "tiff"]),
+                    "tpic" => ("Terrain Picture Source", &["bmp", "png", "psd", "tif", "tiff"]),
+                    c if c.starts_with("pe_") => ("Load Picture", &["bmp", "png", "psd", "tif", "tiff"]),
+                    _ => ("Open Image", &["bmp", "png", "psd", "tif", "tiff"]),
                 };
                 self.browse = Some((cmd.to_string(), browser::Browser::open(title, &start, exts)));
             }
@@ -7299,11 +7328,15 @@ impl App {
         let (_, _, w, h) = self.popup_rect(items, 0, 0);
         // No room to the right: on the left, as the system places it.
         let x = if parent.0 + parent.2 + w > ws_w() as i32 { parent.0 - w } else { parent.0 + parent.2 };
-        (x, parent.1 + 19 * row as i32, w, h)
+        // Too tall for the space below: moved up, as the popup is (real/uk8 s12, s22).
+        (x, (parent.1 + 19 * row as i32).min(ws_h() as i32 - h - 3).max(0), w, h)
     }
 
     /// Which of `submenu_items` carries the tick.
     fn submenu_tick(&self, owner: &str, item: &str) -> Option<usize> {
+        if matches!(owner, "time options" | "mat time") {
+            return (item == "Ticker Marks>").then(|| self.prefs.tick_mode.clamp(1, 6) as usize - 1);
+        }
         let k = ["Motion>", "Static>", "Selected>"].iter().position(|s| *s == item).filter(|_| owner == "wireframe resolution")?;
         let now = self.opts.wire_res[k].to_string();
         self.submenu_items(owner, item).iter().position(|s| *s == now)
@@ -7312,6 +7345,7 @@ impl App {
     /// The items of the submenu that `item` (ending in ">") of popup `owner` opens.
     fn submenu_items(&self, owner: &str, item: &str) -> Vec<String> {
         match (owner, item) {
+            (o, _) if o.starts_with("keys ") => self.key_submenu(item),
             // Real duck (real/sp6 s9): "Select All Meshes", a line, "Mesh 1", "Mesh 2".
             ("sel pal options", "Select Meshes>") => {
                 let mut v = vec!["Select All Meshes".to_string(), "-".to_string()];
@@ -7322,6 +7356,7 @@ impl App {
             }
             // Bryce 3D.exe 0x40e490; real/wq2 s5, wq3 s11.
             ("wireframe resolution", "Motion>") => ["8", "12", "16", "24", "32", "40", "48", "56", "64"].map(String::from).to_vec(),
+            ("time options" | "mat time", "Ticker Marks>") => TICKS.iter().map(|t| t.0.to_string()).collect(),
             (o, _) if o.starts_with("mat ") => self.matlab.as_ref().map_or(Vec::new(), |l| l.submenu(item)),
             ("wireframe resolution", _) => ["8", "16", "32", "64", "128"].map(String::from).to_vec(),
             _ => Vec::new(),
@@ -7400,6 +7435,8 @@ impl App {
             }
             // No row is ticked (real/ds3). REBORN_NOSTRIPTOOLS: nothing, as before.
             "background selector" if !reborn_core::envflag::flag("REBORN_NOSTRIPTOOLS") => (strip::PAPERS.iter().map(|s| s.to_string()).collect(), Vec::new()),
+            // Menu 0x54a with menu 0xe5 on its last row (0x44e0d0). REBORN_NOTIMEMENU: nothing.
+            "time options" if !reborn_core::envflag::flag("REBORN_NOTIMEMENU") => (["Auto-Key", "-", "Ticker Marks>"].map(String::from).to_vec(), if self.auto_key { vec![0] } else { Vec::new() }),
             "camera options menu" => (CAMERA_MENU.iter().map(|s| s.to_string()).collect(), Vec::new()),
             "trackball options menu" => {
                 // Real duck with nothing selected greys the three selection-based modes.
@@ -7571,6 +7608,15 @@ impl App {
                     self.set_selection(v);
                 }
             }
+            // Both go on into the next session (0x4524c0, "Bryce 3D Prefs").
+            "time options" => match item {
+                "Auto-Key" => {
+                    self.auto_key = !self.auto_key;
+                    self.prefs.no_auto_key = !self.auto_key;
+                    self.prefs.save();
+                }
+                _ => return false,
+            },
             "sel pal options" => match item {
                 "Alternate VCR Mode" => self.alt_vcr = !self.alt_vcr,
                 "Select Inverse" => {
@@ -7654,6 +7700,24 @@ impl App {
     }
 
     /// An item chosen from a palette options popup.
+    /// Ticker marks as `TICKS` numbers them from 1: the main window's guide and the labs'.
+    fn set_ticks(&mut self, mode: u32) {
+        self.prefs.tick_mode = mode;
+        self.prefs.save();
+        self.tell_ticks();
+        self.refresh();
+        self.redraw_window();
+    }
+
+    fn tell_ticks(&self) {
+        // A frame, or as chosen (0x515ac0).
+        let secs = match self.prefs.tick_mode {
+            1 => 1.0 / self.anim[1].max(1.0),
+            m => TICKS[(m as usize).clamp(2, 6) - 1].1,
+        };
+        TICK_SECS.store(secs.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    }
+
     fn popup_choose(&mut self, owner: &str, item: &str) {
         self.popup = None;
         self.popup_ticks.clear();
@@ -7672,6 +7736,18 @@ impl App {
             }
             return;
         }
+        if let Some(o) = owner.strip_prefix("keys ") {
+            if let Some((k, _)) = sub.filter(|_| o.ends_with('>')) {
+                self.key_choose(o == "add>", k, item);
+            }
+            return;
+        }
+        if owner == "time options>" || owner == "mat time>" {
+            if let Some(k) = TICKS.iter().position(|t| t.0 == item) {
+                self.set_ticks(k as u32 + 1);
+            }
+            return;
+        }
         if owner == "sel pal options>" {
             let v: Vec<usize> = self.scene_data.as_ref().map_or(Vec::new(), |sc| {
                 sc.objects.iter().enumerate().filter(|(_, o)| matches!(&o.shape, reborn_core::scene::Shape::Mesh(m) if m.primitive.is_none()) && (item == "Select All Meshes" || o.name == item)).map(|(i, _)| i).collect()
@@ -7681,6 +7757,10 @@ impl App {
                 self.refresh();
             }
             return;
+        }
+        if let (true, Some(ed)) = (tedit::TerrainEd::owns(owner), self.tedit.as_mut()) {
+            ed.choose(owner, item);
+            return self.redraw_window();
         }
         if owner.starts_with("lab ") {
             self.lab_choose(owner, item);
@@ -8463,6 +8543,9 @@ impl App {
 
     /// Time palette key button: add (or remove) a keyframe of the selection at the current time.
     fn key_selected(&mut self, add: bool) {
+        if !keymenu::off() {
+            return self.key_button(add);
+        }
         self.commit_keys(false);
         let t = self.time;
         let sel = self.sel_all();
@@ -8510,7 +8593,12 @@ impl App {
                 }
             }
         }
-        tracks.iter().filter_map(|t| {
+        Self::prev_key(tracks.iter(), now)
+    }
+
+    /// The latest key before `now` that any of the tracks gives.
+    fn prev_key<'a>(tracks: impl Iterator<Item = &'a Vec<f64>>, now: f64) -> f64 {
+        tracks.filter_map(|t| {
             let last = *t.last()?;
             if now - last > 1e-4 {
                 return Some(last);
@@ -10857,6 +10945,12 @@ impl App {
                     if let Some(src) = imp.scene.objects.get(k).filter(|_| !self.mat_edited.contains(&k)) {
                         o.material = src.material.clone();
                     }
+                    // So do a terrain's heights and a torus's two radii (`br3::heights_track`).
+                    if let Some(src) = imp.scene.objects.get(k).filter(|_| !self.terrain_edited.contains(&k) && !reborn_core::envflag::flag("REBORN_TERR_STILL")) {
+                        if matches!((&o.shape, &src.shape), (reborn_core::scene::Shape::Terrain(_), reborn_core::scene::Shape::Terrain(_)) | (reborn_core::scene::Shape::Torus { .. }, reborn_core::scene::Shape::Torus { .. })) {
+                            o.shape = src.shape.clone();
+                        }
+                    }
                 }
                 for (k, m) in self.orig_materials.iter_mut().enumerate().filter(|(k, _)| !self.mat_edited.contains(k)) {
                     if let Some(src) = imp.scene.objects.get(k) {
@@ -10930,6 +11024,7 @@ impl App {
         self.rendered = false;
         self.refresh();
         self.lab_clock();
+        self.tedit_clock();
     }
 
     /// Put the objects with keys of their own where they are at `t`.
@@ -11231,6 +11326,70 @@ impl App {
         n
     }
 
+    /// To the next key, or the one before, and again while the button is held.
+    fn step_key(&mut self, on: bool) {
+        if self.editor_step(on) {
+            return;
+        }
+        let none = self.sel_all().is_empty();
+        if none && reborn_core::envflag::flag("REBORN_VCR_SELONLY") {
+            return;
+        }
+        // The camera's only where its view is shown (0x44f3d0: doc +0x760 is +0x720).
+        let from = if self.view == 0 && !self.director { 0 } else { 1 };
+        let view = &[u32::MAX, u32::MAX - 1, u32::MAX - 2][from..];
+        self.commit_keys(true);
+        let now = self.time;
+        let mut v: Vec<f64> = if none { view.iter().filter_map(|k| self.key_times.get(k)).flatten().copied().collect() } else { self.sel_key_times() };
+        v.sort_by(f64::total_cmp);
+        let to = if on {
+            v.into_iter().find(|&t| t > now + 1e-6).unwrap_or(self.anim[0] as f64)
+        } else if reborn_core::envflag::flag("REBORN_PREVKEY_NEAR") {
+            v.into_iter().rev().find(|&t| t < now - 1e-6).unwrap_or(0.0)
+        } else if none {
+            Self::prev_key(view.iter().filter_map(|k| self.track_times.get(k)).flatten().map(|t| &t.1), now)
+        } else {
+            self.sel_prev_key(now)
+        };
+        if (to - now).abs() >= 1e-4 {
+            self.set_time(to);
+            if let Some(w) = &self.window {
+                w.request_redraw();
+            }
+        }
+        self.frame_hold = Some((on, true, std::time::Instant::now()));
+    }
+
+    /// The same in the Terrain Editor and the Materials Lab, where only the keys of what is being
+    /// edited count (0x4ef190, 4 and 5; 0x4bc750, 0x4bc7ce). False when neither is open.
+    /// REBORN_LAB_OBJKEYS: the object's own, as outside.
+    fn editor_step(&mut self, on: bool) -> bool {
+        if reborn_core::envflag::flag("REBORN_LAB_OBJKEYS") {
+            return false;
+        }
+        let tracks = match (&self.tedit, &self.matlab) {
+            (Some(ed), _) => ed.keys.track_times(),
+            (_, Some(l)) => vec![l.keys_now()],
+            _ => return false,
+        };
+        let (now, end) = (self.time, self.anim[0] as f64);
+        let to = if on {
+            tracks.iter().flatten().copied().filter(|&t| t > now + 1e-6).fold(f64::INFINITY, f64::min)
+        } else {
+            Self::prev_key(tracks.iter(), now)
+        };
+        // No later one: the end; and never past it.
+        let to = to.clamp(0.0, end);
+        if (to - now).abs() >= 1e-4 {
+            self.set_time(to);
+            if let Some(w) = &self.window {
+                w.request_redraw();
+            }
+        }
+        self.frame_hold = Some((on, true, std::time::Instant::now()));
+        true
+    }
+
     /// Time palette buttons.
     fn time_button(&mut self, name: &str) -> bool {
         let frame = 1.0 / self.anim[1].max(1.0) as f64;
@@ -11242,24 +11401,13 @@ impl App {
             // no further key, to the end (real/kk5). With nothing selected it goes over the keys of the
             // camera, the sky and the sun: real dockworld4 from 0 to 2.028 (camera), 2.197, 2.625 (sun),
             // 3.45, 4.35 (camera) past two lights' keys at 2.15 (real/kn1), booleanwaist past its
-            // torus's 2.016 to the camera's 10.01 (real/kn3). Duck, which has none of these, stops the
-            // original with a program error (real/kk6); ours does nothing.
+            // torus's 2.016 to the camera's 10.01 (real/kn3), lavalake, which has none of these, to the
+            // end (real/uj7 s8, 0x44f333). Duck stops the original with a program error (real/kk6).
             // REBORN_VCR_FRAMES: a frame at a time, as before; REBORN_VCR_SELONLY: nothing then.
             // With Shift a frame at a time, again and again while it is held (`step_frame`).
             "prev" | "next" if self.modifiers.shift_key() && !reborn_core::envflag::flag("REBORN_VCR_NOSHIFT") => self.step_frame(name == "next"),
             "prev" | "next" if !reborn_core::envflag::flag("REBORN_VCR_FRAMES") => {
-                let none = self.sel_all().is_empty();
-                let view: Vec<f64> = if none && !reborn_core::envflag::flag("REBORN_VCR_SELONLY") {
-                    let mut v: Vec<f64> = [u32::MAX, u32::MAX - 1, u32::MAX - 2].iter().filter_map(|k| self.key_times.get(k)).flatten().copied().collect();
-                    v.sort_by(f64::total_cmp);
-                    v
-                } else { Vec::new() };
-                if !none || view.len() > 1 {
-                    self.commit_keys(true);
-                    let (v, now) = (if none { view } else { self.sel_key_times() }, self.time);
-                    let to = if name == "prev" && !none && !reborn_core::envflag::flag("REBORN_PREVKEY_NEAR") { self.sel_prev_key(now) } else if name == "next" { v.into_iter().find(|&t| t > now + 1e-6).unwrap_or(self.anim[0] as f64) } else { v.into_iter().rev().find(|&t| t < now - 1e-6).unwrap_or(0.0) };
-                    self.set_time(to);
-                }
+                self.step_key(name == "next");
             }
             "prev" => self.set_time(self.time - frame),
             "next" => self.set_time(self.time + frame),
@@ -13552,35 +13700,77 @@ impl App {
     fn open_tedit(&mut self) {
         let (Some(sc), Some(i)) = (&self.scene_data, self.selected) else { return };
         if let Some(reborn_core::scene::Shape::Terrain(t)) = sc.objects.get(i).map(|o| &o.shape) {
-            self.tedit = tedit::TerrainEd::open(&self.bryce, &t.field);
+            let keys = self.terrain_keys(i);
+            self.tedit = tedit::TerrainEd::open(&self.bryce, &t.field, t.clip, !clipboard::scripted());
             if let Some(ed) = self.tedit.as_mut() {
-                ed.guide = self.ws.guide_time;
+                ed.set_kind(t.faces != 0, !t.flat);
+                ed.set_gradient(t.gradient.as_deref());
+                ed.auto_key = self.auto_key;
+                ed.set_keys(keys, self.time);
             }
+            self.tedit_clock();
         } else {
             eprintln!("bryce-reborn: select a terrain to edit it");
         }
     }
 
     fn close_tedit(&mut self, apply: bool) {
+        self.leave_tedit(apply);
+        self.quiet_status();
+    }
+
+    /// A lab has closed: the status text is empty until something else is said (real/lj3 s14, lj4
+    /// s18, uh1 s17), unless the pointer is on a palette then: the counts are there (real/uf2 s15:
+    /// the arrow lies 2 pixels under a 480x360 document).
+    /// REBORN_CANCEL_COUNTS: always the counts, as before.
+    pub fn quiet_status(&mut self) {
+        let l = lay();
+        let (cx, cy) = self.ws_cursor();
+        let (x, y) = (cx - l.ox - 140, cy - l.oy - 80);
+        let over = x >= 0 && y >= 0 && x < l.aw as i32 && y < l.ah as i32;
+        if (over || self.ws.element_at(cx, cy).is_none()) && !reborn_core::envflag::flag("REBORN_CANCEL_COUNTS") {
+            self.ws.info = Vec::new();
+        }
+    }
+
+    fn leave_tedit(&mut self, apply: bool) {
         let Some(ed) = self.tedit.take() else { return };
-        if !apply || !ed.changed() {
+        let same = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 1e-4 && (a.1 - b.1).abs() < 1e-4;
+        let clip = ed.clip();
+        let was = self.scene_data.as_ref().zip(self.selected).and_then(|(sc, i)| match &sc.objects.get(i)?.shape {
+            reborn_core::scene::Shape::Terrain(t) => Some((t.clip, (t.faces != 0, !t.flat), t.gradient.as_deref().copied())),
+            _ => None,
+        });
+        if !apply || (!ed.changed() && was.is_some_and(|(w, kind, g)| (same(w, clip) || ed.untouched_clip(w)) && kind == ed.kind() && g == ed.gradient())) {
             return;
         }
         self.checkpoint();
         if let (Some(sc), Some(i)) = (&mut self.scene_data, self.selected) {
             if let Some(o) = sc.objects.get_mut(i) {
                 if let reborn_core::scene::Shape::Terrain(t) = &o.shape {
-                    let (clip, mirror) = (t.clip, t.mirror);
-                    let mut ts = reborn_core::scene::TerrainShape::new(ed.field.clone(), t.min, t.size);
-                    // The lattice word and, for one, its floor altitude stay with the shape.
+                    let mirror = t.mirror;
+                    let mut ts = reborn_core::scene::TerrainShape::new(ed.field(), t.min, t.size);
+                    // The lattice word stays with the shape; the bracket is where it is cut
+                    // (0x4e1c60).
                     ts.mirror = mirror;
-                    if mirror {
-                        ts.clip = clip;
-                    }
+                    ts.clip = clip;
+                    ts.gradient = ed.gradient().map(std::sync::Arc::new);
+                    let (solid, smooth) = ed.kind();
+                    // 0x4ea9d9: all six sides or none; a file's own choice of sides stands else.
+                    ts.faces = if solid == (t.faces != 0) { t.faces } else if solid { 0x3f } else { 0 };
+                    (ts.made, ts.flat, ts.born) = (t.made, !smooth, t.born);
                     o.shape = reborn_core::scene::Shape::Terrain(ts);
-                    if let Some(Some(k)) = self.links.get(i) {
-                        self.terrain_edited.insert(*k);
-                    }
+                }
+            }
+            // Its keys, and with them what it is at other times. REBORN_TERR_NOKEYS: only the
+            // shape, at the save, as before.
+            let mut keys = ed.keys.clone();
+            if ed.gradient().is_none() {
+                keys.drop_gradient();
+            }
+            if !self.put_terrain(i, &keys) {
+                if let Some(Some(k)) = self.links.get(i) {
+                    self.terrain_edited.insert(*k);
                 }
             }
         }
@@ -13666,7 +13856,7 @@ impl App {
             if !reborn_core::envflag::flag("REBORN_TEDIT_OVERWS") {
                 px.fill([0, 0, 0, 255]);
             }
-            ed.draw(&mut px, ws_w(), ws_h(), lab_x(), lab_y(), &|p, x, y, s, c| text(p, x, y, s, c), &|p, r, s, f, size, argb, flags| self.ws.ftext(p, r, s, f, size, argb, flags));
+            ed.draw(&mut px, ws_w(), ws_h(), lab_x(), lab_y(), &|p, r, s, f, size, argb, flags| self.ws.ftext(p, r, s, f, size, argb, flags));
         }
         if let Some((name, img)) = &self.picture {
             // Open Image: the picture in its own window, scaled down to fit.
@@ -14329,7 +14519,7 @@ impl App {
             el.set_control_flow(ControlFlow::WaitUntil(std::time::Instant::now() + std::time::Duration::from_millis(15)));
             return;
         }
-        if self.plane_menu_icon.is_some() && !self.popup.as_ref().is_some_and(|p| p.0.starts_with("plane kind ") || p.0.starts_with("type ") || p.0 == "renderer") {
+        if self.plane_menu_icon.is_some() && !self.popup.as_ref().is_some_and(|p| p.0.starts_with("plane kind ") || p.0.starts_with("type ") || p.0.starts_with("keys ") || p.0 == "renderer") {
             if self.ws.pressed == self.plane_menu_icon {
                 self.ws.pressed = None;
             }
@@ -14485,13 +14675,22 @@ impl ApplicationHandler for App {
         }
         self.guarded(el, |a| a.put_aside());
         self.guarded(el, |a| a.idle(el));
+        if let Some(t) = self.tedit_ticks() {
+            el.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(std::time::Instant::now() + t));
+        }
         // 0x44e8d7: again after more than 10 sixtieths of a second.
-        if let Some((on, at)) = self.frame_hold {
-            let step = std::time::Duration::from_millis(183);
+        // From key to key after 20 (0x44f65d).
+        if !self.left_down {
+            self.frame_hold = None;
+        }
+        if let Some((on, keys, at)) = self.frame_hold {
+            let step = std::time::Duration::from_millis(if keys { 334 } else { 183 });
             if at.elapsed() >= step {
-                self.step_frame(on);
+                if keys { self.step_key(on) } else { self.step_frame(on) }
+                self.lab_clock();
+                self.tedit_clock();
             }
-            el.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(self.frame_hold.map_or(at, |h| h.1) + step));
+            el.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(self.frame_hold.map_or(at, |h| h.2) + step));
         }
         if self.hires_due.is_some_and(|t| t <= std::time::Instant::now()) {
             self.hires_due = None;
@@ -15016,26 +15215,14 @@ impl App {
             WindowEvent::CursorMoved { position, .. } if self.tedit.is_some() => {
                 self.cursor = (position.x, position.y);
                 let (cx, cy) = self.ws_cursor();
-                let r = self.tedit.as_mut().unwrap().motion(cx - lab_x(), cy - lab_y());
-                self.lab_result(r);
-            }
-            WindowEvent::MouseInput { state, button, .. } if self.tedit.is_some() && matches!(button, MouseButton::Left | MouseButton::Right) => {
-                let (cx, cy) = self.ws_cursor();
-                let ed = self.tedit.as_mut().unwrap();
-                let r = if state == ElementState::Pressed { ed.press(cx - lab_x(), cy - lab_y(), button == MouseButton::Right || self.modifiers.alt_key()) } else { ed.release(cx - lab_x(), cy - lab_y()) };
-                // Pictures tab ▸ Load: choose an image for that source.
-                if let Some(k) = self.tedit.as_mut().and_then(|e| e.want_load.take()) {
-                    self.tpic_src = k;
-                    // With Ctrl held one of the document's pictures (0x4e2347: [+0xf0]); with Alt
-                    // too the original draws a texture for it in the Deep Texture Editor (not done).
-                    // REBORN_TPIC_FILE: always from a file, as before.
-                    if self.modifiers.control_key() && !reborn_core::envflag::flag("REBORN_TPIC_FILE") {
-                        self.open_pictures(None);
-                    } else {
-                        self.command_core("tpic");
-                    }
+                if self.popup.is_none() && self.form.is_none() {
+                    self.tedit_event(|ed| ed.motion(cx - lab_x(), cy - lab_y()));
                 }
-                self.lab_result(r);
+            }
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } if self.tedit.is_some() && (self.popup.is_none() || state == ElementState::Released) => {
+                let (cx, cy) = self.ws_cursor();
+                let (x, y) = (cx - lab_x(), cy - lab_y());
+                self.tedit_event(|ed| if state == ElementState::Pressed { ed.press(x, y) } else { ed.release(x, y) });
             }
             WindowEvent::CursorMoved { position, .. } if self.dte.is_some() => {
                 self.cursor = (position.x, position.y);
@@ -15325,6 +15512,19 @@ impl App {
                 }
                 // The selection icons' menu: let go on a row it is chosen, beside it the menu goes
                 // (real/bt5 s5).
+                // The key buttons' menu stays when it is let go beside a choice.
+                if let Some((owner, items, px, py)) = self.popup.clone().filter(|p| p.0.starts_with("keys ")) {
+                    self.plane_menu_icon = None;
+                    self.ws.pressed = None;
+                    if let Some((row, sub)) = self.popup_sub.clone() {
+                        let (cx, cy) = self.ws_cursor();
+                        let (x0, y0, w, h) = self.popup_sub_rect(self.popup_rect(&items, px, py), row, &sub);
+                        let k = ((cy - y0).max(0) / 19) as usize;
+                        if (x0..x0 + w).contains(&cx) && (y0..y0 + h).contains(&cy) && sub.get(k).is_some_and(|i| i != "-") {
+                            self.popup_choose(&format!("{owner}>"), &sub[k]);
+                        }
+                    }
+                }
                 if let Some((owner, items, px, py)) = self.popup.clone().filter(|p| p.0.starts_with("type ") || p.0 == "renderer") {
                     let (cx, cy) = self.ws_cursor();
                     let (x0, y0, w, h) = self.popup_rect(&items, px, py);
@@ -15818,6 +16018,15 @@ impl App {
                 use winit::keyboard::{Key, NamedKey};
                 match &event.logical_key {
                     Key::Named(NamedKey::Enter) if self.modifiers.alt_key() => self.toggle_fullscreen(),
+                    // The Terrain Editor's own keys; no other goes to the document under it.
+                    k if self.tedit.is_some() && self.popup.is_none() && self.form.is_none() && self.overlay.is_none() && (matches!(k, Key::Character(_) | Key::Named(NamedKey::Tab)) || self.tedit.as_ref().unwrap().is_ripped()) => {
+                        let c = match k {
+                            Key::Character(c) => c.to_lowercase(),
+                            Key::Named(NamedKey::Tab) => "tab".into(),
+                            _ => String::new(),
+                        };
+                        self.tedit_event(|ed| if ed.key(&c) { matlab::LabResult::Redraw } else { matlab::LabResult::None });
+                    }
                     Key::Named(NamedKey::Escape) if self.tedit.is_some() => self.close_tedit(false),
                     Key::Named(NamedKey::Enter) if self.tedit.is_some() => self.close_tedit(true),
                     Key::Named(NamedKey::Escape) if self.matlab.is_some() => self.close_matlab(false),
@@ -15910,7 +16119,7 @@ impl App {
         }
         // A plane icon waits to see whether it is held (`plane_menu`).
         // Image Mode likewise. REBORN_NORENDERERMENU: it only clicks, as before.
-        if matches!(name.as_str(), "water plane" | "cloud plane" | "ground plane") && !reborn_core::envflag::flag("REBORN_NOSLABMENU") || name == "image mode" && !reborn_core::envflag::flag("REBORN_NORENDERERMENU") {
+        if matches!(name.as_str(), "water plane" | "cloud plane" | "ground plane") && !reborn_core::envflag::flag("REBORN_NOSLABMENU") || name == "image mode" && !reborn_core::envflag::flag("REBORN_NORENDERERMENU") || matches!(name.as_str(), "add key" | "del key") && !keymenu::off() {
             self.plane_hold = Some((name, std::time::Instant::now(), cx, cy));
             return;
         }
@@ -16349,6 +16558,7 @@ fn new_terrain_shape() -> reborn_core::scene::Shape {
     let field = reborn_core::terrain::HeightField { res: 128, h: h.iter().map(|&v| v as f32 / 65535.0).collect() };
     let mut ts = reborn_core::scene::TerrainShape::new(field, Vec3::splat(-0.5), Vec3::ONE);
     ts.clip = (-1e-5, 1.00001);
+    ts.made = 0x3f;
     reborn_core::scene::Shape::Terrain(ts)
 }
 
@@ -16513,7 +16723,7 @@ fn main() {
     }
     // Headless check: REBORN_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("REBORN_SNAPSHOT") {
-        let mut app = App { pict_list: Vec::new(), lib_mat: None, def_mat: None, aside: Default::default(), bare_press: false, key_things: 0, cam_at: 0.0, camera_fov: None, path_chains: Default::default(), light_chains: Default::default(), lab_cleared: Default::default(), type_hold: None, chic_since: None, disperse: None, disperse_from: None, fly_button: false, pic_zoom: None, left_down: false, chic_wait: None, sky_state: Default::default(), film_clock: None, film_stop: None, sel_first: None, fresh: Default::default(), more_paths: Vec::new(), placed: false, motion_keys: Default::default(), awake: true, light_paths: Default::default(), group_on: Default::default(), group_words: Default::default(), added_blocks: Default::default(), group_blocks: Default::default(), group_hung: Default::default(), doc_no: 0, stood_cache: Default::default(), tex_at: (0, Vec::new()), file_info: (0, 0), time_edits: Default::default(), file_pose: None, timed: false, aa_set: false, ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Default::default(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, view_dots: Default::default(), saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_modes: [3, 3], camera_tracks: false, director: false, camera_hidden: false, camera_family: None, path_lines: Vec::new(), sel_path: None, sel_cam: false, dlg_pick: false, dlg_at: None, path_base: 0, merged_paths: Vec::new(), other_cam: None, hires: None, hires_rx: None, hires_gen: 0, hires_want: (0, 0), hires_due: None, cam_zone: 0, cam_raw: (0.0, 0.0), cam_raw_seen: false, fov_step: None, cam_edits: Vec::new(), cam_known: [None, None], file_view_ptrs: [None; 2], cam_mode_file: [0; 2], cam_checks: Default::default(), abs_pointer: false, cam_prewarp: None, tab_cursor: 0, alt_vcr: false, light_pos: Vec::new(), light_file: Vec::new(), solo: None, popup_sub: None, plane_hold: None, view_hold: None, key_shown: None, loaded_at: 0, cam_click: None, plane_menu_icon: None, made: Vec::new(), marquee: None, marquee_xor: false, marquee_keep: false, drag_depth: None, info_hold: None, bitmap: None, stale: false, sun_link: None, cam_anchor: None, view_cams: Vec::new(), info_base: None, camera_name: "Camera".into(), auto_key: true, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), light_la: Default::default(), file_links: Vec::new(), file_light_links: Default::default(), file_camera_link: Default::default(), file_light_blocks: Vec::new(), file_camera_ptr: None, link_names: Default::default(), seen: None, lightlab: None, sel_light: None, more_lights: Vec::new(), dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, tool_drag: false, cam_held: false, edited: false, key_keep: None, cutting: false, movie_to: None, movie: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), popup_row: None, opts: Opts::default(), aset_vals: [[0.0; 4]; 3], aset_mode: 0, aset_scale: false, guide_hold: None, time_dots: Default::default(), scrub_acc: 0, cue_amount: 0.5, cue_plain: false, cue_from: 0, press_wait: None, frame_hold: None, past_end: false, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, play_mode: 0, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), file_chains: Vec::new(), box_chains: Vec::new(), ungrouped: Vec::new(), motion_cache: Default::default(), group_names: Default::default(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, family_nums: Default::default(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, node_drag: None, edit_acc: 0, edit_press: Default::default(), rides: Default::default(), stretch: Default::default(), image_mode: 0, patch: Default::default(), hires_crop: None, nano_stale: None, pointers: Default::default(), space: false, space_tool: None, aim: None, back_color: None, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+        let mut app = App { key_rows: Vec::new(), pict_list: Vec::new(), lib_mat: None, def_mat: None, aside: Default::default(), bare_press: false, key_things: 0, cam_at: 0.0, camera_fov: None, path_chains: Default::default(), light_chains: Default::default(), lab_cleared: Default::default(), type_hold: None, chic_since: None, disperse: None, disperse_from: None, fly_button: false, pic_zoom: None, left_down: false, chic_wait: None, sky_state: Default::default(), film_clock: None, film_stop: None, sel_first: None, fresh: Default::default(), more_paths: Vec::new(), placed: false, motion_keys: Default::default(), awake: true, light_paths: Default::default(), group_on: Default::default(), group_words: Default::default(), added_blocks: Default::default(), group_blocks: Default::default(), group_hung: Default::default(), doc_no: 0, stood_cache: Default::default(), tex_at: (0, Vec::new()), file_info: (0, 0), time_edits: Default::default(), file_pose: None, timed: false, aa_set: false, ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Default::default(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, view_dots: Default::default(), saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_modes: [3, 3], camera_tracks: false, director: false, camera_hidden: false, camera_family: None, path_lines: Vec::new(), sel_path: None, sel_cam: false, dlg_pick: false, dlg_at: None, path_base: 0, merged_paths: Vec::new(), other_cam: None, hires: None, hires_rx: None, hires_gen: 0, hires_want: (0, 0), hires_due: None, cam_zone: 0, cam_raw: (0.0, 0.0), cam_raw_seen: false, fov_step: None, cam_edits: Vec::new(), cam_known: [None, None], file_view_ptrs: [None; 2], cam_mode_file: [0; 2], cam_checks: Default::default(), abs_pointer: false, cam_prewarp: None, tab_cursor: 0, alt_vcr: false, light_pos: Vec::new(), light_file: Vec::new(), solo: None, popup_sub: None, plane_hold: None, view_hold: None, key_shown: None, loaded_at: 0, cam_click: None, plane_menu_icon: None, made: Vec::new(), marquee: None, marquee_xor: false, marquee_keep: false, drag_depth: None, info_hold: None, bitmap: None, stale: false, sun_link: None, cam_anchor: None, view_cams: Vec::new(), info_base: None, camera_name: "Camera".into(), auto_key: !Prefs::load().no_auto_key, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), light_la: Default::default(), file_links: Vec::new(), file_light_links: Default::default(), file_camera_link: Default::default(), file_light_blocks: Vec::new(), file_camera_ptr: None, link_names: Default::default(), seen: None, lightlab: None, sel_light: None, more_lights: Vec::new(), dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, tool_drag: false, cam_held: false, edited: false, key_keep: None, cutting: false, movie_to: None, movie: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), popup_row: None, opts: Opts::default(), aset_vals: [[0.0; 4]; 3], aset_mode: 0, aset_scale: false, guide_hold: None, time_dots: Default::default(), scrub_acc: 0, cue_amount: 0.5, cue_plain: false, cue_from: 0, press_wait: None, frame_hold: None, past_end: false, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, play_mode: 0, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), file_chains: Vec::new(), box_chains: Vec::new(), ungrouped: Vec::new(), motion_cache: Default::default(), group_names: Default::default(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, family_nums: Default::default(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, node_drag: None, edit_acc: 0, edit_press: Default::default(), rides: Default::default(), stretch: Default::default(), image_mode: 0, patch: Default::default(), hires_crop: None, nano_stale: None, pointers: Default::default(), space: false, space_tool: None, aim: None, back_color: None, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
         app.render_doc();
         // REBORN_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
         if let Ok(script) = std::env::var("REBORN_SCRIPT") {
@@ -17144,6 +17354,7 @@ fn main() {
                         if let Some(t) = &mut app.tedit {
                             t.run(arg);
                         }
+                        app.tedit_asks();
                     }
                     "tpaint" if nums.len() >= 2 => {
                         if let Some(t) = &mut app.tedit {
@@ -17277,7 +17488,7 @@ fn main() {
     let el = EventLoop::new().expect("event loop");
     crash::watch();
     PROXY.set(std::sync::Mutex::new(el.create_proxy())).ok();
-    let mut app = App { pict_list: Vec::new(), lib_mat: None, def_mat: None, aside: Default::default(), bare_press: false, key_things: 0, cam_at: 0.0, camera_fov: None, path_chains: Default::default(), light_chains: Default::default(), lab_cleared: Default::default(), type_hold: None, chic_since: None, disperse: None, disperse_from: None, fly_button: false, pic_zoom: None, left_down: false, chic_wait: None, sky_state: Default::default(), film_clock: None, film_stop: None, sel_first: None, fresh: Default::default(), more_paths: Vec::new(), placed: false, motion_keys: Default::default(), awake: true, light_paths: Default::default(), group_on: Default::default(), group_words: Default::default(), added_blocks: Default::default(), group_blocks: Default::default(), group_hung: Default::default(), doc_no: 0, stood_cache: Default::default(), tex_at: (0, Vec::new()), file_info: (0, 0), time_edits: Default::default(), file_pose: None, timed: false, aa_set: false, ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Default::default(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, view_dots: Default::default(), saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_modes: [3, 3], camera_tracks: false, director: false, camera_hidden: false, camera_family: None, path_lines: Vec::new(), sel_path: None, sel_cam: false, dlg_pick: false, dlg_at: None, path_base: 0, merged_paths: Vec::new(), other_cam: None, hires: None, hires_rx: None, hires_gen: 0, hires_want: (0, 0), hires_due: None, cam_zone: 0, cam_raw: (0.0, 0.0), cam_raw_seen: false, fov_step: None, cam_edits: Vec::new(), cam_known: [None, None], file_view_ptrs: [None; 2], cam_mode_file: [0; 2], cam_checks: Default::default(), abs_pointer: false, cam_prewarp: None, tab_cursor: 0, alt_vcr: false, light_pos: Vec::new(), light_file: Vec::new(), solo: None, popup_sub: None, plane_hold: None, view_hold: None, key_shown: None, loaded_at: 0, cam_click: None, plane_menu_icon: None, made: Vec::new(), marquee: None, marquee_xor: false, marquee_keep: false, drag_depth: None, info_hold: None, bitmap: None, stale: false, sun_link: None, cam_anchor: None, view_cams: Vec::new(), info_base: None, camera_name: "Camera".into(), auto_key: true, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), light_la: Default::default(), file_links: Vec::new(), file_light_links: Default::default(), file_camera_link: Default::default(), file_light_blocks: Vec::new(), file_camera_ptr: None, link_names: Default::default(), seen: None, lightlab: None, sel_light: None, more_lights: Vec::new(), dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, tool_drag: false, cam_held: false, edited: false, key_keep: None, cutting: false, movie_to: None, movie: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), popup_row: None, opts: Opts::default(), aset_vals: [[0.0; 4]; 3], aset_mode: 0, aset_scale: false, guide_hold: None, time_dots: Default::default(), scrub_acc: 0, cue_amount: 0.5, cue_plain: false, cue_from: 0, press_wait: None, frame_hold: None, past_end: false, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, play_mode: 0, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), file_chains: Vec::new(), box_chains: Vec::new(), ungrouped: Vec::new(), motion_cache: Default::default(), group_names: Default::default(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, family_nums: Default::default(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, node_drag: None, edit_acc: 0, edit_press: Default::default(), rides: Default::default(), stretch: Default::default(), image_mode: 0, patch: Default::default(), hires_crop: None, nano_stale: None, pointers: Default::default(), space: false, space_tool: None, aim: None, back_color: None, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+    let mut app = App { key_rows: Vec::new(), pict_list: Vec::new(), lib_mat: None, def_mat: None, aside: Default::default(), bare_press: false, key_things: 0, cam_at: 0.0, camera_fov: None, path_chains: Default::default(), light_chains: Default::default(), lab_cleared: Default::default(), type_hold: None, chic_since: None, disperse: None, disperse_from: None, fly_button: false, pic_zoom: None, left_down: false, chic_wait: None, sky_state: Default::default(), film_clock: None, film_stop: None, sel_first: None, fresh: Default::default(), more_paths: Vec::new(), placed: false, motion_keys: Default::default(), awake: true, light_paths: Default::default(), group_on: Default::default(), group_words: Default::default(), added_blocks: Default::default(), group_blocks: Default::default(), group_hung: Default::default(), doc_no: 0, stood_cache: Default::default(), tex_at: (0, Vec::new()), file_info: (0, 0), time_edits: Default::default(), file_pose: None, timed: false, aa_set: false, ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Default::default(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, view_dots: Default::default(), saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_modes: [3, 3], camera_tracks: false, director: false, camera_hidden: false, camera_family: None, path_lines: Vec::new(), sel_path: None, sel_cam: false, dlg_pick: false, dlg_at: None, path_base: 0, merged_paths: Vec::new(), other_cam: None, hires: None, hires_rx: None, hires_gen: 0, hires_want: (0, 0), hires_due: None, cam_zone: 0, cam_raw: (0.0, 0.0), cam_raw_seen: false, fov_step: None, cam_edits: Vec::new(), cam_known: [None, None], file_view_ptrs: [None; 2], cam_mode_file: [0; 2], cam_checks: Default::default(), abs_pointer: false, cam_prewarp: None, tab_cursor: 0, alt_vcr: false, light_pos: Vec::new(), light_file: Vec::new(), solo: None, popup_sub: None, plane_hold: None, view_hold: None, key_shown: None, loaded_at: 0, cam_click: None, plane_menu_icon: None, made: Vec::new(), marquee: None, marquee_xor: false, marquee_keep: false, drag_depth: None, info_hold: None, bitmap: None, stale: false, sun_link: None, cam_anchor: None, view_cams: Vec::new(), info_base: None, camera_name: "Camera".into(), auto_key: !Prefs::load().no_auto_key, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), light_la: Default::default(), file_links: Vec::new(), file_light_links: Default::default(), file_camera_link: Default::default(), file_light_blocks: Vec::new(), file_camera_ptr: None, link_names: Default::default(), seen: None, lightlab: None, sel_light: None, more_lights: Vec::new(), dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, tool_drag: false, cam_held: false, edited: false, key_keep: None, cutting: false, movie_to: None, movie: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), popup_row: None, opts: Opts::default(), aset_vals: [[0.0; 4]; 3], aset_mode: 0, aset_scale: false, guide_hold: None, time_dots: Default::default(), scrub_acc: 0, cue_amount: 0.5, cue_plain: false, cue_from: 0, press_wait: None, frame_hold: None, past_end: false, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, play_mode: 0, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), file_chains: Vec::new(), box_chains: Vec::new(), ungrouped: Vec::new(), motion_cache: Default::default(), group_names: Default::default(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, family_nums: Default::default(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, node_drag: None, edit_acc: 0, edit_press: Default::default(), rides: Default::default(), stretch: Default::default(), image_mode: 0, patch: Default::default(), hires_crop: None, nano_stale: None, pointers: Default::default(), space: false, space_tool: None, aim: None, back_color: None, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
     el.run_app(&mut app).expect("run");
 }
 
@@ -17353,6 +17564,24 @@ struct Prefs {
     modern_ui: bool,
     /// The classic interface on the whole screen with no title bar (see `classic_fullscreen`).
     fullscreen: bool,
+    /// Auto-Key is off.
+    no_auto_key: bool,
+    /// The ticker marks, as `TICKS` from 1 (document +0x918; 2 to begin with, 0x4525d4).
+    tick_mode: u32,
+}
+
+/// The time palette's Ticker Marks (menu 0xe5) and the seconds from one to the next (0x515ac0);
+/// the first is a frame.
+pub(crate) const TICKS: [(&str, f64); 6] = [("Every Frame", 0.0), ("Every 0.25 Second", 0.25), ("Every 0.5 Second", 0.5), ("Every 1.0 Second", 1.0), ("Every 2.0 Seconds", 2.0), ("Every 5.0 Seconds", 5.0)];
+
+/// Seconds between ticker marks as every guide has them.
+static TICK_SECS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn tick_secs() -> f64 {
+    match f64::from_bits(TICK_SECS.load(std::sync::atomic::Ordering::Relaxed)) {
+        s if s > 0.0 => s,
+        _ => 0.25,
+    }
 }
 
 /// Render threads for a share (percent) of the cores.
@@ -17370,7 +17599,7 @@ impl Prefs {
     }
 
     fn load() -> Prefs {
-        let mut p = Prefs { render_share: 100, ..Default::default() };
+        let mut p = Prefs { render_share: 100, tick_mode: 2, ..Default::default() };
         let Ok(t) = std::fs::read_to_string(Self::path()) else { return p };
         for l in t.lines() {
             match l.split_once('=') {
@@ -17382,6 +17611,8 @@ impl Prefs {
                 Some(("render_share", v)) => p.render_share = v.parse().unwrap_or(100),
                 Some(("modern_ui", v)) => p.modern_ui = v == "1",
                 Some(("fullscreen", v)) => p.fullscreen = v == "1",
+                Some(("no_auto_key", v)) => p.no_auto_key = v == "1",
+                Some(("tick_mode", v)) => p.tick_mode = v.parse().ok().filter(|m| (1..=6).contains(m)).unwrap_or(2),
                 _ => {}
             }
         }
@@ -17391,8 +17622,8 @@ impl Prefs {
     fn save(&self) {
         let b = |v: bool| if v { "1" } else { "0" };
         let t = format!(
-            "reopen_last={}\nimage_with_scene={}\ncreate_in_view={}\ncopy_sky={}\nlast_scene={}\nrender_share={}\nmodern_ui={}\nfullscreen={}\n",
-            b(self.reopen_last), b(self.image_with_scene), b(self.create_in_view), b(self.copy_sky), self.last_scene.clone().unwrap_or_default(), self.render_share, b(self.modern_ui), b(self.fullscreen)
+            "reopen_last={}\nimage_with_scene={}\ncreate_in_view={}\ncopy_sky={}\nlast_scene={}\nrender_share={}\nmodern_ui={}\nfullscreen={}\nno_auto_key={}\ntick_mode={}\n",
+            b(self.reopen_last), b(self.image_with_scene), b(self.create_in_view), b(self.copy_sky), self.last_scene.clone().unwrap_or_default(), self.render_share, b(self.modern_ui), b(self.fullscreen), b(self.no_auto_key), self.tick_mode
         );
         let p = Self::path();
         if let Some(d) = p.parent() {
@@ -17566,7 +17797,7 @@ fn open_seen(path: &str) -> bool {
 
 fn load_image(p: &std::path::Path) -> Option<Image> {
     let b = std::fs::read(p).ok()?;
-    reborn_core::import::decode_bmp(&b).or_else(|| decode_png(&b))
+    reborn_core::import::decode_bmp(&b).or_else(|| decode_png(&b)).or_else(|| reborn_core::picfile::decode(&b))
 }
 
 /// The soft shadow under a floating dialog. Measured on the original as the ratio of each pixel

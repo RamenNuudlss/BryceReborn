@@ -73,8 +73,35 @@ fn points(m: &[u8], le: bool) -> Option<Vec<Pt>> {
     Some((0..n).map(|k| 44 + 28 * k).map(|o| Pt { x: f(o), y: f(o + 4), f: u32_at(m, o + 8, le) }).collect())
 }
 
+/// A terrain's heights (HF_eHFMem): each key as long as its own grid says, whose sides can differ
+/// from key to key (value: bytes of the grid, 0, 0, its side, the grid).
+fn grids(d: &[u8]) -> Option<Track> {
+    let le = u32_at(d, 0, true) == 1;
+    if d.len() < 208 || !le && u32_at(d, 0, false) != 1 {
+        return None;
+    }
+    let (n, map) = (u32_at(d, 8, le) as usize, u32_at(d, 16, le) as usize);
+    let end = d.len().checked_sub(map)?;
+    let (mut keys, mut o) = (Vec::new(), 192);
+    for _ in 0..n {
+        let (len, side) = (u32_at(d, o, le) as usize, u32_at(d, o + 12, le) as usize);
+        if !(2..=4096).contains(&side) || len != 2 * side * side || o + 16 + len > end {
+            return None;
+        }
+        keys.push((f64_at(d, o - 44, le), u32_at(d, o - 36, le), d[o..o + 16 + len].to_vec()));
+        o += 16 + len + 44;
+    }
+    if o - 44 != end || !keys.iter().all(|k| k.0.is_finite() && k.0 >= 0.0) || !keys.windows(2).all(|w| w[1].0 >= w[0].0) {
+        return None;
+    }
+    Some(Track { head: d[..192].to_vec(), keys, curve: (map > 0).then(|| points(&d[end..], le)).flatten(), mode: u32_at(d, PLAY_MODE, le), le })
+}
+
 impl Track {
     pub fn parse(d: &[u8]) -> Option<Track> {
+        if let Some(t) = grids(d) {
+            return Some(t);
+        }
         let (n, v, map, le) = layout(d)?;
         let keys: Vec<(f64, u32, Vec<u8>)> = (0..n)
             .map(|k| {
@@ -279,6 +306,18 @@ pub fn eval(c: &Option<Vec<Pt>>, x: f64) -> f64 {
         None => x.clamp(0.0, 1.0),
         Some(c) => crate::br3::time_map(&c.iter().map(|p| (p.x, p.y, p.f)).collect::<Vec<_>>(), x),
     }
+}
+
+/// Where in a track with keys from `a` to `b` a key made at `t` goes (0x520ef0): past them at the
+/// time its play mode shows there, between them where its curve has it. Real og1's light, which goes
+/// back and forth over 1.53 s, gets its key of 5.467 s at 0.653 s (real/ukb).
+/// REBORN_KEYS_UNPLAYED: at `t` itself, as before.
+pub fn played(mode: u32, curve: &Option<Vec<Pt>>, t: f64, a: f64, b: f64) -> f64 {
+    if crate::envflag::flag("REBORN_KEYS_UNPLAYED") {
+        return t;
+    }
+    let u = crate::br3::play_time(mode, t, a, b);
+    if curve.is_some() && a < u && u < b { eval(curve, (u - a) / (b - a)) * (b - a) + a } else { u }
 }
 
 /// Put a rounded point at `x`, `y` (0x51b900): where one is already its height changes. Gives its place.

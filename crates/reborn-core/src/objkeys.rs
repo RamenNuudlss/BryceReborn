@@ -124,6 +124,11 @@ fn put_f64(d: &mut Vec<u8>, v: f64, le: bool) {
     d.extend(if le { v.to_le_bytes() } else { v.to_be_bytes() });
 }
 
+/// A track's curve block with its words the other way round unless `le`: kept in one order.
+fn words(d: &[u8], le: bool) -> Vec<u8> {
+    if le { d.to_vec() } else { d.chunks(4).flat_map(|c| c.iter().rev().copied()).collect() }
+}
+
 impl Track {
     fn single(which: usize, v: [f64; 4]) -> Track {
         Track { keys: vec![Key { t: 0.0, v, rest: SHAPE[which].1.iter().map(|f| f.to_bits()).collect() }], tail: Vec::new(), mode: 0 }
@@ -146,7 +151,7 @@ impl Track {
             .collect::<Vec<_>>();
         let end = offs.last()? + vlen;
         let sane = keys.windows(2).all(|w| w[1].t.is_finite() && w[1].t >= w[0].t) && keys.iter().all(|k| k.v.iter().all(|x| x.is_finite()));
-        sane.then(|| (Track { keys, tail: d[end..].to_vec(), mode: u32_at(d, br3::PLAY_MODE, le) }, le))
+        sane.then(|| (Track { keys, tail: words(&d[end..], le), mode: u32_at(d, br3::PLAY_MODE, le) }, le))
     }
 
     /// The record: `head` is the 192 bytes before the first key.
@@ -166,7 +171,7 @@ impl Track {
             key.v[..nd].iter().for_each(|&v| put_f64(&mut d, v, le));
             key.rest.iter().for_each(|&w| put_u32(&mut d, w, le));
         }
-        d.extend(&self.tail);
+        d.extend(words(&self.tail, le));
         d
     }
 
@@ -179,6 +184,10 @@ impl Track {
     }
 
     fn set(&mut self, which: usize, t: f64, v: [f64; 4]) {
+        let mut head = [0u8; 192];
+        (head[0], head[4]) = (1, 1);
+        let curve = if self.tail.is_empty() { None } else { crate::tracks::Track::parse(&self.bytes(which, &head, true)).and_then(|t| t.curve) };
+        let t = crate::tracks::played(self.mode, &curve, t, self.keys[0].t, self.keys[self.keys.len() - 1].t);
         if let Some(k) = self.keys.iter_mut().find(|k| very_same(k.t, t)) {
             k.v = v;
             return;

@@ -90,6 +90,20 @@ pub struct TerrainShape {
     /// lattice icon); its wire routine 0x554970 draws each clipped line, then the same line
     /// with heights 2 lo 65535 - h (0x554d0e: lo x 131070 at [esp+0x50]).
     pub mirror: bool,
+    /// The sides and lids that close it (record 0x304, object +0xb60, the Terrain Editor's "Solid" sets
+    /// all six): 1 the bottom at the lower clip altitude, 2 the lid at the upper, 8 / 4 the walls at the
+    /// low and high x, 0x10 / 0x20 at the low and high z (0x551960).
+    pub faces: u8,
+    /// Those a boolean makes for it, seen only where `faces` has them too (record 0x308, +0xb64,
+    /// 0x5525e0; a new terrain has all six, 0x551790).
+    pub made: u8,
+    /// "Smooth" is off (record 0x30c not 0, +0xb68 0): each triangle keeps its own normal (0x553d9f).
+    pub flat: bool,
+    /// Its gradient kept by the Terrain Editor's "Keep Gradient" (HF_eGradient, memory 0xb48: 256
+    /// colours from the lowest height up) and how far it is shifted (HF_eGradShift, 0xb3c).
+    pub gradient: Option<Arc<([[u8; 3]; 256], i32)>>,
+    /// The time it was made at in this document: the first key of its tracks (`terrsave`).
+    pub born: Option<f64>,
 }
 
 impl TerrainShape {
@@ -120,7 +134,22 @@ impl TerrainShape {
                 }
             }
         }
-        TerrainShape { field: Arc::new(field), min, size, normals, clip: (-1.0, 2.0), mirror: false }
+        TerrainShape { field: Arc::new(field), min, size, normals, clip: (-1.0, 2.0), mirror: false, faces: 0, made: 0, flat: false, gradient: None, born: None }
+    }
+
+    /// Its own gradient's colour at `y`, a height in its own frame (0x558600): with t the way up
+    /// its box and i = 255 t cut off, colour i + shift (its low byte) towards the next one, 255ths
+    /// of the way cut off and each byte's step >> 8.
+    pub fn gradient_at(&self, y: f32) -> Option<Vec3> {
+        let (g, shift) = &**self.gradient.as_ref()?;
+        let (lo, tall) = if self.mirror { (self.min.y - self.size.y, 2.0 * self.size.y) } else { (self.min.y, self.size.y) };
+        let t = ((y - lo) / tall) as f64 * 255.0;
+        let i = t as i32;
+        let k = (i.wrapping_add(*shift) & 0xff) as usize;
+        let f = ((t - i as f64) * 255.0) as i32;
+        let (a, b) = (g[k], g[(k + 1).min(255)]);
+        let c = |j: usize| (a[j] as i32 + ((b[j] as i32 - a[j] as i32) * f >> 8)) as u8 as f32 / 255.0;
+        Some(Vec3::new(c(0), c(1), c(2)))
     }
 
     /// Inside the terrain solid: within its footprint and below the (bilinear) surface.
@@ -162,7 +191,73 @@ impl TerrainShape {
     /// Intersect a world ray: walk the grid cells the ray crosses (2D DDA) and
     /// test the two triangles in each.
     fn intersect(&self, ray: &Ray, t_max: f32) -> Option<(f32, Vec3)> {
+        let hit = self.intersect_surface(ray, t_max);
+        let hit = match (hit, TERRAIN_GEO.with(|f| f.get())) {
+            (Some((t, _)), Some(g)) if self.flat => Some((t, g)),
+            (hit, _) => hit,
+        };
+        if self.faces & 0x3f == 0 {
+            return hit;
+        }
+        // The sides and lids, the nearest of all (0x5539b0).
+        let side = self.sides(ray.o.as_dvec3(), ray.d.as_dvec3(), self.faces).into_iter().filter(|s| s.0 > 1e-4 && (s.0 as f32) < hit.map_or(t_max, |h| h.0)).min_by(|a, b| a.0.total_cmp(&b.0));
+        match side {
+            Some((t, n, _)) => {
+                TERRAIN_TRI.with(|c| c.set(None));
+                TERRAIN_FRONT.with(|f| f.set(Some(n.dot(ray.d) < 0.0)));
+                TERRAIN_GEO.with(|f| f.set(Some(n)));
+                Some((t as f32, n))
+            }
+            None => hit,
+        }
+    }
+
+    /// Where a local ray's line meets the sides and lids of `which` against which the terrain's body
+    /// lies: distance, outward normal, the face's bit (0x551960, 0x5525e0).
+    fn sides(&self, o: glam::DVec3, d: glam::DVec3, which: u8) -> Vec<(f64, Vec3, u8)> {
+        let last = (self.field.res - 1) as f64;
+        let g = grid_scale(self.field.res) as f64;
+        let scale = glam::DVec3::new(g / self.size.x as f64, 1.0 / self.size.y as f64, g / self.size.z as f64);
+        let (o, d) = ((o - self.min.as_dvec3()) * scale, d * scale);
+        let (lo, hi) = ((self.clip.0 as f64).clamp(0.0, 1.0), (self.clip.1 as f64).clamp(0.0, 1.0));
+        let e = 1e-7 / 65535.0;
+        let low = if self.mirror { 2.0 * lo - hi } else { lo };
+        [(2u8, 1usize, hi - e, 1.0f32), (1, 1, low + e, -1.0), (8, 0, 0.0, -1.0), (4, 0, last, 1.0), (0x10, 2, 0.0, -1.0), (0x20, 2, last, 1.0)]
+            .into_iter()
+            .filter(|&(bit, k, ..)| which & bit != 0 && d[k].abs() > 1e-12)
+            .filter_map(|(bit, k, at, way)| {
+                let t = (at - o[k]) / d[k];
+                let mut p = o + d * t;
+                p[k] = at;
+                let mut n = Vec3::ZERO;
+                n[k] = way;
+                self.holds(p, lo, hi).then_some((t, n, bit))
+            })
+            .collect()
+    }
+
+    /// 0x5deed0: a point of the grid under the surface's triangle and between the clip altitudes.
+    fn holds(&self, p: glam::DVec3, lo: f64, hi: f64) -> bool {
+        let n = self.field.res;
+        let last = (n - 1) as f64;
+        let y = if self.mirror && p.y < lo { 2.0 * lo - p.y } else { p.y };
+        if !(0.0..=last).contains(&p.x) || !(0.0..=last).contains(&p.z) || y - hi > 1e-10 || y - lo < -1e-10 {
+            return false;
+        }
+        let (ix, iz) = ((p.x as usize).min(n - 2), (p.z as usize).min(n - 2));
+        let (u, v) = (p.x - ix as f64, p.z - iz as f64);
+        let h = |x: usize, z: usize| self.field.get(ix + x, iz + z) as f64;
+        let top = if u + v <= 1.0 {
+            h(0, 0) + (h(1, 0) - h(0, 0)) * u + (h(0, 1) - h(0, 0)) * v
+        } else {
+            h(1, 1) + (h(0, 1) - h(1, 1)) * (1.0 - u) + (h(1, 0) - h(1, 1)) * (1.0 - v)
+        };
+        y <= top
+    }
+
+    fn intersect_surface(&self, ray: &Ray, t_max: f32) -> Option<(f32, Vec3)> {
         TERRAIN_TRI.with(|c| c.set(None));
+        TERRAIN_GEO.with(|f| f.set(None));
         let a = self.intersect_impl(ray, t_max, None);
         if !self.mirror {
             return a;
@@ -228,6 +323,7 @@ impl TerrainShape {
         let bl = ((v(ux, uz) * (1.0 - fx) + v(ux + 1, uz) * fx) * (1.0 - fz) + (v(ux, uz + 1) * (1.0 - fx) + v(ux + 1, uz + 1) * fx) * fz).normalize_or_zero();
         let nl = glam::DVec3::new(bl.x * g, bl.y * 65535.0, bl.z * g);
         let nw = glam::DVec3::new(nl.x / self.size.x as f64, nl.y / self.size.y as f64, nl.z / self.size.z as f64).normalize();
+        let nw = if self.flat { (n * scale).normalize() * if n.y < 0.0 { -1.0 } else { 1.0 } } else { nw };
         Some((t, nw.as_vec3()))
     }
 
@@ -267,6 +363,18 @@ impl TerrainShape {
             let mut m = Vec::new();
             self.intersect_impl(&self.mirrored(ray), f32::INFINITY, Some(&mut m));
             v.extend(m.into_iter().map(|(t, n, g)| (t, Vec3::new(n.x, -n.y, n.z), Vec3::new(g.x, -g.y, g.z))));
+        }
+        if self.flat {
+            v.iter_mut().for_each(|h| h.1 = h.2);
+        }
+        if self.made & 0x3f != 0 {
+            let (o, d) = r64.unwrap_or((ray.o.as_dvec3(), ray.d.as_dvec3()));
+            for (t, n, bit) in self.sides(o, d, self.made) {
+                if self.faces & bit == 0 {
+                    UNSEEN.with(|u| u.borrow_mut().push(t as f32));
+                }
+                v.push((t as f32, n, n));
+            }
         }
         v.sort_by(|a, b| a.0.total_cmp(&b.0));
         // A crossing through an edge two triangles share is one crossing (equal t in Bryce's doubles); two
@@ -1878,6 +1986,9 @@ thread_local! {
     /// The flat normals (world, upper side) of the terrain crossings csg_crossings listed for the group
     /// being evaluated: member, t, normal.
     static CSG_GEO: std::cell::RefCell<Vec<(usize, f32, Vec3)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// A terrain's sides that a boolean made but does not show: of the last list, and of the group's.
+    static UNSEEN: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
+    static CSG_UNSEEN: std::cell::RefCell<Vec<(usize, f32)>> = const { std::cell::RefCell::new(Vec::new()) };
     pub static SPAWN_PLANE: std::cell::Cell<Option<(usize, Vec3)>> = const { std::cell::Cell::new(None) };
     /// The origin of the last camera ray built on this thread (see Camera::ray64 / eye).
     static LAST_EYE: std::cell::Cell<Option<Vec3>> = const { std::cell::Cell::new(None) };
@@ -2253,6 +2364,7 @@ impl Scene {
         // eight (1.9820285 once), had the ray outside there and let it pass: (0.6772, 0.6117, 0.4367).
         // REBORN_CSGTERRWALK keeps the stepping walk.
         if let (Shape::Terrain(t), true) = (&o.shape, !crate::envflag::flag("REBORN_CSGTERRWALK")) {
+            UNSEEN.with(|u| u.borrow_mut().clear());
             let hits: Vec<(f32, Vec3, Vec3)> = match &o.xform {
                 Some(x) => {
                     let tt = x.to_local.transpose();
@@ -2263,6 +2375,7 @@ impl Scene {
                 None => t.all_hits(ray),
             };
             CSG_GEO.with(|c| c.borrow_mut().extend(hits.iter().map(|h| (i, h.0, h.2))));
+            CSG_UNSEEN.with(|c| c.borrow_mut().extend(UNSEEN.with(|u| std::mem::take(&mut *u.borrow_mut())).into_iter().map(|t| (i, t))));
             if crate::envflag::flag("REBORN_CSGDEBUG") { eprintln!("  terr hits {:?}", hits); }
             return hits.into_iter().map(|(t, n, _)| (t, n)).collect();
         }
@@ -2351,6 +2464,7 @@ impl Scene {
     /// REBORN_CSGINTERVAL=all|off widens or disables it.
     fn intersect_csg_interval(&self, ray: &Ray, g: u32, t_max: f32) -> Option<Hit> {
         CSG_GEO.with(|c| c.borrow_mut().clear());
+        CSG_UNSEEN.with(|c| c.borrow_mut().clear());
         let pos = self.csg_eval(ray, g)?;
         let tmin = 1e-4 / ray.d.length().max(1e-9);
         if crate::envflag::flag("REBORN_CSGDEBUG") {
@@ -2358,7 +2472,9 @@ impl Scene {
                 eprintln!("  csg {g:#x}: t {:.5} k {} owner {} n {:?}", e.t, e.k, self.objects[e.owner].name, e.n);
             }
         }
-        pos.iter().find(|e| e.t > tmin && e.t < t_max).map(|e| self.csg_hit(ray, e))
+        // A crossing without the visible byte (hit+0xe0, 0x54df24) is passed by.
+        let seen = |e: &CsgE| CSG_UNSEEN.with(|c| !c.borrow().iter().any(|u| u.0 == e.src && u.1 == e.t));
+        pos.iter().find(|e| e.t > tmin && e.t < t_max && seen(e)).map(|e| self.csg_hit(ray, e))
     }
 
     /// One group's evaluated crossing list (all of the line, by t). A group inside it with a role takes part
@@ -2681,4 +2797,47 @@ fn pose_rounding(v: &Option<Xform>, r: &Option<Xform>) -> bool {
     let (Some(v), Some(r)) = (v, r) else { return false };
     let cols_close = (0..3).all(|k| (r.to_local.col(k) - v.to_local.col(k)).length() <= 1e-5 * v.to_local.col(k).length());
     cols_close && (r.origin - v.origin).length() <= 1e-6 * v.origin.length().max(1.0)
+}
+
+#[cfg(test)]
+mod terrain_side_tests {
+    use super::*;
+
+    fn slab(faces: u8) -> TerrainShape {
+        let field = HeightField { res: 16, h: vec![0.5; 256] };
+        let mut t = TerrainShape::new(field, Vec3::splat(-0.5), Vec3::ONE);
+        t.faces = faces;
+        t.clip = (-1e-5, 1.00001);
+        t
+    }
+
+    fn ray(o: Vec3, d: Vec3) -> Ray {
+        Ray { o, d }
+    }
+
+    #[test]
+    fn solid_has_walls_and_a_floor() {
+        // From the side, under the surface: nothing to meet but the wall.
+        let side = ray(Vec3::new(-2.0, -0.25, 0.01), Vec3::X);
+        assert!(slab(0).intersect(&side, 1e9).is_none());
+        let (t, n) = slab(0x3f).intersect(&side, 1e9).unwrap();
+        assert!((t - 1.5).abs() < 0.05 && n == -Vec3::X, "{t} {n}");
+        // Over it: past.
+        assert!(slab(0x3f).intersect(&ray(Vec3::new(-2.0, 0.25, 0.01), Vec3::X), 1e9).is_none());
+        // From below the floor, not the surface's underside.
+        let (t, n) = slab(0x3f).intersect(&ray(Vec3::new(0.01, -2.0, 0.02), Vec3::Y), 1e9).unwrap();
+        assert!((t - 1.5).abs() < 1e-3 && n == -Vec3::Y, "{t} {n}");
+        // From above the surface is first.
+        let (t, _) = slab(0x3f).intersect(&ray(Vec3::new(0.01, 2.0, 0.02), -Vec3::Y), 1e9).unwrap();
+        assert!((t - 2.0).abs() < 1e-3, "{t}");
+    }
+
+    #[test]
+    fn a_boolean_s_sides_are_listed() {
+        let mut t = slab(0);
+        t.made = 0x3f;
+        let r = ray(Vec3::new(-2.0, -0.25, 0.01), Vec3::X);
+        assert_eq!(t.all_hits64(&r, None).len(), 2);
+        assert!(t.intersect(&r, 1e9).is_none());
+    }
 }

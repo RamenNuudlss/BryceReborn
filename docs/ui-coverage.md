@@ -6,13 +6,13 @@ Element names are Bryce's own internal identifiers.
 
 | file | element | handler/behaviour | verified-by |
 |---|---|---|---|
-| controlpalette | view control | cycles camera / top / front / side views (next_view) | script: view |
+| controlpalette | view control | left half: the view before, right half: the view after; a drag steps one view every 4 px (view_control_up) | script: mouse:click,298,370 |
 | controlpalette | trackball control | drag orbits the camera round its target | script: orbit:dx,dy |
 | controlpalette | camera YZ control | drag pans the camera in that plane | script: pan:dx,dy |
 | controlpalette | camera XY control | drag pans the camera in that plane | script: pan:dx,dy |
 | controlpalette | camera XZ control | drag pans the camera in that plane | script: pan:dx,dy |
-| controlpalette | banking button | drag rolls the camera about its view direction | code: drag_camera "banking button" |
-| controlpalette | field of view button | drag widens / narrows the field of view | code: drag_camera "field of view button" |
+| controlpalette | banking button | drag tilts the camera 0.01 a pixel, to the right for a move right; Alt: level | script: camdrag:banking button,6,3 |
+| controlpalette | field of view button | drag right 5 % wider a step, else 5 % narrower; Alt: 60 degrees | script: camdrag:field of view button,6,3 |
 | controlpalette | textures on/off button | nano preview with or without materials | script: click:textures on/off button |
 | controlpalette | preview mode button | nano preview of the full scene or the sky only | script: click:preview mode button |
 | controlpalette | render all button | renders the document window | script: render |
@@ -24,7 +24,7 @@ Element names are Bryce's own internal identifiers.
 | controlpalette | camera options menu | popup: centre to selection, eye-level camera, reset, Edit Current Camera dialog | script: popup:Edit Current Camera... |
 | controlpalette | view options menu | popup: camera / top / bottom / front / back / left / right view | script: popup:Top View |
 | controlpalette | nano preview options menu | popup: full scene / sky only / textures on / off | script: popup:Sky Only |
-| controlpalette | fly through control | drag flies the camera forward/back and turns it | code: drag_camera "fly through control" |
+| controlpalette | fly through control | a click is Fly Around (0x4070e0) | code: command_core "flya" |
 | controlpalette | multiplex text container | status read-out: camera name, object and polygon counts, time code | snapshot (status lines) |
 | createpalette | water plane | creates the infinite plane at Bryce's default height | script: create:ground plane |
 | createpalette | cloud plane | creates the infinite plane at Bryce's default height | script: create:ground plane |
@@ -51,7 +51,7 @@ Element names are Bryce's own internal identifiers.
 | createpalette | stretched cone | creates the primitive at Bryce's default size, sitting on the ground | script: create:<name> |
 | createpalette | 2d Hdisk | creates a flat 2D disk / square, lying or standing (Shape::Disk / Shape::Square; saved as C3dDisk/C3dSquare, or a flattened cylinder/cube when no template exists) | script: create:2d Vface |
 | createpalette | 2d Vdisk | creates a flat 2D disk / square, lying or standing (Shape::Disk / Shape::Square; saved as C3dDisk/C3dSquare, or a flattened cylinder/cube when no template exists) | script: create:2d Vface |
-| createpalette | 2d pict | creates a standing 2D face and asks for a picture (BMP/PNG) mapped across it | script: create:2d pict;cmd:2dpc;browse:<file> |
+| createpalette | 2d pict | opens the Pictures window; its OK makes a standing 2D face with the picture | script: pict2d;peclick:ok |
 | createpalette | 2d Hface | creates a flat 2D disk / square, lying or standing (Shape::Disk / Shape::Square; saved as C3dDisk/C3dSquare, or a flattened cylinder/cube when no template exists) | script: create:2d Vface |
 | createpalette | 2d Vface | creates a flat 2D disk / square, lying or standing (Shape::Disk / Shape::Square; saved as C3dDisk/C3dSquare, or a flattened cylinder/cube when no template exists) | script: create:2d Vface |
 | createpalette | radial light | creates the light with its beam shape | script: create:spotlight |
@@ -99,13 +99,13 @@ Element names are Bryce's own internal identifiers.
 | skyfogpalette | randomize button | random sun angle, clouds, haze and fog | script: click:randomize button |
 | skyfogpalette | sun / moon | switches between day (sun) and night (moon) | script: click:sun / moon |
 | timepalette | time controls | time palette body: start, previous frame, play/stop, next frame, end buttons | script: time:2 (time_button start/prev/play/next/end) |
-| timepalette | auto key | the Stop button: ends playing | script: mouse:click |
+| timepalette | auto key | toggles auto-key: edits record a keyframe at the current time | script: click:auto key |
 | timepalette | play | plays the animation in real time | manual (headless: time:t) |
 | timepalette | time room button | opens the Time Room | script: click:time room button |
-| timepalette | key controls | adds a key for the selection at the current time (option-click removes it) | script: key |
+| timepalette | key controls | keys at the current time made or taken away for the selection, or the sky, sun and camera; held: a menu of all timelines | script: mouse:click,903,819 |
 | timepalette | palette container | palette body: time line, scrubber and buttons laid out inside it | snapshot |
 | timepalette | progress container | palette body: time line, scrubber and buttons laid out inside it | snapshot |
-| displaypalette | depth cue control | wireframe depth cueing on/off | script: click:depth cue control |
+| displaypalette | depth cue control | no change on screen, as real (real/dcA, dcB); modern UI / REBORN_DEPTHCUE: wireframe depth cueing on/off | script: click:depth cue control |
 | displaypalette | zoom in | 2D zoom of the camera view (or the orthographic views) | script: click:zoom in |
 | displaypalette | zoom out | 2D zoom of the camera view (or the orthographic views) | script: click:zoom in |
 | displaypalette | pan | drag pans the 2D view | script: pan |
@@ -153,12 +153,12 @@ Element names are Bryce's own internal identifiers.
 | colorpicker | bar text 0 | typed component values 0-255 | script: cdset:20,200,220 |
 | colorpicker | bar text 1 | typed component values 0-255 | script: cdset:20,200,220 |
 | colorpicker | bar text 2 | typed component values 0-255 | script: cdset:20,200,220 |
-| terraineditor | elev filtering tab | switches Elevation / Filtering tabs | script: top:tab |
+| terraineditor | elev filtering tab | switches Elevation / Filtering | script: top:elev filtering tab |
 | terraineditor | elev pictures tab | switches to the Pictures / Elevation / Filtering panel | script: top:elev pictures tab |
-| terraineditor | elev new | new flat terrain / invert / undo last edit | script: top:invert |
-| terraineditor | elev invert | new flat terrain / invert / undo last edit | script: top:invert |
-| terraineditor | elev undo | new flat terrain / invert / undo last edit | script: top:invert |
-| terraineditor | filter elevation tab | switches Elevation / Filtering tabs | script: top:tab |
+| terraineditor | elev new | flat (Ctrl: as opened) / upside down / the one before; a drag mixes | script: top:elev invert |
+| terraineditor | elev invert | flat (Ctrl: as opened) / upside down / the one before; a drag mixes | script: top:elev invert |
+| terraineditor | elev undo | flat (Ctrl: as opened) / upside down / the one before; a drag mixes | script: top:elev invert |
+| terraineditor | filter elevation tab | switches Elevation / Filtering | script: top:elev filtering tab |
 | terraineditor | filter pictures tab | switches to the Pictures / Elevation / Filtering panel | script: top:elev pictures tab |
 | terraineditor | filter 0 | filter curve presets for Apply | script: top:filter 3;top:filter apply |
 | terraineditor | filter 1 | filter curve presets for Apply | script: top:filter 3;top:filter apply |
@@ -169,36 +169,36 @@ Element names are Bryce's own internal identifiers.
 | terraineditor | filter 6 | filter curve presets for Apply | script: top:filter 3;top:filter apply |
 | terraineditor | filter 7 | filter curve presets for Apply | script: top:filter 3;top:filter apply |
 | terraineditor | filter 8 | filter curve presets for Apply | script: top:filter 3;top:filter apply |
-| terraineditor | filter reset | filter curve reset / smooth / apply to the heights | script: top:filter |
-| terraineditor | filter smooth | filter curve reset / smooth / apply to the heights | script: top:filter |
-| terraineditor | filter options | filter strength: full or half | script: top:filter options |
-| terraineditor | filter apply | filter curve reset / smooth / apply to the heights | script: top:filter |
+| terraineditor | filter reset | curve straight again / softer while held / applied to the heights | script: top:filter apply |
+| terraineditor | filter smooth | curve straight again / softer while held / applied to the heights | script: top:filter apply |
+| terraineditor | filter options | menu: apply down, across, and both added | script: top:filter options |
+| terraineditor | filter apply | curve straight again / softer while held / applied to the heights | script: top:filter apply |
 | terraineditor | pictures elevation tab | switches to the Pictures / Elevation / Filtering panel | script: top:elev pictures tab |
 | terraineditor | pictures filtering tab | switches to the Pictures / Elevation / Filtering panel | script: top:elev pictures tab |
 | terraineditor | pictures load src0 | loads an image's brightness as source A / B | script: tpicload:1,<image> |
-| terraineditor | pictures copy src0 | copies the current terrain into source A / B | script: top:pictures copy src0 |
-| terraineditor | pictures paste src0 | replaces the terrain with source A / B | script: top:pictures paste src0 |
+| terraineditor | pictures copy src0 | the source to the clipboard | script: top:pictures copy src0 |
+| terraineditor | pictures paste src0 | the clipboard into the source | script: top:pictures paste src0 |
 | terraineditor | pictures load src1 | loads an image's brightness as source A / B | script: tpicload:1,<image> |
-| terraineditor | pictures copy src1 | copies the current terrain into source A / B | script: top:pictures copy src0 |
-| terraineditor | pictures paste src1 | replaces the terrain with source A / B | script: top:pictures paste src0 |
-| terraineditor | pictures options | combine mode: blend, multiply, maximum | script: top:pictures options |
+| terraineditor | pictures copy src1 | the source to the clipboard | script: top:pictures copy src0 |
+| terraineditor | pictures paste src1 | the clipboard into the source | script: top:pictures paste src0 |
+| terraineditor | pictures options | menu: Blend, Minimum, Subtract, Add, Pict Blend | script: top:pictures options |
 | terraineditor | pictures blend | drag sets the mix between source A and B | code: tedit.rs motion |
 | terraineditor | pictures apply | combines the sources into the terrain | script: top:pictures apply |
-| terraineditor | crop item | crop: drag a rectangle on the 2D view; the terrain becomes that part | script: tcrop:10,10,70,70 |
+| terraineditor | crop item | Zoom Area: the framed part becomes the terrain | script: tcrop:10,10,70,70 |
 | terraineditor | terrain editor bk | editor body and 2D/3D views | script: terrain |
 | terraineditor | brush size | brush size / hardness / flow | script: tpaint:u,v |
 | terraineditor | brush hard | brush size / hardness / flow | script: tpaint:u,v |
 | terraineditor | brush flow | brush size / hardness / flow | script: tpaint:u,v |
-| terraineditor | terrain options | 3D preview with height bands on / off | script: top:terrain options |
-| terraineditor | brush behavior popup | brush paints elevation, the filter effect, or back to the terrain as opened | script: top:brush behavior popup |
-| terraineditor | brush behavior text | brush paints elevation, the filter effect, or back to the terrain as opened | script: top:brush behavior popup |
-| terraineditor | on | brush on / off (off: the 2D view is look-only) | script: top:off |
-| terraineditor | off | brush on / off (off: the 2D view is look-only) | script: top:off |
-| terraineditor | crop | crop: drag a rectangle on the 2D view; the terrain becomes that part | script: tcrop:10,10,70,70 |
-| terraineditor | fit | stretches heights to the full range | script: top:fit |
-| terraineditor | color map icon | 2D view in grey or terrain colours | script: top:color map icon |
-| terraineditor | level control | drag sets a sea level; heights below it flatten on release | code: tedit.rs release |
-| terraineditor | resolution popup | cycles the grid resolution (resample) | script: top:res |
+| terraineditor | terrain options | menu: Auto Rotate, Rip To Screen, Realtime Linking, Visible Brush | script: top:terrain options |
+| terraineditor | brush behavior popup | menu: Elevation, Paint / Unpaint Effect, Erosion, Minimum, Maximum | script: top:brush behavior popup |
+| terraineditor | brush behavior text | menu: Elevation, Paint / Unpaint Effect, Erosion, Minimum, Maximum | script: top:brush behavior popup |
+| terraineditor | on | Zoom Area's frame on / off | script: top:off |
+| terraineditor | off | Zoom Area's frame on / off | script: top:off |
+| terraineditor | crop | Zoom Area: the framed part becomes the terrain | script: tcrop:10,10,70,70 |
+| terraineditor | fit | Zoom Area: all of it into the frame | script: top:fit |
+| terraineditor | color map icon | the heights' colours: a strip to choose from, or greys | script: top:color map icon |
+| terraineditor | level control | drag sets the height the brush paints | code: tedit.rs set_level |
+| terraineditor | resolution popup | menu of sides 16 to 1024; the heights are resampled | script: top:resolution popup |
 | terraineditor | time controls | editor body and 2D/3D views | script: terrain |
 | editobjattrs | tab 1 | General / Linking / Animation tabs (tab art from the .dat) | script: attrs;dlgtab:2 |
 | editobjattrs | tab 2 | General / Linking / Animation tabs (tab art from the .dat) | script: attrs;dlgtab:2 |
@@ -219,10 +219,10 @@ Element names are Bryce's own internal identifiers.
 | editobjattrs | anim check show handles | path markers: key handles, tangent ticks, ribbon | code: path_lines() |
 | editobjattrs | anim check align to none | keyed objects keep their orientation or face along their motion | code: set_time align |
 | editobjattrs | anim check align to traj | keyed objects keep their orientation or face along their motion | code: set_time align |
-| editobjattrs | anim check circular | playback past the last key: stop, wrap, bounce, wrap | test: playback_modes |
-| editobjattrs | anim check repeat | playback past the last key: stop, wrap, bounce, wrap | test: playback_modes |
-| editobjattrs | anim check pendulum | playback past the last key: stop, wrap, bounce, wrap | test: playback_modes |
-| editobjattrs | anim check one | playback past the last key: stop, wrap, bounce, wrap | test: playback_modes |
+| editobjattrs | anim check circular | the position past its last key: stop, wrap, bounce, wrap; saved with the object | test: playback_modes |
+| editobjattrs | anim check repeat | the position past its last key: stop, wrap, bounce, wrap; saved with the object | test: playback_modes |
+| editobjattrs | anim check pendulum | the position past its last key: stop, wrap, bounce, wrap; saved with the object | test: playback_modes |
+| editobjattrs | anim check one | the position past its last key: stop, wrap, bounce, wrap; saved with the object | test: playback_modes |
 | editobjattrs | link text pos on path | position along the object's motion path, percent | code: apply_links() |
 | editobjattrs | tab 3 container | tab pages | script: dlgtab:3 |
 | editobjattrs | tab 2 container | tab pages | script: dlgtab:3 |
@@ -307,7 +307,7 @@ Element names are Bryce's own internal identifiers.
 | editlight | ok | apply the Light Lab to the light / drop | script: lightlab:0;llok |
 | editlight | cancel | apply the Light Lab to the light / drop | script: lightlab:0;llok |
 | editlight | texture gels | procedural texture gel projected through the beam (click again to remove) | script: llset:texture gel,1 |
-| editlight | picttextures | picture gel: choose a BMP/PNG the spotlight projects | code: file_chosen "gelp" |
+| editlight | picttextures | picture gel: opens the Pictures window for the picture the light projects | script: mouse:click on Pict Gels;peclick:ok |
 | editlight | light intensity | knob: drag sets the light's intensity (21-step knob art) | script: llset:intensity,60 |
 | editlight | light softness | knob: drag softens the spotlight's beam edge | script: llset:softness,40 |
 | editlight | light options | popup: no / linear / squared distance falloff | script: llset:falloff,1 |
@@ -340,23 +340,23 @@ Element names are Bryce's own internal identifiers.
 | editcamera | tab 3 container | General / Linking / Animation tabs of the camera dialog | script: popup:Edit Current Camera...;dlgtab:2 |
 | editcamera | tab 2 container | General / Linking / Animation tabs of the camera dialog | script: popup:Edit Current Camera...;dlgtab:2 |
 | editcamera | tab 1 container | General / Linking / Animation tabs of the camera dialog | script: popup:Edit Current Camera...;dlgtab:2 |
-| editcamera | trackball check | camera mode (trackball, centre to selection, tripod, free) | script: formcheck:tripod check |
-| editcamera | center check | camera mode (trackball, centre to selection, tripod, free) | script: formcheck:tripod check |
-| editcamera | tripod check | camera mode (trackball, centre to selection, tripod, free) | script: formcheck:tripod check |
-| editcamera | free check | camera mode (trackball, centre to selection, tripod, free) | script: formcheck:tripod check |
-| editcamera | hidden check | camera flags kept with the dialog | code: open_camera checks |
-| editcamera | locked check | camera flags kept with the dialog | code: open_camera checks |
-| editcamera | show as box check | camera flags kept with the dialog | code: open_camera checks |
-| editcamera | show origin check | camera flags kept with the dialog | code: open_camera checks |
-| editcamera | origin x | camera position, target, and pitch / yaw / bank in degrees | script: form:offset y,5;formok;dump |
-| editcamera | origin y | camera position, target, and pitch / yaw / bank in degrees | script: form:offset y,5;formok;dump |
-| editcamera | origin z | camera position, target, and pitch / yaw / bank in degrees | script: form:offset y,5;formok;dump |
-| editcamera | offset x | camera position, target, and pitch / yaw / bank in degrees | script: form:offset y,5;formok;dump |
-| editcamera | offset y | camera position, target, and pitch / yaw / bank in degrees | script: form:offset y,5;formok;dump |
-| editcamera | offset z | camera position, target, and pitch / yaw / bank in degrees | script: form:offset y,5;formok;dump |
-| editcamera | rotate x | camera position, target, and pitch / yaw / bank in degrees | script: form:offset y,5;formok;dump |
-| editcamera | rotate y | camera position, target, and pitch / yaw / bank in degrees | script: form:offset y,5;formok;dump |
-| editcamera | rotate z | camera position, target, and pitch / yaw / bank in degrees | script: form:offset y,5;formok;dump |
+| editcamera | trackball check | trackball mode of the director; greyed for the camera, as in the original | script: formcheck:tripod check |
+| editcamera | center check | trackball mode of the director; greyed for the camera, as in the original | script: formcheck:tripod check |
+| editcamera | tripod check | trackball mode of the director; greyed for the camera, as in the original | script: formcheck:tripod check |
+| editcamera | free check | trackball mode of the director; greyed for the camera, as in the original | script: formcheck:tripod check |
+| editcamera | hidden check | Invisible, Locked, Show FOV, Show Origin Handle: saved in the camera's record | script: formcheck:hidden check;formok;save |
+| editcamera | locked check | Invisible, Locked, Show FOV, Show Origin Handle: saved in the camera's record | script: formcheck:hidden check;formok;save |
+| editcamera | show as box check | Invisible, Locked, Show FOV, Show Origin Handle: saved in the camera's record | script: formcheck:hidden check;formok;save |
+| editcamera | show origin check | Invisible, Locked, Show FOV, Show Origin Handle: saved in the camera's record | script: formcheck:hidden check;formok;save |
+| editcamera | origin x | camera place (Origin greyed) and pitch / yaw / bank in degrees | script: form:offset y,5;formok;dump |
+| editcamera | origin y | camera place (Origin greyed) and pitch / yaw / bank in degrees | script: form:offset y,5;formok;dump |
+| editcamera | origin z | camera place (Origin greyed) and pitch / yaw / bank in degrees | script: form:offset y,5;formok;dump |
+| editcamera | offset x | camera place (Origin greyed) and pitch / yaw / bank in degrees | script: form:offset y,5;formok;dump |
+| editcamera | offset y | camera place (Origin greyed) and pitch / yaw / bank in degrees | script: form:offset y,5;formok;dump |
+| editcamera | offset z | camera place (Origin greyed) and pitch / yaw / bank in degrees | script: form:offset y,5;formok;dump |
+| editcamera | rotate x | camera place (Origin greyed) and pitch / yaw / bank in degrees | script: form:offset y,5;formok;dump |
+| editcamera | rotate y | camera place (Origin greyed) and pitch / yaw / bank in degrees | script: form:offset y,5;formok;dump |
+| editcamera | rotate z | camera place (Origin greyed) and pitch / yaw / bank in degrees | script: form:offset y,5;formok;dump |
 | editcamera | field of view | field of view, 2D pan and 2D zoom (percent) | script: form:field of view,40;formok |
 | editcamera | pan v | field of view, 2D pan and 2D zoom (percent) | script: form:field of view,40;formok |
 | editcamera | pan h | field of view, 2D pan and 2D zoom (percent) | script: form:field of view,40;formok |
@@ -390,7 +390,7 @@ Element names are Bryce's own internal identifiers.
 | timeroom | top controls | room body (art from timeroom.dat) | snapshot |
 | timeroom | zoom in | zooms the time line in / out, or fits all keys | script: trclick on the button |
 | timeroom | zoom out | zooms the time line in / out, or fits all keys | script: trclick on the button |
-| timeroom | fit in view | turns the preview's lab camera to the middle of the scene (old layout: fits all keys) | script: trclick on the button |
+| timeroom | fit in view | zooms the time line in / out, or fits all keys | script: trclick on the button |
 | timeroom | pan | drag pans the time line | code: timeroom.rs motion |
 | timeroom | smpte | current time code; click opens Animation Setup | code: TrAction::SetupTime |
 | timeroom | memory dot 0 | time memory: empty or option-click stores the scrubber time, click recalls | code: timeroom.rs press |
@@ -539,9 +539,9 @@ Element names are Bryce's own internal identifiers.
 | picttextures | pict black | solid black / white, invert the alpha | script: peclick:alpha invert |
 | picttextures | pict load | load a picture / alpha / result (BMP, PNG) | script: peload:pict,<file> |
 | picttextures | scroll bar | scroll the library | script: peclick:scroll down arrow |
-| picttextures | ok | put the result on the selection as a picture texture / drop | script: cmd:e2dP;peclick:ok |
-| picttextures | cancel | put the result on the selection as a picture texture / drop | script: cmd:e2dP;peclick:ok |
-| picttextures | rename pict | rename (typed) / delete the selected library picture | script: perename:Fire |
+| picttextures | ok | put the result on the selection as a picture texture / drop | script: pict2d;peclick:ok |
+| picttextures | cancel | put the result on the selection as a picture texture / drop | script: pict2d;peclick:ok |
+| picttextures | rename pict | rename in a dialog / delete the picked picture | script: perename:Fire |
 | picttextures | status text | messages | snapshot |
 
 537 elements, 537 handled, 0 to do.

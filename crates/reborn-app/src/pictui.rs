@@ -121,7 +121,7 @@ impl App {
         self.redraw_window();
     }
 
-    fn redraw_window(&self) {
+    pub fn redraw_window(&self) {
         if let Some(w) = &self.window {
             w.request_redraw();
         }
@@ -131,8 +131,7 @@ impl App {
     pub fn terrain_picture(&mut self, img: &reborn_core::picture::Image) {
         let k = self.tpic_src;
         if let Some(ed) = self.tedit.as_mut() {
-            let n = ed.field.res;
-            ed.set_source(k, tedit::heights_from_image(img, n));
+            ed.set_source(k, img);
         }
     }
 

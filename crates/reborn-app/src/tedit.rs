@@ -1,1112 +1,2003 @@
-//! The Terrain Editor (Objects ▸ Edit Object… on a terrain). Art and layout come from the user's
-//! Data/terraineditor.dat at runtime; element rects in the elevation panel are relative to (14, 0).
+//! The Terrain Editor (Edit Object on a terrain), after the original's code: heights are 16 bit
+//! whole numbers and every tool is `reborn_core::hfops`' port of its routine. Art and layout come
+//! from the user's Data/terraineditor.dat at run time. Addresses are those in "Bryce 3D.exe"; the
+//! rules are gathered in docs/ui.md, "Terrain Editor".
 
 use crate::matlab::LabResult;
-use reborn_core::glam::FloatExt;
-use reborn_core::glam::{Mat3, Vec3};
+use crate::pictedit::{resample, smooth as shrink};
+use crate::tview::{self, Ground, View};
+use reborn_core::hfops::{Heights, Plain, Rand, Shaped};
 use reborn_core::picture::Image;
-use reborn_core::render::RenderSettings;
 use reborn_core::terrain::HeightField;
+use reborn_core::terrsave::{Keys, Now};
 use reborn_core::ui::{blit, UiFile};
 
+type Rect = (i32, i32, i32, i32);
+
+/// The elevation, filtering and pictures panels' corner; the 2D view and its side; the 3D view.
 const PANEL: (i32, i32) = (14, 0);
 const VIEW2D: (i32, i32, i32) = (338, 7, 256);
-const VIEW3D: (i32, i32, i32, i32) = (21, 242, 256, 192);
-const OK: (i32, i32, i32, i32) = (605, 451, 627, 473);
-const CANCEL: (i32, i32, i32, i32) = (568, 451, 590, 473);
+const VIEW3D: (i32, i32) = (21, 242);
+const OK: Rect = (605, 451, 627, 473);
+const CANCEL: Rect = (568, 451, 590, 473);
+/// The bracket and the ramp of the heights' colours ("bracket area").
+const BRACKET: Rect = (594, 6, 622, 263);
 /// Top of the embedded time controls (timecontrols.dat): the real oldcanyon capture's green
 /// guide rows are 444..447 below the editor's top ("guide working" at guideline y + 1 = 31).
-const TC_Y: i32 = 415;
+const TC_Y: i32 = 413;
+/// The Pictures tab's three pictures.
+const THUMB: usize = 70;
+/// The colour map the editor starts with, greys (0x4ddf4b: [+0x674] = 0xe).
+const GREYS: usize = 14;
+
+/// Keys held, as they are at each event.
+#[derive(Clone, Copy, Default)]
+pub struct Mods {
+    pub shift: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub space: bool,
+}
+
+/// What the editor asks of the app around it.
+pub enum Ask {
+    /// A popup menu at the editor's (x, y).
+    Menu { owner: &'static str, items: Vec<String>, ticks: Vec<usize>, x: i32, y: i32 },
+    /// A picture for the Pictures tab's source 0 or 1, or (2) for the terrain itself.
+    Load(usize),
+    /// To the clipboard, and from there into a source.
+    Copy(Image),
+    Paste(usize),
+    /// The 3D view over the whole window.
+    Rip,
+    /// A time control, and the scrubber dragged by so many pixels, as in the Materials Lab.
+    Time(&'static str),
+    Scrub(i32),
+}
+
+/// How a press on one of the Elevation tab's buttons goes on (0x4e4210's flags).
+#[derive(Clone, Copy)]
+struct How {
+    /// Made anew for every place of the pointer (+0x684), not mixed.
+    shape: Option<Shaped>,
+    /// Seen at the press already (+0x687).
+    at_once: bool,
+    /// Repeats while held (+0x688).
+    repeats: bool,
+    /// Range of the pointer's way (+0x694), and what it counts times (+0x690).
+    range: Option<(i32, i32)>,
+    times: i32,
+    /// Dampen Edges: a click alone is a quarter away from the target (+0x68b).
+    dampen: bool,
+}
+
+const MIX: How = How { shape: None, at_once: false, repeats: false, range: None, times: 1, dampen: false };
+
+/// What the held button does.
+enum Hold {
+    /// The scrubber, at the pointer's last x.
+    Scrub { x: i32 },
+    /// "next" or "prev".
+    Step,
+    /// `last` is the way across that is done (0x4e32b3: nothing is made anew at the same).
+    Op { how: How, from: (i32, i32), last: Option<i32> },
+    /// Painting: the pointer in the view at the last dab, there on the heights, and the line Shift
+    /// keeps to.
+    Paint { last: (i32, i32), at: (i32, i32), line: Option<u8> },
+    /// The frame moved (1) or a corner of it (2 bottom right, 3 top right, 4 top left, 5 bottom
+    /// left).
+    Frame { part: u8, last: (i32, i32) },
+    Turn { press: (i32, i32), last: (i32, i32) },
+    /// Brush Size, Hard or Flow, from where the pointer last took a step.
+    Dial { k: usize, x: i32 },
+    Level { y: i32 },
+    /// The bracket's top (1), bottom (2) or both (3).
+    Bracket { part: u8, y: i32 },
+    Ramp { y: i32 },
+    /// The colour maps' strip: pixels along it.
+    Strip { x: i32, at: i32 },
+    Curve { last: (i32, i32) },
+    Filtered,
+    Amount { x: i32 },
+    Smooth,
+    Button,
+}
+
+/// Brush behaviour (0x192's order, [brush+0x50]).
+const BEHAVIOURS: [&str; 6] = ["Elevation", "Paint Effect", "Unpaint Effect", "Erosion", "Minimum", "Maximum"];
+
+/// 0x4e8xxx's object at +0x4e8.
+struct Brush {
+    mode: usize,
+    /// The three dials' states: the images "size k", "hard k", "flow k".
+    dials: [usize; 3],
+    /// Half the brush's side in heights, and how much of the way a dab goes at each of its places.
+    r: i32,
+    falloff: Vec<u16>,
+    /// 0 at the top of the control, and the height painted.
+    level: f64,
+    value: i32,
+    /// Paint Effect's terrain, and Unpaint Effect's.
+    effect: Option<Heights>,
+    before: Option<Heights>,
+}
+
+impl Brush {
+    /// 0x508180: a square of twice `r`, one column over. Hardness is 10 less the dial's state,
+    /// flow a tenth for each of its states.
+    fn shape(&mut self, r: i32) {
+        self.r = r;
+        let (flow, hard) = ((self.dials[2] + 1) as f64 * 0.1, 10.0 - self.dials[1] as f64);
+        let most = (flow * hard * 0.25).clamp(0.01, 1.0);
+        let side = 2 * r;
+        self.falloff = vec![0; ((side + 1) * side + side + 1) as usize];
+        for y in 0..=side {
+            for x in 0..=side {
+                let d = ((y - r) * (y - r) + (x - r) * (x - r)) as f64 / (r * r) as f64;
+                let v = (d.powf(hard) * 65535.0).clamp(0.0, 65535.0);
+                self.falloff[(y * side + x) as usize] = ((65535.0 - v) * most) as u16;
+            }
+        }
+    }
+
+    /// 0x5083a0: from (x, y) to (x0, y0), a dab every (r >> 3) + 1 steps along the longer way.
+    fn stroke(&mut self, h: &mut Heights, alt: bool, (x, y): (i32, i32), (x0, y0): (i32, i32)) {
+        let n = h.n as i32;
+        for i in [&mut self.effect, &mut self.before].into_iter().flatten() {
+            i.resize(h.n);
+        }
+        // Only to the image's heights, down to the value or up to it.
+        let (goal, image, lower, raise) = match (self.mode, alt) {
+            (0, false) => (self.value, None, true, true),
+            (0, true) => (0xffff - self.value, None, true, true),
+            (1, false) | (2, true) => (0, Some(&self.effect), true, true),
+            (1, true) | (2, false) => (0, Some(&self.before), true, true),
+            (4, false) | (5, true) => (self.value, None, true, false),
+            (4, true) | (5, false) => (self.value, None, false, true),
+            _ => return,
+        };
+        let image = match image {
+            None => None,
+            Some(Some(i)) => Some(i),
+            Some(None) => return,
+        };
+        let (dx, dy) = (x - x0, y - y0);
+        if (dx, dy) == (0, 0) {
+            return;
+        }
+        let along = dx.abs() > dy.abs();
+        // The place along the longer way, across it, and what each changes by a step.
+        let (mut a, mut b, end, sa, sb) = if along {
+            let s = ((dy as i64) << 16) / dx as i64;
+            if x < x0 { (x << 16, y << 16, x0 << 16, 0x10000, s) } else { (x0 << 16, y0 << 16, x << 16, 0x10000, s) }
+        } else {
+            let s = -(((dx as i64) << 16) / dy as i64);
+            if y > y0 { (y << 16, x << 16, y0 << 16, -0x10000, s) } else { (y0 << 16, x0 << 16, y << 16, -0x10000, s) }
+        };
+        let (r, side) = (self.r, 2 * self.r);
+        loop {
+            let (cx, cy) = if along { (a >> 16, (b + 0xffff) >> 16) } else { (b >> 16, a >> 16) };
+            let (left, top) = (cx - r, cy - r);
+            if left > n - 1 || top > n || left + side < 0 {
+                return;
+            }
+            for i in 0.max(-top)..side.min(n - top) {
+                for j in 0.max(-left)..=side.min(n - 1 - left) {
+                    let at = ((top + i) * n + left + j) as usize;
+                    let (v, f) = (h.v[at] as i32, self.falloff[(i * side + j) as usize] as i64);
+                    let to = image.map_or(goal, |g| g.v[at] as i32);
+                    if image.is_some() || (to < v && lower) || (to > v && raise) {
+                        h.v[at] = (v + (((to - v) as i64 * f) >> 16) as i32) as u16;
+                    }
+                }
+            }
+            for _ in 0..=(r >> 3) {
+                a += sa;
+                b += sb as i32;
+            }
+            if (sa > 0 && a >= end) || (sa < 0 && a <= end) {
+                return;
+            }
+        }
+    }
+}
+
+/// The Filtering tab's curve: a height for each of 128 (0x50a700).
+fn straight() -> [u16; 128] {
+    std::array::from_fn(|i| (i as f64 * 516.0236220472441) as u16)
+}
+
+/// 0x50a730.
+fn smooth(t: &mut [u16; 128]) {
+    let old = *t;
+    for i in 1..127 {
+        t[i] = ((old[i - 1] as u32 + 2 * old[i] as u32 + old[i + 1] as u32) >> 2) as u16;
+    }
+}
 
 pub struct TerrainEd {
     ui: UiFile,
     background: Image,
-    pub field: HeightField,
-    original: HeightField,
-    undo: Option<HeightField>,
-    view2d: Image,
-    view3d: Image,
-    /// Brush size (grid fraction), hardness and flow, 0..1.
-    size: f32,
-    hard: f32,
-    flow: f32,
-    seed: u64,
-    painting: bool,
-    lowering: bool,
-    /// Elevation (0) or Filtering (1) panel, the chosen filter curve, and the panel art.
+    /// The terrain as it was opened, before the last tool, that tool in full, and as it is
+    /// (+0x94, +0x98, +0x9c, +0xa0).
+    first: Heights,
+    before: Heights,
+    target: Heights,
+    pub now: Heights,
+    /// Undo has something to change places with (+0x646).
+    undo: bool,
+    /// Whether anything was made: the time controls' key lights.
+    rand: Rand,
+    pub mods: Mods,
+    pub ask: Option<Ask>,
+    hold: Option<Hold>,
+    /// The element pressed, drawn in its pressed state.
+    pressed: Option<String>,
+    /// 0 Elevation, 1 Filtering, 2 Pictures; and the second set of the lower left buttons.
     tab: usize,
-    filter: usize,
-    filter_bg: Option<Image>,
-    elev_bg: Option<Image>,
-    /// Control being dragged: (name, last x).
-    drag: Option<(String, i32, i32)>,
-    /// Pictures tab: two source height maps, their blend (0 = A, 1 = B) and combine mode
-    /// (0 blend, 1 multiply, 2 maximum); the panel art.
-    pub sources: [Option<HeightField>; 2],
-    pub blend: f32,
-    pub combine: usize,
-    pict_bg: Option<Image>,
-    /// Asks the app for an image file for source 0 / 1.
-    pub want_load: Option<usize>,
-    /// Brush behaviour: 0 elevation, 1 paint the filter effect, 2 unpaint (back to the original).
-    pub brush_mode: usize,
-    /// Filter strength (filter options): 1.0 full, 0.5 half.
-    pub filter_amount: f32,
-    /// 2D view colour map: 0 grey, 1 terrain colours.
-    pub color_map: usize,
-    /// 3D preview: shaded or height-banded (terrain options).
-    pub banded: bool,
-    /// Crop: waiting for a rectangle on the 2D view, and its corners while dragging.
-    pub cropping: bool,
-    crop_rect: Option<(f32, f32, f32, f32)>,
-    /// Sea level (level control): heights below it are flattened on release.
-    pub level: f32,
+    second: bool,
+    /// The bracket ([+0x650], [+0x658]).
+    pub low: f64,
+    pub high: f64,
+    /// Heights' colours: which of the picture's columns, how far shifted ([0x6368fc]), the ramp
+    /// from the top, and by a height's high byte.
+    colours: usize,
+    shift: i32,
+    ramp: Vec<[u8; 3]>,
+    /// The terrain's own gradient (column 15, 0x4ea2ab), and the one the edited terrain has: the
+    /// colours last chosen (0x4eca55, 0x4ed022 -> 0x5587c0), from the lowest height up.
+    own: Option<[[u8; 3]; 256]>,
+    worn: Option<[[u8; 3]; 256]>,
+    /// Auto-Key (doc +0x91c): what is changed gets a key at once and the key icon lights.
+    pub auto_key: bool,
+    /// The ramp's colours end for end (Ctrl+F).
+    upside: bool,
+    palette: [[u8; 3]; 256],
+    strip: bool,
+    brush: Brush,
+    /// The pointer over the 2D view.
+    over: Option<(i32, i32)>,
+    /// Zoom Area: the frame (left, top, right, bottom) in the 2D view, and whether it shows.
+    frame: Rect,
+    framed: bool,
+    curve: [u16; 128],
+    tops: [usize; 128],
+    /// The ramp's last row stays as it was at first (real/teb s15 and s27).
+    foot: [u8; 3],
+    /// The 2D view as it was when the Filtering tab last took it, half its size.
+    taken: Vec<u8>,
+    /// Pictures tab: the two as shown, as loaded, how they are put together (1 to 5, 0x194's
+    /// order) and how much of each.
+    sources: [Image; 2],
+    loaded: [Option<Image>; 2],
+    combine: usize,
+    amount: i32,
+    turning: bool,
+    linked: bool,
+    outline: bool,
+    /// The tool taken for the brush.
+    stuck: Option<String>,
+    solid: bool,
+    smoothed: bool,
+    keep_gradient: bool,
+    unify: bool,
+    view: View,
+    /// Frames of the opening turn still to come.
+    opening: u32,
+    last_turn: Option<std::time::Instant>,
+    /// The 3D view: heights shown, their side, the bracket's range, and the picture of them.
+    shown: (Vec<u16>, usize, i32, i32),
+    shot: Image,
+    /// Rip To Screen: the window's picture while it is up, and its size (0x4eb120).
+    ripped: Option<Image>,
     /// The time controls at the bottom, and the animation duration and time for its guide.
     time: Option<crate::matlab::TimeControls>,
     pub guide: (f32, f64),
+    pub clock: String,
+    pub dots: [usize; 7],
+    /// The terrain's keys; what is changed is keyed at `at`, the document's time (`terrsave`).
+    pub keys: Keys,
+    at: f64,
+    /// What the keys were as it opened.
+    had: Keys,
+    /// The time control the pointer is on, or is held.
+    lit: Option<(&'static str, u32)>,
 }
 
-/// Image -> heights: luminance resampled onto an n×n grid.
-pub fn heights_from_image(img: &Image, n: usize) -> HeightField {
-    let mut f = HeightField::flat(n);
-    for z in 0..n {
-        for x in 0..n {
-            let p = img.px[(z * img.h / n).min(img.h - 1) * img.w + (x * img.w / n).min(img.w - 1)];
-            f.h[z * n + x] = (0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32) / 255.0;
-        }
+/// A picture's brightness as heights (0x556360): brought to that side, (r + g + b) / 3 of 256
+/// parts of 65535, its last row the terrain's first.
+fn heights_of(img: &Image, n: usize) -> Heights {
+    let p = resample(img, n, n);
+    let v = (0..n * n)
+        .map(|i| {
+            let c = p.px[(n - 1 - i / n) * n + i % n];
+            ((c[0] as f64 + c[1] as f64 + c[2] as f64) / 3.0 / 256.0 * 65535.0) as u16
+        })
+        .collect();
+    Heights { n, v }
+}
+
+/// Axiom's DesaturateIVs (0x10064580).
+fn grey(img: &mut Image) {
+    for p in &mut img.px {
+        let g = ((77 * p[0] as u32 + 151 * p[1] as u32 + 28 * p[2] as u32) >> 8) as u8;
+        *p = [g, g, g, p[3]];
     }
-    f
 }
 
-/// Bryce's 2D views show the height field with its last row at the top: oldcanyon's terrain 5
-/// against the real editor capture correlates 0.98 flipped and 0.61 as stored.
-/// REBORN_TEDIT_ZDOWN draws row 0 at the top as before.
-fn flip_z() -> bool {
-    !reborn_core::envflag::flag("REBORN_TEDIT_ZDOWN")
-}
-
-/// Copy an opaque image exactly. An alpha blend of a 255-alpha image floors 255/256 and left
-/// the editor 2 levels darker than the real one (128 -> 126 on the panel grey), as it did the
-/// Materials Lab. REBORN_TEDIT_BLENDART blends as before.
+/// Copy an opaque image exactly: an alpha blend of a 255-alpha image floors 255/256.
 fn copy(px: &mut [[u8; 4]], w: usize, h: usize, img: &Image, x: i32, y: i32) {
-    if reborn_core::envflag::flag("REBORN_TEDIT_BLENDART") {
-        blit(px, w, h, img, x, y);
-    } else {
-        reborn_core::ui::blit_k(px, w, h, img, x, y, reborn_core::ui::OPAQUE, false);
-    }
+    reborn_core::ui::blit_k(px, w, h, img, x, y, reborn_core::ui::OPAQUE, false);
 }
 
 fn opaque(i: &Image) -> Image {
     Image { w: i.w, h: i.h, px: i.px.iter().map(|p| [p[0], p[1], p[2], 255]).collect() }
 }
 
+fn heights(f: &HeightField) -> Heights {
+    Heights { n: f.res, v: f.h.iter().map(|h| (h.clamp(0.0, 1.0) * 65535.0).round() as u16).collect() }
+}
+
+/// A bracket end as a terrain keeps it, in the f64 the file has (the usual ones are 1e-5 over).
+fn whole(v: f32) -> f64 {
+    match v {
+        v if v == -0.00001 => -0.00001,
+        v if v == 1.00001 => 1.00001,
+        v => v as f64,
+    }
+}
+
+fn inside(r: Rect, x: i32, y: i32) -> bool {
+    x >= r.0 && x < r.2 && y >= r.1 && y < r.3
+}
+
 impl TerrainEd {
-    pub fn open(bryce: &std::path::Path, field: &HeightField) -> Option<TerrainEd> {
+    pub fn open(bryce: &std::path::Path, field: &HeightField, clip: (f32, f32), turn: bool) -> Option<TerrainEd> {
         let ui = UiFile::load(&bryce.join("Data").join("terraineditor.dat")).map_err(|e| eprintln!("bryce-reborn: {e}")).ok()?;
-        let mut bg = Image { w: 640, h: 480, px: vec![[0, 0, 0, 255]; 640 * 480] };
-        for (name, x, y) in [("terrain editor bk", 0, 0), ("elev background", PANEL.0, PANEL.1)] {
-            if let Some(i) = ui.images.get(name) {
-                copy(&mut bg.px, 640, 480, &opaque(i), x, y);
-            }
+        let mut background = Image { w: 640, h: 480, px: vec![[0, 0, 0, 255]; 640 * 480] };
+        if let Some(i) = ui.images.get("terrain editor bk") {
+            copy(&mut background.px, 640, 480, &opaque(i), 0, 0);
         }
-        let filter_bg = ui.images.get("filter background").map(|i| opaque(i));
-        let elev_bg = ui.images.get("elev background").map(|i| opaque(i));
-        let pict_bg = ui.images.get("pictures background").map(|i| opaque(i));
-        let old_brush = reborn_core::envflag::flag("REBORN_TEDIT_OLDBRUSH");
+        let h = heights(field);
+        let white = Image { w: THUMB, h: THUMB, px: vec![[255; 4]; THUMB * THUMB] };
         let mut t = TerrainEd {
-            tab: 0,
-            filter: 0,
-            filter_bg,
-            elev_bg,
             ui,
-            background: bg,
-            field: field.clone(),
-            original: field.clone(),
-            undo: None,
-            view2d: Image { w: 1, h: 1, px: vec![[0; 4]] },
-            view3d: Image { w: 1, h: 1, px: vec![[0; 4]] },
-            // The real editor opens on "size 2", "hard 9" and "flow 5" (oldcanyon capture; exact
-            // image matches): the values that draw those states. REBORN_TEDIT_OLDBRUSH keeps the
-            // earlier defaults.
-            size: if old_brush { 0.08 } else { 2.0 / 9.0 * 0.25 },
-            hard: if old_brush { 0.3 } else { 1.0 },
-            flow: if old_brush { 0.02 } else { 5.0 / 11.0 * 0.1 },
-            seed: 7,
-            painting: false,
-            lowering: false,
-            drag: None,
-            sources: [None, None],
-            blend: 0.5,
-            combine: 0,
-            pict_bg,
-            want_load: None,
-            brush_mode: 0,
-            filter_amount: 1.0,
-            color_map: 0,
-            banded: false,
-            cropping: false,
-            crop_rect: None,
-            level: 0.0,
+            background,
+            first: h.clone(),
+            before: h.clone(),
+            target: h.clone(),
+            now: h,
+            undo: false,
+            rand: Rand::default(),
+            mods: Mods::default(),
+            ask: None,
+            hold: None,
+            pressed: None,
+            tab: 0,
+            second: false,
+            // As the terrain has them, a little over both ends (0x4ef09a).
+            low: whole(clip.0),
+            high: whole(clip.1),
+            colours: GREYS,
+            shift: 0,
+            ramp: Vec::new(),
+            own: None,
+            worn: None,
+            auto_key: true,
+            upside: false,
+            palette: [[0; 3]; 256],
+            strip: false,
+            // 0x4ddf4b ff.: the dials at "size 2", "hard 9" and "flow 5", but the brush itself
+            // still as it was made (0x507f2c): 20 heights, flow 0.6, hardness 1.
+            brush: Brush { mode: 0, dials: [2, 9, 5], r: 20, falloff: Vec::new(), level: 0.0, value: 0xffff, effect: None, before: None },
+            over: None,
+            frame: (50, 50, 100, 100),
+            framed: false,
+            curve: straight(),
+            tops: [0; 128],
+            foot: [0; 3],
+            taken: Vec::new(),
+            sources: [white.clone(), white],
+            loaded: [None, None],
+            combine: 1,
+            amount: 0x80,
+            turning: false,
+            linked: false,
+            outline: true,
+            stuck: None,
+            solid: false,
+            smoothed: false,
+            keep_gradient: false,
+            unify: true,
+            view: View::default(),
+            opening: if turn { 41 } else { 0 },
+            last_turn: None,
+            shown: (vec![0; 4], 2, 0, 0xffff),
+            shot: Image { w: 1, h: 1, px: vec![[0; 4]] },
+            ripped: None,
             time: crate::matlab::TimeControls::load(&bryce.join("Data")),
             guide: (0.0, 0.0),
+            clock: "00:00:00.00".into(),
+            dots: [0; 7],
+            keys: Keys::default(),
+            at: 0.0,
+            had: Keys::default(),
+            lit: None,
         };
-        t.refresh(true);
+        t.brush.shape(20);
+        t.colour();
+        t.foot = t.ramp[255];
+        t.draw_curve();
+        t.look(true);
         Some(t)
     }
 
-    /// Redraw the 2D view (always) and the 3D preview (when `full`).
-    fn refresh(&mut self, full: bool) {
-        let n = VIEW2D.2 as usize;
-        let f = &self.field;
-        let mut px = vec![[0u8, 0, 0, 255]; n * n];
-        let flip = flip_z();
-        let linear = reborn_core::envflag::flag("REBORN_TEDIT_LINEAR2D");
-        for y in 0..n {
-            let fy = if flip { n - 1 - y } else { y };
-            for x in 0..n {
-                let (gx, gz) = (x * (f.res - 1) / (n - 1), fy * (f.res - 1) / (n - 1));
-                let h = f.get(gx, gz);
-                // Grey = 255·h^0.6 (fitted on oldcanyon's terrain 5 against the real editor: mean
-                // error 3.1, against 26 for 255·h). REBORN_TEDIT_LINEAR2D keeps 255·h.
-                let v = if linear { (h * 255.0) as u8 } else { (h.clamp(0.0, 1.0).powf(0.6) * 255.0) as u8 };
-                px[y * n + x] = if self.color_map == 1 {
-                    // Terrain colours: water, green lowlands, brown slopes, white peaks.
-                    let c = if h < 0.02 { [40, 80, 160] } else if h < 0.4 { [60 + (h * 150.0) as u8, 120 + (h * 100.0) as u8, 50] } else if h < 0.8 { [130 + (h * 60.0) as u8, 100 + (h * 40.0) as u8, 70] } else { [235, 235, 240] };
-                    [c[0], c[1], c[2], 255]
-                } else {
-                    [v, v, v, 255]
-                };
-            }
-        }
-        self.view2d = Image { w: n, h: n, px };
-        if let Some((a, b, c, d)) = self.crop_rect {
-            let (x0, y0, x1, y1) = (a.min(c), b.min(d), a.max(c), b.max(d));
-            let nn = n as f32;
-            for k in 0..n {
-                let t = k as f32 / nn;
-                for (x, y) in [(t, y0), (t, y1), (x0, t), (x1, t)] {
-                    let inside = (x >= x0 && x <= x1) && (y >= y0 && y <= y1);
-                    if inside {
-                        let (px_, mut py_) = (((x * nn) as usize).min(n - 1), ((y * nn) as usize).min(n - 1));
-                        if flip {
-                            py_ = n - 1 - py_;
-                        }
-                        self.view2d.px[py_ * n + px_] = [255, 60, 40, 255];
-                    }
-                }
-            }
-        }
-        if full {
-            self.view3d = if old_preview() { preview3d(&self.field, VIEW3D.2 as usize, VIEW3D.3 as usize) } else if iso_preview() { preview_iso(&self.field) } else { preview_vox(&self.field, &vox_palette()) };
-            if self.banded {
-                // Height bands every tenth of the range.
-                let img = &mut self.view3d;
-                for p in img.px.iter_mut().filter(|p| p[3] == 255) {
-                    let l = (p[0] as u32 + p[1] as u32 + p[2] as u32) / 3;
-                    if l % 26 < 3 {
-                        *p = [20, 20, 20, 255];
-                    }
-                }
-            }
-        }
+    /// The bracket as heights: what the tools leave alone is outside it.
+    fn range(&self) -> (i32, i32) {
+        ((self.low.max(0.0) * 65535.0) as i32, (self.high.min(1.0) * 65535.0) as i32)
     }
 
-    fn checkpoint(&mut self) {
-        self.undo = Some(self.field.clone());
-    }
-
-    /// Elevation-panel buttons.
-    fn op(&mut self, name: &str) -> bool {
-        self.checkpoint();
-        let res = self.field.res;
-        self.seed += 1;
-        match name {
-            "elev filtering tab" => {
-                self.undo = None;
-                self.tab = 1;
-                return true;
-            }
-            "filter elevation tab" => {
-                self.undo = None;
-                self.tab = 0;
-                return true;
-            }
-            n if n.starts_with("filter ") && n[7..].parse::<usize>().is_ok() => {
-                self.undo = None;
-                self.filter = n[7..].parse().unwrap();
-                return true;
-            }
-            "filter reset" => {
-                self.undo = None;
-                self.filter = 0;
-                return true;
-            }
-            "elev pictures tab" | "filter pictures tab" => {
-                self.undo = None;
-                self.tab = 2;
-                return true;
-            }
-            "pictures elevation tab" | "pictures filtering tab" => {
-                self.undo = None;
-                self.tab = if name == "pictures elevation tab" { 0 } else { 1 };
-                return true;
-            }
-            // The picture becomes the terrain (0x4e5779, the same 0x4e2120 as the Pictures tab's).
-            "elev picture" => {
-                self.want_load = Some(2);
-                return true;
-            }
-            "pictures load src0" | "pictures load src1" => {
-                self.undo = None;
-                self.want_load = Some(usize::from(name.ends_with('1')));
-                return true;
-            }
-            "pictures copy src0" | "pictures copy src1" => {
-                self.undo = None;
-                self.sources[usize::from(name.ends_with('1'))] = Some(self.field.clone());
-                return true;
-            }
-            "pictures paste src0" | "pictures paste src1" => {
-                let Some(src) = self.sources[usize::from(name.ends_with('1'))].clone() else {
-                    self.undo = None;
-                    return false;
-                };
-                self.field = src.resample(res);
-            }
-            "pictures options" => {
-                self.undo = None;
-                self.combine = (self.combine + 1) % 3;
-                return true;
-            }
-            "pictures apply" => {
-                // Combine the sources (blend / multiply / maximum) into the terrain.
-                let (Some(a), Some(b)) = (self.sources[0].as_ref().map(|f| f.resample(res)), self.sources[1].as_ref().map(|f| f.resample(res))) else {
-                    if let Some(a) = self.sources[0].as_ref().or(self.sources[1].as_ref()) {
-                        self.field = a.resample(res);
-                        return true;
-                    }
-                    self.undo = None;
-                    return false;
-                };
-                let t = self.blend;
-                for i in 0..self.field.h.len() {
-                    let (x, y) = (a.h[i], b.h[i]);
-                    self.field.h[i] = match self.combine {
-                        1 => x.lerp(x * y, t),
-                        2 => x.lerp(x.max(y), t),
-                        _ => x.lerp(y, t),
+    /// 0x4ea140 and 0x4ea3f0: the ramp's 258 colours from the top, out of the "gradients"
+    /// picture's column, darker over and under the bracket, and the heights' palette from it.
+    fn colour(&mut self) {
+        let Some(g) = self.ui.images.get("gradients").cloned() else { return };
+        // 0x4ee005 (Ctrl+F): the 256 colours end for end.
+        let upside = self.upside;
+        let at = |r: usize| {
+            if self.colours > GREYS {
+                if let Some(own) = &self.own {
+                    // Over and under them pure blue and red (0x4ea33f: 0xff and 0xff0000).
+                    return match r {
+                        0 => [0, 0, 255],
+                        257.. => [255, 0, 0],
+                        _ if upside => own[r - 1],
+                        _ => own[256 - r],
                     };
                 }
             }
-            "filter options" => {
-                self.undo = None;
-                self.filter_amount = if self.filter_amount > 0.75 { 0.5 } else { 1.0 };
+            let r = if upside { 257 - r.min(257) } else { r };
+            let p = g.px[r.min(g.h - 1) * g.w + (self.colours.min(GREYS) * 18 + 4).min(g.w - 1)];
+            [p[0], p[1], p[2]]
+        };
+        let scaled = |c: [u8; 3], k: i32| c.map(|v| ((v as i32 * k + 255) >> 8) as u8);
+        let (over, under) = (((1.0 - self.high) * 256.0) as i32, ((1.0 - self.low) * 256.0) as i32);
+        let s = if self.shift < 0 { 0x100 - (-self.shift & 0xff) } else { self.shift & 0xff };
+        self.ramp = (0..258)
+            .map(|r: i32| {
+                let i = 0x101 - r;
+                if r < over {
+                    scaled(at(0), (0x5d + i - 0x32).min(255))
+                } else if r > under + 2 {
+                    scaled(at(257), (0x5d + i).min(255))
+                } else {
+                    at(((r + s) % 257).max(1) as usize)
+                }
+            })
+            .collect();
+        self.palette = std::array::from_fn(|h| self.ramp[256 - h]);
+    }
+
+    /// Draw the 3D view: `full` as at rest, else as while something is held (0x4e0f70: at most
+    /// 128 across, without cast shadows). With the Zoom Area's frame, what is in it.
+    fn look(&mut self, full: bool) {
+        let h = self.coarse(full);
+        self.look_at(h, full);
+    }
+
+    /// What is in view, with at most 128 heights across while not `full`, Ctrl is held or Realtime
+    /// Linking on (0x4e0ff0).
+    fn coarse(&self, full: bool) -> Heights {
+        let fine = full && !self.follows();
+        let h = self.framing(fine);
+        if !fine && h.n > 128 { small(&h, 128) } else { h }
+    }
+
+    fn framing(&self, full: bool) -> Heights {
+        let mut h = self.now.clone();
+        if self.framed {
+            // As many heights as all of it has (0x4e10b3).
+            h = small(&part(&h, self.square()), if full { h.n } else { h.n.min(128) });
+        }
+        h
+    }
+
+    /// 0x4eb120, "Rip To Screen": the 3D view on a grey sheet of the window's size, half again as
+    /// high, 4 : 3 and half the window's shorter side tall, until the next click.
+    pub fn rip(&mut self, w: usize, h: usize) {
+        let full = !self.turning;
+        // With Ctrl still held after Ctrl+W, or Realtime Linking, 128 heights across (0x4e0ff0;
+        // real/uf1 s11 against s7).
+        let ground = self.coarse(full);
+        let least = w.min(h) as f64;
+        let (wide, tall) = ((least * (256.0 / 192.0) * 0.5) as usize, (least * 0.5) as usize);
+        let view = View { wide, tall, height: self.view.height * 1.5, ..self.view };
+        let (lo, hi) = self.range();
+        let g = Ground { n: ground.n, map: &ground.v, lo, hi, palette: &self.palette };
+        let mut sheet = Image { w, h, px: vec![[0x32, 0x32, 0x32, 255]; w * h] };
+        let at = (w as i32 / 2 - wide as i32 / 2, h as i32 / 2 - tall as i32 / 2);
+        tview::shadow(&mut sheet.px, w, h, at, &view, &g);
+        let shot = tview::terrain(&view, &g, full);
+        for (i, p) in shot.px.iter().enumerate().filter(|(_, p)| p[3] != 0) {
+            let (x, y) = (at.0 + (i % wide) as i32, at.1 + (i / wide) as i32);
+            if x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h {
+                sheet.px[y as usize * w + x as usize] = *p;
+            }
+        }
+        self.ripped = Some(sheet);
+    }
+
+    /// Whether Rip To Screen's picture is up.
+    pub fn is_ripped(&self) -> bool {
+        self.ripped.is_some()
+    }
+
+    /// The editor's keys (0x4ed9a0, table 0x4eef44): what was pressed with Ctrl, or Tab. Whether it
+    /// was one of them.
+    pub fn key(&mut self, c: &str) -> bool {
+        if self.ripped.take().is_some() {
+            return true;
+        }
+        if self.hold.is_some() {
+            return false;
+        }
+        let (lo, hi) = self.range();
+        // What the brush paints with afterwards: 0x4eee62, for those that change the heights.
+        let mut effect = true;
+        match (c, self.mods.ctrl) {
+            ("tab", _) if self.mods.shift => {
+                self.second = !self.second;
                 return true;
             }
-            "terrain options" => {
-                self.undo = None;
-                self.banded = !self.banded;
+            ("tab", _) => {
+                self.show_tab((self.tab + 1) % 3);
                 return true;
             }
-            "brush behavior popup" | "brush behavior text" => {
-                self.undo = None;
-                self.brush_mode = (self.brush_mode + 1) % 3;
+            ("a", true) => {
+                (self.low, self.high) = (0.0, 1.0);
+                self.colour();
+                effect = false;
+            }
+            ("c", true) => {
+                let n = self.now.n;
+                let px = (0..n * n).map(|i| (self.now.v[(n - 1 - i / n) * n + i % n] >> 8) as u8).map(|g| [g, g, g, 255]).collect();
+                self.ask = Some(Ask::Copy(Image { w: n, h: n, px }));
                 return true;
             }
-            "color map icon" => {
-                self.undo = None;
-                self.color_map = (self.color_map + 1) % 2;
+            ("e", true) => {
+                self.snapshot();
+                if self.mods.shift {
+                    self.now.eroded(&mut self.rand, lo, hi);
+                } else {
+                    self.now.erode(&mut self.rand, None, 1500, 0x18, lo, hi);
+                }
+            }
+            ("f", true) => {
+                // 0x4ee005: the ramp's colours end for end.
+                self.upside = !self.upside;
+                self.colour();
+                effect = false;
+            }
+            ("i", true) => {
+                self.snapshot();
+                self.now = self.before.plain(Plain::Invert);
+            }
+            ("l", true) => {
+                self.set_level(if self.mods.shift { 68 } else { 0 });
                 return true;
             }
-            "crop" | "crop item" => {
-                self.undo = None;
-                self.cropping = true;
-                self.crop_rect = None;
+            ("n", ctrl) => {
+                self.snapshot();
+                if self.mods.alt {
+                    self.now = self.first.clone();
+                } else if ctrl {
+                    self.now = self.before.plain(Plain::Zero);
+                }
+            }
+            ("o", true) => {
+                self.ask = Some(Ask::Load(2));
                 return true;
             }
-            "fit" => {
-                // Fit: stretch the heights to the full 0..1 range.
-                self.field.normalize();
-            }
-            "on" | "off" => {
-                // Brush on / off: "off" leaves the 2D view for looking only.
-                self.undo = None;
-                self.brush_mode = if name == "off" { 3 } else { 0 };
+            ("v", true) => {
+                self.ask = Some(Ask::Paste(2));
                 return true;
             }
-            "filter smooth" => self.field.smooth(1),
-            "resolution popup" => {
-                // Bryce's grid sizes, cycling upwards.
-                const SIZES: [usize; 7] = [16, 32, 64, 128, 256, 512, 1024];
-                let next = SIZES.iter().copied().find(|&n| n > res).unwrap_or(SIZES[0]);
-                self.field = self.field.resample(next);
-            }
-            "filter apply" => {
-                let k = self.filter_amount;
-                for v in &mut self.field.h {
-                    *v = v.lerp(filter_curve(self.filter, *v), k);
-                }
-            }
-            "elev new" => self.field = HeightField::flat(res),
-            "elev invert" => self.field.invert(),
-            "elev undo" => {
-                if let Some(u) = self.undo.take() {
-                    // checkpoint() just stored the current field: swap back to the one before it.
-                    self.field = u;
-                }
+            ("w", true) => {
+                self.ask = Some(Ask::Rip);
                 return true;
             }
-            "elev erode" | "elev eroded" => {
-                if name == "elev eroded" {
-                    self.field = HeightField::fractal(res, self.seed, 0.4, 3.0);
-                }
-                self.field.erode(res * res / 4, self.seed);
+            ("x", true) => {
+                // 0x4ee999: all down by the level, or with Shift up.
+                self.snapshot();
+                let by = 256 + (self.brush.level * 65535.0 * 0.5) as i32;
+                let by = if self.mods.shift { by } else { -by };
+                self.now.v.iter_mut().for_each(|h| *h = (*h as i32 + by).clamp(0, 0xffff) as u16);
             }
-            "elev fractal" => self.field = HeightField::fractal(res, self.seed, 0.4, 3.0),
-            "elev raise lower" => self.field.raise(0.05),
-            "elev sharpening" => self.field.sharpen(1.0),
-            "elev smoothing" => self.field.smooth(1),
-            "elev gaussian edges" => self.field.edges(0),
-            "elev square edges" => self.field.edges(1),
-            "elev round edges" => self.field.edges(2),
-            "elev basic noise" => self.field.add_noise(0, 0.05, self.seed),
-            "elev slope noise" => self.field.add_noise(1, 0.05, self.seed),
-            "elev height noise" => self.field.add_noise(2, 0.05, self.seed),
-            "elev 2 mounds/relief noise" => self.field.add_noise(0, 0.15, self.seed),
-            "elev 2 dampen/raise edges" => self.field.edges(2),
-            "elev 2 equalize/subplateaus" => self.field.normalize(),
-            "elev 2 posterize/cross ridge" => {
-                for v in &mut self.field.h {
-                    *v = (*v * 8.0).round() / 8.0;
+            ("z", true) => {
+                if self.undo {
+                    std::mem::swap(&mut self.now, &mut self.before);
                 }
+                effect = false;
             }
-            "elev 2 subcontours/bubble ridge" => {
-                for v in &mut self.field.h {
-                    *v = (*v - (*v * 16.0).fract() / 64.0).max(0.0);
+            _ => return false,
+        }
+        if effect {
+            self.brush.before = Some(self.before.clone());
+            self.brush.effect = Some(self.target.clone());
+        }
+        // Every tab's small pictures follow here (0x4eedba, 0x4eedc7).
+        self.take();
+        if self.tab == 2 {
+            self.sources[0] = shrink(&self.picture2d(), THUMB, THUMB);
+        }
+        self.made();
+        true
+    }
+
+    fn look_at(&mut self, h: Heights, full: bool) {
+        let h = if !full && h.n > 128 { small(&h, 128) } else { h };
+        let (lo, hi) = self.range();
+        self.shot = tview::terrain(&self.view, &Ground { n: h.n, map: &h.v, lo, hi, palette: &self.palette }, full);
+        self.shown = (h.v, h.n, lo, hi);
+    }
+
+    /// The 3D view follows while something is held: with Ctrl, or Realtime Linking (0x4ed800).
+    fn follows(&self) -> bool {
+        self.mods.ctrl || self.linked
+    }
+
+    fn follow(&mut self) {
+        if self.follows() {
+            self.look(false);
+        }
+    }
+
+    /// A new terrain there is to keep: a key can be made of it.
+    fn made(&mut self) {
+        self.key_all();
+        self.look(true);
+    }
+
+    fn snapshot(&mut self) {
+        self.before = self.now.clone();
+        self.undo = true;
+    }
+
+    /// One of the Elevation tab's buttons pressed (0x4e4210): what it does in full, in `target`.
+    fn aim(&mut self, name: &str) -> Option<How> {
+        if name == "elev undo" {
+            if self.undo {
+                std::mem::swap(&mut self.now, &mut self.before);
+                self.made();
+            }
+            return None;
+        }
+        self.snapshot();
+        let (lo, hi) = self.range();
+        let mut t = self.now.clone();
+        let rand = &mut self.rand;
+        let plain = |op, how| (self.before.plain(op), how);
+        let shaped = |op, at_once| How { shape: Some(op), at_once, ..MIX };
+        let to = |a, b| How { range: Some((a, b)), ..MIX };
+        let (made, how) = match (name, self.second) {
+            ("elev new", _) if self.mods.ctrl => (self.first.clone(), to(0, 256)),
+            ("elev new", _) => plain(Plain::Zero, to(0, 256)),
+            ("elev invert", _) => plain(Plain::Invert, to(0, 256)),
+            ("elev erode", _) => {
+                // Made and never used; the random numbers are.
+                t.erode(rand, None, 1500, 0x18, lo, hi);
+                (t, How { repeats: true, ..MIX })
+            }
+            ("elev fractal", _) => {
+                t.fractal(rand);
+                (t, to(-256, 256))
+            }
+            ("elev eroded", _) => {
+                t.eroded(rand, lo, hi);
+                (t, to(-256, 256))
+            }
+            ("elev raise lower", _) => plain(Plain::Zero, MIX),
+            ("elev sharpening", _) => plain(Plain::Sharpen, How { times: -1, ..MIX }),
+            ("elev smoothing", _) => plain(Plain::Smooth, to(0, 256)),
+            ("elev gaussian edges", _) => plain(Plain::Gaussian, MIX),
+            ("elev square edges", _) => (t, shaped(Shaped::SquareEdges, true)),
+            ("elev round edges", _) => (t, shaped(Shaped::RoundEdges, true)),
+            ("elev basic noise", _) => (t, shaped(Shaped::BasicNoise, false)),
+            ("elev slope noise", _) => {
+                t.slope_noise(rand, lo, hi);
+                (t, MIX)
+            }
+            ("elev height noise", _) => {
+                t.height_noise(rand);
+                (t, MIX)
+            }
+            ("elev 2 spikes/blob maker", false) => {
+                t.spikes(rand);
+                (t, to(-0x200, 0x200))
+            }
+            ("elev 2 spikes/blob maker", true) => (t, shaped(Shaped::BlobMaker, true)),
+            ("elev 2 mounds/relief noise", false) => {
+                t.mounds(rand, lo, hi);
+                (t, to(-256, 256))
+            }
+            ("elev 2 mounds/relief noise", true) => plain(Plain::Relief, MIX),
+            ("elev 2 dampen/raise edges", false) => plain(Plain::Invert, How { times: -1, dampen: true, ..MIX }),
+            ("elev 2 dampen/raise edges", true) => (t, shaped(Shaped::RaiseEdges, false)),
+            ("elev 2 equalize/subplateaus", false) => plain(Plain::Equalize, MIX),
+            ("elev 2 equalize/subplateaus", true) => {
+                t.subplateaus(rand, lo, hi);
+                (t, MIX)
+            }
+            ("elev 2 posterize/cross ridge", false) => (t, shaped(if self.mods.alt { Shaped::Mosaic } else { Shaped::Posterize }, false)),
+            ("elev 2 posterize/cross ridge", true) => (t, shaped(Shaped::CrossRidge, true)),
+            ("elev 2 sawtooth/cross ridge2", false) => {
+                t.sawtooth(rand);
+                (t, to(-256, 256))
+            }
+            ("elev 2 sawtooth/cross ridge2", true) => (t, shaped(Shaped::CrossRidge2, true)),
+            ("elev 2 subcontours/bubble ridge", false) => {
+                t.subcontours(lo, hi);
+                (t, to(-64, 256))
+            }
+            ("elev 2 subcontours/bubble ridge", true) => (t, shaped(Shaped::BubbleRidge, true)),
+            _ => return None,
+        };
+        self.target = made;
+        // 0x4e4040: the shaped tools as at the press; with Space one of them needs a way to go.
+        if let Some(s) = how.shape {
+            let x = match s {
+                _ if !self.mods.space => 0,
+                Shaped::Posterize => 0x44c,
+                Shaped::Mosaic => 10,
+                _ => 1,
+            };
+            self.target = self.before.shaped(&mut self.rand, s, x, 0);
+        }
+        Some(how)
+    }
+
+    /// The target as a click alone makes it.
+    fn in_full(&self, how: &How) -> Heights {
+        if how.dampen {
+            let (lo, hi) = self.range();
+            Heights::blend(&self.before, &self.target, -0x40, lo, hi)
+        } else {
+            self.target.clone()
+        }
+    }
+
+    fn press_op(&mut self, name: &str, x: i32, y: i32) {
+        let Some(how) = self.aim(name) else { return };
+        // Space: for the brush to paint, the terrain stays (0x4e2f..).
+        if self.mods.space {
+            self.brush.mode = 1;
+            self.brush.effect = Some(self.in_full(&how));
+            self.brush.before = Some(self.before.clone());
+            // Its light stays on (real/uf6 s15 and on).
+            self.stuck = Some(name.to_string());
+            return;
+        }
+        if self.stuck.as_deref() == Some(name) {
+            self.stuck = None;
+        }
+        if how.at_once {
+            self.now = self.target.clone();
+            self.follow();
+        }
+        self.hold = Some(Hold::Op { how, from: (x, y), last: None });
+        if how.repeats {
+            self.tick();
+        }
+    }
+
+    fn drag_op(&mut self, how: How, dx: i32, dy: i32) {
+        let (lo, hi) = self.range();
+        let k = how.range.map_or(dx, |r| dx.clamp(r.0, r.1)) * how.times;
+        self.now = match how.shape {
+            Some(s) => self.before.shaped(&mut self.rand, s, dx, dy),
+            None => Heights::blend(&self.before, &self.target, k, lo, hi),
+        };
+        self.follow();
+    }
+
+    /// The button is up again: a click alone does it in full, and it is the brush's effect now.
+    fn end_op(&mut self, how: How, moved: bool) {
+        if !moved && !how.repeats {
+            self.now = self.in_full(&how);
+        }
+        self.brush.before = Some(self.before.clone());
+        self.brush.effect = Some(self.now.clone());
+        self.made();
+    }
+
+    /// Whether `tick` has something to do.
+    pub fn ticks(&self) -> bool {
+        self.opening > 0
+            || self.turning
+            || match &self.hold {
+                Some(Hold::Op { how, .. }) => how.repeats,
+                Some(Hold::Smooth) => true,
+                Some(Hold::Turn { .. }) => self.mods.ctrl || self.mods.shift,
+                _ => false,
+            }
+    }
+
+    /// What goes on by itself: the opening turn (0x4dd890), Auto Rotate (0x4dd7e0: 0.15714 at most
+    /// every five sixtieths of a second), and what repeats while the button is held.
+    pub fn tick(&mut self) -> bool {
+        if self.opening > 0 {
+            self.opening -= 1;
+            let done = 41.0 - self.opening as f64;
+            let end = View::default();
+            self.view = View { height: end.height * (done / 40.0).min(1.0), yaw: std::f64::consts::PI + (end.yaw - std::f64::consts::PI) * (done / 41.0), ..end };
+            self.look(self.opening == 0);
+            return true;
+        }
+        let (lo, hi) = self.range();
+        match self.hold.take() {
+            Some(Hold::Op { how, from, last }) if how.repeats => {
+                self.now.erode(&mut self.rand, None, 500, 0x18, lo, hi);
+                self.follow();
+                self.hold = Some(Hold::Op { how, from, last });
+            }
+            Some(Hold::Smooth) => {
+                smooth(&mut self.curve);
+                self.draw_curve();
+                self.curve_follows();
+                self.hold = Some(Hold::Smooth);
+            }
+            Some(Hold::Turn { press, last }) => {
+                self.turn(press, last, last);
+                self.hold = Some(Hold::Turn { press, last });
+            }
+            h => {
+                self.hold = h;
+                if !self.turning || self.last_turn.is_some_and(|t| t.elapsed().as_millis() < 84) {
+                    return false;
                 }
-            }
-            "elev 2 spikes/blob maker" => {
-                let mut rng = self.seed;
-                for _ in 0..12 {
-                    rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                    let (u, v) = (((rng >> 33) % 1000) as f32 / 1000.0, ((rng >> 13) % 1000) as f32 / 1000.0);
-                    self.field.brush(u, v, 0.04, 0.0, 0.4);
+                self.last_turn = Some(std::time::Instant::now());
+                if let Some(s) = &self.ripped {
+                    let (w, h) = (s.w, s.h);
+                    self.view.yaw += 0.15714 * 0.5;
+                    self.rip(w, h);
+                } else {
+                    self.view.yaw += 0.15714;
+                    self.look(false);
                 }
-            }
-            "elev 2 sawtooth/cross ridge2" => {
-                for v in &mut self.field.h {
-                    *v = (*v * 4.0).fract();
-                }
-            }
-            _ => {
-                self.undo = None;
-                return false;
             }
         }
         true
     }
 
-    pub fn draw(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, text: &dyn Fn(&mut [[u8; 4]], i32, i32, &str, [u8; 4]), ftext: &dyn Fn(&mut [[u8; 4]], [i32; 4], &str, &str, f32, u32, u32) -> bool) {
-        copy(px, w, h, &self.background, ox, oy);
-        // Left panel: elevation or filtering.
-        if self.tab == 1 {
-            if let Some(b) = &self.filter_bg {
-                copy(px, w, h, b, ox + PANEL.0, oy + PANEL.1);
-            }
-            if let Some(e) = self.ui.elements.iter().find(|e| e.name == format!("filter {}", self.filter)) {
-                if let Some(img) = self.ui.element_image(e, 1) {
-                    blit(px, w, h, img, ox + PANEL.0 + e.rect.left, oy + PANEL.1 + e.rect.top);
-                }
-            }
-            // Source and filtered previews (128×128).
-            for (name, f) in [("filter src image", None), ("filter dest image", Some(self.filter))] {
-                if let Some(e) = self.ui.elements.iter().find(|e| e.name == name) {
-                    let img = self.preview128(f);
-                    blit(px, w, h, &img, ox + PANEL.0 + e.rect.left, oy + PANEL.1 + e.rect.top);
-                }
-            }
-        } else if self.tab == 2 {
-            if let Some(b) = &self.pict_bg {
-                copy(px, w, h, b, ox + PANEL.0, oy + PANEL.1);
-            }
-            // Source thumbnails and the blend position.
-            for k in 0..2 {
-                if let Some(f) = &self.sources[k] {
-                    let n = 64usize;
-                    let img = Image { w: n, h: n, px: (0..n * n).map(|i| { let v = (f.get((i % n) * (f.res - 1) / (n - 1), (i / n) * (f.res - 1) / (n - 1)) * 255.0) as u8; [v, v, v, 255] }).collect() };
-                    blit(px, w, h, &img, ox + PANEL.0 + 18 + k as i32 * 90, oy + PANEL.1 + 90);
-                }
-            }
-            if let Some(e) = self.ui.elements.iter().find(|e| e.name == "pictures blend") {
-                let x = e.rect.left + (self.blend * (e.rect.width() - 4) as f32) as i32;
-                for yy in 0..e.rect.height() {
-                    for xx in 0..3 {
-                        let (dx, dy) = (ox + PANEL.0 + x + xx, oy + PANEL.1 + e.rect.top + yy);
-                        if dx >= 0 && dy >= 0 && (dx as usize) < w && (dy as usize) < h {
-                            px[dy as usize * w + dx as usize] = [250, 60, 40, 255];
-                        }
-                    }
-                }
-            }
-            text(px, ox + PANEL.0 + 100, oy + PANEL.1 + 208, ["Blend", "Multiply", "Maximum"][self.combine], [20, 20, 20, 255]);
-        } else if let Some(b) = &self.elev_bg {
-            copy(px, w, h, b, ox + PANEL.0, oy + PANEL.1);
-        }
-        copy(px, w, h, &self.view2d, ox + VIEW2D.0, oy + VIEW2D.1);
-        // Height legend and range bracket beside the 2D view, in the "bracket area" (594, 6, 28,
-        // 257), as the real editor draws them over its art (oldcanyon capture): a 1 px black
-        // frame (x 595 and 608, row 6) around a 12 px ramp at x 596..607, rows 7..262, grey
-        // 255·((263.5 − y)/256)^0.6 (the 2D view's mapping; within 2 levels of the capture);
-        // then the bracket at x 609 over the full range: "bracket top" at the area's top,
-        // "bracket middle" tiled, "bracket center" centred (y 128), "bracket bottom" ending at
-        // the area's bottom (each placed to within 0.85 mean error). REBORN_TEDIT_NOLEGEND
-        // leaves the art's own ramp.
-        if !reborn_core::envflag::flag("REBORN_TEDIT_NOLEGEND") {
-            let mut put = |x: i32, y: i32, c: [u8; 4]| {
-                let (dx, dy) = (ox + x, oy + y);
-                if dx >= 0 && dy >= 0 && (dx as usize) < w && (dy as usize) < h {
-                    px[dy as usize * w + dx as usize] = c;
-                }
-            };
-            for x in 595..=608 {
-                put(x, 6, [0, 0, 0, 255]);
-            }
-            for y in 7..=262 {
-                let g = (((263.5 - y as f32) / 256.0).clamp(0.0, 1.0).powf(0.6) * 255.0).round() as u8;
-                put(595, y, [0, 0, 0, 255]);
-                put(608, y, [0, 0, 0, 255]);
-                for x in 596..=607 {
-                    put(x, y, [g, g, g, 255]);
-                }
-            }
-            let img = |n: &str| self.ui.images.get(n).map(|a| a.as_ref());
-            if let (Some(top), Some(mid), Some(cen), Some(bot)) = (img("bracket top"), img("bracket middle"), img("bracket center"), img("bracket bottom")) {
-                let (bx, a0, a1) = (609, 6, 263);
-                let (ty, cy, by) = (a0, (a0 + a1) / 2 - cen.h as i32 / 2, a1 - 1 - bot.h as i32);
-                // "bracket middle" fills the gaps between the caps and the centre, the last
-                // piece of each gap cut to fit.
-                for (g0, g1) in [(ty + top.h as i32, cy), (cy + cen.h as i32, by)] {
-                    let mut y = g0;
-                    while y < g1 {
-                        let rows = (g1 - y).min(mid.h as i32) as usize;
-                        let piece = Image { w: mid.w, h: rows, px: mid.px[..rows * mid.w].to_vec() };
-                        blit(px, w, h, &piece, ox + bx, oy + y);
-                        y += rows as i32;
-                    }
-                }
-                blit(px, w, h, top, ox + bx, oy + ty);
-                blit(px, w, h, cen, ox + bx, oy + cy);
-                blit(px, w, h, bot, ox + bx, oy + by);
-            }
-        }
-        if old_preview() {
-            blit(px, w, h, &self.view3d, ox + VIEW3D.0, oy + VIEW3D.1);
-        } else if !iso_preview() {
-            vox_shadow(px, w, h, ox + VOX_AT.0, oy + VOX_AT.1);
-            blit(px, w, h, &self.view3d, ox + VOX_AT.0, oy + VOX_AT.1);
-        } else {
-            blit(px, w, h, &self.view3d, ox + ISO_AREA.0, oy + ISO_AREA.1);
-        }
-        // Brush controls show their value through their state images.
-        for (name, v) in [("brush size", self.size / 0.25), ("brush hard", self.hard), ("brush flow", self.flow / 0.1)] {
-            if let Some(e) = self.ui.elements.iter().find(|e| e.name == name) {
-                let st = ((v.clamp(0.0, 1.0)) * (e.states.len().max(1) - 1) as f32).round() as usize;
-                if let Some(img) = self.ui.element_image(e, st) {
-                    blit(px, w, h, img, ox + e.rect.left, oy + e.rect.top);
+    /// 0x4e0c30: the pointer turns and tilts; with Ctrl it goes on turning, with Shift growing or
+    /// shrinking, with both rising or sinking, for as long as it is held.
+    fn turn(&mut self, press: (i32, i32), last: (i32, i32), now: (i32, i32)) {
+        let (v, up) = (&mut self.view, now.1 <= press.1);
+        match (self.mods.ctrl, self.mods.shift) {
+            (true, true) => v.height = (v.height + if up { 0.5 } else { -0.5 }).max(0.1),
+            (false, true) => v.size = (v.size + if up { -0.02 } else { 0.02 }).max(0.1),
+            (ctrl, false) => {
+                v.yaw += if ctrl { if now.0 > press.0 { 0.31428 } else { -0.31428 } } else { (now.0 - last.0) as f64 * 0.017495556f32 as f64 };
+                let t = v.tilt + (now.1 - last.1) as f64 * 0.0174956 / 3.0;
+                if (0.1..=1.4746).contains(&t) {
+                    v.tilt = t;
                 }
             }
         }
-        // The real editor prints no resolution under the 2D view (oldcanyon capture);
-        // REBORN_TEDIT_RESTEXT keeps the earlier "512x512" label.
-        if reborn_core::envflag::flag("REBORN_TEDIT_RESTEXT") {
-            text(px, ox + 340, oy + 300, &format!("{0}x{0}", self.field.res), [220, 220, 220, 255]);
-        }
-        // Time guide, scrubber and clock at TC_Y; the key stays the grey one in the background
-        // art (unlike the lab's yellow key). REBORN_TEDIT_NOGUIDE leaves them out.
-        if let Some(tc) = self.time.as_ref().filter(|_| !reborn_core::envflag::flag("REBORN_TEDIT_NOGUIDE")) {
-            tc.draw_guide(px, w, h, ox, oy + TC_Y, self.guide, false, false);
-            // The clock sits 2 px higher than the guide's origin: at 413 + 45, as in the lab
-            // (fitted on the capture).
-            tc.draw_clock(px, ox, oy + TC_Y - 2, "00:00:00.00", false, ftext);
-        }
-        // Brush behaviour: the element's own state art (elevation / paint / unpaint).
-        if let Some(e) = self.ui.elements.iter().find(|e| e.name == "brush behavior text") {
-            if let Some(img) = e.states.get(self.brush_mode.min(2)).and_then(|n| self.ui.images.get(n)) {
-                blit(px, w, h, img, ox + e.rect.left, oy + e.rect.top);
-            }
-        }
-        // Level marker: a 3×3 pure red square centred on the control, at its top at rest (real
-        // oldcanyon capture: (320..322, 154..156) in the (305, 154, 33, 68) rect), moving down as
-        // the level is dragged. What Bryce's level means is not established; here it is the sea
-        // level flattened on release. REBORN_TEDIT_OLDLEVEL draws the earlier blue line.
-        if let Some(e) = self.ui.elements.iter().find(|e| e.name == "level control") {
-            let old = reborn_core::envflag::flag("REBORN_TEDIT_OLDLEVEL");
-            let (x0, x1, y0, y1) = if old {
-                let y = e.rect.bottom - (self.level * e.rect.height() as f32) as i32;
-                (e.rect.left, e.rect.right, y, y + 1)
-            } else {
-                let cx = e.rect.left + e.rect.width() / 2;
-                let y = e.rect.top + (self.level * (e.rect.height() - 3) as f32) as i32;
-                (cx - 1, cx + 2, y, y + 3)
-            };
-            for yy in y0..y1 {
-                for xx in x0..x1 {
-                    let (dx, dy) = (ox + xx, oy + yy);
-                    if dx >= 0 && dy >= 0 && (dx as usize) < w && (dy as usize) < h {
-                        px[dy as usize * w + dx as usize] = if old { [60, 140, 250, 255] } else { [255, 0, 0, 255] };
-                    }
-                }
-            }
-        }
+        self.look(false);
     }
 
     fn elem_at(&self, x: i32, y: i32) -> Option<String> {
-        for e in &self.ui.elements {
-            let panel = e.name.starts_with("elev ") || e.name.starts_with("filter ") || e.name.starts_with("pictures ");
-            let (dx, dy) = if panel { PANEL } else { (0, 0) };
-            let skip = matches!(e.name.as_str(), "terrain editor" | "terrain editor bk" | "elev background" | "filter background" | "elevation panel" | "filtering panel" | "pictures panel" | "gradients panel" | "time controls" | "2d preview" | "3d preview" | "filter src image" | "filter dest image")
-                || (e.name.starts_with("filter ") && self.tab != 1)
-                || (e.name.starts_with("elev ") && self.tab != 0 && !e.name.ends_with("tab"))
-                || (e.name.starts_with("pictures ") && self.tab != 2)
-                || e.name == "pictures background"
-                || e.name.starts_with("image ");
-            if !skip && e.rect.contains(x - dx, y - dy) {
-                return Some(e.name.clone());
-            }
-        }
-        None
+        let own = ["elev ", "filter ", "pictures "];
+        self.ui
+            .elements
+            .iter()
+            .find(|e| {
+                let n = e.name.as_str();
+                let panel = own.iter().position(|p| n.starts_with(p)).or((n == "image dest").then_some(2));
+                let d = if panel.is_some() { PANEL } else { (0, 0) };
+                let not = n.ends_with("background") || n.ends_with("panel") || n.starts_with("terrain editor") || n.starts_with("gradients") || matches!(n, "crop item" | "time controls" | "image src0" | "image src1");
+                !not && panel.is_none_or(|p| p == self.tab) && e.rect.contains(x - d.0, y - d.1)
+            })
+            .map(|e| e.name.clone())
     }
 
-    fn in2d(&self, x: i32, y: i32) -> Option<(f32, f32)> {
-        let (vx, vy, n) = VIEW2D;
-        // Field coordinates: v runs up the view when it is flipped (flip_z).
-        let row = if flip_z() { vy + n - 1 - y } else { y - vy };
-        (x >= vx && y >= vy && x < vx + n && y < vy + n).then(|| ((x - vx) as f32 / n as f32, row as f32 / n as f32))
+    /// The element's corner in the editor.
+    fn corner(&self, name: &str) -> (i32, i32) {
+        let d = if ["elev ", "filter ", "pictures ", "image "].iter().any(|p| name.starts_with(p)) { PANEL } else { (0, 0) };
+        self.ui.elements.iter().find(|e| e.name == name).map_or((0, 0), |e| (d.0 + e.rect.left, d.1 + e.rect.top))
     }
 
-    pub fn press(&mut self, x: i32, y: i32, lower: bool) -> LabResult {
-        let inside = |r: (i32, i32, i32, i32)| x >= r.0 && x < r.2 && y >= r.1 && y < r.3;
-        if inside(OK) {
-            return LabResult::Ok;
-        }
-        if inside(CANCEL) {
-            return LabResult::Cancel;
-        }
-        if let Some((u, v)) = self.in2d(x, y) {
-            if self.cropping {
-                self.crop_rect = Some((u, v, u, v));
-                return LabResult::Redraw;
-            }
-            if self.brush_mode == 3 {
-                return LabResult::None;
-            }
-            self.checkpoint();
-            self.painting = true;
-            self.lowering = lower;
-            self.stroke(u, v);
+    fn menu(&mut self, owner: &'static str, items: &[&str], ticks: Vec<usize>, x: i32, y: i32) {
+        self.ask = Some(Ask::Menu { owner, items: items.iter().map(|s| s.to_string()).collect(), ticks, x, y });
+    }
+
+    pub fn press(&mut self, x: i32, y: i32) -> LabResult {
+        if self.ripped.take().is_some() {
+            self.look(true);
             return LabResult::Redraw;
         }
-        match self.elem_at(x, y) {
-            Some(n) if n == "pictures blend" || n == "level control" => {
-                self.drag = Some((n, x, y));
-                LabResult::None
-            }
-            Some(n) if n.starts_with("brush ") && !n.starts_with("brush behavior") => {
-                self.drag = Some((n, x, y));
-                LabResult::None
-            }
-            Some(n) => {
-                if self.op(&n) {
-                    self.refresh(true);
-                    LabResult::Redraw
-                } else {
-                    LabResult::None
+        if inside(OK, x, y) {
+            return LabResult::Ok;
+        }
+        if inside(CANCEL, x, y) {
+            return LabResult::Cancel;
+        }
+        if let Some(n) = self.time.as_ref().and_then(|t| t.hit(x, y - TC_Y)) {
+            self.lit = None;
+            match n {
+                "ok" => return LabResult::Ok,
+                "cancel" => return LabResult::Cancel,
+                "time options" => self.menu("mat time", &["Animation Setup...", "-", "Ticker Marks>"], Vec::new(), x, y),
+                "scrubber" | "guideline" => {
+                    self.time.as_ref().map(|t| t.used("scrubber"));
+                    self.hold = Some(Hold::Scrub { x });
+                }
+                n => {
+                    self.lit = Some((n, 256));
+                    self.time.as_ref().map(|t| t.used(n));
+                    self.hold = Some(if matches!(n, "next" | "prev") { Hold::Step } else { Hold::Button });
+                    self.ask = Some(Ask::Time(n));
                 }
             }
-            None => LabResult::None,
+            return LabResult::Redraw;
+        }
+        if self.opening > 0 {
+            // A press ends the opening turn.
+            self.opening = 0;
+            self.view = View::default();
+            self.look(true);
+        }
+        let Some(name) = self.elem_at(x, y) else { return LabResult::None };
+        let at = self.corner(&name);
+        let (ex, ey) = (x - at.0, y - at.1);
+        self.pressed = Some(name.clone());
+        self.hold = Some(Hold::Button);
+        match name.as_str() {
+            "2d preview" => self.press_view(ex, ey),
+            "3d preview" => {
+                // Nothing is drawn before the pointer moves (0x4e0d59; real/tec s5).
+                self.hold = Some(Hold::Turn { press: (x, y), last: (x, y) });
+            }
+            "elev filtering tab" | "pictures filtering tab" => self.show_tab(1),
+            "elev pictures tab" | "filter pictures tab" => self.show_tab(2),
+            "filter elevation tab" | "pictures elevation tab" => self.show_tab(0),
+            "elev switch" => self.second = !self.second,
+            "elev picture" => self.ask = Some(Ask::Load(2)),
+            n if n.starts_with("elev ") => self.press_op(n, x, y),
+            "brush size" => self.hold = Some(Hold::Dial { k: 0, x }),
+            "brush hard" => self.hold = Some(Hold::Dial { k: 1, x }),
+            "brush flow" => self.hold = Some(Hold::Dial { k: 2, x }),
+            "level control" => {
+                // Only on its way (0x4ebe40): a click alone leaves it.
+                self.hold = Some(Hold::Level { y: ey });
+            }
+            "bracket area" => self.press_bracket(ex, ey),
+            "color map icon" => {
+                // 0x4ec8d0: the ball back to greys, the rest the strip of colour maps.
+                if (15..=26).contains(&ex) && (13..=24).contains(&ey) {
+                    self.colours = GREYS;
+                    self.colour();
+                    self.wear();
+                    self.look(true);
+                } else {
+                    // 0x4ecb00: the strip has no column for the terrain's own.
+                    self.colours = self.colours.min(GREYS);
+                    self.strip = true;
+                    self.hold = Some(Hold::Strip { x, at: self.colours as i32 * 18 });
+                }
+            }
+            "on" | "off" => {
+                self.framed = name == "on";
+                self.look(true);
+            }
+            "crop" | "fit" if self.framed => {
+                self.snapshot();
+                self.now = cropped(&self.before, self.square(), name == "fit");
+                self.made();
+            }
+            "resolution popup" => {
+                const SIZES: [&str; 7] = ["16 - very coarse", "32 - coarse", "64 - simple", "128 - normal", "256 - fine", "512 - ultra-fine", "1024 - massive resolution"];
+                let mut items = SIZES.to_vec();
+                items.extend(["-", "!Unify Timeline"]);
+                let mut ticks: Vec<usize> = (0..7).filter(|k| 16 << k == self.now.n).collect();
+                ticks.extend(self.unify.then_some(8));
+                self.menu("terrain resolution", &items, ticks, x, y);
+            }
+            "terrain options" => {
+                let ticks = [(self.turning, 0), (self.linked, 4), (self.outline, 5)].into_iter().filter_map(|(on, k)| on.then_some(k)).collect();
+                self.menu("terrain view options", &["Auto Rotate", "-", "Rip To Screen  Ctrl+W", "-", "Realtime Linking", "Visible Brush"], ticks, x, y);
+            }
+            "brush behavior popup" | "brush behavior text" => self.menu("terrain brush", &BEHAVIOURS, vec![self.brush.mode], x, y),
+            "hf options" => {
+                let ticks = [(self.solid, 0), (self.smoothed, 1), (self.keep_gradient, 2)].into_iter().filter_map(|(on, k)| on.then_some(k)).collect();
+                self.menu("terrain options", &["Solid", "Smooth", "Keep Gradient"], ticks, x, y);
+            }
+            "filter reset" => {
+                self.curve = straight();
+                self.draw_curve();
+                self.curve_follows();
+            }
+            "filter smooth" => {
+                self.hold = Some(Hold::Smooth);
+                self.tick();
+            }
+            "filter apply" => {
+                self.snapshot();
+                // The second picture is made of the 2D view as it was before (0x4e69f8, then
+                // 0x4e6a7a; real/uf8 s13).
+                self.take();
+                self.now = self.filtered(&self.before);
+                self.made();
+            }
+            "filter options" => self.menu("terrain filter", &["Apply Vertical", "Apply Horizontal", "Apply Vertical Add", "Apply Horizontal Add"], vec![], x, y),
+            "filter src image" => {
+                self.hold = Some(Hold::Curve { last: (ex, ey) });
+                self.bend((ex, ey), (ex + 1, ey + 1));
+            }
+            "filter dest image" => {
+                self.hold = Some(Hold::Filtered);
+                let mut h = self.now.clone();
+                h.resize(128);
+                let h = self.filtered(&h);
+                self.look_at(h, false);
+            }
+            n if n.starts_with("filter ") => {
+                if let Ok(k) = n[7..].parse() {
+                    self.preset(k);
+                }
+            }
+            "pictures load src0" => self.ask = Some(Ask::Load(0)),
+            "pictures load src1" => self.ask = Some(Ask::Load(1)),
+            "pictures copy src0" => self.ask = Some(Ask::Copy(self.sources[0].clone())),
+            "pictures copy src1" => self.ask = Some(Ask::Copy(self.sources[1].clone())),
+            "pictures paste src0" => self.ask = Some(Ask::Paste(0)),
+            "pictures paste src1" => self.ask = Some(Ask::Paste(1)),
+            "pictures options" => self.menu("terrain pictures", &["Blend", "Minimum", "Subtract", "Add", "Pict Blend"], vec![self.combine - 1], x, y),
+            "pictures blend" | "image dest" => self.hold = Some(Hold::Amount { x }),
+            "pictures apply" => {
+                // 0x4e774b: no snapshot is taken here, Undo goes back to the one before.
+                let n = self.now.n;
+                // Smoothly made larger (0x4e7cc8; real/uf9 s17).
+                let [a, b] = [0, 1].map(|k| shrink(self.loaded[k].as_ref().unwrap_or(&self.sources[k]), n, n));
+                let mut p = self.combined(&a, &b);
+                grey(&mut p);
+                self.now = heights_of(&p, n);
+                self.made();
+            }
+            _ => {}
+        }
+        LabResult::Redraw
+    }
+
+    fn show_tab(&mut self, k: usize) {
+        self.tab = k;
+        self.take();
+        self.draw_curve();
+        if k == 2 {
+            // 0x4dff70: the 2D view for the first source, white for the second.
+            self.sources = [shrink(&self.picture2d(), THUMB, THUMB), Image { w: THUMB, h: THUMB, px: vec![[255; 4]; THUMB * THUMB] }];
+            self.loaded = [None, None];
         }
     }
 
-    fn stroke(&mut self, u: f32, v: f32) {
-        match self.brush_mode {
-            1 | 2 => {
-                // Paint the filter effect in, or paint back toward the terrain as opened.
-                let n = self.field.res;
-                let (cx, cz) = (u * (n - 1) as f32, v * (n - 1) as f32);
-                let r = self.size * n as f32;
-                for z in 0..n {
-                    for x in 0..n {
-                        let d = ((x as f32 - cx).powi(2) + (z as f32 - cz).powi(2)).sqrt();
-                        if d >= r {
-                            continue;
-                        }
-                        let w = (1.0 - d / r).powf(1.0 - self.hard * 0.9) * self.flow * 10.0;
-                        let i = z * n + x;
-                        let cur = self.field.h[i];
-                        let target = if self.brush_mode == 1 { filter_curve(self.filter, cur) } else { self.original.resample(n).h[i] };
-                        self.field.h[i] = cur.lerp(target, w.clamp(0.0, 1.0));
-                    }
-                }
+    fn set_level(&mut self, y: i32) {
+        self.brush.level = (y as f64 / 68.0).clamp(0.0, 1.0);
+        self.brush.value = ((1.0 - self.brush.level) * 65535.0) as i32;
+    }
+
+    /// 0x4ebff0: right of x 12 the bracket (Alt: all heights again), left of it the ramp's colours
+    /// shifted (Alt: back).
+    fn press_bracket(&mut self, x: i32, y: i32) {
+        let h = BRACKET.3 - BRACKET.1;
+        self.hold = Some(if x > 12 {
+            if self.mods.alt {
+                (self.low, self.high) = (0.0, 1.0);
+                Hold::Button
+            } else {
+                let (t, near) = ((1.0 - y as f64 / h as f64).clamp(0.0, 1.0), (self.high - self.low) * 0.1);
+                Hold::Bracket { part: if t < self.low + near { 2 } else if t > self.high - near { 1 } else { 3 }, y }
+            }
+        } else if self.mods.alt {
+            self.shift = 0;
+            Hold::Button
+        } else {
+            Hold::Ramp { y }
+        });
+        self.colour();
+        if matches!(self.hold, Some(Hold::Button)) {
+            self.look(true);
+        }
+    }
+
+    fn drag_bracket(&mut self, part: u8, dy: i32) {
+        if dy == 0 {
+            return;
+        }
+        // The share of a pixel is an f32 (0x4ec09c).
+        let d = -dy as f64 * (1.0 / (BRACKET.3 - BRACKET.1) as f64) as f32 as f64;
+        const LEAST: f64 = 0.069f32 as f64;
+        match part {
+            1 => self.high = (self.high + d).max(self.low + LEAST).min(1.0),
+            2 => self.low = (self.low + d).max(0.0).min(self.high - LEAST),
+            // Both, as far as the one in front can go (0x4ec3d8, 0x4ec446).
+            _ if d > 0.0 => {
+                let was = self.high;
+                self.high = (self.high + d).min(1.0);
+                self.low += self.high - was;
             }
             _ => {
-                let f = if self.lowering { -self.flow } else { self.flow };
-                self.field.brush(u, v, self.size, self.hard, f);
+                let was = self.low;
+                self.low = (self.low + d).max(0.0);
+                self.high += self.low - was;
             }
         }
-        self.refresh(false);
+    }
+
+    /// The 2D view pressed (0x4e0220): the frame if it is hit, else the brush.
+    fn press_view(&mut self, x: i32, y: i32) {
+        if self.mods.space {
+            // The height under it, painted at once around it (0x4e0220 does not ask for Space; the
+            // dab in real/uf6's save).
+            self.pick(x, y);
+        }
+        if let Some(part) = self.frame_part(x, y) {
+            self.hold = Some(Hold::Frame { part, last: (x, y) });
+            return;
+        }
+        self.snapshot();
+        let n = self.now.n as i32;
+        let (gx, gy) = (x * n / VIEW2D.2, y * n / VIEW2D.2);
+        if self.brush.mode != 3 {
+            let gy = n - gy;
+            self.brush.stroke(&mut self.now, self.mods.alt, (gx, gy), ((gx + 1).min(n), gy));
+            // The 3D view shows the first dab (real/te6 s9) and stands until the button is up;
+            // where it follows, in the way it does that (0x4e043c; real/uf5 s21).
+            self.look(!self.follows());
+            self.hold = Some(Hold::Paint { last: (x, y), at: (gx, gy), line: None });
+        } else {
+            self.hold = Some(Hold::Paint { last: (x, y), at: (gx, gy), line: None });
+        }
+    }
+
+    /// 0x4e04e1: a stroke on, once the pointer is more than 4 pixels away.
+    fn paint_to(&mut self, last: (i32, i32), at: (i32, i32), mut line: Option<u8>, (mut x, mut y): (i32, i32)) {
+        let (dx, dy) = (x - last.0, y - last.1);
+        if dx * dx + dy * dy <= 16 {
+            self.hold = Some(Hold::Paint { last, at, line });
+            return;
+        }
+        if self.mods.shift {
+            // 0x4e0100: along, across, or one of the two diagonals, as it began.
+            let l = *line.get_or_insert(if dy.abs() < 3 { 0 } else if dx.abs() < 3 { 1 } else if (dx > 0) != (dy > 0) { 2 } else { 3 });
+            match l {
+                0 => y = last.1,
+                1 => x = last.0,
+                2 => y = last.1 + if dx > 0 { -dx.abs() } else { dx.abs() },
+                _ => y = last.1 + dx,
+            }
+        } else {
+            line = None;
+        }
+        let n = self.now.n as i32;
+        let (gx, gy) = (x * n / VIEW2D.2, y * n / VIEW2D.2);
+        let to = if self.brush.mode == 3 {
+            let (lo, hi) = self.range();
+            self.now.erode(&mut self.rand, Some((gx, gy)), 100, 0x18, lo, hi);
+            (gx, gy)
+        } else {
+            self.brush.stroke(&mut self.now, self.mods.alt, (gx, n - gy), at);
+            (gx, n - gy)
+        };
+        self.follow();
+        self.hold = Some(Hold::Paint { last: (x, y), at: to, line });
+    }
+
+    /// Space over the 2D view (0x4dd004): the brush paints the height under the pointer.
+    fn pick(&mut self, x: i32, y: i32) {
+        let n = self.now.n as i32;
+        let (gx, gy) = (x * n / VIEW2D.2, n - y * n / VIEW2D.2);
+        let h = self.now.v[(gy.clamp(0, n - 1) * n + gx.clamp(0, n - 1)) as usize] as i32;
+        self.brush.level = if self.mods.alt { h } else { 0xffff - h } as f64 / 65535.0;
+        self.brush.value = ((1.0 - self.brush.level) * 65535.0) as i32;
+    }
+
+    /// The part of the frame there: 5 pixels along its edges (0x4dd299).
+    fn frame_part(&self, x: i32, y: i32) -> Option<u8> {
+        let (l, t, r, b) = self.frame;
+        if !self.framed || x < l || x > r || y < t || y > b {
+            return None;
+        }
+        match (x < l + 5, x > r - 5, y < t + 5, y > b - 5) {
+            (true, _, true, _) => Some(4),
+            (_, true, true, _) => Some(3),
+            (true, _, _, true) => Some(5),
+            (_, true, _, true) => Some(2),
+            (false, false, false, false) => None,
+            _ => Some(1),
+        }
+    }
+
+    fn drag_frame(&mut self, part: u8, last: (i32, i32), (x, y): (i32, i32)) {
+        let n = VIEW2D.2;
+        let (mut l, mut t, mut r, mut b) = self.frame;
+        if part == 1 {
+            let (dx, dy) = ((x - last.0).clamp(-l, n - r), (y - last.1).clamp(-t, n - b));
+            self.frame = (l + dx, t + dy, r + dx, b + dy);
+            return;
+        }
+        let (x, y) = (x.clamp(0, n), y.clamp(0, n));
+        let side = match part {
+            2 => (x - l).min(y - t),
+            3 => (x - l).min(b - y),
+            4 => (r - x).min(b - y),
+            _ => (r - x).min(y - t),
+        };
+        if side < 20 {
+            return;
+        }
+        if part == 2 || part == 3 { r = l + side } else { l = r - side }
+        if part == 2 || part == 5 { b = t + side } else { t = b - side }
+        self.frame = (l, t, r, b);
+    }
+
+    /// The frame on the heights, made square (0x4e0040).
+    fn square(&self) -> Rect {
+        let n = self.now.n as i32;
+        let on = |v: i32| v.clamp(0, VIEW2D.2) * n / VIEW2D.2;
+        // Rows count from below.
+        let (l, low, mut r, mut top) = (on(self.frame.0), n - on(self.frame.3), on(self.frame.2), n - on(self.frame.1));
+        while r - l != top - low {
+            if r - l > top - low { r -= 1 } else { top -= 1 }
+        }
+        (l, n - top, r, n - low)
+    }
+
+    fn filtered(&self, h: &Heights) -> Heights {
+        let (lo, hi) = self.range();
+        let mut out = h.clone();
+        out.curve(&self.curve, 1, lo, hi);
+        out
+    }
+
+    /// The curve was changed: with Ctrl or Realtime Linking the 3D view shows what it does.
+    fn curve_follows(&mut self) {
+        self.take();
+        if self.follows() {
+            let mut h = self.now.clone();
+            h.resize(128);
+            let h = self.filtered(&h);
+            self.look_at(h, false);
+        }
+    }
+
+    /// 0x50ad50: a curve from the "ramp k" picture, its rows up, twice smoothed.
+    fn preset(&mut self, k: usize) {
+        let Some(img) = self.ui.images.get(&format!("ramp {k}")).cloned() else { return };
+        for y in 0..128 {
+            // The pictures are 128 by 4: a curve lies along their first row.
+            let p = if img.h >= 128 { img.px[y * img.w] } else { img.px[y.min(img.w - 1)] };
+            self.curve[y] = (p[0] as u16) << 8;
+        }
+        smooth(&mut self.curve);
+        smooth(&mut self.curve);
+        self.draw_curve();
+        self.curve_follows();
+    }
+
+    /// 0x4e5861: the curve drawn from the last place to this: every column from the left one up to
+    /// but not with the right one.
+    fn bend(&mut self, a: (i32, i32), b: (i32, i32)) {
+        for x in a.0.min(b.0).clamp(0, 128)..a.0.max(b.0).clamp(0, 128) {
+            let f = (x - a.0) as f64 / (b.0 - a.0) as f64;
+            let y = (a.1 as f64 + (b.1 - a.1) as f64 * f).clamp(0.0, 127.0) as i32;
+            self.curve[x as usize] = ((127 - y) << 9) as u16;
+            self.tops[x as usize] = y as usize;
+        }
+        self.curve_follows();
+    }
+
+    /// Half the 2D view for the Filtering tab's second picture: when the tab opens and when the
+    /// curve changes, and of what was there when Apply is pressed.
+    fn take(&mut self) {
+        let all = self.bytes();
+        self.taken = (0..128 * 128).map(|i| all[i / 128 * 2 * 256 + i % 128 * 2]).collect();
+    }
+
+    /// The curve's picture anew (0x50a7b0): rows of grey over each column.
+    fn draw_curve(&mut self) {
+        self.tops = std::array::from_fn(|x| ((1.0 - self.curve[x * 127 / 128] as f64 * 1.0 / 65535.0) * 128.0) as usize);
+    }
+
+    /// 0x4e7d20: each colour of the first by `a`, of the second by `b`, 256 in all.
+    fn combined(&self, s0: &Image, s1: &Image) -> Image {
+        let k = self.amount;
+        let (a, b) = ((256 - k) as f64 / 256.0, k as f64 / 256.0);
+        let px = s0
+            .px
+            .iter()
+            .zip(&s1.px)
+            .map(|(p, q)| {
+                let c = |i: usize| {
+                    let (x, y) = (p[i] as f64, q[i] as f64);
+                    match self.combine {
+                        2 => (x.min(y) * b + y * a) as u8,
+                        3 => ((y * b - x * a) as i32).clamp(0, 255) as u8,
+                        4 => ((x * a + y * b) as i32).clamp(0, 255) as u8,
+                        _ => ((p[i] as i32 * (256 - k) + q[i] as i32 * k) >> 8).min(255) as u8,
+                    }
+                };
+                [c(0), c(1), c(2), 255]
+            })
+            .collect();
+        Image { w: s0.w, h: s0.h, px }
     }
 
     pub fn motion(&mut self, x: i32, y: i32) -> LabResult {
-        if self.cropping {
-            let at = self.in2d(x, y);
-            if let (Some(r), Some((u, v))) = (self.crop_rect.as_mut(), at) {
-                (r.2, r.3) = (u, v);
-                self.refresh(false);
-                return LabResult::Redraw;
+        let view = (x - VIEW2D.0, y - VIEW2D.1);
+        let over = (view.0 >= 0 && view.1 >= 0 && view.0 < VIEW2D.2 && view.1 < VIEW2D.2).then_some(view);
+        let mut r = if over != self.over { LabResult::Redraw } else { LabResult::None };
+        self.over = over;
+        if self.hold.is_none() {
+            let lit = self.time.as_ref().and_then(|t| t.hover_at(x, y - TC_Y)).map(|n| (n, 128));
+            if lit != self.lit {
+                self.lit = lit;
+                r = LabResult::Redraw;
             }
         }
-        if self.painting {
-            if let Some((u, v)) = self.in2d(x, y) {
-                self.stroke(u, v);
-                return LabResult::Redraw;
+        let Some(hold) = self.hold.take() else {
+            if let (true, Some(v)) = (self.mods.space, over) {
+                self.pick(v.0, v.1);
             }
-        }
-        if let Some((n, lx, ly)) = self.drag.clone() {
-            let d = ((x - lx) - (y - ly)) as f32 * 0.01;
-            match n.as_str() {
-                "brush size" => self.size = (self.size + d * 0.25).clamp(0.005, 0.25),
-                "brush hard" => self.hard = (self.hard + d).clamp(0.0, 1.0),
-                "brush flow" => self.flow = (self.flow + d * 0.1).clamp(0.001, 0.1),
-                "pictures blend" => self.blend = (self.blend + (x - lx) as f32 / 70.0).clamp(0.0, 1.0),
-                "level control" => {
-                    // The marker follows the mouse: down raises the level (REBORN_TEDIT_OLDLEVEL: up).
-                    let d = (y - ly) as f32 / 68.0;
-                    self.level = (self.level + if reborn_core::envflag::flag("REBORN_TEDIT_OLDLEVEL") { -d } else { d }).clamp(0.0, 1.0)
+            return r;
+        };
+        let at = |t: &TerrainEd, n: &str| {
+            let c = t.corner(n);
+            (x - c.0, y - c.1)
+        };
+        match hold {
+            Hold::Op { how, from, mut last } => {
+                // The first two pixels do not count (0x4e3046).
+                let d = x - from.0;
+                if !how.repeats && last != Some(d) && (last.is_some() || d.abs() > 2) {
+                    last = Some(d);
+                    self.drag_op(how, d, y - from.1);
+                    r = LabResult::Redraw;
                 }
-                _ => {}
+                self.hold = Some(Hold::Op { how, from, last });
             }
-            self.drag = Some((n, x, y));
-            return LabResult::Redraw;
+            Hold::Paint { last, at, line } => {
+                self.paint_to(last, at, line, view);
+                r = LabResult::Redraw;
+            }
+            Hold::Frame { part, last } => {
+                self.drag_frame(part, last, view);
+                self.follow();
+                self.hold = Some(Hold::Frame { part, last: view });
+                r = LabResult::Redraw;
+            }
+            Hold::Turn { press, last } => {
+                self.turn(press, last, (x, y));
+                self.hold = Some(Hold::Turn { press, last: (x, y) });
+                r = LabResult::Redraw;
+            }
+            Hold::Dial { k, x: from } => {
+                // One state for 5 pixels and more (0x4e8c78).
+                let d = x - from;
+                let most = [9, 9, 11][k];
+                let step = if d <= -5 { -1 } else if d > 5 { 1 } else { 0 };
+                if step != 0 {
+                    self.brush.dials[k] = (self.brush.dials[k] as i32 + step).clamp(0, most) as usize;
+                    r = LabResult::Redraw;
+                }
+                self.hold = Some(Hold::Dial { k, x: if step != 0 { x } else { from } });
+            }
+            Hold::Level { y: was } => {
+                let y = at(self, "level control").1;
+                if y != was {
+                    self.set_level(y);
+                    r = LabResult::Redraw;
+                }
+                self.hold = Some(Hold::Level { y });
+            }
+            Hold::Bracket { part, y: from } => {
+                self.drag_bracket(part, y - BRACKET.1 - from);
+                self.colour();
+                self.follow();
+                self.hold = Some(Hold::Bracket { part, y: y - BRACKET.1 });
+                r = LabResult::Redraw;
+            }
+            Hold::Ramp { y: from } => {
+                self.shift -= y - BRACKET.1 - from;
+                self.colour();
+                self.follow();
+                self.hold = Some(Hold::Ramp { y: y - BRACKET.1 });
+                r = LabResult::Redraw;
+            }
+            Hold::Strip { x: from, at } => {
+                let at = (at + x - from).clamp(0, GREYS as i32 * 18);
+                self.colours = (at / 18) as usize;
+                self.hold = Some(Hold::Strip { x, at });
+                r = LabResult::Redraw;
+            }
+            Hold::Scrub { x: from } => {
+                if x != from {
+                    self.ask = Some(Ask::Scrub(x - from));
+                    r = LabResult::Redraw;
+                }
+                self.hold = Some(Hold::Scrub { x });
+            }
+            Hold::Curve { last } => {
+                let to = at(self, "filter src image");
+                self.bend(last, to);
+                self.hold = Some(Hold::Curve { last: to });
+                r = LabResult::Redraw;
+            }
+            Hold::Amount { x: from } => {
+                self.amount = (((x - from) as f64 * 0.5 + self.amount as f64) as i32).clamp(0, 256);
+                self.hold = Some(Hold::Amount { x });
+                r = LabResult::Redraw;
+            }
+            h => self.hold = Some(h),
         }
-        LabResult::None
+        r
     }
 
     pub fn release(&mut self, _x: i32, _y: i32) -> LabResult {
-        if self.cropping {
-            if let Some((a, b, c, d)) = self.crop_rect.take() {
-                self.cropping = false;
-                self.crop_to(a.min(c), b.min(d), a.max(c), b.max(d));
-                self.refresh(true);
-                return LabResult::Redraw;
+        self.pressed = None;
+        self.lit = None;
+        match self.hold.take() {
+            None => return LabResult::None,
+            Some(Hold::Op { how, last, .. }) => self.end_op(how, last.is_some()),
+            Some(Hold::Paint { .. }) => self.made(),
+            Some(Hold::Frame { .. } | Hold::Turn { .. } | Hold::Filtered | Hold::Curve { .. } | Hold::Smooth) => self.look(true),
+            // The time has moved: at rest again (0x4ef190, 7: 0x4dd790; real/uli s11, real/ulj s11).
+            Some(Hold::Scrub { .. } | Hold::Step) => self.look(true),
+            Some(Hold::Bracket { .. } | Hold::Ramp { .. }) => {
+                self.key_all();
+                self.look(true);
             }
+            Some(Hold::Strip { .. }) => {
+                self.strip = false;
+                self.colour();
+                self.wear();
+                self.look(true);
+            }
+            Some(Hold::Dial { k, .. }) => {
+                let r = if k == 0 { (self.brush.dials[0] as i32 + 1) * 5 } else { self.brush.r };
+                self.brush.shape(r);
+            }
+            Some(_) => {}
         }
-        if let Some((n, _, _)) = self.drag.take() {
-            if n == "level control" && self.level > 0.0 {
-                // Sea level: everything below it is flattened to it.
-                self.checkpoint();
-                let l = self.level;
-                for v in &mut self.field.h {
-                    *v = v.max(l);
+        LabResult::Redraw
+    }
+
+    /// An item of one of the editor's menus.
+    pub fn choose(&mut self, owner: &str, item: &str) {
+        match (owner, item) {
+            ("terrain resolution", _) => {
+                if let Some(n) = item.split(' ').next().and_then(|n| n.parse().ok()) {
+                    // 0x5573e0; the frame as at first. There is no going back but to the terrain
+                    // before the last tool.
+                    self.now.resize(n);
+                    self.frame = (50, 50, 100, 100);
+                    // The key stays as it is (real/tea s7).
+                    self.look(true);
                 }
-                self.refresh(true);
-                return LabResult::Redraw;
             }
+            ("terrain brush", _) => self.brush.mode = BEHAVIOURS.iter().position(|b| *b == item).unwrap_or(0),
+            ("terrain filter", _) => {
+                let mode = ["Apply Vertical", "Apply Horizontal", "Apply Vertical Add", "Apply Horizontal Add"].iter().position(|i| *i == item).unwrap_or(0);
+                self.snapshot();
+                let (lo, hi) = self.range();
+                self.now.curve(&self.curve, 5 + mode as i32, lo, hi);
+                self.made();
+            }
+            ("terrain pictures", _) => self.combine = 1 + ["Blend", "Minimum", "Subtract", "Add", "Pict Blend"].iter().position(|i| *i == item).unwrap_or(0),
+            (_, i) if i.starts_with("Rip To Screen") => self.ask = Some(Ask::Rip),
+            (_, "Auto Rotate") => self.turning = !self.turning,
+            (_, "Realtime Linking") => self.linked = !self.linked,
+            (_, "Visible Brush") => self.outline = !self.outline,
+            (_, "Solid") => self.solid = !self.solid,
+            (_, "Smooth") => self.smoothed = !self.smoothed,
+            (_, "Keep Gradient") => {
+                self.keep_gradient = !self.keep_gradient;
+                // 0x4ea93c: turned on with Auto-Key on, the gradient gets a key (real/ufa s7).
+                if self.keep_gradient {
+                    self.key_all();
+                }
+            }
+            _ => {}
         }
-        if std::mem::take(&mut self.painting) {
-            self.refresh(true);
-            return LabResult::Redraw;
-        }
-        LabResult::None
     }
 
-    /// Crop: keep the (u0, v0)-(u1, v1) part of the grid, resampled to the full resolution.
-    pub fn crop_to(&mut self, u0: f32, v0: f32, u1: f32, v1: f32) {
-        if u1 - u0 < 0.02 || v1 - v0 < 0.02 {
-            return;
-        }
-        self.checkpoint();
-        let n = self.field.res;
-        let src = self.field.clone();
-        for z in 0..n {
-            for x in 0..n {
-                let sx = ((u0 + (u1 - u0) * x as f32 / (n - 1) as f32) * (n - 1) as f32).round() as usize;
-                let sz = ((v0 + (v1 - v0) * z as f32 / (n - 1) as f32) * (n - 1) as f32).round() as usize;
-                self.field.h[z * n + x] = src.get(sx.min(n - 1), sz.min(n - 1));
-            }
-        }
+    /// The menus the editor opens.
+    pub fn owns(owner: &str) -> bool {
+        owner.starts_with("terrain ")
     }
 
-    /// 0 and 1: the Pictures tab's; 2: the terrain itself.
-    pub fn set_source(&mut self, k: usize, f: HeightField) {
+    /// A picture for the Pictures tab's first or second, or (2) for the terrain itself (0x4deff0).
+    pub fn set_source(&mut self, k: usize, img: &Image) {
         if k == 2 {
-            self.undo = Some(self.field.clone());
-            self.field = f;
-            self.refresh(true);
-            return;
-        }
-        self.sources[k.min(1)] = Some(f);
-    }
-
-    /// Script hooks.
-    pub fn run(&mut self, op: &str) {
-        if self.op(op) {
-            self.refresh(true);
+            self.snapshot();
+            let mut p = img.clone();
+            grey(&mut p);
+            self.now = heights_of(&p, self.now.n);
+            self.made();
+        } else {
+            self.sources[k.min(1)] = shrink(img, THUMB, THUMB);
+            self.loaded[k.min(1)] = Some(img.clone());
         }
     }
-    pub fn paint(&mut self, u: f32, v: f32, lower: bool) {
-        self.lowering = lower;
-        self.stroke(u, v);
-        self.refresh(true);
+
+    pub fn field(&self) -> HeightField {
+        HeightField { res: self.now.n, h: self.now.v.iter().map(|&v| v as f32 / 65535.0).collect() }
     }
 
-    /// The terrain as a 128×128 grey image, optionally through a filter curve.
-    fn preview128(&self, filter: Option<usize>) -> Image {
-        let n = 128usize;
-        let f = &self.field;
-        let px = (0..n * n)
-            .map(|i| {
-                let (x, y) = (i % n, if flip_z() { n - 1 - i / n } else { i / n });
-                let v = f.get(x * (f.res - 1) / (n - 1), y * (f.res - 1) / (n - 1));
-                let v = filter.map_or(v, |k| filter_curve(k, v));
-                let g = (v.clamp(0.0, 1.0) * 255.0) as u8;
-                [g, g, g, 255]
-            })
-            .collect();
-        Image { w: n, h: n, px }
+    /// The bracket as the terrain keeps it (0x4e1c60): a little over both ends when it is all.
+    pub fn clip(&self) -> (f32, f32) {
+        (if self.low.abs() < 1e-10 { -0.00001 } else { self.low as f32 }, if (self.high - 1.0).abs() < 1e-10 { 1.00001 } else { self.high as f32 })
+    }
+
+    /// The bracket is still what this terrain's was.
+    pub fn untouched_clip(&self, was: (f32, f32)) -> bool {
+        self.low == whole(was.0) && self.high == whole(was.1)
+    }
+
+    /// "Solid" and "Smooth" (0x4ea820).
+    pub fn set_kind(&mut self, solid: bool, smooth: bool) {
+        (self.solid, self.smoothed) = (solid, smooth);
+    }
+
+    pub fn kind(&self) -> (bool, bool) {
+        (self.solid, self.smoothed)
+    }
+
+    /// The terrain's own gradient and its shift, as it opens (0x4e1923).
+    pub fn set_gradient(&mut self, g: Option<&([[u8; 3]; 256], i32)>) {
+        let Some((colours, shift)) = g else { return };
+        (self.own, self.worn) = (Some(*colours), Some(*colours));
+        (self.colours, self.shift, self.keep_gradient) = (GREYS + 1, *shift, true);
+        // The ramp's last row stays as the opening grey left it (real/ufa s22).
+        self.colour();
+        self.look(true);
+    }
+
+    /// 0x5587c0: the edited terrain gets the colours chosen, and a key for them.
+    fn wear(&mut self) {
+        let Some(g) = self.ui.images.get("gradients") else { return };
+        let (upside, x) = (self.upside, (self.colours.min(GREYS) * 18 + 4).min(g.w - 1));
+        self.worn = Some(std::array::from_fn(|i| {
+            let p = g.px[(if upside { 1 + i } else { 256 - i }).min(g.h - 1) * g.w + x];
+            [p[0], p[1], p[2]]
+        }));
+        self.key_all();
+    }
+
+    /// The gradient it leaves the terrain with "Keep Gradient" on (0x4e1d89..0x4e1e02): its shift
+    /// turned round, the low byte of its size with its sign.
+    pub fn gradient(&self) -> Option<([[u8; 3]; 256], i32)> {
+        let turned = -self.shift;
+        self.keep_gradient.then_some(self.worn?).map(|g| (g, (turned.abs() & 0xff) * turned.signum()))
     }
 
     pub fn changed(&self) -> bool {
-        self.field.h != self.original.h
+        self.now != self.first || self.keys != self.had
     }
-}
 
-/// REBORN_TEDIT_RENDERPREVIEW: the earlier ray-traced preview on a sky-coloured rectangle.
-fn old_preview() -> bool {
-    reborn_core::envflag::flag("REBORN_TEDIT_RENDERPREVIEW")
-}
+    /// The terrain's keys and the document's time, as it opens.
+    pub fn set_keys(&mut self, keys: Keys, at: f64) {
+        (self.had, self.keys, self.at) = (keys.clone(), keys, at);
+    }
 
-/// Lab-coordinate area of the 3D preview: (left, top, width, height), under the elevation panel.
-const ISO_AREA: (i32, i32, i32, i32) = (0, 236, 300, 194);
+    /// What is edited, as a key holds it: the ends as they are, 1 and not 1.00001 (real/uf2).
+    fn all(&self) -> Now {
+        Now { shift: self.shift, heights: self.now.clone(), gradient: self.worn, low: self.low, high: self.high }
+    }
 
-/// The 3D preview as the real editor draws it: the height field as grey, z-buffered triangles
-/// over the editor art (no background), on its base square, with a translucent shadow plate
-/// below. Everything here is fitted on the real oldcanyon capture (terrain 5), not read from
-/// the exe:
-/// * View: perspective with yaw −0.7414 rad, pitch 0.579 rad, 158 px per unit, centre (149.1,
-///   337.75) in the editor, viewer distance 7.19 units, the field's rows running away from the
-///   viewer (as in the flipped 2D view), heights × 0.583 of the base width. Silhouette IoU 0.936.
-/// * Grey from height alone, piecewise linear through the capture's mean grey per tenth of
-///   height (31, 59, 74, 91, 125, 168, 194, 208, 224 at 0.05 .. 0.85). The real preview also
-///   has slope lighting (faces toward screen-left are brighter), but flat-shaded lighting
-///   scored worse per pixel at this registration (preview area mean error 10.6 -> 11.8..14.2),
-///   so it is left out.
-/// * The shadow plate, 0.129 units below the base, multiplies the art by 0.8.
-fn preview_iso(f: &HeightField) -> Image {
-    let (aw, ah) = (ISO_AREA.2 as usize, ISO_AREA.3 as usize);
-    let mut img = Image { w: aw, h: ah, px: vec![[0, 0, 0, 0]; aw * ah] };
-    let mut zb = vec![f32::NEG_INFINITY; aw * ah];
-    let (th, ph, sc, cx, cy, hs, plate, dist) = (-0.7414f32, 0.579f32, 158.0f32, 149.1f32, 337.75f32, 0.583f32, 0.129f32, 7.19f32);
-    let (ct, st, cp, sp) = (th.cos(), th.sin(), ph.cos(), ph.sin());
-    // World (x, y, z) -> (screen x, screen y in the area, depth toward the viewer).
-    let proj = |x: f32, y: f32, z: f32| -> (f32, f32, f32) {
-        let z = -z;
-        let (xx, zz) = (x * ct - z * st, x * st + z * ct);
-        let (yv, zv) = (y * cp - zz * sp, y * sp + zz * cp);
-        let k = dist / (dist - zv);
-        (cx + sc * xx * k - ISO_AREA.0 as f32, cy - sc * yv * k - ISO_AREA.1 as f32, zv)
-    };
-    let grey = |h: f32| -> u8 {
-        const G: [f32; 9] = [31.0, 59.0, 74.0, 91.0, 125.0, 168.0, 194.0, 208.0, 224.0];
-        let t = (h.clamp(0.0, 1.0) - 0.05) * 10.0;
-        let v = if t <= 0.0 { G[0] + (G[1] - G[0]) * t } else if t >= 8.0 { G[8] + (G[8] - G[7]) * (t - 8.0) } else { let i = t.floor() as usize; G[i] + (G[i + 1] - G[i]) * (t - i as f32) };
-        v.clamp(0.0, 255.0) as u8
-    };
-    // Fill one screen triangle with z-buffering; `col` gives the colour at barycentric weights.
-    let tri = |img: &mut Image, zb: &mut [f32], a: (f32, f32, f32), b: (f32, f32, f32), c: (f32, f32, f32), col: &dyn Fn(f32, f32, f32) -> [u8; 4]| {
-        let (x0, x1) = (a.0.min(b.0).min(c.0).floor().max(0.0) as i32, a.0.max(b.0).max(c.0).ceil().min(aw as f32 - 1.0) as i32);
-        let (y0, y1) = (a.1.min(b.1).min(c.1).floor().max(0.0) as i32, a.1.max(b.1).max(c.1).ceil().min(ah as f32 - 1.0) as i32);
-        let area = (b.0 - a.0) * (c.1 - a.1) - (c.0 - a.0) * (b.1 - a.1);
-        if area.abs() < 1e-9 {
-            return;
+    /// With Auto-Key on a key for all of the terrain's own at this time (0x4ef480, 0x4f3050).
+    fn key_all(&mut self) {
+        if self.auto_key {
+            self.keys.set(self.at, &self.all());
         }
-        for y in y0..=y1 {
-            for x in x0..=x1 {
-                let (px_, py_) = (x as f32 + 0.5, y as f32 + 0.5);
-                let w0 = ((b.0 - px_) * (c.1 - py_) - (c.0 - px_) * (b.1 - py_)) / area;
-                let w1 = ((c.0 - px_) * (a.1 - py_) - (a.0 - px_) * (c.1 - py_)) / area;
-                let w2 = 1.0 - w0 - w1;
-                if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
-                    continue;
-                }
-                let z = w0 * a.2 + w1 * b.2 + w2 * c.2;
-                let i = y as usize * aw + x as usize;
-                if z > zb[i] {
-                    zb[i] = z;
-                    img.px[i] = col(w0, w1, w2);
+    }
+
+    /// The plus and minus buttons (0x4ef190): keys here, or, with the minus one, none here (Shift:
+    /// none at all).
+    pub fn key_button(&mut self, add: bool) {
+        match add {
+            true => self.keys.set(self.at, &self.all()),
+            false if self.mods.shift => self.keys.clear(),
+            false => self.keys.unset(self.at),
+        }
+    }
+
+    /// The document's time has moved (0x4ef060): the terrain as its keys have it there, and the 3D
+    /// view as while something is held (real/ulh s5).
+    pub fn at_time(&mut self, t: f64) {
+        self.at = t;
+        if !self.keys.is_empty() {
+            let n = self.keys.at(t, &self.all());
+            (self.now, self.shift, self.worn) = (n.heights, n.shift, n.gradient);
+            (self.low, self.high) = (n.low, n.high);
+            self.colour();
+        }
+        self.look(false);
+    }
+
+    pub fn time(&self) -> f64 {
+        self.at
+    }
+
+    /// Script hooks: a click on an element, a dab, and the frame's part cut out (hundredths of the
+    /// view, up from its bottom).
+    pub fn run(&mut self, name: &str) {
+        let (x, y) = self.corner(name);
+        if name == "crop" || name == "fit" {
+            self.framed = true;
+        }
+        self.press(x + 1, y + 1);
+        self.release(x + 1, y + 1);
+    }
+
+    pub fn paint(&mut self, u: f32, v: f32, other: bool) {
+        self.mods.alt = other;
+        let at = ((u * 256.0) as i32, 255 - (v * 256.0) as i32);
+        self.press_view(at.0, at.1);
+        self.release(0, 0);
+        self.mods.alt = false;
+    }
+
+    pub fn crop_to(&mut self, u0: f32, v0: f32, u1: f32, v1: f32) {
+        let on = |v: f32| (v * 256.0) as i32;
+        self.frame = (on(u0), 256 - on(v1), on(u1), 256 - on(v0));
+        self.run("crop");
+        self.framed = false;
+        self.look(true);
+    }
+
+    /// The 2D view's heights' high bytes (0x557720), from the last row down.
+    fn bytes(&self) -> Vec<u8> {
+        let (n, m, h) = (self.now.n, VIEW2D.2 as usize, &self.now.v);
+        let mut out = Vec::with_capacity(m * m);
+        if n >= m {
+            let step = (n - 1) / (m - 1);
+            for y in 0..m {
+                out.extend((0..m).map(|x| (h[(n - 1 - y * step) * n + x * step] >> 8) as u8));
+            }
+        } else {
+            let step = (n * 256 - 256) / 255;
+            for y in 0..m {
+                let v = (n - 1) * 256 - y * step;
+                for x in 0..m {
+                    let u = x * step;
+                    let at = |c: usize, r: usize| h[r.min(n - 1) * n + c.min(n - 1)] as i32;
+                    let (c, r, fu, fv) = (u >> 8, v >> 8, (u & 255) as i32, (v & 255) as i32);
+                    let a = at(c, r) + (((at(c + 1, r) - at(c, r)) * fu) >> 8);
+                    let b = at(c, r + 1) + (((at(c + 1, r + 1) - at(c, r + 1)) * fu) >> 8);
+                    out.push(((a + (((b - a) * fv) >> 8)) >> 8) as u8);
                 }
             }
         }
-    };
-    // The shadow plate first, behind everything (depth −inf + 1 so the terrain covers it).
-    let corners = [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)];
-    let pc: Vec<(f32, f32, f32)> = corners.iter().map(|&(x, z)| { let p = proj(x, -plate, z); (p.0, p.1, -1e6) }).collect();
-    let shadow = |_: f32, _: f32, _: f32| [0, 0, 0, 51];
-    tri(&mut img, &mut zb, pc[0], pc[1], pc[2], &shadow);
-    tri(&mut img, &mut zb, pc[0], pc[2], pc[3], &shadow);
-    // The terrain, on at most a 256×256 grid.
-    let n = f.res.min(256).max(2);
-    let at = |i: usize, j: usize| -> (f32, (f32, f32, f32)) {
-        let (gx, gz) = (i * (f.res - 1) / (n - 1), j * (f.res - 1) / (n - 1));
-        let h = f.get(gx, gz);
-        (h, proj(i as f32 / (n - 1) as f32 - 0.5, h * hs, j as f32 / (n - 1) as f32 - 0.5))
-    };
-    for j in 0..n - 1 {
-        for i in 0..n - 1 {
-            let (ha, a) = at(i, j);
-            let (hb, b) = at(i + 1, j);
-            let (hc, c) = at(i + 1, j + 1);
-            let (hd, d) = at(i, j + 1);
-            let g1 = move |w0: f32, w1: f32, w2: f32| { let g = grey(w0 * ha + w1 * hb + w2 * hc); [g, g, g, 255] };
-            let g2 = move |w0: f32, w1: f32, w2: f32| { let g = grey(w0 * ha + w1 * hc + w2 * hd); [g, g, g, 255] };
-            tri(&mut img, &mut zb, a, b, c, &g1);
-            tri(&mut img, &mut zb, a, c, d, &g2);
-        }
+        out
     }
-    img
-}
 
-/// REBORN_TEDIT_ISOPREVIEW: the earlier fitted triangle preview (preview_iso) instead of the
-/// exe's voxel renderer below.
-fn iso_preview() -> bool {
-    reborn_core::envflag::flag("REBORN_TEDIT_ISOPREVIEW")
-}
+    fn picture2d(&self) -> Image {
+        let px = self.bytes().iter().map(|&b| self.palette[b as usize]).map(|c| [c[0], c[1], c[2], 255]).collect();
+        Image { w: VIEW2D.2 as usize, h: VIEW2D.2 as usize, px }
+    }
 
-/// The resting 3D preview's plate in its 256 x 192 target, as 16.16 screen points with map
-/// coordinates (fractions of the map), from a gdb dump of 0x5f58a0's vertices on real oldcanyon
-/// (docs/re-notes/terrain-preview.md). They follow from 0x509ec0 and 0x50a400: a 256-unit square
-/// turned by -[obj+0x420] = -(7.01622 - 2 pi) about its normal, tilted by [obj+0x428] = pi/6, at
-/// 4 x 256 units, projected with 640 / z about (128, 96). The plate does not depend on the terrain.
-const VOX_QUAD: [(i32, i32, f64, f64); 4] = [
-    (7930493, 10661803, 0.005, 0.005),
-    (15852806, 6487061, 0.998046875, 0.005),
-    (8725221, 3080207, 0.998046875, 0.998046875),
-    (1043077, 6098960, 0.005, 0.998046875),
-];
-/// The preview target (0x639b24 x 0x639b2c) and its place in the editor.
-const VOX_W: usize = 256;
-const VOX_H: usize = 192;
+    /// The Filtering tab's two pictures: the curve (0x50a7b0), and the terrain through it.
+    fn curve_pictures(&self) -> [Image; 2] {
+        let mut c = Image { w: 128, h: 128, px: vec![[0x7f, 0x7f, 0x7f, 255]; 128 * 128] };
+        for x in 0..128 {
+            let top = self.tops[x];
+            let p = if self.colours == GREYS { [0; 3] } else { self.palette[x * 2] };
+            for y in top..128 {
+                c.px[y * 128 + x] = [p[0], p[1], p[2], 255];
+            }
+        }
+        let px = self
+            .taken
+            .iter()
+            .map(|&b| {
+                let b = b as usize;
+                let p = self.palette[(self.curve[b >> 1] >> 8) as usize];
+                [p[0], p[1], p[2], 255]
+            })
+            .collect();
+        [c, Image { w: 128, h: 128, px }]
+    }
 
-/// Bryce's polygon filler 0x5f58a0 for the convex plate: spans at 16.16 rows `y` from the lowest
-/// vertex up by `step` while y >= the top vertex, each span's ends on the quad's edges with map
-/// coordinates interpolated along them (the vertices' w is 1, so mapping is affine). Calls
-/// `span(x0, x1, y, u0, v0, u1, v1)`.
-fn vox_fill(quad: &[(i32, i32, f64, f64); 4], step: i32, w: f64, mut span: impl FnMut(i32, i32, i32, f64, f64, f64, f64)) {
-    let ymax = quad.iter().map(|q| q.1).max().unwrap();
-    let ymin = quad.iter().map(|q| q.1).min().unwrap();
-    let mut y = ymax;
-    while y >= ymin {
-        let mut hits: Vec<(f64, f64, f64)> = Vec::new();
-        for k in 0..4 {
-            let (a, b) = (quad[k], quad[(k + 1) % 4]);
-            let (lo, hi) = if a.1 < b.1 { (a, b) } else { (b, a) };
-            if y < lo.1 || y > hi.1 {
+    pub fn draw(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, ftext: &dyn Fn(&mut [[u8; 4]], [i32; 4], &str, &str, f32, u32, u32) -> bool) {
+        if let Some(s) = &self.ripped {
+            copy(px, w, h, s, 0, 0);
+            return;
+        }
+        copy(px, w, h, &self.background, ox, oy);
+        let img = |n: &str| self.ui.images.get(n);
+        let panel = [if self.second { "elev background2" } else { "elev background" }, "filter background", "pictures background"][self.tab];
+        if let Some(b) = img(panel) {
+            copy(px, w, h, &opaque(b), ox + PANEL.0, oy + PANEL.1);
+        }
+        // The buttons as they are: their dots and pictures by state.
+        for e in &self.ui.elements {
+            let n = e.name.as_str();
+            let on = (self.pressed.as_deref() == Some(n) || self.stuck.as_deref() == Some(n)) && !(self.strip && n == "color map icon");
+            let own = ["elev ", "filter ", "pictures "].iter().position(|p| n.starts_with(p));
+            if own.is_some_and(|p| p != self.tab) || matches!(n, "crop item" | "elev switch") || n.ends_with("tab") || n.ends_with("background") {
                 continue;
             }
-            let t = if hi.1 == lo.1 { 0.0 } else { (y - lo.1) as f64 / (hi.1 - lo.1) as f64 };
-            hits.push((lo.0 as f64 + (hi.0 - lo.0) as f64 * t, (lo.2 + (hi.2 - lo.2) * t) * w, (lo.3 + (hi.3 - lo.3) * t) * w));
+            let state = match n {
+                "brush size" => self.brush.dials[0],
+                "brush hard" => self.brush.dials[1],
+                "brush flow" => self.brush.dials[2],
+                "brush behavior text" => match (self.brush.mode, self.mods.alt && self.over.is_some()) {
+                    (m @ (1 | 4), true) => m + 1,
+                    (m @ (2 | 5), true) => m - 1,
+                    (m, _) => m,
+                },
+                "on" => usize::from(self.framed),
+                "off" => usize::from(!self.framed),
+                _ => usize::from(on),
+            };
+            let dot = match n {
+                "elev new" => Some(["new off", "new on"][state]),
+                _ if n.starts_with("elev 2 ") => Some([["yellow off", "yellow on"], ["green off", "green on"]][usize::from(self.second)][state]),
+                _ if own == Some(0) => Some(["blue off", "blue on"][state]),
+                _ => None,
+            };
+            let art = match dot {
+                Some(d) => img(d),
+                None if e.states.is_empty() => None,
+                None => e.states.get(state).and_then(|s| img(s)),
+            };
+            if let Some(i) = art {
+                let d = if own.is_some() { PANEL } else { (0, 0) };
+                blit(px, w, h, i, ox + d.0 + e.rect.left, oy + d.1 + e.rect.top);
+            }
         }
-        if let (Some(l), Some(r)) = (hits.iter().cloned().reduce(|p, q| if q.0 < p.0 { q } else { p }), hits.iter().cloned().reduce(|p, q| if q.0 > p.0 { q } else { p })) {
-            span(l.0.round() as i32, r.0.round() as i32, y, l.1, l.2, r.1, r.2);
+        let mut put = |x: i32, y: i32, c: [u8; 3]| {
+            let (x, y) = (ox + x, oy + y);
+            if x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h {
+                px[y as usize * w + x as usize] = [c[0], c[1], c[2], 255];
+            }
+        };
+        // The ramp (0x4e9b80): the bracket pieces' grey, black 14 wide, its 12 columns 2 in and 1
+        // down.
+        let grey = img("bracket middle").map_or([130; 3], |i| [i.px[0][0], i.px[0][1], i.px[0][2]]);
+        for y in BRACKET.1..BRACKET.3 {
+            for x in 0..BRACKET.2 - BRACKET.0 {
+                let r = y - BRACKET.1 - 1;
+                let c = match x {
+                    2..14 if r == 255 => self.foot,
+                    2..14 if r >= 0 => self.ramp[r as usize],
+                    1..15 => [0; 3],
+                    _ => grey,
+                };
+                put(BRACKET.0 + x, y, c);
+            }
         }
-        y -= step;
+        // The level's mark (0x4e91d0): three by three, red.
+        let at = self.corner("level control");
+        // Alt turns the brush over, and the mark with it while it paints (real/uf5 s7 to s11).
+        let over = self.mods.alt && self.brush.mode == 0 && matches!(self.hold, Some(Hold::Paint { .. }));
+        let level = if over { 1.0 - self.brush.level } else { self.brush.level };
+        let y = ((level * 68.0) as i32).clamp(0, 65);
+        for i in 0..9 {
+            put(at.0 + 15 + i % 3, at.1 + y + i / 3, [255, 0, 0]);
+        }
+        self.draw_bracket(px, w, h, ox + BRACKET.0 + 15, oy + BRACKET.1);
+        match self.tab {
+            1 => {
+                let p = self.curve_pictures();
+                for (n, i) in ["filter src image", "filter dest image"].iter().zip(&p) {
+                    let c = self.corner(n);
+                    copy(px, w, h, i, ox + c.0, oy + c.1);
+                }
+                // "Reset" is over the curve's last row (real/te7 s5).
+                let on = usize::from(self.pressed.as_deref() == Some("filter reset"));
+                if let Some(i) = self.ui.elements.iter().find(|e| e.name == "filter reset").and_then(|e| img(e.states.get(on)?)) {
+                    let c = self.corner("filter reset");
+                    copy(px, w, h, i, ox + c.0, oy + c.1);
+                }
+            }
+            2 => {
+                let d = self.combined(&self.sources[0], &self.sources[1]);
+                for (n, i) in ["image src0", "image src1", "image dest"].iter().zip([&self.sources[0], &self.sources[1], &d]) {
+                    let c = self.corner(n);
+                    copy(px, w, h, i, ox + c.0, oy + c.1);
+                }
+            }
+            _ => {}
+        }
+        let mut flat = self.picture2d();
+        self.overlay(&mut flat);
+        copy(px, w, h, &flat, ox + VIEW2D.0, oy + VIEW2D.1);
+        if self.strip {
+            self.draw_strip(px, w, h, ox, oy);
+        }
+        let (_, _, lo, hi) = self.shown;
+        let at = (ox + VIEW3D.0, oy + VIEW3D.1);
+        tview::shadow(px, w, h, at, &self.view, &Ground { n: self.shown.1, map: &self.shown.0, lo, hi, palette: &self.palette });
+        for (i, p) in self.shot.px.iter().enumerate().filter(|(_, p)| p[3] != 0) {
+            let (x, y) = (at.0 + (i % self.shot.w) as i32, at.1 + (i / self.shot.w) as i32);
+            if x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h {
+                px[y as usize * w + x as usize] = *p;
+            }
+        }
+        if let Some(tc) = &self.time {
+            // The key is for any of the terrain's own keys here (0x4f2ff0 -> 0x51f9d0).
+            tc.draw_guide(px, w, h, ox, oy + TC_Y, self.guide, self.keys.has(self.at), matches!(self.hold, Some(Hold::Scrub { .. })));
+            tc.draw_dots(px, w, h, ox, oy + TC_Y, &self.dots);
+            // The clock sits 2 px higher than the guide's origin: at 413 + 45, as in the lab.
+            tc.draw_clock(px, ox, oy + TC_Y, &self.clock, false, ftext);
+            if let Some((n, k)) = self.lit {
+                tc.draw_lit(px, w, h, ox, oy + TC_Y, n, k);
+            }
+        }
+    }
+
+    /// "bracket top" at the upper end, "bracket bottom" ending at the lower, "bracket middle"
+    /// stretched between them and "bracket center" halfway (0x4e9b80).
+    fn draw_bracket(&self, px: &mut [[u8; 4]], w: usize, h: usize, x: i32, y: i32) {
+        let img = |n: &str| self.ui.images.get(n);
+        let all = (BRACKET.3 - BRACKET.1 - 1) as f64;
+        let (a, b) = ((all - self.high * all) as i32, (all - self.low * all) as i32);
+        let (Some(top), Some(mid), Some(cen), Some(bot)) = (img("bracket top"), img("bracket middle"), img("bracket center"), img("bracket bottom")) else { return };
+        // Only as wide as the element.
+        let wide = (BRACKET.2 - BRACKET.0 - 15) as usize;
+        let cut = |i: &Image| Image { w: wide.min(i.w), h: i.h, px: i.px.chunks_exact(i.w).flat_map(|r| r[..wide.min(i.w)].to_vec()).collect() };
+        let (top, mid, cen, bot) = (&cut(top), &cut(mid), &cut(cen), &cut(bot));
+        let rows = (b - a).max(1) as usize;
+        let long = Image { w: mid.w, h: rows, px: (0..rows).flat_map(|r| mid.px[r * mid.h / rows * mid.w..][..mid.w].to_vec()).collect() };
+        copy(px, w, h, &long, x, y + a);
+        let c = cen.h as i32;
+        copy(px, w, h, cen, x, y + a + (b - a) / 2 + c / 2 - c);
+        copy(px, w, h, top, x, y + a);
+        copy(px, w, h, bot, x, y + b - bot.h as i32);
+    }
+
+    /// 0x4e28f0: white, turned against what is there: the brush's outline and the frame.
+    fn overlay(&self, img: &mut Image) {
+        let n = VIEW2D.2;
+        let mut turn = |x: i32, y: i32| {
+            if x >= 0 && y >= 0 && x < n && y < n {
+                for c in &mut img.px[(y * n + x) as usize][..3] {
+                    *c ^= 255;
+                }
+            }
+        };
+        // The brush where the pointer is; its size alone while that is set, in the middle.
+        let (n0, half) = (self.now.n as i32, n / 2);
+        let at = match (&self.hold, self.over) {
+            (Some(Hold::Dial { k: 0, .. }), _) => Some((half, half, (self.brush.dials[0] as i32 + 1) * 5)),
+            (None, Some((x, y))) if !self.mods.space && self.frame_part(x, y).is_none() => Some((x, y, self.brush.r)),
+            // On the line Shift keeps to (real/uf5 s37, s39).
+            (Some(Hold::Paint { last, line: Some(_), .. }), _) => Some((last.0, last.1, self.brush.r)),
+            (Some(Hold::Paint { .. }), Some((x, y))) => Some((x, y, self.brush.r)),
+            _ => None,
+        };
+        if let Some((x, y, r)) = at.filter(|_| self.outline) {
+            for (px, py) in ring(r * n / n0) {
+                turn(x + px, y + py);
+            }
+        }
+        if let (true, (l, t, r, b)) = (self.framed, self.frame) {
+            for x in l..r {
+                turn(x, t);
+                turn(x, b - 1);
+            }
+            for y in t + 1..b - 1 {
+                turn(l, y);
+                turn(r - 1, y);
+            }
+        }
+    }
+
+    /// The colour maps while they are chosen from (0x4ecb1b): two white lines either side of one.
+    fn draw_strip(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32) {
+        let at = self.corner("gradients panel");
+        // Its own grey over the brush's controls and the 2D view, which are away meanwhile
+        // (0x4ecafa; real/teb s23).
+        let Some(e) = self.ui.elements.iter().find(|e| e.name == "gradients panel") else { return };
+        let grey = self.ui.images.get("bracket middle").map_or([130, 130, 130, 255], |i| [i.px[0][0], i.px[0][1], i.px[0][2], 255]);
+        let sheet = Image { w: e.rect.width() as usize, h: e.rect.height() as usize, px: vec![grey; (e.rect.width() * e.rect.height()) as usize] };
+        copy(px, w, h, &sheet, ox + at.0, oy + at.1);
+        for n in ["gradients title", "gradients"] {
+            let (Some(i), c) = (self.ui.images.get(n), self.corner(n)) else { continue };
+            let mut i = opaque(i);
+            if n == "gradients" {
+                for y in 0..i.h {
+                    for x in [0, 1, 10, 11] {
+                        i.px[y * i.w + self.colours * 18 + x] = [255; 4];
+                    }
+                }
+            }
+            copy(px, w, h, &i, ox + at.0 + c.0, oy + at.1 + c.1);
+        }
     }
 }
 
-/// Where the preview target's (0, 0) sits in the editor.
-const VOX_AT: (i32, i32) = (21, 242);
-
-/// The 16-bit map the preview samples (0x639b54): field height x 65535 on a 512 grid, rows as the
-/// field's (the real oldcanyon dump, 0..59082, matches the 2D view flipped, as ours is drawn).
-fn vox_map(f: &HeightField, n: usize) -> Vec<u16> {
-    (0..n * n).map(|i| (f.get((i % n) * (f.res - 1) / (n - 1), (i / n) * (f.res - 1) / (n - 1)).clamp(0.0, 1.0) * 65535.0) as u16).collect()
-}
-
-/// The preview's colour per height (0x639b44), as B, G, R, 0. The real table (gdb dump on
-/// oldcanyon) is a near-grey ramp from 8 to 255 with tints of at most 2 levels, as if sampled from
-/// a picture; 4 + 251 (i / 255)^0.635 fits it to 0.30 mean, 4 max.
-fn vox_palette() -> [[u8; 4]; 256] {
-    std::array::from_fn(|i| { let g = (4.0 + 251.0 * (i as f64 / 255.0).powf(0.635)).round() as u8; [g, g, g, 0] })
-}
-
-/// The resting 3D preview, ported from the exe (docs/re-notes/terrain-preview.md): a voxel
-/// renderer over a 512 x 512 16-bit copy of the height field. Returns the terrain layer (alpha 255
-/// where drawn); `vox_shadow` darkens the art under it first.
-///
-/// Span routine 0x5f52d0 (mode 1), per screen column x of each span:
-/// * h = bilinear (0xffff - map) >> 8 at the 16.16 map point (u, v), at least 1 (0x639b4c);
-///   H = 255 - h; the column rises to top = row - (k H >> 17), k = 42566 (0x634b8c: 65536 x 1.5
-///   x 0.5 x the plate normal's screen-plane length, 0x50a2c5);
-/// * a per-column y-buffer (0x637b10, 30000 = empty, first set to row + 1 up to 191) draws only
-///   above what is already drawn, bottom spans first;
-/// * light: s = 255 - clamp((h - h_left) << 4, -64, 192), h_left from the column to the left's
-///   latest H (0x638b18);
-/// * cast shadow: scanning columns x - 5 down to max(x - h, span start), the first with
-///   H_col - H - (x - col) = d > 0 scales s by 180, 165, 160, 155, 150, 145, 140, 135 (d = 1..8,
-///   table 0x5f5878) or 125 (d > 8), / 256;
-/// * colour: each byte of palette[H] (0x639b44) x s >> 8, x 255 >> 8.
-/// Spans step 1/896 of the plate's screen height (0x5f5a63: 512 x 1.75 rows per map).
-fn preview_vox(f: &HeightField, pal: &[[u8; 4]; 256]) -> Image {
-    let n = 512usize;
-    let map = vox_map(f, n);
-    let mut img = Image { w: VOX_W, h: VOX_H, px: vec![[0, 0, 0, 0]; VOX_W * VOX_H] };
-    let mut ybuf = vec![30000i32; VOX_W];
-    let mut prev = vec![0i32; VOX_W + 1]; // prev[x + 1] = 0x638b18[x]; prev[0] = 0x638b14
-    let k = 42566i32;
-    let (ymax, ymin) = (VOX_QUAD.iter().map(|q| q.1).max().unwrap(), VOX_QUAD.iter().map(|q| q.1).min().unwrap());
-    let step = ((ymax - ymin) as f64 / (n as f64 * 1.75)) as i32;
-    let top_lim = 192 + ((k * 255) >> 17); // 0x637b08
-    let hi = (n - 1) as i32;
-    vox_fill(&VOX_QUAD, step, n as f64, |x0, x1, y, u0, v0, u1, v1| {
-        let row = (y + 0x8000) >> 16;
-        let (xs, mut xe) = (x0 >> 16, (x1 + 0xffff) >> 16);
-        if row >= top_lim || row < 0 || xs >= VOX_W as i32 || xe < 0 {
-            return;
+/// A circle of one pixel, `r` about its middle, in a square of twice `r` (GDI's Ellipse, whose
+/// steps are the usual whole-number ones for an ellipse in a box).
+fn ring(r: i32) -> std::collections::BTreeSet<(i32, i32)> {
+    let mut out = std::collections::BTreeSet::new();
+    let a = (2 * r - 1).max(1) as i64;
+    let (mut x0, mut x1, odd) = (0, a, a & 1);
+    let (mut dx, mut dy) = (4 * (1 - a) * a * a, 4 * (odd + 1) * a * a);
+    let mut err = dx + dy + odd * a * a;
+    let mut y0 = (a + 1) / 2;
+    let mut y1 = y0 - odd;
+    let grow = 8 * a * a;
+    while x0 <= x1 {
+        for p in [(x1, y0), (x0, y0), (x0, y1), (x1, y1)] {
+            out.insert((p.0 as i32 - r, p.1 as i32 - r));
         }
-        let cnt = xe - xs;
-        let du = ((u1 - u0) / cnt as f64 * 65536.0 * 0.99999999) as i32;
-        let dv = ((v1 - v0) / cnt as f64 * 65536.0 * 0.99999999) as i32;
-        let (mut uu, mut vv) = ((u0 * 65536.0) as i32, (v0 * 65536.0) as i32);
-        if xe >= VOX_W as i32 {
-            xe = VOX_W as i32 - 1;
+        let e = 2 * err;
+        if e <= dy {
+            (y0, y1) = (y0 + 1, y1 - 1);
+            dy += grow;
+            err += dy;
         }
-        let start = xs.max(0);
-        if xs >= xe {
-            return;
+        if e >= dx || 2 * err > dy {
+            (x0, x1) = (x0 + 1, x1 - 1);
+            dx += grow;
+            err += dx;
         }
-        let mut x = xs;
-        loop {
-            if x >= 0 && ybuf[x as usize] > 0 {
-                let xi = x as usize;
-                let cl = |c: i32, m: i32| if c as u32 > m as u32 { if c < 0 { 0 } else { m } } else { c };
-                let (iu, iv) = (cl(uu >> 16, hi), cl(vv >> 16, hi));
-                let at = |u: i32, v: i32| (0xffff - map[v as usize * n + u as usize] as i32) >> 8;
-                let (u1_, v1_) = (if iu < hi { iu + 1 } else { iu }, if iv < hi { iv + 1 } else { iv });
-                let (fu, fv) = (uu & 0xffff, vv & 0xffff);
-                let a = at(iu, iv) + (((at(u1_, iv) - at(iu, iv)) * fu) >> 16);
-                let b = at(iu, v1_) + (((at(u1_, v1_) - at(iu, v1_)) * fu) >> 16);
-                let h = (a + (((b - a) * fv) >> 16)).max(1);
-                let hh = 255 - h;
-                let top = (row - ((k * hh) >> 17)).max(0);
-                if ybuf[xi] == 30000 {
-                    ybuf[xi] = (row + 1).min(VOX_H as i32 - 1);
-                }
-                if ybuf[xi] > top {
-                    let hl = 255 - prev[xi];
-                    let mut d = (h << 4) - (hl << 4);
-                    if (d + 0x40) as u32 > 0x100 {
-                        d = if d + 0x40 < 0 { -0x40 } else { 0xc0 };
-                    }
-                    let mut s = 255 - d;
-                    let lim = (x - h).max(start);
-                    let mut col = x - 5;
-                    while col > lim - 1 && x - 5 > lim {
-                        let dd = col - hh - x + prev[col as usize + 1];
-                        if dd > 0 {
-                            const T: [i32; 8] = [180, 165, 160, 155, 150, 145, 140, 135];
-                            s = (s * if dd <= 8 { T[dd as usize - 1] } else { 125 }) >> 8;
-                            break;
-                        }
-                        col -= 1;
-                    }
-                    let p = pal[hh as usize];
-                    let ch = |b: u8| -> u8 { let c = (b as i32 * s) >> 8; cl((c * 255) >> 8, 255) as u8 };
-                    let c = [ch(p[2]), ch(p[1]), ch(p[0]), 255];
-                    let mut r = ybuf[xi];
-                    while r >= top {
-                        if (r as usize) < VOX_H {
-                            img.px[r as usize * VOX_W + xi] = c;
-                        }
-                        r -= 1;
-                    }
-                    ybuf[xi] = top;
-                }
-                prev[xi + 1] = hh;
-            }
-            if x >= xe {
-                break;
-            }
-            x += 1;
-            uu += du;
-            vv += dv;
-        }
-    });
-    img
-}
-
-/// The plate's two shadow passes (0x50a356 .. 0x50a3aa, span routine 0x5f4a70 at whole rows):
-/// the plate moved down 15 rows, then right 5 and down 10, each darkening the art under it by
-/// b - ceil(50 b / 256) (alpha 0x634b90 = 50). `px` is the editor; (ox, oy) the target's place.
-fn vox_shadow(px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32) {
-    for (dx, dy) in [(0, 15), (5, 10)] {
-        let mut q = VOX_QUAD;
-        for v in q.iter_mut() {
-            v.0 += dx << 16;
-            v.1 += dy << 16;
-        }
-        vox_fill(&q, 0x10000, 1.0, |x0, x1, y, _, _, _, _| {
-            let row = (y + 0x8000) >> 16;
-            if row < 0 || row >= VOX_H as i32 {
-                return;
-            }
-            let xe = ((x1 + 0xffff) >> 16).min(VOX_W as i32 - 1);
-            for x in (x0 >> 16).max(0)..xe {
-                let (sx, sy) = (ox + x, oy + row);
-                if sx >= 0 && sy >= 0 && (sx as usize) < w && (sy as usize) < h {
-                    let p = &mut px[sy as usize * w + sx as usize];
-                    for c in 0..3 {
-                        p[c] = (p[c] as i32 + ((-(50 * p[c] as i32)) >> 8)) as u8;
-                    }
-                }
-            }
-        });
     }
+    out
 }
 
-/// The 3D preview: the terrain alone, lit from the upper left, seen from the front and above.
-fn preview3d(f: &HeightField, w: usize, h: usize) -> Image {
-    use reborn_core::scene::{Camera, Object, Shape, TerrainShape, Xform};
-    let mut sc = reborn_core::presets::classic();
-    sc.objects.clear();
-    sc.lights.clear();
-    sc.sky.bryce = None;
-    sc.sky.bryce_clouds = None;
-    sc.sky.cloud_cover = 0.0;
-    sc.sky.haze_density = 0.0;
-    sc.sky.night = 0.0;
-    sc.objects.push(Object {
-        csg: None, name: "terrain".into(),
-        shape: Shape::Terrain(TerrainShape::new(f.clone(), Vec3::splat(-0.5), Vec3::ONE)),
-        material: reborn_core::material::Material::matte(Vec3::new(0.75, 0.7, 0.62)),
-        xform: Xform::from_world(Mat3::from_diagonal(Vec3::new(10.0, 3.0, 10.0)), Vec3::new(0.0, 1.5, 0.0)),
-        light_box: false, unrendered: false, wire: None,
-    });
-    sc.camera = Camera::look(Vec3::new(0.0, 9.0, 13.0), Vec3::new(0.0, 0.5, 0.0), 45.0);
-    let rgb = sc.render(&RenderSettings { width: w, height: h, aa: 1, max_depth: 1 });
-    Image { w, h, px: rgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect() }
+/// 0x557cc0: `m` across, between the heights with 8 bit fractions.
+fn small(h: &Heights, m: usize) -> Heights {
+    let n = h.n;
+    let step = ((n - 1) << 8) / (m - 1);
+    let at = |c: usize, r: usize| h.v[r.min(n - 1) * n + c.min(n - 1)] as i32;
+    let v = (0..m * m)
+        .map(|i| {
+            let (u, v) = (i % m * step, i / m * step);
+            let (c, r, fu, fv) = (u >> 8, v >> 8, (u & 255) as i32, (v & 255) as i32);
+            let a = at(c, r) + (((at(c + 1, r) - at(c, r)) * fu) >> 8);
+            let b = at(c, r + 1) + (((at(c + 1, r + 1) - at(c, r + 1)) * fu) >> 8);
+            (a + (((b - a) * fv) >> 8)) as u16
+        })
+        .collect();
+    Heights { n: m, v }
 }
 
-/// The Filtering tab's nine height curves (input height → output height, both 0..1).
-pub fn filter_curve(k: usize, v: f32) -> f32 {
-    let v = v.clamp(0.0, 1.0);
-    match k {
-        1 => 1.0 - v,                                        // invert
-        2 => v * v,                                          // valleys widen
-        3 => v.sqrt(),                                       // peaks widen
-        4 => v * v * (3.0 - 2.0 * v),                        // smooth step
-        5 => (v * 5.0).floor() / 5.0 + (v * 5.0).fract().powi(4) / 5.0, // terraces
-        6 => 1.0 - (2.0 * v - 1.0).abs(),                    // ridge (canyon floors rise)
-        7 => (v - 0.5).max(0.0) * 2.0,                       // plateau: lowlands flatten
-        8 => v.powi(4),                                      // spikes
-        _ => v,                                              // identity
+/// What the frame holds, as a terrain of its own.
+fn part(h: &Heights, (l, t, r, _): Rect) -> Heights {
+    let (n, m) = (h.n as i32, (r - l).max(2));
+    let v = (0..m * m).map(|i| h.v[((n - t - m + i / m).clamp(0, n - 1) * n + (l + i % m).min(n - 1)) as usize]).collect();
+    Heights { n: m as usize, v }
+}
+
+/// Crop (0x5071d0): the frame's part over all of the terrain, twice smoothed. Fit (0x5072c0): all
+/// of the terrain into the frame, the rest 0.
+fn cropped(h: &Heights, (l, t, r, b): Rect, fit: bool) -> Heights {
+    let n = h.n as i32;
+    let mut out = Heights::flat(h.n);
+    if r - l < 1 {
+        return h.clone();
     }
+    if fit {
+        let step = (n << 16) / (r - l);
+        for y in t..b.min(n) {
+            for x in l..r.min(n) {
+                let row = (n - (((y - t) * step) >> 16)).min(n - 1);
+                out.v[((n - y - 1) * n + x) as usize] = h.v[(row * n + (((x - l) * step) >> 16)) as usize];
+            }
+        }
+    } else {
+        let step = ((r - l) << 16) / n;
+        for i in 0..n {
+            let row = (n - ((i * step) >> 16) - t - 1).clamp(0, n - 1);
+            for j in 0..n {
+                out.v[((n - 1 - i) * n + j) as usize] = h.v[(row * n + (l + ((j * step) >> 16)).min(n - 1)) as usize];
+            }
+        }
+        out.soften(0, 0xffff);
+        out.soften(0, 0xffff);
+    }
+    out
 }

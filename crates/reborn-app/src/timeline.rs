@@ -329,6 +329,6 @@ impl App {
                 w.request_redraw();
             }
         }
-        self.frame_hold = Some((on, std::time::Instant::now()));
+        self.frame_hold = Some((on, false, std::time::Instant::now()));
     }
 }

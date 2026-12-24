@@ -1087,6 +1087,11 @@ impl Material {
         }
     }
 
+    /// Is the diffuse colour one colour, without a texture?
+    pub fn plain_colour(&self) -> bool {
+        self.colour_mix.is_none() && self.alt_mix.is_none() && matches!(self.texture, Texture::Solid(_))
+    }
+
     /// The diffuse colour at `p`, mixed with the next key's.
     pub fn color_at(&self, p: Vec3, n: Vec3) -> Vec3 {
         let a = self.color_at_own(p, n);

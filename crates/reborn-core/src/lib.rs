@@ -19,6 +19,7 @@ pub mod bnoise;
 pub mod font;
 pub mod btexture;
 pub mod labthumbs;
+pub mod picfile;
 pub mod picture;
 pub mod noise;
 pub mod links;
@@ -31,6 +32,7 @@ pub mod skywidgets;
 pub mod stars;
 pub mod hfops;
 pub mod terrain;
+pub mod terrsave;
 pub mod tracks;
 pub mod ui;
 pub mod winfont;
@@ -38,6 +40,7 @@ pub mod wire;
 
 pub mod presets;
 pub mod presetfile;
+pub mod propkeys;
 pub use glam;
 
 pub use rayon;

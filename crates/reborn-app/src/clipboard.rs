@@ -3,6 +3,30 @@
 
 use reborn_core::picture::Image;
 
+thread_local! {
+    /// The clipboard of runs without a person: those never touch the system's.
+    static OWN: std::cell::RefCell<Option<Image>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Driven by a script (the replays and checks), not by a person.
+pub fn scripted() -> bool {
+    ["REBORN_SCRIPT", "REBORN_SNAPSHOT", "REBORN_ASSET_TEST"].iter().any(|k| std::env::var_os(k).is_some())
+}
+
+/// Copy, for the editors.
+pub fn copy(i: Image) {
+    if !scripted() {
+        put(&i);
+    }
+    OWN.with(|c| *c.borrow_mut() = Some(i));
+}
+
+/// Paste, for the editors.
+pub fn paste() -> Option<Image> {
+    let own = || OWN.with(|c| c.borrow().clone());
+    if scripted() || cfg!(not(windows)) { own() } else { get() }
+}
+
 /// `i` as the memory block of a CF_DIB.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn dib(i: &Image) -> Vec<u8> {

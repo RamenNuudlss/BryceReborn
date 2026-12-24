@@ -19,12 +19,12 @@ materialcomposer	(tray area|tray area mask)	trays A–D: click a thumbnail to ch
 materialcomposer	standard mat	switches between surface and volume material	script: labvolume:1
 materialcomposer	(mat comp|mat comp container|grid bottom|time controls)	lab body: preview, colour and value grids	script: matlab
 colorpicker	ok|cancel	accepts / drops the picked colour	script: labcolor:i,r,g,b
-terraineditor	(elev filtering tab|filter elevation tab)	switches Elevation / Filtering tabs	script: top:tab
-terraineditor	(elev new|elev invert|elev undo)	new flat terrain / invert / undo last edit	script: top:invert
-terraineditor	filter (reset|smooth|apply)	filter curve reset / smooth / apply to the heights	script: top:filter
+terraineditor	(elev filtering tab|filter elevation tab)	switches Elevation / Filtering	script: top:elev filtering tab
+terraineditor	(elev new|elev invert|elev undo)	flat (Ctrl: as opened) / upside down / the one before; a drag mixes	script: top:elev invert
+terraineditor	filter (reset|smooth|apply)	curve straight again / softer while held / applied to the heights	script: top:filter apply
 terraineditor	(terrain editor|terrain editor bk|time controls)	editor body and 2D/3D views	script: terrain
 terraineditor	brush (size|hard|flow)	brush size / hardness / flow	script: tpaint:u,v
-terraineditor	resolution popup	cycles the grid resolution (resample)	script: top:res
+terraineditor	resolution popup	menu of sides 16 to 1024; the heights are resampled	script: top:resolution popup
 editobjattrs	object name	typed object name	script: attrs;attr:name,x
 editobjattrs	(neutral|positive|negative|intersect) check	boolean role of the object	script: attrrole:k
 editobjattrs	(offset|origin|size|rotate) [xyz]	typed placement values	script: attr:offset x,1
@@ -74,7 +74,8 @@ skyfogpalette	sky mode menu	popup: soft / darker / custom sky / atmosphere off	s
 skyfogpalette	randomize button	random sun angle, clouds, haze and fog	script: click:randomize button
 skyfogpalette	sun / moon	switches between day (sun) and night (moon)	script: click:sun / moon
 timepalette	auto key	toggles auto-key: edits record a keyframe at the current time	script: click:auto key
-timepalette	key controls	adds a key for the selection at the current time (option-click removes it)	script: key
+timepalette	key controls|add key|del key	keys at the current time made or taken away for the selection, or the sky, sun and camera; held: a menu of all timelines	script: mouse:click,903,819
+timepalette	time options	menu: Auto-Key, Ticker Marks	script: mouse:click,984,816
 timepalette	time room button	opens the Time Room	script: click:time room button
 timepalette	(time palette|palette container|progress container)	palette body: time line, scrubber and buttons laid out inside it	snapshot
 displaypalette	depth cue control	no change on screen, as real (real/dcA, dcB); modern UI / REBORN_DEPTHCUE: wireframe depth cueing on/off	script: click:depth cue control
@@ -160,21 +161,21 @@ dteditors	nedit (X|Y|Z|XY|YZ) (left|right)	rotate 15° / scale 1.25x per axis, o
 dteditors	nedit (X|Y|Z|XY|YZ) value	current per-axis values	snapshot
 dteditors	status text	component summary (noise type, dimension, octaves)	snapshot
 terraineditor	filter [0-8]	filter curve presets for Apply	script: top:filter 3;top:filter apply
-terraineditor	filter options	filter strength: full or half	script: top:filter options
+terraineditor	filter options	menu: apply down, across, and both added	script: top:filter options
 terraineditor	(elev|filter) pictures tab|pictures (elevation|filtering) tab	switches to the Pictures / Elevation / Filtering panel	script: top:elev pictures tab
 terraineditor	pictures load src[01]	loads an image's brightness as source A / B	script: tpicload:1,<image>
-terraineditor	pictures copy src[01]	copies the current terrain into source A / B	script: top:pictures copy src0
-terraineditor	pictures paste src[01]	replaces the terrain with source A / B	script: top:pictures paste src0
-terraineditor	pictures options	combine mode: blend, multiply, maximum	script: top:pictures options
+terraineditor	pictures copy src[01]	the source to the clipboard	script: top:pictures copy src0
+terraineditor	pictures paste src[01]	the clipboard into the source	script: top:pictures paste src0
+terraineditor	pictures options	menu: Blend, Minimum, Subtract, Add, Pict Blend	script: top:pictures options
 terraineditor	pictures blend	drag sets the mix between source A and B	code: tedit.rs motion
 terraineditor	pictures apply	combines the sources into the terrain	script: top:pictures apply
-terraineditor	(crop|crop item)	crop: drag a rectangle on the 2D view; the terrain becomes that part	script: tcrop:10,10,70,70
-terraineditor	fit	stretches heights to the full range	script: top:fit
-terraineditor	terrain options	3D preview with height bands on / off	script: top:terrain options
-terraineditor	brush behavior (popup|text)	brush paints elevation, the filter effect, or back to the terrain as opened	script: top:brush behavior popup
-terraineditor	on|off	brush on / off (off: the 2D view is look-only)	script: top:off
-terraineditor	color map icon	2D view in grey or terrain colours	script: top:color map icon
-terraineditor	level control	drag sets a sea level; heights below it flatten on release	code: tedit.rs release
+terraineditor	(crop|crop item)	Zoom Area: the framed part becomes the terrain	script: tcrop:10,10,70,70
+terraineditor	fit	Zoom Area: all of it into the frame	script: top:fit
+terraineditor	terrain options	menu: Auto Rotate, Rip To Screen, Realtime Linking, Visible Brush	script: top:terrain options
+terraineditor	brush behavior (popup|text)	menu: Elevation, Paint / Unpaint Effect, Erosion, Minimum, Maximum	script: top:brush behavior popup
+terraineditor	on|off	Zoom Area's frame on / off	script: top:off
+terraineditor	color map icon	the heights' colours: a strip to choose from, or greys	script: top:color map icon
+terraineditor	level control	drag sets the height the brush paints	code: tedit.rs set_level
 editobjattrs	transfer check	transfer: on OK the object's boolean role is given to every member of its group	script: attrs;attrtransfer;attrok
 materialcomposer	text edit (popup|field)	double-click a slider to type its value	script: labtype:0,70
 materialcomposer	tray edit button	opens the quick texture editor on that tray's texture	script: labtray:0,edit

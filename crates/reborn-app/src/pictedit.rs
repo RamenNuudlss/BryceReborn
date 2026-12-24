@@ -73,11 +73,6 @@ pub struct PictEdit {
     status: String,
 }
 
-thread_local! {
-    /// The clipboard while a script is replayed, and where there is no other.
-    static CLIP: std::cell::RefCell<Option<Image>> = const { std::cell::RefCell::new(None) };
-}
-
 /// The picture every new document starts with, "leo" (0x4211a0): this window file's "four legged
 /// dude". A saved document has 255 on the figure and 0 round it (real/pa1), the other way round
 /// than the window file's own.
@@ -112,6 +107,48 @@ pub fn resample(i: &Image, w: usize, h: usize) -> Image {
         .collect();
     let row = |y: usize| if h <= i.h { y * i.h / h.max(1) } else { y * (i.h - 1) / (h - 1).max(1) };
     let px = (0..h).flat_map(|y| { let r = row(y).min(i.h - 1) * i.w; col.iter().map(move |c| r + c).collect::<Vec<_>>() }).map(|k| i.px[k]).collect();
+    Image { w, h, px }
+}
+
+/// The library's smooth resizing (CImage::Resample with 1). Half the size and less: the mean of
+/// whole squares of pixels, evenly spread (Axiom.dll 0x100771e0; exact on real/te8 s5). Else
+/// between the pixels, across and then down, in 256ths (0x10077440).
+pub fn smooth(i: &Image, w: usize, h: usize) -> Image {
+    if w < 2 || h < 2 || i.w < 2 || i.h < 2 {
+        return resample(i, w, h);
+    }
+    let (fx, fy) = (i.w / w, i.h / h);
+    let mut px = Vec::with_capacity(w * h);
+    if fx.min(fy) > 1 {
+        let spread = |n: usize, f: usize, m: usize| (((n - f) << 16) / (m - 1)) as u32;
+        let (sx, sy, k) = (spread(i.w, fx, w), spread(i.h, fy, h), 0x0101_0101 / (fx * fy) as u32);
+        for y in 0..h {
+            let y0 = (y as u32 * sy >> 16) as usize;
+            for x in 0..w {
+                let x0 = (x as u32 * sx >> 16) as usize;
+                let mut sum = [0u32; 4];
+                for r in y0..y0 + fy {
+                    for p in &i.px[r * i.w + x0..][..fx] {
+                        (0..4).for_each(|c| sum[c] += p[c] as u32);
+                    }
+                }
+                px.push(sum.map(|s| (s.wrapping_mul(k) >> 24) as u8));
+            }
+        }
+    } else {
+        let spread = |n: usize, m: usize| ((n << 16) - 0x10001) / (m - 1);
+        let (sx, sy) = (spread(i.w, w), spread(i.h, h));
+        let mix = |a: [u8; 4], b: [u8; 4], k: i32| -> [u8; 4] { std::array::from_fn(|c| (a[c] as i32 + (((b[c] as i32 - a[c] as i32) * k) >> 8)) as u8) };
+        for y in 0..h {
+            let (r, fy) = (y * sy >> 16, (y * sy >> 8 & 255) as i32);
+            let s = (r + 1).min(i.h - 1);
+            for x in 0..w {
+                let (c, fx) = (x * sx >> 16, (x * sx >> 8 & 255) as i32);
+                let d = (c + 1).min(i.w - 1);
+                px.push(mix(mix(i.px[r * i.w + c], i.px[r * i.w + d], fx), mix(i.px[s * i.w + c], i.px[s * i.w + d], fx), fy));
+            }
+        }
+    }
     Image { w, h, px }
 }
 
@@ -453,11 +490,11 @@ impl PictEdit {
                         "pict copy" => [p[0], p[1], p[2], 0],
                         _ => [255 - p[3], 255 - p[3], 255 - p[3], 0],
                     };
-                    clip_put(Image { w: p.image.w, h: p.image.h, px: p.image.px.iter().map(f).collect() });
+                    crate::clipboard::copy(Image { w: p.image.w, h: p.image.h, px: p.image.px.iter().map(f).collect() });
                 }
             }
             "total paste" => {
-                if let Some(i) = clip_get() {
+                if let Some(i) = crate::clipboard::paste() {
                     let name = format!("Image{}", self.counter);
                     self.counter += 1;
                     self.add(name, i);
@@ -496,12 +533,12 @@ impl PictEdit {
                 }
             }
             "pict paste" => {
-                if let Some(i) = clip_get() {
+                if let Some(i) = crate::clipboard::paste() {
                     self.loaded("pict", "", i);
                 }
             }
             "alpha paste" => {
-                if let Some(i) = clip_get() {
+                if let Some(i) = crate::clipboard::paste() {
                     self.loaded("alpha", "", i);
                 }
             }
@@ -594,14 +631,3 @@ impl PictEdit {
     }
 }
 
-fn clip_put(i: Image) {
-    if !crate::REPLAYING.with(|r| r.get()) {
-        crate::clipboard::put(&i);
-    }
-    CLIP.with(|c| *c.borrow_mut() = Some(i));
-}
-
-fn clip_get() -> Option<Image> {
-    let own = || CLIP.with(|c| c.borrow().clone());
-    if crate::REPLAYING.with(|r| r.get()) { own() } else { crate::clipboard::get().or_else(|| if cfg!(windows) { None } else { own() }) }
-}

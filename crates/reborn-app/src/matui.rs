@@ -307,6 +307,7 @@ impl App {
     /// An item of one of the lab's menus.
     pub fn mat_choose(&mut self, owner: &str, item: &str, row: Option<usize>, group: Option<usize>) {
         if owner == "mat time" {
+            // Menu 0x54d (0x4f1150).
             self.command_core("aset");
         } else if let Some(l) = self.matlab.as_mut() {
             l.choose(owner, item, row, group);
@@ -347,11 +348,7 @@ impl App {
             self.def_mat = Some(WholeMat { mat: lab.material(), from: None, bare: false });
         }
         self.refresh();
-        // The status text is empty until something else is said (real/lj3 s14, lj4 s18, lj2 s15).
-        // REBORN_CANCEL_COUNTS: the counts, as before.
-        if !reborn_core::envflag::flag("REBORN_CANCEL_COUNTS") {
-            self.ws.info = Vec::new();
-        }
+        self.quiet_status();
     }
 
     /// Material `m` on object `i`, placed as the importer places a file's.

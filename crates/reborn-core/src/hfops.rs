@@ -184,11 +184,11 @@ impl Heights {
         loop {
             self.normalize();
             self.soften(lo, hi);
-            for _ in 0..2 {
-                self.erode(rand, None, count, strength, lo, hi);
-                self.invert();
-                self.soften(lo, hi);
-            }
+            self.erode(rand, None, count, strength, lo, hi);
+            self.invert();
+            self.soften(lo, hi);
+            self.erode(rand, None, count, strength, lo, hi);
+            self.invert();
             strength = (strength as f64 * (2.0 / 3.0)) as i32;
             count *= 2;
             want *= 2;
@@ -500,6 +500,33 @@ impl Heights {
         out
     }
 
+    /// The Filtering tab's curve on the heights (0x505510): 1 each height by what the curve has
+    /// for it; 5 and 6 halfway to the curve laid from the first row to the last, or along each
+    /// row, where that is higher; 7 and 8 half of it added so.
+    pub fn curve(&mut self, t: &[u16; 128], mode: i32, lo: i32, hi: i32) {
+        let n = self.n;
+        if mode == 1 {
+            for v in &mut self.v {
+                if (lo..=hi).contains(&(*v as i32)) {
+                    *v = t[((*v as f64 * TO_ONE * 127.0) as usize).min(127)];
+                }
+            }
+            return;
+        }
+        let along: Vec<i32> = (0..n)
+            .map(|i| {
+                let p = i as f64 / n as f64 * if mode == 5 { 128.0 } else { 127.0 };
+                let k = if mode == 5 { p as usize } else { (p + 0.5) as usize };
+                let (a, b) = (t[k] as i32, t[(k + 1).min(127)] as i32);
+                (a + ((b - a) as f64 * (p - k as f64)) as i32).max(0)
+            })
+            .collect();
+        for (i, v) in self.v.iter_mut().enumerate() {
+            let (c, h) = (along[if mode == 5 || mode == 7 { i / n } else { i % n }], *v as i32);
+            *v = if mode < 7 { ((c.max(h) + h) / 2) as u16 } else { cap(h + c / 2) };
+        }
+    }
+
     /// What a press on one of the buttons that go by a number makes (0x5073e0).
     pub fn plain(&self, op: Plain) -> Heights {
         if !self.n.is_power_of_two() || !(8..=1024).contains(&self.n) {
@@ -640,4 +667,57 @@ pub enum Shaped {
     Posterize,
     CrossRidge,
     CrossRidge2,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ramp(n: usize) -> Heights {
+        Heights { n, v: (0..n * n).map(|i| ((i % n) * 65535 / (n - 1)) as u16).collect() }
+    }
+
+    #[test]
+    fn rand_is_the_c_library_s() {
+        // MSVCRT's first numbers from state 1.
+        let mut r = Rand(1);
+        assert_eq!([r.next(), r.next(), r.next(), r.next()], [41, 18467, 6334, 26500]);
+    }
+
+    #[test]
+    fn invert_twice_is_nothing() {
+        let h = ramp(16);
+        assert_ne!(h.plain(Plain::Invert), h);
+        assert_eq!(h.plain(Plain::Invert).plain(Plain::Invert), h);
+        assert!(h.plain(Plain::Zero).v.iter().all(|&v| v == 0));
+    }
+
+    #[test]
+    fn blend_by_nothing_and_by_all() {
+        let (a, b) = (ramp(16), Heights::flat(16));
+        assert_eq!(Heights::blend(&a, &b, 0, 0, 0xffff), a);
+        let all = Heights::blend(&a, &b, 256, 0, 0xffff);
+        assert!(all.v.iter().zip(&b.v).all(|(x, y)| x.abs_diff(*y) <= 1), "{:?}", &all.v[..16]);
+    }
+
+    #[test]
+    fn tools_leave_what_is_outside_the_bracket() {
+        let h = ramp(32);
+        let (lo, hi) = (0x4000, 0xc000);
+        let mut t = h.clone();
+        t.soften(lo, hi);
+        for (a, b) in h.v.iter().zip(&t.v).filter(|(a, _)| (**a as i32) < lo || **a as i32 > hi) {
+            assert_eq!(a, b);
+        }
+    }
+
+    #[test]
+    fn a_new_side_keeps_the_ends() {
+        let mut h = ramp(64);
+        h.resize(128);
+        assert_eq!((h.n, h.v.len(), h.v[0]), (128, 128 * 128, 0));
+        assert!(h.v[127] > 0xf000);
+        h.resize(32);
+        assert_eq!((h.n, h.v.len()), (32, 32 * 32));
+    }
 }
