@@ -1,5 +1,5 @@
 # file	element regex	behaviour	verified-by
-controlpalette	view control	cycles camera / top / front / side views (next_view)	script: view
+controlpalette	view control	left half: the view before, right half: the view after; a drag steps one view every 4 px (view_control_up)	script: mouse:click,298,370
 controlpalette	trackball control	drag orbits the camera round its target	script: orbit:dx,dy
 controlpalette	camera (YZ|XY|XZ) control	drag pans the camera in that plane	script: pan:dx,dy
 createpalette	(water|cloud|ground) plane	creates the infinite plane at Bryce's default height	script: create:ground plane
@@ -42,11 +42,11 @@ prefs	ok button|cancel button	save preferences / drop	script: cmd:pref;formok
 createpalette	stone	creates a noise-displaced rock mesh (mesh::stone)	script: create:stone
 createpalette	sym lattice	creates a mirrored height-field lattice (mesh::sym_lattice)	script: create:sym lattice
 createpalette	2d (Hdisk|Vdisk|Hface|Vface)	creates a flat 2D disk / square, lying or standing (Shape::Disk / Shape::Square; saved as C3dDisk/C3dSquare, or a flattened cylinder/cube when no template exists)	script: create:2d Vface
-createpalette	2d pict	creates a standing 2D face and asks for a picture (BMP/PNG) mapped across it	script: create:2d pict;cmd:2dpc;browse:<file>
+createpalette	2d pict	opens the Pictures window; its OK makes a standing 2D face with the picture	script: pict2d;peclick:ok
 createpalette	parallel light	creates a parallel (distant) light shining down; parallel lights from files are read too	script: create:parallel light
-controlpalette	banking button	drag rolls the camera about its view direction	code: drag_camera "banking button"
-controlpalette	field of view button	drag widens / narrows the field of view	code: drag_camera "field of view button"
-controlpalette	fly through control	drag flies the camera forward/back and turns it	code: drag_camera "fly through control"
+controlpalette	banking button	drag tilts the camera 0.01 a pixel, to the right for a move right; Alt: level	script: camdrag:banking button,6,3
+controlpalette	field of view button	drag right 5 % wider a step, else 5 % narrower; Alt: 60 degrees	script: camdrag:field of view button,6,3
+controlpalette	fly through control	a click is Fly Around (0x4070e0)	code: command_core "flya"
 controlpalette	textures on/off button	nano preview with or without materials	script: click:textures on/off button
 controlpalette	preview mode button	nano preview of the full scene or the sky only	script: click:preview mode button
 controlpalette	(render all|resume render|clear & render) button	renders the document window	script: render
@@ -104,12 +104,12 @@ editobjattrs	link text pos on path	position along the object's motion path, perc
 editobjattrs	anim check traj (hide|show select|show always)	motion path display: hidden / when selected / always	code: path_lines()
 editobjattrs	anim check show (handles|tangents|as ribbon)	path markers: key handles, tangent ticks, ribbon	code: path_lines()
 editobjattrs	anim check align to (none|traj)	keyed objects keep their orientation or face along their motion	code: set_time align
-editobjattrs	anim check (one|repeat|pendulum|circular)	playback past the last key: stop, wrap, bounce, wrap	test: playback_modes
+editobjattrs	anim check (one|repeat|pendulum|circular)	the position past its last key: stop, wrap, bounce, wrap; saved with the object	test: playback_modes
 editobjattrs	anim check (auto bank|align with twist)	aligned objects bank into turns / keep twist	code: set_time auto bank
 editcamera	tab [123]|single tab|tab [123] container	General / Linking / Animation tabs of the camera dialog	script: popup:Edit Current Camera...;dlgtab:2
-editcamera	(trackball|center|tripod|free) check	camera mode (trackball, centre to selection, tripod, free)	script: formcheck:tripod check
-editcamera	(hidden|locked|show as box|show origin) check	camera flags kept with the dialog	code: open_camera checks
-editcamera	(offset|origin|rotate) [xyz]	camera position, target, and pitch / yaw / bank in degrees	script: form:offset y,5;formok;dump
+editcamera	(trackball|center|tripod|free) check	trackball mode of the director; greyed for the camera, as in the original	script: formcheck:tripod check
+editcamera	(hidden|locked|show as box|show origin) check	Invisible, Locked, Show FOV, Show Origin Handle: saved in the camera's record	script: formcheck:hidden check;formok;save
+editcamera	(offset|origin|rotate) [xyz]	camera place (Origin greyed) and pitch / yaw / bank in degrees	script: form:offset y,5;formok;dump
 editcamera	field of view|pan [hv]|scale	field of view, 2D pan and 2D zoom (percent)	script: form:field of view,40;formok
 editcamera	object name	camera name (shown in the status read-out)	script: formtext:object name,Cam A;formok
 editcamera	ok|cancel	apply / drop	script: formok
@@ -124,7 +124,7 @@ editlight	light intensity	knob: drag sets the light's intensity (21-step knob ar
 editlight	light softness	knob: drag softens the spotlight's beam edge	script: llset:softness,40
 editlight	light options	popup: no / linear / squared distance falloff	script: llset:falloff,1
 editlight	texture gels	procedural texture gel projected through the beam (click again to remove)	script: llset:texture gel,1
-editlight	picttextures	picture gel: choose a BMP/PNG the spotlight projects	code: file_chosen "gelp"
+editlight	picttextures	picture gel: opens the Pictures window for the picture the light projects	script: mouse:click on Pict Gels;peclick:ok
 prefs	percent arrows	share of CPU cores used for rendering (10-100 %, shown as cores / threads); applies at the next launch	script: cmd:pref;formclick:percent arrows;formok
 docsetup	render res \d+	render resolution: export at 1:1, 2:1, 3:1, 4:1, 1:2, 1:4 or 1:8 of the document size	script: cmd:dset;formcheck:render res 4;formok
 edittime	text mode	switches the time display between SMPTE time code and frame numbers	script: cmd:aset;formclick:text mode;formok
@@ -186,15 +186,15 @@ materialcomposer	right arrow	reset the material, or remove its textures	script: 
 edit3dtexture	ok|cancel	apply the quick edit to the tray / drop	script: labtray:0,edit;qtclick:ok
 edit3dtexture	save (ok|cancel|text edit)	Save sub-dialog: name the texture preset (Bryce Reborn/Textures/<name>.htx)	script: qtclick:texture name;qttype:My Rock
 edit3dtexture	replace (ok|cancel|info text [12])	Replace sub-dialog when the name exists: replace it, or back to naming	script: qtclick:texture name;qttype:My Rock (twice)
-picttextures	ok|cancel	put the result on the selection as a picture texture / drop	script: cmd:e2dP;peclick:ok
+picttextures	ok|cancel	put the result on the selection as a picture texture / drop	script: pict2d;peclick:ok
 picttextures	(pict|alpha|total) load	load a picture / alpha / result (BMP, PNG)	script: peload:pict,<file>
 picttextures	(pict|alpha|total) copy|(pict|alpha|total) paste	copy and paste between the three	script: peclick:pict copy
 picttextures	(pict|alpha) (black|white)|alpha invert	solid black / white, invert the alpha	script: peclick:alpha invert
 picttextures	(pict|alpha|total) preview	previews (the result is the picture times the alpha)	snapshot
-picttextures	grid \d+|pict grid	picture library: click to use a picture; an empty cell stores the result	script: peclick:grid 0
+picttextures	grid \d+|pict grid	the document's pictures: click to pick one	script: peclick:grid 0
 picttextures	scroll (up arrow|down arrow|knob|bar)	scroll the library	script: peclick:scroll down arrow
-picttextures	(open|save) list	add every picture of a folder / save the library (Bryce Reborn/Pictures)	script: peclick:save list
-picttextures	(rename|delete) pict	rename (typed) / delete the selected library picture	script: perename:Fire
+picttextures	(open|save) list	add the pictures of a list file / save the list (.lst)	script: peload:list,<file>
+picttextures	(rename|delete) pict	rename in a dialog / delete the picked picture	script: perename:Fire
 picttextures	status text	messages	snapshot
 timepalette	time controls	time palette body: start, previous frame, play/stop, next frame, end buttons	script: time:2 (time_button start/prev/play/next/end)
 dteditors	dte background	Deep Texture Editor body (art from dteditors.dat)	snapshot

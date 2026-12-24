@@ -4,25 +4,47 @@
 //! usage: bryce-reborn [scene.br3]
 
 mod matlab;
+mod matui;
 mod tedit;
 mod attrs;
+mod fly;
+mod movie;
+mod selcam;
+mod follow;
 mod family;
 mod form;
 mod browser;
 mod timeroom;
+mod lab;
 mod tabs;
 mod colordlg;
 mod lightlab;
+mod lightui;
 mod dte;
 mod qtex;
 mod pictedit;
+mod pictui;
+mod clipboard;
+mod pointers;
 mod texio;
 mod native_menu;
+mod numbox;
 mod skyedit;
 mod skylib;
+mod skypal;
+mod timeline;
+mod viewdots;
 mod objlib;
 mod userpresets;
 mod assettest;
+mod bake;
+mod strip;
+mod disperse;
+mod convert;
+mod patch;
+mod riders;
+mod stretch;
+mod crash;
 
 use reborn_core::picture::Image;
 use reborn_core::glam::{Mat3, Vec2, Vec3};
@@ -128,9 +150,15 @@ static MENU_RENDER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 static KEEP_OPTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Set while the start-up document is being built (see `App::new_document`).
 static START_DOC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+thread_local! {
+    /// The size of the picture a new "2d pict" is made for.
+    static PICT_SHAPE: std::cell::Cell<(f64, f64)> = const { std::cell::Cell::new((1.0, 1.0)) };
+}
 static PICT_NEW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The highest number given to a new object of each name in the open document.
 static NAME_SEQ: std::sync::Mutex<std::collections::BTreeMap<String, usize>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+/// Convert Object is making its new objects.
+static CONVERTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// A scene has been opened and nothing done since: the status text is empty.
 static JUST_OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// How many times Document Setup has been opened.
@@ -148,7 +176,25 @@ fn modern() -> bool {
 static VIEW: std::sync::Mutex<(f64, f64, f64)> = std::sync::Mutex::new((1.0, 0.0, 0.0));
 
 /// A window position in interface (workspace frame) pixels.
+/// `App::view` of the file's side cameras: top, right, front, left, back, bottom.
+const SIDE_VIEWS: [usize; 6] = [1, 6, 3, 5, 4, 2];
+/// Mouse presses so far: a double click is two in a row (real/vd1 s5: the trackball, a memory dot
+/// and the trackball again within half a second drags).
+static PRESSES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// The control palette's camera controls (Bryce 3D.exe enables and disables them together).
+/// The camera dialog's number fields: the pivot, the place, the turn, and the lens.
+const CAMERA_FIELDS: [&str; 13] = ["origin x", "origin y", "origin z", "offset x", "offset y", "offset z", "rotate x", "rotate y", "rotate z", "field of view", "pan v", "pan h", "scale"];
+/// The view control's picture for each of our views (`App::view_shown`): camera, top, right, front,
+/// left, back, bottom, director.
+const VIEW_PICTURE: [usize; 8] = [0, 1, 6, 3, 5, 4, 2, 7];
+/// Its ticks: Invisible, Locked, Show FOV, Show Origin Handle (`camsave::Checks`).
+const CAMERA_CHECKS: [&str; 4] = ["hidden check", "locked check", "show as box check", "show origin check"];
+
+/// A number that is whole but for single precision's last digits.
+fn tidy(v: f32) -> f32 {
+    if (v - v.round()).abs() < 1e-4 * (1.0 + v.abs()) { v.round() } else { v }
+}
+
 const CAMERA_CONTROLS: [&str; 4] = ["trackball control", "camera YZ control", "camera XY control", "camera XZ control"];
 
 fn to_ws(x: f64, y: f64) -> (i32, i32) {
@@ -392,19 +438,7 @@ fn place_preset(o: &mut reborn_core::scene::Object) {
     if reborn_core::envflag::flag("REBORN_NEWPRESET_UNPLACED") {
         return;
     }
-    use reborn_core::material::ParamShape as P;
-    use reborn_core::scene::Shape as S;
-    let (xm, xt) = o.xform.map_or((Mat3::IDENTITY, Vec3::ZERO), |x| (x.to_local.inverse(), x.origin));
-    let (lo, hi) = reborn_core::br3::texture_box(&o.shape);
-    let ps = match o.shape {
-        S::Sphere { .. } => P::Sphere,
-        S::Cube { .. } => P::Cube,
-        S::Cylinder => P::Cylinder,
-        S::Cone => P::Cone,
-        S::Plane { .. } => P::Plane,
-        _ => P::Other,
-    };
-    o.material.place_textures(xm, xt, lo, hi, ps);
+    o.place_textures();
 }
 
 fn glam_vec3(p: [f64; 3]) -> reborn_core::glam::Vec3 {
@@ -460,6 +494,8 @@ struct Workspace {
     pointer: Option<(i32, i32)>,
     /// The part of an edit tool the mouse went down on: (palette, element, part).
     pressed_part: Option<(usize, usize, usize)>,
+    /// An edit tool is held with the cursor off it: no help (real/rc1 s4).
+    tool_left: bool,
     /// The element the mouse went down on and still holds: (palette, element).
     pressed: Option<(usize, usize)>,
     /// The help lines went blank when the cursor left an element with help: the object counts
@@ -484,6 +520,25 @@ struct Workspace {
     options_on: std::collections::HashSet<String>,
     /// Sky & Fog colour chips: picker element -> colours filling it in equal parts (Import::sky_chips).
     chips: Vec<(String, Vec<[u8; 3]>)>,
+    /// The camera's view turning in a window of its own, with Alt and Space (`pointers`).
+    inset: Option<(i32, i32, Image)>,
+    /// A chip held down, with the picker strip under it (`skypal`).
+    chip_pick: Option<skypal::ChipPick>,
+    /// The view's background when it is not docwindow.dat's "paper": this session's choice, for
+    /// every document (0x413447 puts it on each one opened).
+    paper: Option<Image>,
+    /// The marker pen, while it is out.
+    marker: Option<strip::Marker>,
+    /// The rendered picture is up (its name and size are the counts).
+    picture: bool,
+    /// The scene has things of the type whose icon is pressed: the icon is lit whole.
+    type_there: bool,
+    /// The Convert Object strip while it is up.
+    convert: Option<convert::Strip>,
+    /// Lines in the place of the help while a slider is held.
+    readout: Option<Vec<String>>,
+    /// The panel of a film being rendered (`movie::Movie::lines`), in place of the time guide.
+    film: Vec<String>,
     /// Sky & Fog drawn widgets (reborn_core::skywidgets): element -> (width, pixels; alpha 0 =
     /// leave the palette image).
     widgets: Vec<(String, usize, Vec<[u8; 4]>)>,
@@ -491,6 +546,9 @@ struct Workspace {
     docwin: Option<UiFile>,
     /// Animation duration and current time shown by the time guide.
     guide_time: (f32, f64),
+    guide_range: Option<(f64, f64)>,
+    /// The length's cap is held (`time_guide` leaves the scrubber out).
+    guide_cap: bool,
     /// Pixels per second on the time guide (set by time_guide).
     guide_scale: f32,
     /// The time guide's scroll state as the original keeps it on the time palette: the start
@@ -516,7 +574,7 @@ impl Workspace {
         let tabs = ["editpalette.dat", "skyfogpalette.dat"].iter().filter_map(|f| UiFile::load(&data.join(f)).ok()).collect();
         let menus = reborn_core::ui::load_menus(&data.join("menus.dat")).unwrap_or_default();
         let docwin = UiFile::load(&data.join("docwindow.dat")).ok();
-        let mut ws = Workspace { help_under: false, palettes, menus, menubar: false, open_menu: None, menu_hover: None, tabs, doc: None, chiclets: Vec::new(), marquee: None, nano: None, status: Vec::new(), info: Vec::new(), hover: None, pointer: None, pressed_part: None, pressed: None, help_gone: None, part_since: None, alt: false, tools: (false, false), hover_since: None, hover_ms: None, options_on: ["plop render mode".to_string(), "hide underground shadows".to_string()].into_iter().collect(), states: Default::default(), chips: Vec::new(), widgets: Vec::new(), docwin, guide_time: (0.0, 0.0), guide_scale: 100.0, guide_start: 0.0, guide_scrub: 0, fonts: Default::default() };
+        let mut ws = Workspace { inset: None, chip_pick: None, paper: None, marker: None, convert: None, type_there: false, picture: false, readout: None, film: Vec::new(), help_under: false, tool_left: false, palettes, menus, menubar: false, open_menu: None, menu_hover: None, tabs, doc: None, chiclets: Vec::new(), marquee: None, nano: None, status: Vec::new(), info: Vec::new(), hover: None, pointer: None, pressed_part: None, pressed: None, help_gone: None, part_since: None, alt: false, tools: (false, false), hover_since: None, hover_ms: None, options_on: ["plop render mode".to_string(), "hide underground shadows".to_string()].into_iter().collect(), states: Default::default(), chips: Vec::new(), widgets: Vec::new(), docwin, guide_time: (0.0, 0.0), guide_range: None, guide_cap: false, guide_scale: 100.0, guide_start: 0.0, guide_scrub: 0, fonts: Default::default() };
         for n in ["helvetica", "helvetica bold"] {
             if let Some(f) = reborn_core::font::OutlineFont::load(&data.join("system.dat"), n) {
                 ws.fonts.insert(n.to_string(), f);
@@ -563,6 +621,30 @@ impl Workspace {
             }
         }
         self.relayout();
+    }
+
+    /// Put the film's panel up, or take it away: the time guide and the buttons go meanwhile, the
+    /// palette's "background blank" stays (real/th1 s7; sg4 s8: its shadow begins at 540, not 380).
+    fn film_panel(&mut self, lines: Vec<String>) {
+        if lines.is_empty() != self.film.is_empty() {
+            let flipped = self.selection_palette();
+            if let Some(p) = self.palettes.get_mut(2) {
+                for e in &mut p.ui.elements {
+                    let on = lines.is_empty() && match e.name.as_str() {
+                        "time guide" | "page flip" => true,
+                        "time controls" | "key controls" => !flipped,
+                        _ => false,
+                    };
+                    if matches!(e.name.as_str(), "time guide" | "page flip" | "time controls" | "key controls" | "selection container" | "vcr container") {
+                        e.kind = e.kind & !1 | on as u32;
+                    }
+                }
+            }
+            self.film = lines;
+            self.relayout();
+        } else {
+            self.film = lines;
+        }
     }
 
     /// The selection palette is up (see flip_palette).
@@ -652,7 +734,12 @@ impl Workspace {
         let o = &mut p.ui.overrides;
         o.insert("guide line".into(), r(gl, gt, len, 5));
         o.insert("guide recorded".into(), r(gl + left, gt + 1, right - left, 4));
-        o.insert("guide working".into(), r(gl + left, gt + 1, right - left, 4));
+        // The working range over it, each end cut to the recorded span (0x451f78).
+        let (wl, wr) = self.guide_range.map_or((left, right), |(a, b)| {
+            let l = ftol((a - start) / spp).clamp(0, right);
+            (l, ftol((b - start) / spp).clamp(l, right))
+        });
+        o.insert("guide working".into(), r(gl + wl, gt + 1, wr - wl, 4));
         // Hidden by moving it off the palette (the overrides have no hide state).
         if endpx <= right - left {
             o.insert("guide working cap right".into(), r(gl + right - 2, gt, 5, 5));
@@ -660,7 +747,8 @@ impl Workspace {
             o.insert("guide working cap right".into(), r(-100, -100, 0, 0));
         }
         o.insert("ticker mark".into(), r(gl, gt, len, 5));
-        o.insert("scrubber".into(), r(tg.left + c - 16, tg.top + 7, 32, 13));
+        // Gone while the length's cap is held (real/pl1 s3, s4). REBORN_CAP_SCRUBBER: there.
+        o.insert("scrubber".into(), if self.guide_cap && !reborn_core::envflag::flag("REBORN_CAP_SCRUBBER") { r(-100, -100, 0, 0) } else { r(tg.left + c - 16, tg.top + 7, 32, 13) });
         // 0x451c00: tick spacing = tick seconds (0.25 in this mode, 0x515ac0) / scale; the first
         // tick at spacing - ftol(start / scale) mod spacing, then first + k * spacing (truncated).
         let step = 0.25 / spp;
@@ -790,13 +878,26 @@ impl Workspace {
             let top = if flags & 0x4000_0000 != 0 { r[1] as f32 + ((r[3] - r[1]) as f32 - (ib - it).ceil()) / 2.0 - 0.5 } else { r[1] as f32 };
             let centre = flags & 0x80 != 0 && (flags & 0x50 != 0 || flags & 0x20 == 0 || reborn_core::envflag::flag("REBORN_TEXT_CENTRE80"));
             let x0 = if centre {
-                r[0] as f32 + ((r[2] - r[0]) as f32 - iw) / 2.0
+                // With 0x20 too the 3 px kept free at the right count (real/lg11 s1: "Air", 14.35 wide in
+                // 638..720 with 0xb4, starts at 670). REBORN_TEXT_CENTREWIDE: without, as before.
+                let free = if flags & 0x20 != 0 && !reborn_core::envflag::flag("REBORN_TEXT_CENTREWIDE") { 3.0 } else { 0.0 };
+                r[0] as f32 + ((r[2] - r[0]) as f32 - free - iw) / 2.0
             } else if flags & 0x20 != 0 {
                 r[2] as f32 - 3.0 - iw
             } else {
                 r[0] as f32
             }
             .floor();
+            // Flag 0x2000_0000 (ours): the ink's top is the rect's bottom in 1/16 pixels.
+            if flags & 0x2000_0000 != 0 {
+                // Lines after the first: the pen at the same left, their baselines a size apart.
+                let first = s.split('\n').next().unwrap_or(s);
+                let (il, it) = if s.len() == first.len() { (il, it) } else { let b = f.ink_box(first, size); (b.0, b.1) };
+                for (k, l) in s.split('\n').enumerate() {
+                    f.draw_axiom(px, ws_w(), ws_h(), x0 - il, r[3] as f32 / 16.0 - it + (k as f32 * size).round(), l, size, argb, [i32::MIN, i32::MIN, r[2], i32::MAX]);
+                }
+                return true;
+            }
             f.draw_axiom(px, ws_w(), ws_h(), x0 - il, top - it, s, size, argb, [i32::MIN, i32::MIN, i32::MAX, i32::MAX]);
             return true;
         }
@@ -863,7 +964,10 @@ impl Workspace {
             }
             (Some((ts, tt)), Some((bs, bt))) => {
                 let br = reborn_core::ui::Rect { top: sm.top - bs - 6, bottom: sm.top - 4, ..bot };
-                let tr = reborn_core::ui::Rect { bottom: br.top + 2, top: br.top + 2 - ts - 1, ..top };
+                // One up over a second line that begins with a space (0x4066b2): "Rotate" held
+                // between its rings (real/rc1 s10). REBORN_HELP_NOPART: not.
+                let up = (bt.starts_with(' ') && !reborn_core::envflag::flag("REBORN_HELP_NOPART")) as i32;
+                let tr = reborn_core::ui::Rect { bottom: br.top + 2, top: br.top + 2 - ts - 1 - up, ..top };
                 out.push(("top multiplex text", tt, ts as f32, tr));
                 out.push(("bottom multiplex text", bt, bs as f32, br));
             }
@@ -931,7 +1035,29 @@ impl Workspace {
                     None => true,
                     Some((a, bi)) => {
                         let ((pa, qa), (pb, qb)) = (of(ei), of(bi));
-                        if topmost && pa == pb { (qa, ei) > (qb, bi) } else { area < a }
+                        // Of two that are not siblings, one may still stand beside an element the
+                        // other is in: the scrubber (1280) over the guide line (512) whose end cap
+                        // it covers (real/an5: it is the scrubber that moves).
+                        let up = |k: usize, par: &str| {
+                            let mut e = p.ui.elements[k].name.as_str();
+                            while let Some(&(q, prio)) = cprio.get(e) {
+                                if q == par {
+                                    return Some((e, prio));
+                                }
+                                e = q;
+                            }
+                            None
+                        };
+                        let name = |k: usize| p.ui.elements[k].name.as_str();
+                        if topmost && pa == pb {
+                            (qa, ei) > (qb, bi)
+                        } else if let (true, Some((_, qb))) = (topmost, up(bi, pa).filter(|x| x.0 != name(ei))) {
+                            qa > qb
+                        } else if let (true, Some((_, qa))) = (topmost, up(ei, pb).filter(|x| x.0 != name(bi))) {
+                            qa > qb
+                        } else {
+                            area < a
+                        }
                     }
                 };
                 if better {
@@ -1064,7 +1190,8 @@ impl Workspace {
         let (ax, ay) = (l.ox + 140, l.oy + 80);
         if helped(now) || (x >= ax && x < ax + l.aw as i32 && y >= ay && y < ay + l.ah as i32) {
             self.help_gone = None;
-        } else if helped(self.hover) && !reborn_core::envflag::flag("REBORN_HELP_NOBLANK") {
+        // Where the counts had come back over it already, they stay (real/ds7 s1).
+        } else if helped(self.hover) && !self.help_under && !reborn_core::envflag::flag("REBORN_HELP_NOBLANK") {
             self.help_gone = Some(self.info.clone());
         }
     }
@@ -1101,6 +1228,11 @@ impl Workspace {
         }
     }
 
+    /// The view's background, tiled from its corner.
+    fn paper(&self) -> Option<&Image> {
+        self.paper.as_ref().or_else(|| self.docwin.as_ref()?.images.get("paper").map(|t| &**t)).filter(|t| t.w > 0 && t.h > 0)
+    }
+
     fn draw(&self) -> Vec<[u8; 4]> {
         // Backdrop, sampled on the original (workdata/ui/open-calypsospacebase.png): the screen
         // is black; the workspace is white under the control palette and under the view area,
@@ -1118,8 +1250,8 @@ impl Workspace {
         fill(&mut px, wx + 140, wy, wx + ww, wy + 80, GREY);
         fill(&mut px, wx + 140 + aw, wy + 80, wx + ww, wy + 80 + ah, GREY);
         let (ax, ay) = (wx + 140, wy + 80);
-        match self.docwin.as_ref().and_then(|d| d.images.get("paper")) {
-            Some(t) if t.w > 0 && t.h > 0 => {
+        match self.paper() {
+            Some(t) => {
                 for y in 0..ah.min(sh as i32 - ay).max(0) {
                     for x in 0..aw.min(sw as i32 - ax).max(0) {
                         let c = t.px[(y as usize % t.h) * t.w + x as usize % t.w];
@@ -1143,7 +1275,7 @@ impl Workspace {
             // The document is a window of its own: its paper is tiled from its own corner (real oldcanyon
             // wireframe: inside the frame the paper is the workspace's shifted by (8, -26), which puts the
             // tile origin on the document's top-left). REBORN_DOC_WSPAPER: continue the workspace tiling.
-            if let (Some(t), None) = (self.docwin.as_ref().and_then(|d| d.images.get("paper")), std::env::var_os("REBORN_DOC_WSPAPER")) {
+            if let (Some(t), None) = (self.paper(), std::env::var_os("REBORN_DOC_WSPAPER")) {
                 if t.w > 0 && t.h > 0 && doc.px.iter().any(|c| c[3] < 255) {
                     for yy in 0..doc.h as i32 {
                         for xx in 0..doc.w as i32 {
@@ -1187,8 +1319,10 @@ impl Workspace {
                 let (x0, x1, y0, y1) = (x0.min(x1), x0.max(x1), y0.min(y1), y0.max(y1));
                 // The rectangle inverts what is under it: real/marq s4 has 33 where the paper is
                 // 222 and 45 where it is 210, one pixel wide on all four sides.
+                // Only in the document, whose own drawing it is (real/pp7 s10, s11).
+                let (cx, cy, cw, ch) = doc_rect();
                 let mut inv = |x: i32, y: i32| {
-                    if x >= 0 && y >= 0 && (x as usize) < sw && (y as usize) < sh {
+                    if x >= 0 && y >= 0 && (x as usize) < sw && (y as usize) < sh && (cx..cx + cw).contains(&x) && (cy..cy + ch).contains(&y) {
                         let c = &mut px[y as usize * sw + x as usize];
                         *c = [255 - c[0], 255 - c[1], 255 - c[2], c[3]];
                     }
@@ -1241,8 +1375,12 @@ impl Workspace {
                         // its own name while set, and the palette's background otherwise.
                         // A lit memory dot shows "view dot full", the first dot's state image (the
                         // other dots have no state list).
-                        let memdot = e.states.is_empty() && e.name.starts_with("view ") && e.name.ends_with(" dot");
-                        let img = if memdot { (st > 0).then(|| p.ui.images.get("view dot full")).flatten() } else if e.states.is_empty() && e.name == "key" { (st > 0).then(|| p.ui.images.get(&e.name)).flatten() } else { p.ui.element_image(e, st) };
+                        // The sky's are lit in the same way, the one last pressed with a white bead
+                        // ("sky dot selected", real/ua14 s5).
+                        let memdot = ["view ", "sky "].into_iter().find(|n| e.name.starts_with(n) && e.name.ends_with(" dot"));
+                        let img = if e.name.starts_with("memory dot ") {
+                            ["memory dot full", "memory dot selected"].get(st.wrapping_sub(1)).and_then(|n| p.ui.images.get(*n))
+                        } else if let Some(n) = memdot { (st > 0).then(|| p.ui.images.get(&format!("{n}dot {}", if st == 2 { "selected" } else { "full" }))).flatten() } else if e.states.is_empty() && e.name == "key" { (st > 0).then(|| p.ui.images.get(&e.name)).flatten() } else { p.ui.element_image(e, st) };
                         if let Some(img) = img {
                             let r = p.rect(ei);
                             reborn_core::ui::blit_k(&mut px, ws_w(), ws_h(), img, p.x + r.left, p.y + r.top, 256, e.blend().1);
@@ -1271,6 +1409,17 @@ impl Workspace {
                 let Some(ei) = p.ui.elements.iter().position(|e| &e.name == name) else { continue };
                 let r = p.rect(ei);
                 let (w, n) = (r.width().max(0), cols.len().max(1) as i32);
+                // The mode's thumbnail is 43 rows high with the chip over its foot; the pictures
+                // of Custom and Atmosphere Off have 36, and the row between is black (real/ua1,
+                // ua2: 382..429 at 296).
+                if name == "sky mode picker" && !skypal::off() {
+                    for x in r.left..r.right {
+                        let (sx, sy) = (p.x + x, p.y + r.top - 1);
+                        if sx >= 0 && sy >= 0 && (sx as usize) < ws_w() && (sy as usize) < ws_h() {
+                            px[sy as usize * ws_w() + sx as usize][..3].copy_from_slice(&[0; 3]);
+                        }
+                    }
+                }
                 for (k, c) in cols.iter().enumerate() {
                     let (x0, x1) = (r.left + w * k as i32 / n, r.left + w * (k as i32 + 1) / n);
                     for y in r.top..r.bottom {
@@ -1294,7 +1443,68 @@ impl Workspace {
                 let style = p.ui.texts.get("smpte").and_then(|t| p.ui.styles.get(&t.1));
                 // Help for the element under the cursor in the multiplex lines above the readout
                 // (st-hover-sphere.png: "Create" over "Sphere", both centred).
-                let help = self.hover.filter(|_| !self.help_under).and_then(|(hp, he)| self.palettes[hp].ui.help.get(&self.palettes[hp].ui.elements[he].name).cloned());
+                // A tool of parts has a line per part after its name, in the order of its states
+                // ("ixtx" of editpalette.dat: "Resize", " ", "XYZ", "X", "X", "Z", ..; "Rotate", " ",
+                // "around Y axis", ..): real Resize held by its cube reads "Resize" / "XYZ", Rotate and
+                // Reposition held between their parts only their names (real/rc1 s3, s7, s10).
+                // REBORN_HELP_NOPART: the name alone, always.
+                // A held button keeps its help over whatever its press did (real/bo3 s5, s7); a view
+                // dot and a tab title show none while held (real/bo2 s1, s7),
+                // but a Create icon does (real/wq3 s3, s15: "Create" / "Cube"; bo1 s1, pressed as the
+                // very first thing after opening, had none to keep). REBORN_HELP_ICONBLANK: none.
+                // a sky or time dot none once the pointer is off it (real/bo3 s8, bo2 s5). REBORN_HELP_NOHOLD: as without a button.
+                // Nor does an edit tool pressed between its parts keep anything.
+                let loose = |(hp, he): (usize, usize)| self.pressed_part.is_none() && self.hover.is_some() && matches!(self.palettes[hp].ui.elements[he].name.as_str(), "resize" | "rotate" | "reposition");
+                let held = self.pressed.filter(|&h| !loose(h) && !reborn_core::envflag::flag("REBORN_HELP_NOHOLD"));
+                let dot = held.is_some_and(|(hp, he)| {
+                    let p = &self.palettes[hp];
+                    let name = p.ui.elements[he].name.as_str();
+                    let off = || self.pointer.is_some_and(|(x, y)| !p.rect(he).contains(x - p.x, y - p.y));
+                    let icon = reborn_core::envflag::flag("REBORN_HELP_ICONBLANK") && hp == 1 && p.ui.elements[0].name.starts_with("create") && !name.ends_with("plopup") && !name.ends_with("options");
+                    let ball = matches!(name, "textures on/off button" | "render all button" | "resume render button" | "clear & render button");
+                    icon || ball && !off() || matches!(name, "create text" | "edit text" | "sky&fog text") || (name.starts_with("view ") && name.ends_with(" dot")) || ((name.starts_with("sky ") && name.ends_with(" dot") || name.starts_with("memory dot")) && off())
+                });
+                // The key indicator is no button: held, it gives way to the counts (real/bo4 s7);
+                // once the pointer is off them so do the render controls, which show nothing while held (real/bt3 s1, s2, s5, s7).
+                let key = held.is_some_and(|(hp, he)| {
+                    let p = &self.palettes[hp];
+                    let off = || self.pointer.is_some_and(|(x, y)| !p.rect(he).contains(x - p.x, y - p.y));
+                    let name = p.ui.elements[he].name.as_str();
+                    // An icon of a type the scene has none of too, once off it (real/bt5 s8).
+                    name == "key" || ((name.starts_with("sel ") && !name.ends_with("object") && !name.ends_with("options") && !self.type_there || matches!(name, "textures on/off button" | "preview mode button" | "render all button" | "resume render button" | "clear & render button")) && off())
+                });
+                let help = held.or(self.hover).filter(|_| (!self.help_under || held.is_some()) && !self.tool_left && !dot && !key).and_then(|(hp, he)| {
+                    let e = &self.palettes[hp].ui.elements[he];
+                    let mut h = self.palettes[hp].ui.help.get(&e.name).cloned()?;
+                    // The mode's chip (0x443e20): "Sky OFF" / "Background Hue" with the atmosphere
+                    // off, else the name and, with Custom Sky by thirds, the colour under the
+                    // pointer (real/ua12 s4: "Sky Color").
+                    if e.name == "sky mode picker" && h.len() > 5 && !skypal::off() {
+                        let r = self.palettes[hp].rect(he);
+                        let x = self.chip_pick.as_ref().map_or(self.pointer.map_or(0, |p| p.0), |k| k.press) - self.palettes[hp].x - r.left;
+                        let n = self.chips.iter().find(|c| c.0 == e.name).map_or(0, |c| c.1.len());
+                        h = match n {
+                            1 => vec![h[4].clone(), h[5].clone()],
+                            3 => vec![h[0].clone(), h[1 + (x * 3 / r.width().max(1)).clamp(0, 2) as usize].clone()],
+                            _ => vec![h[0].clone(), h[1].clone()],
+                        };
+                    }
+                    if e.states.iter().filter(|n| n.ends_with(" normal")).count() > 1 && h.len() > 2 && !reborn_core::envflag::flag("REBORN_HELP_NOPART") {
+                        let part = match self.pressed_part {
+                            Some((pp, pe, k)) => Some(k).filter(|_| (pp, pe) == (hp, he)),
+                            // A press between the parts is no press (0x431ad0 returns at once): the part
+                            // under the pointer goes on being named (real/th4 s4).
+                            None => self.pointer.and_then(|(x, y)| self.part_at(hp, he, x, y)),
+                        };
+                        // Rotate and Reposition have no lines for their pressed parts (states 4..6,
+                        // 7..12; real/sp1 s5, sp5 s13).
+                        let part = part.filter(|_| !matches!(e.name.as_str(), "rotate" | "reposition") || self.pressed_part.is_none());
+                        let line = h.get(1 + part.unwrap_or(0)).cloned().unwrap_or_default();
+                        h = vec![h[0].clone(), line];
+                    }
+                    Some(h)
+                });
+                let help = self.readout.clone().or(help);
                 // The counts (message 4, 0x42ae09) land 1 px right of where hover help would put
                 // the same text: fitted on all four lines of the oldcanyon and earth captures
                 // (mean error 11-30 -> 6-11); REBORN_INFO_NOSHIFT drops it.
@@ -1305,7 +1515,7 @@ impl Workspace {
                 // and the Create palette's object names from 9 to 3-7 (real/hov1) while its
                 // "Create" title ties (4.6 / 4.8). REBORN_HELP_NOSHIFT: help unshifted, as before.
                 let shift = if reborn_core::envflag::flag("REBORN_INFO_NOSHIFT") || (help.is_some() && reborn_core::envflag::flag("REBORN_HELP_NOSHIFT")) { 0 } else { 1 };
-                let blank = help.is_none() && self.help_gone.as_ref() == Some(&self.info);
+                let blank = help.is_none() && (!key || self.picture) && (key || self.tool_left || dot || self.help_gone.as_ref() == Some(&self.info));
                 let none = Vec::new();
                 // The top line stops where the bottom line's rect begins: real's "5 objects" and
                 // "2 objects" lack the lowest row of the j's tail (y 796, the bottom rect's top;
@@ -1324,8 +1534,15 @@ impl Workspace {
                             // (left - 1, top): where the fitted pen (0.875 px left, baseline 9 down)
                             // put it to within 0.06 px. REBORN_TEXT_OLDRASTER: the fitted pen.
                             if !reborn_core::envflag::flag("REBORN_TEXT_OLDRASTER") {
-                                let (il, it, _, _) = font.ink_box(line, st.size);
-                                let (ox, oy) = ((p.x + r.left - 1) as f32, (p.y + r.top) as f32 + k as f32 * st.size);
+                                let (il, it, ir, _) = font.ink_box(line, st.size);
+                                // Centred in its 60 px and one more on each side, the width in whole pixels: "00:00:04.01"
+                                // stands half a pixel right of "00:00:00.00" (real/sc6 s5, as5 s19); "Frame:  24" 1 px left of the element (as4 s10).
+                                // REBORN_SMPTE_LEFT: always 1 px left of the element, as before.
+                                let half = if line.starts_with("Frame") || reborn_core::envflag::flag("REBORN_SMPTE_LEFT") { -1.0 } else { (r.width() as f32 + 2.0 - (ir - il).ceil()) / 2.0 };
+                                if reborn_core::envflag::flag("REBORN_TEXTDEBUG") {
+                                    eprintln!("smpte {line:?} ink {} half {half}", ir - il);
+                                }
+                                let (ox, oy) = ((p.x + r.left) as f32 + half, (p.y + r.top) as f32 + k as f32 * st.size);
                                 font.draw_axiom(&mut px, ws_w(), ws_h(), ox - il, oy - it, line, st.size, st.argb, [i32::MIN, i32::MIN, i32::MAX, i32::MAX]);
                                 continue;
                             }
@@ -1339,6 +1556,18 @@ impl Workspace {
                             let x = l.ox + 70 - line.len() as i32 * 7 / 2;
                             text(&mut px, x, l.oy + wh - 34 + k as i32 * 11, line, [40, 40, 40, 255]);
                         }
+                    }
+                }
+            }
+            // The film's three lines: 11 px bold ("progress"), 12 px apart from the area's left
+            // edge (real/th1).
+            if pi == 2 && !self.film.is_empty() {
+                let style = p.ui.styles.get("progress fost");
+                if let Some((st, font)) = style.and_then(|st| Some((st, self.fonts.get(&st.font)?))) {
+                    for (k, line) in self.film.iter().enumerate() {
+                        let (il, it, _, _) = font.ink_box(line, st.size);
+                        let (ox, oy) = (p.x as f32 + 0.5, (p.y + 3 + 12 * k as i32) as f32 + 0.5);
+                        font.draw_axiom(&mut px, ws_w(), ws_h(), ox - il, oy - it, line, st.size, st.argb, [i32::MIN, i32::MIN, i32::MAX, i32::MAX]);
                     }
                 }
             }
@@ -1413,7 +1642,11 @@ impl Workspace {
                             // Under the cursor an option that is off shows its image at half
                             // weight: depth cue's face goes from 162 to 174, the image has 186
                             // (real/hov7 s1 against s2).
-                            reborn_core::ui::blit_k(&mut px, ws_w(), ws_h(), img, p.x + er.left, p.y + er.top, 128, true);
+                            // Held down, all of it (real/dc1 s1).
+                            // Not the switches that only wait for the button (0x40d760; real/bo1 s10).
+                            let waits = matches!(o.name.as_str(), "plop render mode" | "wireframe shadows" | "hide underground shadows");
+                            let k = if self.pressed == Some((pi, ei)) && !waits && !reborn_core::envflag::flag("REBORN_TOOLS_NOPRESS") { 256 } else { 128 };
+                            reborn_core::ui::blit_k(&mut px, ws_w(), ws_h(), img, p.x + er.left, p.y + er.top, k, true);
                         }
                     }
                 }
@@ -1422,7 +1655,7 @@ impl Workspace {
                         put(&mut px, img, r.left, r.top, false);
                     }
                     let on = self.hover.filter(|&(hp, he)| hp == pi && hidden(&p.ui.elements[he]) && p.rect(he).top >= r.top).map(|(_, he)| he);
-                    if let Some((he, img)) = on.and_then(|he| Some((he, p.ui.element_image(&p.ui.elements[he], 0)?))) {
+                    if let Some((he, img)) = on.and_then(|he| Some((he, p.ui.element_image(&p.ui.elements[he], usize::from(self.pressed == Some((pi, he)) && !reborn_core::envflag::flag("REBORN_TOOLS_NOPRESS")))?))) {
                         let er = p.rect(he);
                         put(&mut px, img, er.left, er.top, true);
                     }
@@ -1477,7 +1710,9 @@ impl Workspace {
                         let r = p.rect(he);
                         if e.states.is_empty() && (e.name.starts_with("sel ") || e.name == "solo mode") && e.imel.is_some_and(|(o, _)| o == 0.0) {
                             if let Some(img) = p.ui.images.get(&e.name) {
-                                reborn_core::ui::blit_k(&mut px, ws_w(), ws_h(), img, p.x + r.left, p.y + r.top, 128, true);
+                                // Held, all of it, or nothing for a type the scene has none of (real/bt5 s3, s7).
+                                let k = if self.pressed == Some((pi, he)) && e.name.starts_with("sel ") && !reborn_core::envflag::flag("REBORN_NOTYPEMENU") { 256 * self.type_there as u32 } else { 128 };
+                                reborn_core::ui::blit_k(&mut px, ws_w(), ws_h(), img, p.x + r.left, p.y + r.top, k, true);
                             }
                         } else if e.name == "page flip" {
                             if let Some(img) = p.ui.images.get("page flip prelite") {
@@ -1508,7 +1743,9 @@ impl Workspace {
                         }
                     });
                     let whole = reborn_core::envflag::flag("REBORN_EDIT_WHOLE");
-                    let hil = if parts > 1 && !whole { None } else { hil };
+                    // The memory dots do not light under the pointer: their "selected" is the bead
+                    // (real/sd1 s11, s19).
+                    let hil = if parts > 1 && !whole || e.name.ends_with(" dot") { None } else { hil };
                     if let (true, false, Some(img)) = (parts > 1, whole, part.and_then(|k| p.ui.images.get(e.states.get(k)?))) {
                         let r = p.rect(he);
                         let ms = self.hover_ms.or(self.part_since.map(|t| t.1.elapsed().as_secs_f32() * 1000.0)).unwrap_or(0.0);
@@ -1526,8 +1763,12 @@ impl Workspace {
                     // With the mouse down on it an element is its "selected" image, whole: the
                     // sphere icon and the YZ camera control in real/prs1 (s3, s1).
                     // REBORN_NOPRESSLOOK: the hover look stays, as before.
-                    let sel = e.states.iter().position(|s| s.ends_with("selected"));
-                    let down = self.pressed == Some((pi, he)) && parts <= 1 && !reborn_core::envflag::flag("REBORN_NOPRESSLOOK");
+                    let sel = e.states.iter().position(|s| s.ends_with("selected")).filter(|_| self.convert.is_none());
+                    // The Randomize ball alone keeps the look it had under the pointer, at rest
+                    // (real/rz2 s5..s8, rz3 s11..s13: 140 of 256 of "selected" while held and
+                    // dragged; 0x433120 sets no state). REBORN_RANDBALL_PRESS: "selected", whole.
+                    let still = e.name == "randomize control" && self.pressed == Some((pi, he)) && !reborn_core::envflag::flag("REBORN_RANDBALL_PRESS");
+                    let down = self.pressed == Some((pi, he)) && parts <= 1 && !still && !reborn_core::envflag::flag("REBORN_NOPRESSLOOK");
                     if let (true, Some(img)) = (down, sel.and_then(|i| p.ui.element_image(e, i))) {
                         let r = p.rect(he);
                         reborn_core::ui::blit_k(&mut px, ws_w(), ws_h(), img, p.x + r.left, p.y + r.top, 256, e.blend().1);
@@ -1543,6 +1784,9 @@ impl Workspace {
                             blit(&mut px, ws_w(), ws_h(), img, p.x + r.left, p.y + r.top);
                         } else {
                             let k: u32 = std::env::var("REBORN_HOVER_K").ok().and_then(|v| v.parse().ok()).unwrap_or(self.hover_weight());
+                            // Held down it stands at full weight (0x44e7f9 and the like; real/wd3
+                            // s2, s5). REBORN_NOPRESSLOOK: pulsing on, as before.
+                            let k = if down { 256 } else if still { 140 } else { k };
                             reborn_core::ui::blit_k(&mut px, ws_w(), ws_h(), img, p.x + r.left, p.y + r.top, k, e.blend().1);
                         }
                     }
@@ -1583,6 +1827,24 @@ impl Workspace {
                     }
                 }
             }
+        }
+        if let Some(k) = &self.chip_pick {
+            k.draw(&mut px, ws_w(), ws_h());
+        }
+        if let Some(s) = &self.convert {
+            let p = &self.palettes[s.palette];
+            let mut put = |n: &str, x: i32, y: i32| {
+                if let Some(img) = p.ui.images.get(n) {
+                    reborn_core::ui::blit_k(&mut px, ws_w(), ws_h(), img, x, y, 256, true);
+                }
+            };
+            put("convert object selected", s.x, s.y);
+            if let Some(e) = s.lit.and_then(|k| p.ui.elements.get(k)) {
+                put(&e.name, s.x + e.rect.left, s.y + e.rect.top);
+            }
+        }
+        if let Some(m) = &self.marker {
+            m.draw(&mut px, ws_w(), ws_h());
         }
         px
     }
@@ -1634,6 +1896,10 @@ struct App {
     /// (br3::Import::object_chains / box_chains); ungrouping removes the first.
     file_chains: Vec<Vec<u32>>,
     box_chains: Vec<Vec<u32>>,
+    /// The same for the file's paths, by their pointers.
+    path_chains: std::collections::HashMap<u32, Vec<u32>>,
+    /// The same for the file's lights, by their records' numbers.
+    light_chains: std::collections::HashMap<u32, Vec<u32>>,
     /// File groups ungrouped since loading (runtime pointers), taken out of the file on save.
     ungrouped: Vec<u32>,
     /// Motion paths of the file's animated objects, sampled once per object (see motion_path);
@@ -1641,20 +1907,52 @@ struct App {
     motion_cache: std::cell::RefCell<std::collections::HashMap<usize, Option<(Vec<Vec3>, Vec<Vec3>)>>>,
     /// The file's group names by runtime pointer (br3::Import::group_names).
     group_names: std::collections::HashMap<u32, String>,
+    group_hung: std::collections::HashSet<u32>,
+    /// The file's groups that hang on an object: that object's block and the group's options.
+    group_on: std::collections::HashMap<u32, (u32, u32)>,
+    /// The record blocks of the file's groups.
+    group_blocks: std::collections::HashMap<u32, u32>,
+    /// The records the last `scene_bytes` gave new objects and lights (number here, block).
+    added_blocks: std::cell::RefCell<(Vec<(usize, u32)>, Vec<(usize, u32)>)>,
+    /// The ticks of the file's groups (words 0x10c and 0x110 of their records).
+    group_words: std::collections::HashMap<u32, [u32; 2]>,
+    /// Whether the document has left the picture it opened with (see `wake`).
+    awake: bool,
+    /// What was selected first, when Select All added the rest (`first_selected`).
+    pub sel_first: Option<reborn_core::links::Link>,
+    /// Records of copies made here and not moved since.
+    pub fresh: std::collections::HashSet<u32>,
+    /// Paths selected together with other things; a path alone is `sel_path`.
+    more_paths: Vec<usize>,
+    /// A new time has just put every object in its place: nothing is carried along on top.
+    placed: bool,
+    /// The keys the motion paths in `motion_cache` were drawn from, with their frame.
+    motion_keys: std::cell::RefCell<std::collections::HashMap<usize, (reborn_core::objkeys::ObjKeys, Option<(Mat3, Vec3)>)>>,
+    /// The selected lights' motion paths, each for the place it was last read at (`light_path`).
+    light_paths: std::cell::RefCell<std::collections::HashMap<usize, (LightAt, Option<(Vec<Vec3>, Vec<Vec3>)>)>>,
     /// A preset library under its Add Preset / Delete dialog (the open form is the dialog).
     form_under: Option<(String, form::Form)>,
     /// Objects merged in from a file (a preset or Merge Scene): drawn at the file resolution.
     merged: Vec<bool>,
     /// Animation: current time (s), duration, frames per second, and playback start (wall clock, time).
     time: f64,
-    anim: [f32; 2],
+    anim: [f64; 2],
     /// The open popup's ticked items.
     popup_ticks: Vec<usize>,
+    popup_row: Option<usize>,
     /// The open popup's submenu: the row it hangs from and its items (see `popup_track`).
     popup_sub: Option<(usize, Vec<String>)>,
     /// A plane icon of the Create palette being held: its name, when it was pressed and where
     /// (see `plane_menu`).
     plane_hold: Option<(String, std::time::Instant, i32, i32)>,
+    /// The view control held down: the x its last step was taken at, the picture it shows and
+    /// whether it has stepped (`view_control_move`).
+    view_hold: Option<(i32, usize, bool)>,
+    /// The Keyframe Indicator and what it was last worked out for; `loaded_at` counts the opens.
+    key_shown: Option<((f64, Vec<usize>, usize, usize, u32), bool)>,
+    loaded_at: u32,
+    /// The camera control pressed last, and when: a second press soon after is a double click.
+    cam_click: Option<(String, std::time::Instant, u32)>,
     /// The plane icon whose menu is open: it stays drawn pressed until the menu closes, also
     /// once the button is let go (real/sl_hold s1, sl_wat s4).
     plane_menu_icon: Option<(usize, usize)>,
@@ -1664,10 +1962,46 @@ struct App {
     opts: Opts,
     /// Animation Setup while open: current time, working range low and high, and which of them
     /// the "Current" menu shows in the fields.
-    aset_vals: [f64; 3],
+    aset_vals: [[f32; 4]; 3],
+    /// Animation Setup's "Scale", as last chosen (+0x930): a new length plays the keys slower or
+    /// faster to fit it. A Shift drag of the length's cap goes by it too (0x450447).
+    aset_scale: bool,
     aset_mode: usize,
     /// The working range (low, high) set in Animation Setup; None = the whole animation.
     work_range: Option<(f64, f64)>,
+    guide_hold: Option<timeline::GuideHold>,
+    time_dots: timeline::TimeDots,
+    /// Records whose keys the Motion Lab's menu deleted: not animated for its list until keyed.
+    lab_cleared: std::collections::HashSet<u32>,
+    scrub_acc: i32,
+    /// The Depth Cue control: its amount, whether lines are plain (not smoothed), and the row its
+    /// drag counts from.
+    cue_amount: f32,
+    cue_plain: bool,
+    cue_from: i32,
+    /// A pressed button that acts when it is let go (`waits_release`).
+    press_wait: Option<(usize, usize)>,
+    /// The finished picture's zoom level and the part of it on screen (`zoom_picture`).
+    pic_zoom: Option<(i32, [i32; 4])>,
+    /// The part of the picture rendered by itself (`patch`).
+    patch: patch::Patch,
+    /// The chiclet whose dialog the held button opened (`chic_release`).
+    chic_wait: Option<&'static str>,
+    /// And since when it has stood open.
+    chic_since: Option<std::time::Instant>,
+    /// The left button is down.
+    left_down: bool,
+    /// The flight button is held, or began the flight that is on: the view control's ring.
+    fly_button: bool,
+    /// An icon of the selection palette pressed: its type, when and where (`type_menu`).
+    type_hold: Option<(usize, std::time::Instant, i32, i32)>,
+    /// Randomize's ball while it is held (`disperse`).
+    disperse: Option<disperse::Disperse>,
+    /// Randomize's icon held: where its next step counts from, whether it has made one.
+    disperse_from: Option<(i32, bool)>,
+    /// Shift held on "prev" or "next": which way, and when it last stepped.
+    frame_hold: Option<(bool, std::time::Instant)>,
+    past_end: bool,
     /// The scene was read again at another time since the file was opened (`import_here`).
     timed: bool,
     /// Document Setup was accepted: the original then writes the antialiasing bit anew.
@@ -1680,10 +2014,20 @@ struct App {
     playing: Option<(std::time::Instant, f64)>,
     play_mode: usize,
     /// Edit menu clipboards: objects, a material, a placement.
-    clip: Vec<reborn_core::scene::Object>,
-    clip_lights: Vec<reborn_core::scene::Light>,
-    clip_mat: Option<reborn_core::material::Material>,
-    clip_xform: Option<(reborn_core::glam::Mat3, reborn_core::glam::Vec3)>,
+    clip: bake::Clip,
+    /// Counts the files opened: a clipboard taken from this one copies within it.
+    doc_no: u32,
+    /// Where the file's objects and their origins stand at a time, for `motion_path`; and the
+    /// `loaded_at` it is for.
+    stood_cache: StoodCache,
+    /// The file and places the objects' textures were last placed for (`follow_textures`).
+    tex_at: (u32, Vec<Option<Xform>>),
+    /// `info_base` as the file alone has it (`bake::file_info`).
+    file_info: (i64, i64),
+    clip_mat: Option<matui::WholeMat>,
+    /// The document's default material once it is not the lab's grey any more.
+    def_mat: Option<matui::WholeMat>,
+    clip_xform: Option<(reborn_core::glam::Mat3, reborn_core::glam::Vec3, (reborn_core::glam::Vec3, reborn_core::glam::Vec3))>,
     /// Duplicates and the placement of the object they were made from (for Replicate).
     dup_src: std::collections::HashMap<usize, (reborn_core::glam::Mat3, reborn_core::glam::Vec3)>,
     /// Objects drawn as boxes in the wireframe (Show Object As Box / Lattice).
@@ -1694,11 +2038,29 @@ struct App {
     /// Motion paths made with Objects ▸ Create Path, keyed by object index (world positions).
     paths: std::collections::HashMap<usize, Vec<Vec3>>,
     /// Flyaround: (start, current angle) while the view circles the scene.
-    flyaround: Option<(std::time::Instant, f32)>,
+    flyaround: Option<fly::Fly>,
+    /// An edit tool's part is held and has been dragged.
+    tool_drag: bool,
+    /// A camera control, banking, field of view or pan dragged and still held: the wireframe is
+    /// drawn as while an object is (real/wd1..wd4).
+    cam_held: bool,
+    /// Something was moved, turned or sized, or tried to be, since the document was opened.
+    edited: bool,
+    /// What the key indicator shows next, whatever the keys say.
+    key_keep: Option<bool>,
+    /// Cut is deleting: locked objects go too.
+    cutting: bool,
+    /// The file chosen with Set in the Render Animation dialog.
+    movie_to: Option<std::path::PathBuf>,
+    /// The animation being rendered to a file.
+    movie: Option<movie::Movie>,
+    film_stop: Option<usize>,
+    /// The time a film's last frame was at: the clock keeps it until the time changes.
+    film_clock: Option<f64>,
     /// Options popup from a palette's triangle menu: (owner element, items, x, y).
     popup: Option<(String, Vec<String>, i32, i32)>,
     /// Control palette view memory dot and Sky & Fog memory dots.
-    saved_view: Option<reborn_core::scene::Camera>,
+    view_dots: viewdots::ViewDots,
     saved_skies: [Option<reborn_core::sky::Sky>; 6],
     /// Nano preview: textures shown, sky only.
     nano_textures: bool,
@@ -1708,9 +2070,13 @@ struct App {
     /// The camera's name (camera dialog), shown in the status read-out.
     camera_name: String,
     /// Camera dialog mode: 0 trackball, 1 centre to selection, 2 tripod, 3 free.
-    cam_mode: usize,
+    /// The trackball's mode for the camera and for the director, each its own (record 0x10c).
+    cam_modes: [usize; 2],
     /// The scene's camera tracks an object (Import::camera_tracks).
     camera_tracks: bool,
+    /// The camera's field of view by its track, taken when it is next put anywhere
+    /// (Import::camera_fov).
+    camera_fov: Option<f32>,
     /// The perspective view shown is Director's View (the file's "director" camera), and the
     /// camera of the other perspective view, swapped in by View ▸ Director's View / Camera View.
     director: bool,
@@ -1722,6 +2088,12 @@ struct App {
     path_lines: Vec<reborn_core::wire::PathLine>,
     /// The selected path (an index into `path_lines`), selected alone like a light.
     sel_path: Option<usize>,
+    /// The document's camera is the selection (`selcam.rs`).
+    sel_cam: bool,
+    /// The camera dialog that is up is the selected camera's.
+    dlg_pick: bool,
+    /// The A chiclet it was opened from.
+    dlg_at: Option<(i32, i32)>,
     /// How many of `path_lines` came with the opened file; the rest were merged in since and
     /// add to the status counts.
     path_base: usize,
@@ -1734,6 +2106,8 @@ struct App {
     hires: Option<(usize, usize, Vec<u32>)>,
     /// The running job's result channel: (generation, width, height, RGB bytes).
     hires_rx: Option<std::sync::mpsc::Receiver<(u64, usize, usize, Vec<u8>)>>,
+    /// The part of it the running one makes, in its own pixels.
+    hires_crop: Option<[usize; 4]>,
     hires_gen: u64,
     hires_want: (usize, usize),
     /// When to start the job asked for (a moment after the last request, so a window still
@@ -1745,9 +2119,19 @@ struct App {
     /// the cursor has moved (marquee_move, marquee_drop).
     marquee: Option<((i32, i32), bool)>,
     /// Shift was down when the rectangle began: it toggles what it covers.
+    /// The rectangle was begun on a locked selection.
+    marquee_keep: bool,
     marquee_xor: bool,
     /// The depth of the surface point an object drag began on (obj_press).
     drag_depth: Option<f32>,
+    /// The window's mouse pointers (pointers.rs), whether Space is held, the tool a press with it
+    /// began, and the far end of the selected camera's line while it is dragged.
+    /// Randomize has left the nano preview as it was: the camera it was seen with.
+    nano_stale: Option<String>,
+    pointers: pointers::Pointers,
+    space: bool,
+    space_tool: Option<pointers::SpaceTool>,
+    aim: Option<reborn_core::glam::Vec3>,
     /// The status text as it stood when the button went down on the document: it stays
     /// through an object drag (info_lines).
     info_hold: Option<Vec<String>>,
@@ -1755,6 +2139,7 @@ struct App {
     /// document shows now: Escape puts it back as it is (toggle_render).
     bitmap: Option<(usize, usize, Vec<[u8; 4]>)>,
     stale: bool,
+    sky_state: skypal::SkyState,
     /// The camera a sky with Link Sun to View last had its sun turned to (link_sun).
     sun_link: Option<reborn_core::scene::Camera>,
     /// Where the pointer was pressed on a camera control (window pixels): it is hidden and put
@@ -1764,6 +2149,28 @@ struct App {
     /// any has arrived in this drag.
     cam_raw: (f64, f64),
     cam_raw_seen: bool,
+    /// When the field of view button last took a step.
+    fov_step: Option<std::time::Instant>,
+    /// The moved cameras (0 the camera, 1 the director's), at which time and how they stand, and
+    /// the two as last noted (`follow::commit_cameras`).
+    cam_edits: Vec<(usize, f64, reborn_core::scene::Camera)>,
+    cam_known: [Option<reborn_core::scene::Camera>; 2],
+    /// How many things there were when the key indicator was last set.
+    /// The scene put aside now and then (`crash`).
+    /// The material the materials library's preview last wore: it stays there from one opening to
+    /// the next (the library's own copy at +0x14f4, 0x4c26c0; real/nb5 s15).
+    lib_mat: Option<reborn_core::matrec::MatRec>,
+    aside: crash::Aside,
+    /// The left button went down on nothing, beside a control (see the sun's ball).
+    bare_press: bool,
+    key_things: usize,
+    /// The time `cam_known` was noted at.
+    cam_at: f64,
+    file_view_ptrs: [Option<u32>; 2],
+    /// The trackball mode the file came with.
+    cam_mode_file: [usize; 2],
+    /// The dialog ticks of the camera and the director.
+    cam_checks: [reborn_core::camsave::Checks; 2],
     /// The pointer reports absolute positions (a remote-control or tablet pointer): it cannot be
     /// held at the press point, so camera drags follow it as it travels (device_event).
     abs_pointer: bool,
@@ -1792,10 +2199,31 @@ struct App {
     node_drag: Option<usize>,
     /// Pixels an Edit tool's part has been dragged since the mouse went down.
     edit_acc: i32,
+    /// What a tool drag started from (`drag_tool`).
+    edit_press: EditPress,
+    stretch: stretch::Stretch,
+    /// The riders being moved (`riders`).
+    rides: std::collections::HashMap<usize, reborn_core::br3::Ride>,
+    /// The Image Mode button's count: 0 the picture, 1 the wireframe over it, 2 the wireframe.
+    image_mode: usize,
+    /// The colour dialog of the view background's Select Color...
+    back_color: Option<colordlg::ColorDialog>,
     /// World matrix each tracking object had before it was turned to its track object: its
     /// selection box stays on that (real/targ1). REBORN_TRACKBOX: the box turns with the object.
     track_rest: std::collections::HashMap<usize, Mat3>,
     camera_la: tabs::LinkAnim,
+    /// The lights' Linking options, by light.
+    light_la: std::collections::HashMap<usize, tabs::LinkAnim>,
+    /// The options the open file has: its objects' (by source index), its lights' (by block) and
+    /// its camera's; and the names of its groups and paths (`Link::File`).
+    file_links: Vec<reborn_core::links::ObjLink>,
+    file_light_links: std::collections::HashMap<u32, reborn_core::links::ObjLink>,
+    file_camera_link: reborn_core::links::ObjLink,
+    file_light_blocks: Vec<u32>,
+    file_camera_ptr: Option<u32>,
+    link_names: std::collections::HashMap<u32, String>,
+    /// Where everything was when links were last followed (`links_follow`).
+    seen: Option<follow::Places>,
     /// Light Lab while open (light index), and the light last created or picked.
     lightlab: Option<(usize, lightlab::LightLab)>,
     sel_light: Option<usize>,
@@ -1814,6 +2242,8 @@ struct App {
     dte_slot: Option<usize>,
     /// 2D picture editor while open.
     pictedit: Option<pictedit::PictEdit>,
+    /// The document's pictures ([0x637974]).
+    pict_list: Vec<pictedit::Pict>,
     /// Quick texture editor (edit3dtexture.dat) on a Materials Lab slot.
     qtex: Option<(usize, qtex::QuickTex)>,
     /// The Time Room while open, and each object's velocity preset.
@@ -1896,7 +2326,10 @@ fn write_png(path: &std::path::Path, w: usize, h: usize, rgb: &[u8]) -> Result<(
 
 /// Bryce's time display: hours:minutes:seconds.frames.
 fn timecode(t: f64, fps: f32) -> String {
-    let t = t.max(0.0);
+    // The time is a single in the document: 1.4 s is 1.3999999, frame 5 at 15 (real pendulum opens
+    // reading 01.05), 3.4 s is 3.4000001, frame 6.
+    // Set to a whole frame it reads that frame (1.8 s is 27 at 15: real/an6 s3, 01.12).
+    let t = t.max(0.0) + 1e-9;
     let s = t.floor() as u64;
     let f = ((t - s as f64) * fps as f64).floor() as u64;
     format!("{:02}:{:02}:{:02}.{:02}", s / 3600, s / 60 % 60, s % 60, f)
@@ -1904,6 +2337,13 @@ fn timecode(t: f64, fps: f32) -> String {
 
 /// Everything an edit can change, for undo.
 struct Snapshot {
+    /// The step puts other objects in the selected ones' place (Convert): taken back or done
+    /// again, nothing is selected (real/cv2 s9, s15).
+    unselects: bool,
+    factor: f64,
+    sky: Option<reborn_core::skyrec::Pal>,
+    /// The file the step goes by, when it is not the open one as it stands (`bake`).
+    base: Option<std::sync::Arc<bake::Base>>,
     light_pos: Vec<Option<usize>>,
     light_file: Vec<Option<u32>>,
     info_base: Option<(i64, i64)>,
@@ -1922,6 +2362,18 @@ struct Snapshot {
     box_chains: Vec<Vec<u32>>,
     ungrouped: Vec<u32>,
     merged: Vec<bool>,
+    /// Linking and Animation options, hidden and locked, shown as boxes, edits at other times:
+    /// they are kept by object number, so an undone delete left them on the wrong objects.
+    /// REBORN_UNDO_NOOPTIONS: not kept, as before.
+    options: Option<(
+        std::collections::HashMap<usize, tabs::LinkAnim>,
+        std::collections::HashMap<usize, tabs::LinkAnim>,
+        tabs::LinkAnim,
+        std::collections::HashMap<usize, [bool; 4]>,
+        Vec<usize>,
+        std::collections::HashMap<usize, (f64, Mat3, Vec3)>,
+        std::collections::HashMap<usize, Mat3>,
+    )>,
     /// The paths, the merged ones' sources and the selected path: undoing a path preset's
     /// add or a path's delete puts them back. Before, they were not kept and the path stayed.
     /// REBORN_UNDO_NOPATHS: not kept, as before.
@@ -1938,6 +2390,11 @@ thread_local! {
 /// The times a motion path is drawn at: 20 even steps from each key to the next. Of 4 to 32 steps
 /// only 20 puts real animatetutorcompleted's whole curve, the ball bouncing over six keys, on the
 /// original's pixels (real/ap1 s0). REBORN_MOTION_64: 64 steps over the whole animation, as before.
+type StoodCache = std::cell::RefCell<(u32, std::collections::HashMap<u64, std::rc::Rc<Vec<(Option<Xform>, Option<Vec3>)>>>)>;
+
+/// What a light's motion path was read for: its record, how it was moved since, and when.
+type LightAt = (u32, Option<(Mat3, Vec3)>, u64);
+
 fn motion_times(times: &[f64]) -> Vec<f64> {
     let mut ts = times.to_vec();
     ts.sort_by(f64::total_cmp);
@@ -1960,6 +2417,8 @@ fn file_pose_of(t: f64, imp: &reborn_core::br3::Import) -> (f64, Vec<Option<Xfor
     (t, imp.scene.objects.iter().map(|o| o.xform).collect(), (imp.scene.sky.sun_dir, imp.scene.sky.night), imp.sources.iter().map(|s| s.as_ref().and_then(|s| s.group)).collect())
 }
 
+/// How often the Object Attributes dialog has been opened.
+static ATTR_SHOWN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// Where the Object Attributes dialog was opened from (its A chiclet's top left), if not the menu.
 static ATTR_AT: std::sync::Mutex<Option<(i32, i32)>> = std::sync::Mutex::new(None);
 
@@ -1969,7 +2428,14 @@ static ATTR_AT: std::sync::Mutex<Option<(i32, i32)>> = std::sync::Mutex::new(Non
 fn attr_xy() -> (i32, i32) {
     let at = ATTR_AT.lock().ok().and_then(|g| *g).filter(|_| !reborn_core::envflag::flag("REBORN_ATTR_CENTRE"));
     match at {
-        Some((x, y)) => ((x + 22).clamp(0, (ws_w() as i32 - attrs::W).max(0)), (y + 12).clamp(0, (ws_h() as i32 - attrs::H).max(0))),
+        // From the second time on the original takes it for 32 px bigger each way, as it does
+        // Document Setup (real/dset3), when keeping it on the screen: the skull's opens at 1022,
+        // then always at 1008 = 1280 - 272 (real/lb7 s7, ld6 s5, s9, s13, s17).
+        // REBORN_ATTR_NOSHIFT: always as the first time.
+        Some((x, y)) => {
+            let far = if ATTR_SHOWN.load(std::sync::atomic::Ordering::Relaxed) >= 2 && !reborn_core::envflag::flag("REBORN_ATTR_NOSHIFT") { 32 } else { 0 };
+            ((x + 22).clamp(0, (ws_w() as i32 - attrs::W - far).max(0)), (y + 12).clamp(0, (ws_h() as i32 - attrs::H - far).max(0)))
+        }
         None => ((ws_w() as i32 - attrs::W) / 2, (ws_h() as i32 - attrs::H) / 2),
     }
 }
@@ -2106,6 +2572,31 @@ impl App {
             }
             Err(e) => eprintln!("bryce-reborn: {path}: {e}"),
         }
+        // Started with a scene that is missing or can't be read: say so and start as without one.
+        if self.scene_data.is_none() && self.doc_no == 0 && !reborn_core::envflag::flag("REBORN_OPEN_NOCHECK") {
+            tell(&format!("{path}\n\nThis scene can't be opened: it is missing, damaged or not a Bryce scene."));
+            self.scene = None;
+            self.load_scene();
+        }
+    }
+
+    /// A scene file read before the open document gives way to it, so that one that can't be read
+    /// changes nothing. False (and the user told) when it can't. REBORN_OPEN_NOCHECK: as before.
+    fn scene_ready(&self, path: &std::path::Path) -> bool {
+        if reborn_core::envflag::flag("REBORN_OPEN_NOCHECK") {
+            return true;
+        }
+        let got = std::fs::read(path).map_err(|e| e.to_string()).and_then(|b| read_scene(&b).map(|imp| (b, imp)).map_err(|e| e.to_string()));
+        match got {
+            Ok(r) => {
+                READY_SCENE.with(|c| c.set(Some(r)));
+                true
+            }
+            Err(e) => {
+                tell(&format!("{}\n\nThis scene can't be opened: {e}", path.display()));
+                false
+            }
+        }
     }
 
     /// File ▸ New Document: one of the user's own scenes with every object stripped, so the new
@@ -2170,12 +2661,19 @@ impl App {
     }
 
     fn load_bytes(&mut self, bytes: Vec<u8>) {
-        match reborn_core::br3::import(bytes.clone()) {
+        self.awake = true;
+        let ready = READY_SCENE.with(|r| r.take()).filter(|(b, _)| *b == bytes).map(|(_, imp)| imp);
+        match ready.map_or_else(|| read_scene(&bytes), Ok) {
             Ok(imp) => {
                 self.file_pose = None;
                 self.time_edits.clear();
                 self.keys.clear();
+                self.rides.clear();
                 self.source = Some((bytes, imp.sources.clone()));
+                self.def_mat = None;
+                self.take_pictures(&imp.pictures);
+                self.doc_no += 1;
+                self.file_info = bake::file_info(&imp);
                 self.orig_materials = imp.scene.objects.iter().map(|o| o.material.clone()).collect();
                 self.mat_edited.clear();
                 self.links = (0..imp.scene.objects.len()).map(Some).collect();
@@ -2184,24 +2682,29 @@ impl App {
                 self.box_groups = imp.box_groups.clone();
                 self.file_chains = if self.file_groups.is_empty() { Vec::new() } else { imp.object_chains.clone() };
                 self.box_chains = imp.box_chains.clone();
+                self.path_chains = imp.path_chains.clone();
+                self.light_chains = imp.light_chains.clone();
                 self.ungrouped.clear();
                 self.motion_cache.borrow_mut().clear();
+                self.light_paths.borrow_mut().clear();
+                self.motion_keys.borrow_mut().clear();
                 self.group_names = imp.group_names.clone();
+                self.group_hung = imp.group_hung.clone();
+                self.group_on = imp.group_on.clone();
+                self.group_words = imp.group_words.clone();
+                self.group_blocks = imp.group_blocks.clone();
                 self.merged = Vec::new();
                 self.camera_tracks = imp.camera_tracks;
+                self.camera_fov = imp.camera_fov.filter(|_| !reborn_core::envflag::flag("REBORN_CAMFOV_RECORD"));
                 self.director = imp.in_director;
-                // View memories stored in the file light their dots (Composite::memory_views;
-                // dot 0 shows lit already in the palette art). REBORN_NOMEMDOTS: none lit.
-                let mem = self.source.as_ref().and_then(|(b, _)| reborn_core::br3::Composite::parse(b.clone()).ok()).ok_or(()).map(|c| c.memory_views()).unwrap_or_default();
-                for k in 1..8 {
-                    let on = mem[k] && !reborn_core::envflag::flag("REBORN_NOMEMDOTS");
-                    if on {
-                        self.ws.states.insert(format!("view {k} dot"), 1);
-                    } else {
-                        self.ws.states.remove(&format!("view {k} dot"));
-                    }
-                }
+                // View memories stored in the file light their dots. REBORN_NOMEMDOTS: none lit.
+                self.view_dots = viewdots::ViewDots::of(&imp.view_dots);
+                self.show_view_dots();
+                self.time_dots = Default::default();
+                self.show_time_dots();
+                self.work_range = None;
                 self.camera_hidden = imp.camera_hidden;
+                self.cam_checks = imp.camera_checks;
                 self.camera_family = imp.camera_family;
                 // The camera's trackball mode comes with the file (duck 0x28010044: Free).
                 // REBORN_CAMCTL_OLD: Trackball whatever the file says, as before.
@@ -2209,11 +2712,18 @@ impl App {
                 // The kept render belongs to the scene it was made from.
                 self.bitmap = None;
                 self.stale = false;
-                if let (Some(f), false) = (imp.camera_flags, reborn_core::envflag::flag("REBORN_CAMCTL_OLD")) {
-                    self.cam_mode = if f & 0x8000 != 0 { 2 } else if f & 0x10000 != 0 { 3 } else if f & 0x4000 != 0 { 1 } else { 0 };
+                // The director has its own (real/cmt, 0x22024: Trackball beside a Free camera).
+                // REBORN_CAMCTL_ONEMODE: the camera's for both, as before.
+                let one = reborn_core::envflag::flag("REBORN_CAMCTL_ONEMODE");
+                for (k, f) in [imp.camera_flags, if one { imp.camera_flags } else { imp.director_flags }].into_iter().enumerate() {
+                    if let (Some(f), false) = (f, reborn_core::envflag::flag("REBORN_CAMCTL_OLD")) {
+                        self.cam_modes[k] = viewdots::mode_in(f);
+                    }
                 }
+                self.fresh.clear();
                 self.path_lines = imp.path_lines.clone();
                 self.path_base = self.path_lines.len();
+                self.lab_cleared.clear();
                 self.sel_path = None;
                 self.merged_paths.clear();
                 self.other_cam = imp.other_camera.clone();
@@ -2221,6 +2731,7 @@ impl App {
                 self.key_times = imp.key_times.clone();
                 self.track_times = imp.track_times.clone();
                 self.link_parent = imp.link_parent.clone();
+                self.load_links(&imp);
                 self.tab_cursor = 0;
                 self.solo = None;
                 // A file's lights have their place too: real duck saved with a spotlight and a
@@ -2258,9 +2769,11 @@ impl App {
                 self.orig_sky = imp.scene.sky.raw;
                 if let Some(a) = imp.anim {
                     self.time = a[2] as f64;
-                    self.anim = [a[0], if a[1] > 0.0 { a[1] } else { 15.0 }];
+                    self.anim = [a[0] as f64, if a[1] > 0.0 { a[1] as f64 } else { 15.0 }];
+                    self.stretch = Default::default();
                 }
                 self.orig_floor = imp.scene.sky.diffuse_floor;
+                self.read_sky_palette(&imp);
                 self.deleted.clear();
                 self.timed = false;
                 self.aa_set = false;
@@ -2276,6 +2789,10 @@ impl App {
                     self.doc_aa = o[0].min(2) + 1;
                     self.opts.spatial = o[1].min(2) as usize;
                 }
+                if let Some((_, _, f)) = imp.scene.screen_render.filter(|_| !reborn_core::envflag::flag("REBORN_BALLS_OLD")) {
+                    self.opts.fast = f & 0x4000 != 0;
+                    self.nano_textures = f & 0x200 != 0;
+                }
                 // Document and render resolution from the file's settings block.
                 if let Some((w, h)) = imp.doc_size {
                     self.doc_res = (w as _, h as _);
@@ -2289,7 +2806,7 @@ impl App {
                 set_layout(None, Some(self.doc_res));
                 self.ws.relayout();
                 let fsel = imp.selected.clone();
-                let flight = imp.selected_lights.first().copied();
+                let flight = imp.selected_lights.clone();
                 // Locked objects as saved (br3::locked_bit): drawn at half strength in the wireframe
                 // and left out of Select All. REBORN_NOFILELOCK: none locked.
                 self.obj_flags.clear();
@@ -2298,7 +2815,36 @@ impl App {
                         self.obj_flags.entry(i).or_default()[1] = true;
                     }
                 }
+                // The other ticks of Object Attributes as saved (`br3::put_display_bits`).
+                // REBORN_NOFILETICKS: only Locked, as before.
+                self.as_box.clear();
+                if !reborn_core::envflag::flag("REBORN_NOFILETICKS") {
+                    for (i, _) in imp.scene.objects.iter().enumerate().filter(|(_, o)| o.unrendered) {
+                        self.obj_flags.entry(i).or_default()[0] = true;
+                    }
+                    self.as_box = imp.boxed.clone();
+                    for &i in &imp.boxed {
+                        self.obj_flags.entry(i).or_default()[2] = true;
+                    }
+                    for &i in &imp.origin_shown {
+                        self.obj_flags.entry(i).or_default()[3] = true;
+                    }
+                }
                 self.scene_data = Some(imp.scene);
+                if !reborn_core::envflag::flag("REBORN_NOCAMSAVE") && self.doc_camera.take().is_some() {
+                    self.view = 0;
+                }
+                self.cam_known = self.view_pair();
+                self.cam_at = self.time;
+                self.loaded_at += 1;
+                // A file saved in one of the orthographic views opens in it (its camera's record
+                // has the view bit, real/cmtv).
+                if let Some(k) = imp.saved_side {
+                    // A sun linked to the view was turned with the camera at import, and is carried
+                    // on from there (real/cotv: the preview is the one the view key gives).
+                    self.sun_link = self.scene_data.as_ref().map(|s| s.camera.clone());
+                    self.show_view(SIDE_VIEWS[k]);
+                }
                 // The selection the file was saved with (real opens animatetutorcompleted with
                 // Beach Ball selected). REBORN_NOFILESEL: nothing selected.
                 self.selected = None;
@@ -2308,10 +2854,12 @@ impl App {
                 // A light saved selected opens selected when no object is (real statue: Spotlight 1,
                 // its chiclets and status line). REBORN_NOFILELIGHTSEL: not.
                 if !reborn_core::envflag::flag("REBORN_NOFILESEL") && !reborn_core::envflag::flag("REBORN_NOFILELIGHTSEL") && self.selected.is_none() {
-                    if let Some(k) = flight {
+                    if let Some(&k) = flight.first() {
                         self.sel_light = Some(k);
                     }
                 }
+                self.awake = false;
+                self.edited = false;
                 // A path saved selected opens selected when nothing else is: real opens its own
                 // document whose "Path 2" record has bit 0 of 0x10c set with the path red, its
                 // node squares and "Path 2" / "1 polygons" (real/fpdrag s0; gdb: one object
@@ -2319,6 +2867,19 @@ impl App {
                 if !reborn_core::envflag::flag("REBORN_NOFILESEL") && !reborn_core::envflag::flag("REBORN_NOFILEPATHSEL") && self.selected.is_none() && self.sel_light.is_none() {
                     self.sel_path = self.path_lines.iter().position(|p| p.selected);
                 }
+                // Everything saved selected is, lights and paths too: real statue saved with all of it
+                // selected opens with "6 objects", its mesh, sphere, plane, two lights and path
+                // (real/ro1 s0). REBORN_FILESEL_FIRST: only as above, as before.
+                if !["REBORN_NOFILESEL", "REBORN_NOFILELIGHTSEL", "REBORN_NOFILEPATHSEL", "REBORN_FILESEL_FIRST"].iter().any(|n| reborn_core::envflag::flag(n)) {
+                    let paths: Vec<usize> = (0..self.path_lines.len()).filter(|&k| self.path_lines[k].selected).collect();
+                    if !flight.is_empty() && (self.selected.is_some() || flight.len() + paths.len() > 1) {
+                        (self.sel_light, self.more_lights) = (None, flight);
+                    }
+                    if !paths.is_empty() && (self.selected.is_some() || !self.more_lights.is_empty() || paths.len() > 1) {
+                        self.add_paths(paths);
+                    }
+                }
+                self.sel_cam = imp.camera_selected && self.selected.is_none() && self.sel_light.is_none() && self.sel_path.is_none() && !reborn_core::envflag::flag("REBORN_NOCAMPICK");
             }
             Err(e) => eprintln!("bryce-reborn: {e}"),
         }
@@ -2381,12 +2942,15 @@ impl App {
         // (0x59b070), square spotlight and parallel light 6 (0x58a430). Real statue opens with
         // "Spotlight 1" / "32 polygons". REBORN_INFO_NOLIGHT: the scene's counts as before.
         // A selected path: its name over "1 polygons" (real/pathlib2 s6, pathlib3 s10: "Path 2").
+        if sel.is_empty() && self.picked_camera().is_some() {
+            return vec![format!("{nsz}perspective"), "146 polygons".to_string()];
+        }
         if sel.is_empty() {
             if let Some(pl) = self.sel_path.and_then(|k| self.path_lines.get(k)) {
                 return vec![format!("{nsz}{}", pl.name), "141 polygons".to_string()];
             }
         }
-        if sel.is_empty() && !reborn_core::envflag::flag("REBORN_INFO_NOLIGHT") {
+        if sel.is_empty() && self.more_paths.is_empty() && !reborn_core::envflag::flag("REBORN_INFO_NOLIGHT") {
             if let Some(l) = self.sel_light.and_then(|k| scene.lights.get(k)).filter(|l| !l.name.is_empty()) {
                 let n = light_polys(l);
                 return vec![format!("{nsz}{}", l.name), format!("14{n} polygons")];
@@ -2394,7 +2958,9 @@ impl App {
         }
         // The lights of a selection of several things count one each with their polygons:
         // two radial lights read "2 objects" / "512 polygons" (real/ml1 s4).
-        let ml: Vec<i64> = self.more_lights.iter().filter_map(|&k| scene.lights.get(k)).map(light_polys).collect();
+        // Paths one each with one polygon: statue's Select All reads "6 objects" / "5798 polygons",
+        // its mesh, sphere, plane, two lights and path (real/tq5 s1).
+        let ml: Vec<i64> = self.more_lights.iter().filter_map(|&k| scene.lights.get(k)).map(light_polys).chain(self.more_paths.iter().map(|_| 1)).collect();
         let (first, polys) = if sel.is_empty() && ml.is_empty() {
             // Lights made in the session count like objects: real duck with a new radial
             // light reads "6 objects" / "2580 polygons", 1 and 256 more (real/sp14 s2). A
@@ -2429,13 +2995,22 @@ impl App {
                     units.push(u);
                 }
             }
+            // A light in one of those groups is counted with it: real calypso's lamp, a sphere, its
+            // foot and a light, reads "Group 7" (real/hp1 s1). REBORN_INFO_GROUPLIGHTS: one each.
+            let mut alone = ml.len();
+            if !reborn_core::envflag::flag("REBORN_INFO_GROUPLIGHTS") {
+                for &k in &self.more_lights {
+                    let top = self.light_volume(k).and_then(|v| self.file_chains.get(v)?.first().copied());
+                    alone -= top.is_some_and(|p| units.contains(&(2, p as u64))) as usize;
+                }
+            }
             let first = match units.as_slice() {
                 [(0, i)] => format!("{nsz}{}", scene.objects[*i as usize].name),
                 [(2, p)] if self.group_names.contains_key(&(*p as u32)) => format!("{nsz}{}", self.group_names[&(*p as u32)]),
                 _ if sel.len() == 1 => format!("{nsz}{}", scene.objects[sel[0]].name),
                 u => format!("14{} objects", u.len()),
             };
-            let first = if ml.is_empty() { first } else { format!("14{} objects", units.len() + ml.len()) };
+            let first = if alone == 0 { first } else { format!("14{} objects", units.len() + alone) };
             (first, sel.iter().map(|&i| shape_polys(&scene.objects[i].shape)).sum::<i64>() + ml.iter().sum::<i64>())
         };
         vec![first, format!("14{polys} polygons")]
@@ -2489,6 +3064,67 @@ impl App {
         }
     }
 
+    /// The zoom tools over a finished picture (0x422250): the level (doc +0x9bc) runs from -5 to
+    /// 3, down with Zoom In and up with Zoom Out, Alt back to 0; at level -n the picture is 2n
+    /// times its size, at n one 2n-th, and never under 80 px. The middle stays where it was as
+    /// far as the picture reaches.
+    fn zoom_picture(&mut self, zoom_in: bool, alt: bool) {
+        let Some((w, h)) = self.bitmap.as_ref().map(|b| (b.0 as i32, b.1 as i32)) else { return };
+        let (was, at) = self.pic_zoom.unwrap_or((0, [0, 0, w, h]));
+        let n = if alt { 0 } else { (was + if zoom_in { -1 } else { 1 }).clamp(-5, 3) };
+        let k = match n {
+            0 => 1.0f32,
+            n if n < 0 => -2.0 * n as f32,
+            n => 1.0 / (2.0 * n as f32),
+        };
+        if n == was || ((w as f32 * k) as i32) < 80 || ((h as f32 * k) as i32) < 80 {
+            return;
+        }
+        let side = |lo: i32, hi: i32, full: i32| {
+            let vis = if k > 1.0 { full as f32 / k } else { full as f32 };
+            let mut a = (((hi - lo) as f32 * 0.5 + lo as f32 - vis * 0.5) as i32).max(0);
+            let mut b = (a as f32 + vis) as i32;
+            if b > full {
+                (a, b) = (((full as f32 - vis) as i32).max(0), full);
+            }
+            (a, b)
+        };
+        let ((l, r), (t, b)) = (side(at[0], at[2], w), side(at[1], at[3], h));
+        self.pic_zoom = Some((n, [l, t, r, b]));
+        self.patch_hide();
+        self.stale = true;
+        self.drop_hires();
+        self.refresh();
+    }
+
+    /// The finished picture at its size on screen: each pixel over and over, or every 2n-th
+    /// (real/zr1 s4, s6: the same picture's pixels, all equal).
+    fn picture_zoomed(&self, w: usize, h: usize, px: Vec<[u8; 4]>) -> (usize, usize, Vec<[u8; 4]>) {
+        let Some((n, [l, t, _, _])) = self.pic_zoom.filter(|z| z.0 != 0) else { return (w, h, px) };
+        let (l, t) = (l.max(0) as usize, t.max(0) as usize);
+        if n < 0 {
+            let k = (-2 * n) as usize;
+            let out = (0..w * h).map(|i| px[(t + i / w / k).min(h - 1) * w + (l + i % w / k).min(w - 1)]).collect();
+            (w, h, out)
+        } else {
+            let k = 2 * n as usize;
+            let (nw, nh) = (w / k, h / k);
+            // Windows' StretchBlt in the mode a new device context has, BLACKONWHITE: the pixels
+            // that fall together are ANDed (real/zr3 s4, s6: exact in every pixel).
+            // REBORN_ZOOM_SKIP: every k-th one alone, as before.
+            if reborn_core::envflag::flag("REBORN_ZOOM_SKIP") {
+                return (nw, nh, (0..nw * nh).map(|i| px[i / nw * k * w + i % nw * k]).collect());
+            }
+            let all = |i: usize| {
+                (0..k * k).fold([255u8; 4], |a, j| {
+                    let p = px[(i / nw * k + j / k) * w + i % nw * k + j % k];
+                    [a[0] & p[0], a[1] & p[1], a[2] & p[2], 255]
+                })
+            };
+            (nw, nh, (0..nw * nh).map(all).collect())
+        }
+    }
+
     /// Escape in the main window switches between the wireframe and the render, both ways
     /// (real/esc, duck: render, Escape, wireframe, Escape, the same picture again, with or
     /// without a click on the picture in between). It is the finished bitmap that comes back,
@@ -2502,11 +3138,16 @@ impl App {
             return;
         }
         self.rendered = !self.rendered;
+        self.patch.veiled = true;
         JUST_OPENED.store(false, std::sync::atomic::Ordering::Relaxed);
-        if self.rendered && self.bitmap.is_none() && NEW_BLANK.load(std::sync::atomic::Ordering::Relaxed) && !reborn_core::envflag::flag("REBORN_NEW_ESC_RENDER") {
+        // A scene opened and never rendered since, with no picture beside it, shows black (real
+        // duck: real/bt1 s18, bo7 s7). REBORN_ESC_NOBLACK: it is rendered, as before.
+        let new = NEW_BLANK.load(std::sync::atomic::Ordering::Relaxed);
+        if self.rendered && self.bitmap.is_none() && !reborn_core::envflag::flag(if new { "REBORN_NEW_ESC_RENDER" } else { "REBORN_ESC_NOBLACK" }) {
             let (num, den) = RENDER_RES[self.render_res.min(RENDER_RES.len() - 1)];
             let (w, h) = ((self.doc_res.0 * num / den).max(8), (self.doc_res.1 * num / den).max(8));
-            self.bitmap = Some((w, h, vec![[255, 255, 255, 255]; w * h]));
+            let c = if new { 255 } else { 0 };
+            self.bitmap = Some((w, h, vec![[c, c, c, 255]; w * h]));
         }
         self.stale = self.rendered && self.bitmap.is_some() && !reborn_core::envflag::flag("REBORN_ESC_RERENDER");
         if !self.rendered || self.stale {
@@ -2515,10 +3156,26 @@ impl App {
         self.refresh();
     }
 
+    /// A drag that changed something puts a key at the current time and lights the key indicator,
+    /// whatever the selection had (a group without tracks: real/gr1 s5, gr3 s7).
+    /// REBORN_KEYIND_BYSEL: by the tracks alone, as before.
+    fn lit_by_edit(&mut self) {
+        if self.auto_key && !reborn_core::envflag::flag("REBORN_KEYIND_BYSEL") {
+            self.key_keep = Some(true);
+        }
+    }
+
     /// The document: the render (as after opening a scene or pressing a render button) or the
     /// wireframe (after any edit).
     fn update_doc(&mut self) {
+        self.ws.picture = self.rendered;
+        self.links_follow();
         self.link_sun();
+        if self.rendered && !self.stale && self.source.is_some() {
+            // A render shows moved groups and lights as the file will have them.
+            self.commit_groups();
+        }
+        self.follow_textures();
         // The time palette's Keyframe Indicator ("key") is lit when a key sits at the current time
         // (within half a frame). Real's is dark in all five animated reference scenes, each with
         // multi-key tracks keyed at its saved time (calypso, duck, oldcanyon at 0 s, thelight at 0 s,
@@ -2528,6 +3185,22 @@ impl App {
         if !reborn_core::envflag::flag("REBORN_KEYIND_OFF") {
             let half = 0.5 / self.anim[1].max(1.0) as f64;
             let at = |t: f64| (t - self.time).abs() <= half;
+            // Of each track it takes the last key not after the time (0x51ce60), else the first, and
+            // lights within 0.0001 s of that (0x6275f0): real torusballet opens at 10.039999008
+            // with a key at 10.039999718 and is grey (real/tp2 s0), and dark once nudged there (s1).
+            // REBORN_KEYIND_HALFFRAME: any key within half a frame, as before.
+            let near = !reborn_core::envflag::flag("REBORN_KEYIND_HALFFRAME");
+            // Once something was edited a key just after the time counts as well: real og1 at
+            // 1.399999976, everything selected after an arrow key, one ball keyed at 1.4: lit
+            // (real/rc2 s3). REBORN_KEYIND_NOTWOKEN: not, as before.
+            let woken = self.awake && self.edited && !reborn_core::envflag::flag("REBORN_KEYIND_NOTWOKEN");
+            let on = |v: &[f64]| if woken {
+                v.iter().any(|&t| (t - self.time).abs() < 1e-4)
+            } else if near {
+                v.iter().copied().filter(|&t| t <= self.time + 1e-10).fold(None, |a: Option<f64>, t| Some(a.map_or(t, |a| a.max(t)))).or(v.iter().copied().fold(None, |a: Option<f64>, t| Some(a.map_or(t, |a| a.min(t))))).is_some_and(|t| (t - self.time).abs() < 1e-4)
+            } else {
+                v.iter().any(|&t| at(t))
+            };
             // Real's rule (0x452190): lit when the view is the camera's (doc +0x760 is view camera
             // 0) and a camera track has a key now; or, with a selection, when a selected object's
             // first six tracks have one (0x51f9d0); with none, when the sky's or the sun's tracks
@@ -2540,23 +3213,78 @@ impl App {
             let lit = if reborn_core::envflag::flag("REBORN_KEYIND_OLDRULE") {
                 self.key_times.values().any(|v| v.len() >= 2 && v.iter().any(|&t| at(t)))
             } else {
-                let keyed = |b: u32| self.key_times.get(&b).is_some_and(|v| v.iter().any(|&t| at(t)));
+                // The camera changed here at this time has a key at it too (real/zr1 s10: og1's, keyed
+                // at 0 only, after a hand drag over the picture at 1.05 s).
+                // REBORN_KEYIND_CAMFILE: the file's camera keys only, as before.
+                let cam_now = self.auto_key && !reborn_core::envflag::flag("REBORN_KEYIND_CAMFILE") && (self.cam_edits.iter().any(|e| e.0 == 0 && (e.1 - self.time).abs() < 1e-4) || self.camera_changed());
+                let keyed = |b: u32| (b == u32::MAX && cam_now) || self.key_times.get(&b).is_some_and(|v| on(v));
                 let sel = self.sel_all();
                 let blocks: Vec<Option<u32>> = self.source.as_ref().map_or(Vec::new(), |(_, s)| s.iter().map(|s| s.as_ref().map(|s| s.block)).collect());
                 (self.view == 0 && !self.director && keyed(u32::MAX))
-                    || if sel.is_empty() { keyed(u32::MAX - 1) || keyed(u32::MAX - 2) } else { sel.iter().any(|&i| blocks.get(i).copied().flatten().is_some_and(keyed)) }
-            } || self.sel_all().iter().any(|i| self.keys.get(i).is_some_and(|v| v.times().iter().any(|&t| at(t))));
-            // REBORN_KEYIND_LOG: the key times and the current time (measuring tool).
-            if reborn_core::envflag::flag("REBORN_KEYIND_LOG") {
-                let mut v: Vec<_> = self.key_times.iter().map(|(b, t)| (*b, t.clone())).collect();
-                v.sort_by_key(|x| x.0);
-                eprintln!("key indicator: time {} lit {lit} keys {v:?}", self.time);
-            }
+                    // The camera selected is a selection too: real duck's, keyed at 0, lights it
+                    // once the camera is dragged in the top view (real/sl1 s6).
+                    || if sel.is_empty() && self.picked_camera().is_some() { keyed(u32::MAX) } else if sel.is_empty() { keyed(u32::MAX - 1) || keyed(u32::MAX - 2) } else { {
+                        // A group selected whole counts by its own tracks, not its members' (real's
+                        // umbrella, a group without any: grey, real/mk7 s1).
+                        // REBORN_KEYIND_MEMBERS: theirs, as before.
+                        let tops = if reborn_core::envflag::flag("REBORN_KEYIND_MEMBERS") { Vec::new() } else { self.selected_file_groups() };
+                        tops.iter().any(|g| self.group_blocks.get(g).copied().is_some_and(keyed))
+                            || sel.iter().filter(|&&i| !self.file_chains.get(i).and_then(|c| c.first()).is_some_and(|g| tops.contains(g))).any(|&i| blocks.get(i).copied().flatten().is_some_and(keyed))
+                            // Lights are objects too (real/rc2 s3: og1's radial light, keyed at 1.4, in a
+                            // Select All). REBORN_KEYIND_NOLIGHTS: not counted, as before.
+                            || (!reborn_core::envflag::flag("REBORN_KEYIND_NOLIGHTS") && self.lights_selected().iter().any(|&k| self.file_light_blocks.get(k).copied().is_some_and(keyed)))
+                    } }
+            } || self.sel_all().iter().any(|i| self.keys.get(i).is_some_and(|v| on(&v.times())) || (near && self.just_keyed(*i)));
             // A document made by File > New shows it dark whatever the last one showed: real
             // lighttut (grey), then New: dark (real/keynew s0, s3; the same after duck,
             // real/newesc s3). Seen at time 0 only. REBORN_KEYIND_NEWGREY: grey, as before.
             let lit = lit || (NEW_BLANK.load(std::sync::atomic::Ordering::Relaxed) && at(0.0) && !reborn_core::envflag::flag("REBORN_KEYIND_NEWGREY"));
+            // A change of view alone leaves it as it was: real duck, opened in its camera view, has
+            // it lit in Director's and every side view, and the same file saved in the top view
+            // opens with it grey (real/vc1, cmdv, cmtv, cotv). REBORN_KEYIND_VIEW: by the view.
+            // Nor does a key made here leave it: real pendulum's cylinder, nudged at 1.4 s, lights it
+            // (real/pn3 s2). REBORN_KEYIND_FILEONLY: the file's keys only, as before.
+            // Nor does a selection alone: it changes with the time and with edits only (the group of
+            // booleanwaist, keyed ball or not, real/du3 s1; pendulum's cylinder picked at 1.4 s,
+            // pn3 s1, and copied, pn2 s2; it holds in every capture there is).
+            // REBORN_KEYIND_BYSEL: by the selection, as before.
+            let by_sel = reborn_core::envflag::flag("REBORN_KEYIND_BYSEL");
+            let own = if !by_sel || reborn_core::envflag::flag("REBORN_KEYIND_FILEONLY") { 0 } else { self.keys.values().map(|k| k.times().len()).sum::<usize>() + self.sel_all().iter().filter(|i| near && self.just_keyed(**i)).count() };
+            let now = (self.time, if by_sel { self.sel_all() } else { Vec::new() }, self.key_times.values().map(|v| v.len()).sum::<usize>() + own + (by_sel && woken) as usize, self.cam_edits.len() + (!by_sel && self.auto_key && self.camera_changed()) as usize, self.loaded_at);
+            // While a tool, a thing or the camera is dragged it stays, and changes at the end
+            // (real/rf2 s4, s5; gr1 s4, s5; zr1 s9, s10). REBORN_KEYIND_BYSEL: at once, as before.
+            let things = self.scene_data.as_ref().map_or(0, |s| s.objects.len() + s.lights.len());
+            let held = !by_sel && (self.tool_drag || self.cam_held || matches!(self.obj_drag, Some((_, true))));
+            let lit = match &self.key_shown {
+                Some((was, l)) if held && was.0 == self.time => *l,
+                // Nor does making, copying or taking away a thing touch it (real/wq3 s7..s31: cubes
+                // made at a lit 0 s; pn2 s2, du2 s3, hg4 s2: copies at a grey time; rc3 s7: Cut).
+                Some((was, l)) if !by_sel && things != self.key_things && was.0 == now.0 && was.4 == now.4 => *l,
+                Some((was, l)) if *was == now && !reborn_core::envflag::flag("REBORN_KEYIND_VIEW") => *l,
+                _ => lit,
+            };
+            // REBORN_KEYIND_LOG: the key times and the current time (measuring tool).
+            if reborn_core::envflag::flag("REBORN_KEYIND_LOG") {
+                let mut v: Vec<_> = self.key_times.iter().map(|(b, t)| (*b, t.clone())).collect();
+                v.sort_by_key(|x| x.0);
+                eprintln!("key indicator: time {} lit {lit} keep {:?} acc {} shown {:?} now {now:?} keys {v:?}", self.time, self.key_keep, self.edit_acc, self.key_shown);
+            }
+            // An edit lights it whether it moves anything or not: the arrow key on that document's
+            // locked cylinder, which gets no key (real/rc1 s1); and Cut leaves it as it was, with
+            // nothing selected (rc3 s7).
+            let lit = self.key_keep.take().filter(|_| !reborn_core::envflag::flag("REBORN_KEYIND_NOTWOKEN")).unwrap_or(lit);
+            self.key_things = things;
+            if held && self.key_shown.as_ref().is_some_and(|k| k.0 .0 == self.time) {
+                self.key_shown.as_mut().unwrap().1 = lit;
+            } else {
+                self.key_shown = Some((now, lit));
+            }
             self.ws.states.insert("key".into(), lit as usize);
+        }
+        // Pressed in: Textures off, Fast Preview on (0x408d25, 0x408d7e; animatematcompleted s0).
+        if !reborn_core::envflag::flag("REBORN_BALLS_OLD") {
+            self.ws.states.insert("textures on/off button".into(), if self.nano_textures { 0 } else { 2 });
+            self.ws.states.insert("preview mode button".into(), if self.opts.fast { 2 } else { 0 });
         }
         self.sync_sky_states();
         // The importer keeps the file's camera in doubles (Camera::hi) and rays are cast from that.
@@ -2612,19 +3340,39 @@ impl App {
         let _ = scene;
         // Real Bryce at rest shows the object and polygon counts above the time readout
         // (oldcanyon: "11 objects" / "4358144 polygons"); REBORN_NOINFO hides them.
-        self.ws.info = self.info_lines();
-        if self.ws.guide_time != (self.anim[0], self.time) {
-            self.ws.guide_time = (self.anim[0], self.time);
+        // Nothing is said behind the light editor, not after its library either (real/nb4 s9).
+        let quiet = self.lightlab.is_some() && !reborn_core::envflag::flag("REBORN_LL_KEEPTEXT");
+        self.ws.info = if quiet { Vec::new() } else { self.info_lines() };
+        // A flyaround leaves the readout and the slider where they were while its time runs
+        // (real/mk9 s2: 00:00:00.00 three seconds in). REBORN_FLY_CHAIR: they follow, as before.
+        let shown = self.flyaround.as_ref().filter(|_| !reborn_core::envflag::flag("REBORN_FLY_CHAIR")).map_or(self.time, |f| f.was);
+        let clock = self.film_clock.unwrap_or(shown);
+        let range = self.work_range.map(|_| self.working_range());
+        let cap = self.guide_hold.is_some_and(|h| h.is_cap());
+        if self.ws.guide_time != (self.anim[0] as f32, shown) || self.ws.guide_range != range || self.ws.guide_cap != cap {
+            self.ws.guide_cap = cap;
+            self.ws.guide_time = (self.anim[0] as f32, shown);
+            self.ws.guide_range = range;
             self.ws.time_guide();
         }
-        self.ws.status = vec![if self.time_frames { format!("frame {}", (self.time * self.anim[1] as f64).round() as i64) } else { timecode(self.time, self.anim[1]) }];
+        self.ws.status = vec![if self.time_frames {
+            // controlpalette.dat's "Frame:  %ld" with the whole frame (0x51540c; real/as4 s10).
+            // REBORN_FRAME_TEXT: "frame 24", rounded, as before.
+            if reborn_core::envflag::flag("REBORN_FRAME_TEXT") { format!("frame {}", (clock * self.anim[1]).round() as i64) } else { format!("Frame:  {}", (clock * self.anim[1]).trunc() as i64) }
+        } else { timecode(clock, self.anim[1] as f32) }];
         // The view control shows the current view: "view control 0" is the camera view (the
         // original's look right after opening a scene).
         if let Some(e) = self.ws.palettes.first().and_then(|p| p.ui.elements.iter().find(|e| e.name == "view control")) {
             // The control's pictures follow its own order (real/views: top, right, front, left, back,
             // bottom, then the director's chair). REBORN_VIEW_OLDCYCLE: our view number, as before.
-            let shown = self.view_shown();
-            let want = format!("view control {}", if reborn_core::envflag::flag("REBORN_VIEW_OLDCYCLE") { shown } else { [0, 1, 6, 3, 5, 4, 2, 7][shown] });
+            // It keeps the view's own picture through a flyaround (real/mk9 s2: the camera view's).
+            // REBORN_FLY_CHAIR: the chair, as before.
+            let shown = if self.flyaround.is_some() && !self.director && !reborn_core::envflag::flag("REBORN_FLY_CHAIR") { self.view.min(6) } else { self.view_shown() };
+            // The flight button held shows it already (real/bo5 s7).
+            let fly = self.ws.pressed.is_some_and(|(pi, ei)| pi == 0 && self.ws.palettes[0].ui.elements[ei].name == "fly through control");
+            let ring = (fly || self.fly_button && self.flyaround.is_some()) && !reborn_core::envflag::flag("REBORN_CLICKDOWN");
+            self.fly_button = ring;
+            let want = if ring { "view control 8".to_string() } else { format!("view control {}", if reborn_core::envflag::flag("REBORN_VIEW_OLDCYCLE") { shown } else { self.view_hold.map_or(VIEW_PICTURE[shown], |h| h.1) }) };
             if let Some(k) = e.states.iter().position(|s| *s == want) {
                 self.ws.states.insert("view control".into(), k);
             }
@@ -2664,8 +3412,20 @@ impl App {
         // While an object or the camera is being dragged the old preview stays and is redone on
         // the release (obj_drop / the drag end refresh): ray tracing it on every mouse move made
         // dragging lag (user report). REBORN_NANO_LIVEDRAG: redo it on every move.
-        let dragging = matches!(self.obj_drag, Some((_, true))) || self.drag.is_some();
-        let nano_now = !dragging || self.ws.nano.is_none() || reborn_core::envflag::flag("REBORN_NANO_LIVEDRAG");
+        let dragging = matches!(self.obj_drag, Some((_, true))) || self.drag.is_some() || self.space_tool.is_some();
+        // Randomize leaves the preview as it was, also when it ends (0x433120; real/rz2, rz3: the
+        // same nano to the end), until something else is edited or the view moves.
+        // REBORN_NANO_RANDOM: redone.
+        let c = &scene.camera;
+        let seen = format!("{:?}", (c.position, c.target, c.fov_deg, c.up, c.zoom, c.pan, c.ortho));
+        if self.nano_stale.as_ref().is_some_and(|s| !s.is_empty() && *s != seen) {
+            self.nano_stale = None;
+        }
+        let stale = self.nano_stale.is_some() && self.ws.nano.is_some() && !reborn_core::envflag::flag("REBORN_NANO_RANDOM");
+        if stale {
+            self.nano_stale = Some(seen);
+        }
+        let nano_now = !stale && !dragging || self.ws.nano.is_none() || reborn_core::envflag::flag("REBORN_NANO_LIVEDRAG");
         // Solo Selection: only the objects it shows (see `toggle_solo`).
         let nsolo;
         let nbase = match &self.solo {
@@ -2691,8 +3451,9 @@ impl App {
                 c.objects.clear();
             } else {
                 for o in &mut c.objects {
-                    o.material = reborn_core::material::Material::matte(Vec3::splat(0.6));
+                    o.material = if reborn_core::envflag::flag("REBORN_BALLS_OLD") { reborn_core::material::Material::matte(Vec3::splat(0.6)) } else { o.material.untextured() };
                 }
+                c.sky.untextured();
             }
             nscene = c;
             &nscene
@@ -2715,7 +3476,13 @@ impl App {
             nsrc
         };
         if nano_now {
-            let nrgb = nsrc.nano_preview(80.0 / 60.0);
+            // The preview has the tracks' places from the start (real torusballet, real/tp2 s0).
+            let woken = (!nsrc.off_track().is_empty() && !reborn_core::envflag::flag("REBORN_NOWAKE")).then(|| {
+                let mut s = nsrc.clone();
+                s.to_tracks();
+                s
+            });
+            let nrgb = woken.as_ref().unwrap_or(nsrc).nano_preview(80.0 / 60.0);
             self.ws.nano = Some(Image { w: 80, h: 60, px: nrgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect() });
         }
         if !self.rendered {
@@ -2747,6 +3514,7 @@ impl App {
         }
         if !self.rendered {
             self.stale = false;
+            self.pic_zoom = None;
         }
         let px = if self.rendered {
             match self.bitmap.as_ref().filter(|b| self.stale && (b.0, b.1) == (w, h)) {
@@ -2759,12 +3527,14 @@ impl App {
                     let report = WANT_REPORT.swap(false, std::sync::atomic::Ordering::Relaxed) && self.report_time && !reborn_core::envflag::flag("REBORN_NOREPORT");
                     reborn_core::render::WANT_COUNTS.store(report, std::sync::atomic::Ordering::Relaxed);
                     let t0 = std::time::Instant::now();
-                    let rgb = vis.render(&RenderSettings { width: w, height: h, aa: 1, max_depth: reborn_core::render::bryce_max_depth() });
+                    let rs = RenderSettings { width: w, height: h, aa: 1, max_depth: reborn_core::render::bryce_max_depth() };
+                    let rgb = if self.opts.fast { vis.fast_preview(&rs) } else { vis.render(&rs) };
                     if report {
                         self.open_report(t0.elapsed());
                     }
                     let px: Vec<[u8; 4]> = rgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect();
                     self.stale = false;
+                    self.pic_zoom = None;
                     self.bitmap = Some((w, h, px.clone()));
                     px
                 }
@@ -2775,24 +3545,57 @@ impl App {
             // so each stroke blends into the paper in Bryce's integers (see reborn-core::wire `plot`).
             let mut style = self.wire_style();
             if style.paper && !reborn_core::envflag::flag("REBORN_DOC_WSPAPER") {
-                if let Some(t) = self.ws.docwin.as_ref().and_then(|d| d.images.get("paper")).filter(|t| t.w > 0 && t.h > 0) {
+                if let Some(t) = self.ws.paper() {
                     style.paper_bg = Some(std::sync::Arc::new((0..w * h).map(|k| { let c = t.px[(k / w % t.h) * t.w + k % w % t.w]; [c[0], c[1], c[2], 255] }).collect()));
                 }
             }
-            match self.flyaround {
-                // Flyaround: the wireframe seen from a camera circling the scene.
-                Some((_, a)) => {
+            // Image Mode's third way: the picture as it is, black where none was made, lies under the
+            // lines from the view's corner on (the document's flag 4; real/ds7 s3).
+            if self.image_mode == 1 {
+                let (bw, bh, pic) = match &self.bitmap {
+                    Some((bw, bh, p)) => (*bw, *bh, Some(p)),
+                    None => {
+                        let (num, den) = RENDER_RES[self.render_res.min(RENDER_RES.len() - 1)];
+                        (self.doc_res.0 * num / den, self.doc_res.1 * num / den, None)
+                    }
+                };
+                // The original leaves the rest of the view as it was, so there the lines come twice
+                // (real/ds7 s3: the horizon (111, 174, 238), then (55, 150, 246)). Later changes would
+                // leave their trails in it; here it is always the wireframe of now, once under itself.
+                if style.paper_bg.is_some() && self.flyaround.is_none() {
+                    style.paper_bg = Some(std::sync::Arc::new(reborn_core::wire::draw_with(scene, w, h, &style, &self.wire_sel(), &self.as_box, &paths)));
+                }
+                if let Some(bg) = style.paper_bg.as_mut().map(std::sync::Arc::make_mut) {
+                    for y in 0..bh.min(h) {
+                        for x in 0..bw.min(w) {
+                            bg[y * w + x] = pic.and_then(|p| p.get(y * bw + x).copied()).unwrap_or([0, 0, 0, 255]);
+                        }
+                    }
+                }
+            }
+            // Alt+Space turns the camera in a small window at the pointer (0x411190: the picture
+            // at doc+0x9dc, 0x436850 puts its middle there, kept on the screen), 160 x 120 on flat
+            // 202 with a line round it and a dialog's shadow; the document waits for the release
+            // (real/ky6 s4, s5). REBORN_NOTURNINSET: the document itself turns.
+            if let Some(pointers::SpaceTool::Turn(_, _, px, py)) = self.space_tool.filter(|_| self.ws.doc.is_some() && !reborn_core::envflag::flag("REBORN_NOTURNINSET")) {
+                const S: (usize, usize) = (160, 120);
+                style.paper_bg = Some(std::sync::Arc::new(vec![[202, 202, 202, 255]; S.0 * S.1]));
+                let img = Image { w: S.0, h: S.1, px: reborn_core::wire::draw_with(scene, S.0, S.1, &style, &self.wire_sel(), &self.as_box, &paths) };
+                let at = |p: i32, n: usize, full: usize| (p - (n as i32 + 2) / 2).min(full as i32 - n as i32 - 2).max(0);
+                self.ws.inset = Some((at(px, S.0, ws_w()), at(py, S.1, ws_h()), img));
+                return;
+            }
+            match &self.flyaround {
+                Some(f) => {
                     let mut sc = scene.clone();
-                    let c = &mut sc.camera;
-                    let centre = c.target;
-                    let r = Mat3::from_rotation_y(a);
-                    c.position = centre + r * (c.position - centre);
-                    c.up = c.up.map(|u| r * u);
+                    sc.camera = f.camera();
+                    style.camera_obj = self.view_pair()[0].clone();
                     reborn_core::wire::draw_with(&sc, w, h, &style, &self.wire_sel(), &self.as_box, &paths)
                 }
                 None => reborn_core::wire::draw_with(scene, w, h, &style, &self.wire_sel(), &self.as_box, &paths),
             }
         };
+        let (w, h, px) = if self.rendered { self.picture_zoomed(w, h, px) } else { (w, h, px) };
         self.ws.doc = Some(Image { w, h, px });
         self.ws.chiclets = self.chiclets();
         if self.rendered && self.hires_on() {
@@ -2812,7 +3615,7 @@ impl App {
         use reborn_core::scene::Shape;
         let Some(scene) = &self.scene_data else { return Vec::new() };
         let sel = self.sel_all();
-        if self.rendered || reborn_core::envflag::flag("REBORN_NOCHICLETS") || matches!(self.link_drag, Some((_, _, true, _))) || matches!(self.obj_drag, Some((_, true))) {
+        if self.rendered || reborn_core::envflag::flag("REBORN_NOCHICLETS") || matches!(self.link_drag, Some((_, _, true, _))) || self.tool_drag || self.cam_held || matches!(self.obj_drag, Some((_, true))) {
             return Vec::new();
         }
         // A selected light has the same column, with edit (its Light Lab) and the light family's yellow.
@@ -2822,41 +3625,58 @@ impl App {
         // land (real/ml1 s4); with Mesh 1 added the swatch is black and the E gone (real/ml2
         // s11).
         let ml: Vec<&reborn_core::scene::Light> = self.more_lights.iter().filter_map(|&k| scene.lights.get(k)).collect();
+        let grouped = self.grouped();
         // A selected path: the column by its box (real/pathlib2 s6: A, family, link, target, M).
+        let gp = self.grouped_paths();
+        let mp: Vec<&reborn_core::wire::PathLine> = self.more_paths.iter().filter(|k| !gp.contains(k)).filter_map(|&k| self.path_lines.get(k)).collect();
         let path = if sel.is_empty() && light.is_none() && ml.is_empty() { self.sel_path.and_then(|k| self.path_lines.get(k)) } else { None };
+        let camera = self.picked_camera().filter(|_| sel.is_empty() && light.is_none() && ml.is_empty());
         let corners = match light {
+            None if camera.is_some() => selcam::corners(camera.unwrap()),
+            _ if self.own_box().is_some() => self.own_box().unwrap(),
             Some(l) => reborn_core::wire::light_box(l),
             None if path.is_some() => match path.and_then(reborn_core::wire::path_box) {
                 Some(c) => c,
                 None => return Vec::new(),
             },
             None => {
-                if sel.is_empty() && ml.is_empty() {
+                if sel.is_empty() && ml.is_empty() && mp.is_empty() {
                     return Vec::new();
                 }
-                let Some(c) = reborn_core::wire::selection_box_lights(scene, &self.wire_sel(), &self.as_box, &self.rest_boxes(), &self.more_lights) else { return Vec::new() };
+                let Some(c) = reborn_core::wire::selection_box_lights(scene, &self.wire_sel(), &self.as_box, &self.rest_boxes(), &self.more_lights.iter().copied().filter(|k| !grouped.1.contains(k)).collect::<Vec<_>>(), &grouped.0, &mp.iter().filter_map(|p| reborn_core::wire::path_box(p)).collect::<Vec<_>>()) else { return Vec::new() };
                 c
             }
         };
         let (dx, dy, dw, dh) = doc_rect();
         let st = self.wire_style();
-        let pr = reborn_core::wire::Projector::new(&scene.camera, dw as usize, dh as usize).with_near(st.near.max(st.near_rel * scene.camera.position.length()));
+        let pr = reborn_core::wire::Projector::new(&scene.camera, dw as usize, dh as usize)
+            // Every corner in front of the eye counts, one nearer than the lines are cut at too:
+            // statue's box with everything selected has one 0.34 ahead, far off right and up,
+            // and the column stands at the top (real/tq5 s1).
+            // REBORN_CHIC_NEARCUT: only those past the cut, as before.
+            .with_near(if reborn_core::envflag::flag("REBORN_CHIC_NEARCUT") { st.near.max(st.near_rel * scene.camera.position.length()) } else { 1e-6 });
         let pts: Vec<(i32, i32)> = corners.iter().filter_map(|c| pr.point(*c)).map(|(x, y)| (x.floor() as i32 + 1, y.floor() as i32 + 1)).collect();
         let Some(&(cx, cy)) = pts.iter().max_by_key(|p| (p.0, -p.1)) else { return Vec::new() };
-        // A box wholly outside the view puts the column in the document's top left corner
-        // (real/tab s1, s4: Sphere 1 and Mesh 1, both off the left edge at mid height, have it
-        // 5 px in from the document's left and top). REBORN_CHIC_OFFVIEW: by the corner as for
-        // any box.
-        let off = !pts.is_empty() && !reborn_core::envflag::flag("REBORN_CHIC_OFFVIEW") && (pts.iter().all(|p| p.0 < 0) || pts.iter().all(|p| p.0 >= dw) || pts.iter().all(|p| p.1 < 0) || pts.iter().all(|p| p.1 >= dh));
+        // A box wholly off the left edge puts the column in the document's top left corner
+        // (real/tab s1, s4: Sphere 1 and Mesh 1, both there at mid height, have it 5 px in from
+        // the document's left and top). One wholly below has it over its corner at the bottom edge,
+        // as any box (real/mk8 s3: a path at x 227..246, y 487..642 of 480). The other two sides
+        // were not seen. REBORN_CHIC_OFFVIEW: by the corner for all; REBORN_CHIC_OFFALL: the top
+        // left corner for all four sides, as before.
+        let all_off = reborn_core::envflag::flag("REBORN_CHIC_OFFALL");
+        let off = !pts.is_empty() && !reborn_core::envflag::flag("REBORN_CHIC_OFFVIEW") && (pts.iter().all(|p| p.0 < 0) || all_off && (pts.iter().all(|p| p.0 >= dw) || pts.iter().all(|p| p.1 < 0) || pts.iter().all(|p| p.1 >= dh)));
         let (cx, cy) = (cx + dx, cy + dy);
         let mut names = vec!["attr", "family", "link", "target", "mat"];
+        if camera.is_some() {
+            names.pop();
+        }
         let first = sel.first().and_then(|&i| scene.objects.get(i));
         // Several meshes selected keep the edit chiclet: real duck's Mesh 2 and Mesh 1 together
         // show A, family, link, target, M, E, G, land (real/tab2 s4); with Sphere 1 added the E
         // is gone (s5). REBORN_EDIT_SINGLE: only for one object, as before.
-        let meshes = sel.len() > 1 && !reborn_core::envflag::flag("REBORN_EDIT_SINGLE") && !reborn_core::envflag::flag("REBORN_NOMESHEDIT") && sel.iter().all(|&i| scene.objects.get(i).is_some_and(|o| matches!(o.shape, Shape::Mesh(_))));
+        let meshes = sel.len() > 1 && !reborn_core::envflag::flag("REBORN_EDIT_SINGLE") && !reborn_core::envflag::flag("REBORN_NOMESHEDIT") && sel.iter().all(|&i| scene.objects.get(i).is_some_and(|o| matches!(&o.shape, Shape::Mesh(m) if m.primitive != Some("C3dPyramid"))));
         let meshes = (meshes && ml.is_empty()) || (sel.is_empty() && !ml.is_empty());
-        if meshes || light.is_some() || (sel.len() == 1 && ml.is_empty() && first.is_some_and(|o| matches!(o.shape, Shape::Terrain(_) | Shape::Torus { .. }) || (matches!(&o.shape, Shape::Mesh(m) if m.primitive != Some("C3dPyramid") || reborn_core::envflag::flag("REBORN_PYR_EDIT")) && !reborn_core::envflag::flag("REBORN_NOMESHEDIT")))) {
+        if mp.is_empty() && (meshes || light.is_some() || (sel.len() == 1 && ml.is_empty() && first.is_some_and(|o| matches!(o.shape, Shape::Terrain(_) | Shape::Torus { .. }) || (matches!(&o.shape, Shape::Mesh(m) if m.primitive != Some("C3dPyramid") || reborn_core::envflag::flag("REBORN_PYR_EDIT")) && !reborn_core::envflag::flag("REBORN_NOMESHEDIT"))))) {
             // (A pyramid has no Edit button: the duck with a new pyramid selected shows A,
             // the family, link, target and M only, real/nw_pyr s1. REBORN_PYR_EDIT: shown.)
             names.push("edit");
@@ -2864,14 +3684,20 @@ impl App {
         let g = sel.first().and_then(|&i| self.groups.get(i)).copied().unwrap_or(0);
         if sel.len() + ml.len() > 1 {
             let fg = sel.first().and_then(|&i| self.file_groups.get(i)).copied().unwrap_or(0);
-            let whole = ml.is_empty() && ((g != 0 && sel.iter().all(|i| self.groups.get(*i) == Some(&g))) || (fg != 0 && sel.iter().all(|i| self.file_groups.get(*i) == Some(&fg))));
+            let whole = (ml.is_empty() || (fg != 0 && self.more_lights.iter().all(|k| grouped.1.contains(k)) && !reborn_core::envflag::flag("REBORN_CHIC_GROUPLIGHTS"))) && ((g != 0 && sel.iter().all(|i| self.groups.get(*i) == Some(&g))) || (fg != 0 && sel.iter().all(|i| self.file_groups.get(*i) == Some(&fg))));
             // No group chiclet while a selected object is linked to a parent: real duck's
             // Sphere 1 (linked to Mesh 1) with the Water Plane, with the two meshes and with
             // everything shows none (real/tab s6, tab2 s5, keys s6), where Mesh 2 with the
             // Water Plane and Mesh 2 with Mesh 1, the parent, show it (real/marq s5, tab2 s4).
             // REBORN_GROUP_LINKED: shown all the same.
-            let child = !reborn_core::envflag::flag("REBORN_GROUP_LINKED") && sel.iter().any(|&i| self.links.get(i).copied().flatten().and_then(|k| self.link_parent.get(k).copied().flatten()).is_some());
-            if whole || !child {
+            let child = !reborn_core::envflag::flag("REBORN_GROUP_LINKED") && sel.iter().any(|&i| self.links.get(i).copied().flatten().and_then(|k| self.link_parent.get(k).copied().flatten()).is_some() || self.links.get(i).copied().flatten().is_none() && self.obj_la.get(&i).is_some_and(|l| l.parent != reborn_core::links::Link::None));
+            // Nor for a group that hangs on something: calypso's dish, Group 7 linked to Sphere 5,
+            // has A, family, link, target, M and land only (real/hg2 s1).
+            // REBORN_CHIC_GROUPLIGHTS: a group with lights in it went as its members, as before.
+            // With a path among them there is no group chiclet (real/tq5 s1).
+            let child = child || !mp.is_empty();
+            let hung = whole && fg != 0 && !reborn_core::envflag::flag("REBORN_CHIC_GROUPLIGHTS") && self.selected_file_groups().iter().any(|g| self.group_hung.contains(g));
+            if (whole && !hung) || (!whole && !child) {
                 names.push(if whole { "ungroup" } else { "group" });
             }
         }
@@ -2883,16 +3709,29 @@ impl App {
         // have it (real/sp10 s5), the first being Mesh 1, off the ground.
         // REBORN_LAND_UNION: the lowest point of the whole selection, as before.
         let low = match (light.is_none() && sel.len() > 1 && !reborn_core::envflag::flag("REBORN_LAND_UNION")).then(|| sel.iter().copied().min()).flatten() {
-            Some(first) => reborn_core::wire::selection_box_with(scene, &[first], &self.as_box, &self.rest_boxes()).map_or(low, |c| c.iter().map(|c| c.y).fold(f32::MAX, f32::min)),
+            // Statue's, Spotlight 1 selected before Select All, goes by that light, high up, not by
+            // the plane (real/tq5 s1).
+            Some(_) if matches!(self.sel_first, Some(reborn_core::links::Link::Light(k)) if scene.lights.get(k).is_some()) => {
+                let Some(reborn_core::links::Link::Light(k)) = self.sel_first else { return Vec::new() };
+                reborn_core::wire::light_box(&scene.lights[k]).iter().map(|c| c.y).fold(f32::MAX, f32::min)
+            }
+            // The first thing may be a group, and goes by its whole box then (0x5ef519; real/du3 s1).
+            Some(first) if self.sole_group(&sel, if let Some(reborn_core::links::Link::Obj(i)) = self.sel_first { i } else { first }) && !reborn_core::envflag::flag("REBORN_LAND_MEMBER") => low,
+            Some(first) => reborn_core::wire::selection_box_with(scene, &[if let Some(reborn_core::links::Link::Obj(i)) = self.sel_first { i } else { first }], &self.as_box, &self.rest_boxes(), &[]).map_or(low, |c| c.iter().map(|c| c.y).fold(f32::MAX, f32::min)),
             None => low,
         };
+        // 0x5ef526: up when the box's lowest point is under -0.05 (0x62cc88), down when it is over 0.05
+        // (0x62cc90); real booleanwaist's group, 0.1 under the ground, has it (real/du3 s1). New
+        // stones keep the wider bounds of before: their boxes in the original are not ours.
+        // REBORN_LAND_WIDE: those for everything.
         // Real shows no land chiclet for new stones whose boxes reach 0.65, 0.85 and 1.37 Bryce
         // units under the ground (real/stone4, 7, 2), and one for two taller stones whose depth
         // was not read. The 1.5 unit tolerance is an assumption inside that evidence.
         // REBORN_LAND_EXACT: any depth.
         // Above the ground the same tolerance is assumed: real/olib2's Boolean Lesson #3 group box
         // stands 0.26 Bryce units up and has no land chiclet.
-        let land_tol = if reborn_core::envflag::flag("REBORN_LAND_EXACT") { 1e-3 } else { 1.5 / 10.24 };
+        let stone = sel.iter().any(|&i| matches!(&scene.objects[i].shape, reborn_core::scene::Shape::Mesh(m) if m.primitive == Some("stone")));
+        let land_tol = if reborn_core::envflag::flag("REBORN_LAND_EXACT") { 1e-3 } else if stone || reborn_core::envflag::flag("REBORN_LAND_WIDE") { 1.5 / 10.24 } else { 0.05 };
         if low > land_tol {
             names.push("land down");
         } else if low < -land_tol {
@@ -2913,11 +3752,20 @@ impl App {
         // REBORN_CHIC_CLAMPN: as before.
         let room = if reborn_core::envflag::flag("REBORN_CHIC_CLAMPN") { n } else { n.max(7) };
         let y = if off { dy + 5 } else { (cy + 1).min(dy + dh - 2 - 15 - (room - 1) * 13).max(dy + top) };
-        let mut fam = if light.is_some() { [252, 239, 7] } else if let Some(p) = path { p.colour.unwrap_or([85, 85, 85]) } else { first.and_then(|o| o.wire).unwrap_or([85, 85, 85]) };
+        let mut fam = if let Some(l) = light { l.wire.unwrap_or([252, 239, 7]) } else if camera.is_some() { selcam::FAMILY } else if let Some(p) = path { p.colour.unwrap_or([85, 85, 85]) } else { first.and_then(|o| o.wire).unwrap_or([85, 85, 85]) };
         // Objects of different families selected together: the swatch is (0, 1, 0) (real/marq s5,
         // the grey skull and the magenta water plane). REBORN_FAMILY_FIRST: the first one's.
         if light.is_none() && !reborn_core::envflag::flag("REBORN_FAMILY_FIRST") {
-            let mut cols = sel.iter().filter_map(|&i| scene.objects.get(i)).map(|o| o.wire.unwrap_or([85, 85, 85])).chain(ml.iter().map(|l| l.wire.unwrap_or([252, 239, 7])));
+            // A selected group counts by its own family, not by its members' (calypso's dish has
+            // the white of its box, real/hg2 s1). REBORN_FAMILY_MEMBERS: by the members, as before.
+            let own = !reborn_core::envflag::flag("REBORN_FAMILY_MEMBERS");
+            let boxes = scene.wire_only.len().saturating_sub(scene.group_boxes);
+            let groups: Vec<[u8; 3]> = if own { self.selected_file_groups().iter().filter_map(|g| self.box_chains.iter().position(|c| c.len() == 1 && c[0] == *g)).filter_map(|k| Some(scene.wire_only.get(boxes + k)?.wire.unwrap_or([85, 85, 85]))).collect() } else { Vec::new() };
+            if let Some(c) = groups.first() {
+                fam = *c;
+            }
+            let own = own && !groups.is_empty();
+            let mut cols = groups.iter().copied().chain(sel.iter().filter(|i| !own || !grouped.0.contains(i)).filter_map(|&i| scene.objects.get(i)).map(|o| o.wire.unwrap_or([85, 85, 85]))).chain(self.more_lights.iter().filter(|k| !own || !grouped.1.contains(k)).filter_map(|&k| scene.lights.get(k)).map(|l| l.wire.unwrap_or([252, 239, 7]))).chain(mp.iter().map(|p| p.colour.unwrap_or([85, 85, 85])));
             if sel.is_empty() {
                 fam = ml.first().map_or(fam, |l| l.wire.unwrap_or([252, 239, 7]));
             }
@@ -2953,16 +3801,55 @@ impl App {
         self.refresh();
     }
 
+    /// The first selected thing's objects, one or a group's, or its light.
+    fn first_things(&self) -> (Vec<usize>, Option<usize>) {
+        let first = match self.first_selected() {
+            Some(reborn_core::links::Link::Obj(i)) => i,
+            Some(reborn_core::links::Link::Light(k)) => return (Vec::new(), Some(k)),
+            _ => return (Vec::new(), None),
+        };
+        let of = |i: usize| (self.groups.get(i).copied().unwrap_or(0), self.file_groups.get(i).copied().unwrap_or(0));
+        if of(first) == (0, 0) {
+            return (vec![first], None);
+        }
+        let mut all = self.sel_all();
+        all.sort_unstable();
+        all.retain(|&i| of(i) == of(first));
+        (all, None)
+    }
+
+    /// Whether everything selected, `sel`, is the one group that object `i` is in.
+    fn sole_group(&self, sel: &[usize], i: usize) -> bool {
+        let of = |i: usize| (self.groups.get(i).copied().unwrap_or(0), self.file_groups.get(i).copied().unwrap_or(0));
+        of(i) != (0, 0) && sel.iter().all(|&k| of(k) == of(i))
+    }
+
+    /// The dialog a chiclet opens hangs off the click, 15 px right and 5 px down of it: real duck's A
+    /// clicked at (1007, 324) and at (1010, 321) has Object Attributes at (1022, 329) and
+    /// (1025, 326) (real/rb1, rb6). Given as the corner whose middle was clicked, which is what
+    /// the places were measured from before. REBORN_DLG_CHICLET: the chiclet's own corner.
+    fn chiclet_at(&self, name: &str) -> Option<(i32, i32)> {
+        let (x, y) = self.ws.chiclets.iter().find(|c| c.0 == name).map(|c| (c.1, c.2))?;
+        let (cx, cy) = self.ws_cursor();
+        let on = (x..x + 17).contains(&cx) && (y..y + 17).contains(&cy);
+        Some(if on && !reborn_core::envflag::flag("REBORN_DLG_CHICLET") { (cx - 7, cy - 7) } else { (x, y) })
+    }
+
     /// A click on a chiclet: what Bryce opens or does for it.
     fn chiclet_click(&mut self, name: &str) {
         match name {
             // Link and target are dragged onto another object (real/link1, targ1): the press
             // alone only changes the status text. REBORN_NOLINKDRAG: inert, as before.
-            "link" | "target" if !reborn_core::envflag::flag("REBORN_NOLINKDRAG") && !self.sel_all().is_empty() => {
+            "link" | "target" if !reborn_core::envflag::flag("REBORN_NOLINKDRAG") && (!self.sel_all().is_empty() || self.sel_cam) => {
                 self.link_drag = Some((name == "target", None, false, (0, 0)));
             }
+            "attr" if self.sel_cam => {
+                // The camera's was measured from a click 3 and 8 px in (real/sc3 s3).
+                self.dlg_at = self.chiclet_at("attr").map(|(x, y)| if reborn_core::envflag::flag("REBORN_DLG_CHICLET") { (x, y) } else { (x + 4, y - 1) });
+                self.open_camera(true);
+            }
             "attr" => {
-                let at = self.ws.chiclets.iter().find(|c| c.0 == "attr").map(|c| (c.1, c.2));
+                let at = self.chiclet_at("attr");
                 self.open_attrs();
                 if let Ok(mut g) = ATTR_AT.lock() {
                     *g = at;
@@ -2971,7 +3858,7 @@ impl App {
             // The family chiclet opens the Family dialog beside it (real duck scene, new ellipsoid:
             // chiclet at (703, 517), dialog at (725, 529), the same offset as Object Attributes).
             "family" => {
-                let at = self.ws.chiclets.iter().find(|c| c.0 == "family").map(|c| (c.1, c.2));
+                let at = self.chiclet_at("family");
                 let colour = self.selected.and_then(|i| self.scene_data.as_ref()?.objects.get(i)?.wire);
                 if let (Some((x, y)), Some(f)) = (at, family::Family::open(&self.bryce, colour)) {
                     let (x, y) = ((x + 22).clamp(0, (ws_w() as i32 - family::W).max(0)), (y + 12).clamp(0, (ws_h() as i32 - family::H).max(0)));
@@ -3004,12 +3891,41 @@ impl App {
         to_ws(self.cursor.0, self.cursor.1)
     }
 
+    /// Textures laid on an object go where it goes: one that was moved, turned or resized (or made
+    /// from one that was) gets them placed anew, as they are when the file is read. A moved copy of
+    /// arrangingobjectscompleted's umbrella had its stripes elsewhere until it was saved and opened
+    /// again (2931 pixels). REBORN_TEX_STAY: only when the file is read, as before.
+    fn follow_textures(&mut self) {
+        if reborn_core::envflag::flag("REBORN_TEX_STAY") {
+            return;
+        }
+        let Some(sc) = self.scene_data.as_mut() else { return };
+        let fresh = self.tex_at.0 != self.doc_no;
+        for (i, o) in sc.objects.iter_mut().enumerate() {
+            if !fresh && !self.tex_at.1.get(i).is_some_and(|x| reborn_core::scene::xform_eq(x, &o.xform)) {
+                if let Some(x) = &mut o.xform {
+                    let near = |a: Vec3, b: Vec3| (a - b).length() <= 1e-5 * (1.0 + b.length());
+                    let kept = |h: (reborn_core::glam::DMat3, reborn_core::glam::DVec3)| near(h.1.as_vec3(), x.origin) && (0..3).all(|k| near(h.0.col(k).as_vec3(), x.to_local.col(k)));
+                    x.hi = x.hi.filter(|h| kept(*h));
+                }
+                o.place_textures();
+            }
+        }
+        self.tex_at = (self.doc_no, sc.objects.iter().map(|o| o.xform).collect());
+    }
+
     fn refresh(&mut self) {
+        self.mat_keyed();
         self.update_doc();
         // What a click changed puts the document's status text up over the button's help: real
         // duck, Next Keyframe clicked, reads "Mesh 2" / "1243 polygons" with the pointer still on
         // the button (real/kk4 s2). REBORN_HELP_STAYS: the help stays, as before.
-        self.ws.help_under = !reborn_core::envflag::flag("REBORN_HELP_STAYS");
+        // Not while an edit tool is held (real/gr3 s6).
+        // Nor while a menu or the background's colour dialog is up (real/cp11 s1..s16).
+        // Nor behind another dialog: "Sky&Fog Options..." stays while the one its menu opened is up
+        // (real/lg8 s5..s15, uc8 s3).
+        let held = (self.popup.is_some() && native_popup() || self.back_color.is_some() || self.form.is_some()) && !reborn_core::envflag::flag("REBORN_COLORDLG_FREE");
+        self.ws.help_under = !held && !self.tool_drag && !self.cam_held && self.guide_hold.is_none() && !reborn_core::envflag::flag("REBORN_HELP_STAYS");
         if let Some(w) = &self.window {
             w.request_redraw();
         }
@@ -3023,11 +3939,12 @@ impl App {
     /// Click in the document: select what's under the cursor; with `add` (shift) toggle it in the
     /// selection instead.
     fn pick_add(&mut self, x: i32, y: i32, add: bool, rect: bool) {
+        self.wake();
         let Some(scene) = &self.scene_data else { return };
         let (dx, dy, dw, dh) = doc_rect();
         let (u, v) = ((x - dx) as f32 / dw as f32 * 2.0 - 1.0, 1.0 - (y - dy) as f32 / dh as f32 * 2.0);
         let ray = scene.camera.ray(u, v, dw as f32 / dh as f32);
-        let mut surf = scene.intersect(&ray);
+        let mut surf = selcam::pick_surface(scene, &ray);
         // In Solo mode what is not shown cannot be clicked: real duck with only a new sphere
         // shown, a click at (700, 400), on the hidden skull, deselects (real/sp12 s4).
         // REBORN_SOLO_PICKALL: everything can, as before.
@@ -3036,12 +3953,16 @@ impl App {
             let mut only = scene.clone();
             let keep: Vec<usize> = (0..scene.objects.len()).filter(|i| shown.contains(i)).collect();
             only.objects = keep.iter().map(|&i| scene.objects[i].clone()).collect();
-            surf = only.intersect(&ray).map(|mut h| {
+            surf = selcam::pick_surface(&only, &ray).map(|mut h| {
                 h.obj = keep[h.obj];
                 h
             });
         }
         let mut hit = surf.map(|h| h.obj);
+        if !add && self.camera_hit(&ray).is_some_and(|t| surf.map_or(true, |h| t < h.t)) {
+            self.select_camera();
+            return;
+        }
         // A group is picked by its bounding box: real arrangingobjectscompleted, a click at screen
         // (760, 590), inside the umbrella group's box but 6 pixels off the pole and over the
         // terrain, selects the umbrella group. The nearest of the box and the surface under the
@@ -3132,6 +4053,14 @@ impl App {
                     lit = Some(k);
                 }
             }
+            // One in a group gives the group (real calypso, a click on a cone light of Group 7:
+            // real/hg2 s1). REBORN_GROUPLIGHT_ALONE: the light, as before.
+            if let Some(i) = lit.and_then(|k| self.light_file.get(k).copied().flatten()).and_then(|b| self.light_group_member(b)).filter(|_| !reborn_core::envflag::flag("REBORN_GROUPLIGHT_ALONE")) {
+                self.set_selection(vec![i]);
+                self.rendered = false;
+                self.refresh();
+                return;
+            }
             if let Some(k) = lit {
                 self.select_light(k);
                 self.rendered = false;
@@ -3176,12 +4105,13 @@ impl App {
             let pr = reborn_core::wire::Projector::new(&scene.camera, dw as usize, dh as usize).with_near(st.near.max(st.near_rel * scene.camera.position.length()));
             let (x0, x1, y0, y1) = (sx.min(ex), sx.max(ex), sy.min(ey), sy.max(ey));
             for (i, o) in scene.objects.iter().enumerate() {
-                if self.obj_flags.get(&i).is_some_and(|f| f[0]) {
+                // Hidden ones are drawn and can be picked (real/au1, hs1).
+                if reborn_core::envflag::flag("REBORN_HIDDEN_NOWIRE") && self.obj_flags.get(&i).is_some_and(|f| f[0]) {
                     continue;
                 }
                 // The centre is the middle of the object's box (the skull's pivot lies 6 units
                 // under it and would project to y 805, outside every rectangle that selected it).
-                let c = match reborn_core::wire::selection_box_with(scene, &[i], &self.as_box, &[]) {
+                let c = match reborn_core::wire::selection_box_with(scene, &[i], &self.as_box, &[], &[]) {
                     Some(b) => b.iter().copied().sum::<Vec3>() / 8.0,
                     None => o.xform.map_or(Vec3::ZERO, |x| x.origin),
                 };
@@ -3210,7 +4140,9 @@ impl App {
             }
             sel = cur;
         }
-        self.set_selection(sel);
+        if !(std::mem::take(&mut self.marquee_keep) && sel.is_empty()) {
+            self.set_selection(sel);
+        }
         self.rendered = false;
         self.refresh();
     }
@@ -3224,6 +4156,10 @@ impl App {
     /// REBORN_NOSLABMENU: a press makes the plane at once.
     /// A plane icon clicked (let go before its menu opened): see the release handler.
     fn plane_click(&mut self, name: &str) {
+        if name == "image mode" {
+            self.palette_action(name, 0, 0, false);
+            return;
+        }
         if (self.ws.alt || self.modifiers.alt_key()) && !reborn_core::envflag::flag("REBORN_NOALTSLAB") {
             self.create(&name.replace(" plane", " slab"));
         } else {
@@ -3231,7 +4167,20 @@ impl App {
         }
     }
 
+    /// Image Mode held for the system's double click time (0x40e8f6): the menu of the wireframe's
+    /// renderers, menu 0xcd (real/im1). Ours has the one.
+    const RENDERERS: [&'static str; 5] = ["Default Wireframe", "-", "OpenGL", "Sree3D", "Direct3D"];
+
     fn plane_menu(&mut self, name: &str, x: i32, y: i32) {
+        if name == "image mode" {
+            self.popup = Some(("renderer".into(), Self::RENDERERS.map(String::from).to_vec(), x, y));
+            self.popup_ticks = vec![0];
+            self.popup_sub = None;
+            if let Some(w) = &self.window {
+                w.request_redraw();
+            }
+            return;
+        }
         self.popup = Some((format!("plane kind {name}"), vec!["Surface".into(), "Volume".into()], x, y));
         self.popup_ticks.clear();
         self.popup_sub = None;
@@ -3260,6 +4209,7 @@ impl App {
     }
 
     fn create(&mut self, name: &str) -> bool {
+        let new_wears = self.default_material();
         use reborn_core::glam::{Mat3, Vec3};
         use reborn_core::scene::{Object, Shape, Xform};
         // "Volume" from a plane icon's menu (`plane_menu`): the original makes a C3dSlab where
@@ -3289,6 +4239,16 @@ impl App {
             if !reborn_core::envflag::flag("REBORN_LIGHT_KEEPSEL") {
                 self.set_selection(Vec::new());
             }
+            // Numbered by the count of its kind, as objects are (`new_name`).
+            // REBORN_COPYNAME_MAX: one more than the lights of that name, as before.
+            let counted = (!reborn_core::envflag::flag("REBORN_COPYNAME_MAX")).then(|| {
+                self.new_name(match name {
+                    "radial light" => "Radial Light",
+                    "spotlight" => "Spotlight",
+                    "square spotlight" => "Square Spotlight",
+                    _ => "Parallel Light",
+                })
+            });
             let scene = self.scene_data.as_mut().unwrap();
             // Bryce places new lights above the origin, white, intensity 5.
             // Spotlights start pointing straight down, as in Bryce.
@@ -3343,9 +4303,16 @@ impl App {
                 reborn_core::scene::LightKind::SquareSpot => "Square Spotlight",
                 reborn_core::scene::LightKind::Parallel => "Parallel Light",
             };
-            let lname = if reborn_core::envflag::flag("REBORN_LIGHT_NONAME") { String::new() } else { format!("{label} {}", scene.lights.iter().filter(|l| l.name.starts_with(label)).count() + 1) };
-            scene.light_made.push((scene.lights.len(), scene.objects.len()));
+            let lname = if reborn_core::envflag::flag("REBORN_LIGHT_NONAME") { String::new() } else if let Some(n) = counted { n } else { format!("{label} {}", scene.lights.iter().filter(|l| l.name.starts_with(label)).count() + 1) };
+            scene.light_made.push((scene.lights.len(), usize::MAX));
             scene.lights.push(reborn_core::scene::Light { moved: None, relit: false, name: lname, off: false, no_shadow: false, position: Vec3::new(0.0, y, 0.0), color: Vec3::ONE, intensity: if parallel.is_some() && !reborn_core::scene::parallel_columns() { 0.5 } else { 5.0 }, cone, parallel, softness: 0.0, falloff: new_falloff, gel: None, visible: None, apex: if sq_apex { Some(Vec3::new(0.0, y + 1.0, 0.0)) } else { new_apex }, mat: None, mat_frame: if sq_apex { (Mat3::from_diagonal(Vec3::splat(2.0)), Vec3::new(0.0, y, 0.0)) } else { (reborn_core::glam::Mat3::IDENTITY, Vec3::ZERO) }, wire: None, wire_hidden: false, kind, edge: [0.0; 2] });
+            // What a new spotlight or parallel light turns to the thing it tracks is its beam, the
+            // axis down (word 0x14000040: real/spot_s, na5), a round one its z axis like an object.
+            // REBORN_LIGHT_AXISZ: z for all, as before.
+            if kind != reborn_core::scene::LightKind::Radial && !reborn_core::envflag::flag("REBORN_LIGHT_AXISZ") {
+                let k = self.scene_data.as_ref().map_or(0, |s| s.lights.len()) - 1;
+                self.light_la.insert(k, tabs::LinkAnim::from_file(&reborn_core::links::ObjLink { word: 0x1400_0040, ..Default::default() }));
+            }
             self.rendered = false;
             self.refresh();
             return true;
@@ -3535,6 +4502,8 @@ impl App {
         // cone 4 long lying along z, 1 across. Before, each was the plain shape scaled
         // (2, 1, 2) or (2, 4, 2) ((4, 2, 2) for the cubes) and the tuboid a thin torus.
         // REBORN_NEW_OLDSHAPES: as before.
+        let (pw, ph) = PICT_SHAPE.with(|s| s.get());
+        let (pw, ph) = ((pw / ph).max(1.0), (ph / pw).max(1.0));
         let exact: Option<([[f32; 3]; 3], f32)> = if reborn_core::envflag::flag("REBORN_NEW_OLDSHAPES") {
             None
         } else {
@@ -3563,6 +4532,9 @@ impl App {
                 "ground plane" => Some((d(0.8, 1.0, 0.8), 1.0 / 1024.0)),
                 "2d Hdisk" | "2d Hface" => Some((d(1.0, 1.0, 1.0), 0.25)),
                 "2d Vdisk" | "2d Vface" => Some(([[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]], 1.0)),
+                // The picture's face stands too, 2 along its shorter side and as much more along the
+                // other as the picture (0x41be80).
+                "2d pict" => Some(([[pw as f32, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, ph as f32, 0.0]], 1.0)),
                 _ => None,
             }
         };
@@ -3623,6 +4595,7 @@ impl App {
                 "squashed sphere" => Some([1.0, 0.0, 0.0, 0.0, 4.0 * E, -1.0, 0.0, 0.5, 2.0 * E]),
                 "squashed cone" => Some([0.5, 0.0, 0.0, 0.0, 8.0 * E, -2.0, 0.0, 0.5, 2.0 * E]),
                 "2d Vdisk" | "2d Vface" => Some([1.0, 0.0, 0.0, 0.0, 4.0 * E, -1.0, 0.0, 1.0, 4.0 * E]),
+                "2d pict" => Some([pw, 0.0, 0.0, 0.0, 4.0 * E, -1.0, 0.0, ph, 4.0 * E * ph]),
                 "tuboid" => Some([E, 0.25, 0.0, -2.0, 8.0 * E, 0.0, -0.0, 0.0, 0.25]),
                 "torus" => Some([0.25, 0.0, 0.0, 0.0, E, -0.25, 0.0, 0.25, E]),
                 // (real/ns_sph2: a new sphere, centre (0, 1, 0).)
@@ -3678,11 +4651,27 @@ impl App {
         // Sphere 2 deleted, the next is "Sphere 3" and the one after "Sphere 4" (real/keyind2 s3,
         // real/names1). REBORN_NAME_COUNT: one more than the objects of that name, as before.
         let n = {
+            // 0x41d710, 0x575cb0: a count for each kind, nothing when a document is opened but one
+            // plane (its own ground), goes up by one, and the number then goes on while the list
+            // the object is put into has the name. Convert Object's list holds the new ones alone,
+            // so the duck's skull made a sphere is "Sphere 1" beside the other Sphere 1 (real/cs3
+            // s7). REBORN_NAME_SEEN: never below a number given before, as before.
             let mut seq = NAME_SEQ.lock().unwrap();
-            let e = seq.entry(label.to_string()).or_insert(0);
-            let n = if reborn_core::envflag::flag("REBORN_NAME_COUNT") { n } else { n.max(*e + 1) };
-            *e = n;
-            n
+            let e = seq.entry(label.to_string()).or_insert(usize::from(label == "Plane" && !reborn_core::envflag::flag("REBORN_NAME_SEEN")));
+            if reborn_core::envflag::flag("REBORN_NAME_COUNT") || reborn_core::envflag::flag("REBORN_NAME_SEEN") {
+                let n = if reborn_core::envflag::flag("REBORN_NAME_COUNT") { n } else { n.max(*e + 1) };
+                *e = n;
+                n
+            } else {
+                *e += 1;
+                let mut n = *e;
+                if !CONVERTING.load(std::sync::atomic::Ordering::Relaxed) {
+                    while { let s = format!("{label} {n}"); scene.objects.iter().any(|o| o.name == s) } {
+                        n += 1;
+                    }
+                }
+                n
+            }
         };
         let at = if self.prefs.create_in_view && !matches!(shape, Shape::Plane { .. }) && !slab {
             let c = &scene.camera;
@@ -3693,14 +4682,14 @@ impl App {
             Vec3::new(0.0, y, 0.0)
         };
         let at = at + stone_at.map_or(Vec3::ZERO, |a| Vec3::new(a.x, 0.0, a.z));
-        scene.objects.push(Object {
+        scene.push_object(Object {
             csg: None, name: format!("{label} {n}"),
             shape,
             // Bryce's default material: the lab dumps of new Create-palette objects (real/labcyl,
             // labcube2: the selection's material 0.498 grey, diffusion 1, ambience 0.1965, white
             // colours) carry the same values as the lab floor (matlab::MatLab::lab_floor).
             // REBORN_NEWMAT_MATTE keeps the earlier matte 0.5.
-            material: if reborn_core::envflag::flag("REBORN_NEWMAT_MATTE") { reborn_core::material::Material::matte(Vec3::splat(0.5)) } else { matlab::MatLab::lab_default() },
+            material: if reborn_core::envflag::flag("REBORN_NEWMAT_MATTE") { reborn_core::material::Material::matte(Vec3::splat(0.5)) } else { new_wears },
             xform: Xform::from_world(
                 if let Some(m) = exact_m {
                     m
@@ -3729,7 +4718,7 @@ impl App {
             // lie over the duck's paper, solving real's pixels for the line colour gives 85.1
             // in each channel (quartiles 84.7..86.2, about 1,500 pixels a channel; real/sp10
             // s8). REBORN_NEW_WIRE90: no colour, as before.
-            light_box: false, wire: stone_at.map(|_| [126, 0, 57]).or((!reborn_core::envflag::flag("REBORN_NEW_WIRE90")).then_some([85, 85, 85])),
+            light_box: false, unrendered: false, wire: stone_at.map(|_| [126, 0, 57]).or((!reborn_core::envflag::flag("REBORN_NEW_WIRE90")).then_some([85, 85, 85])),
         });
         // A new stone wears a random material from Bryce's Rocks&Stones.mat library: two real stones
         // in one session (real/labstone, labstone3 lab dumps) carried the textures "Stormy19" and
@@ -3849,9 +4838,14 @@ impl App {
                 }
             }
         }
-        self.selected = Some(scene.objects.len() - 1);
+        let i = scene.objects.len() - 1;
+        self.selected = Some(i);
         self.also.clear();
         self.pad();
+        // The default is no longer the lab's grey: it goes on with its textures and keys.
+        if let Some(m) = self.def_mat.clone().filter(|_| preset_from.is_none() && !reborn_core::envflag::flag("REBORN_DEFMAT_FIXED")) {
+            self.put_whole(&[i], &m);
+        }
         self.rendered = false;
         self.refresh();
         true
@@ -3862,7 +4856,11 @@ impl App {
     /// vertical drags on the y arrows is not split out yet).
     /// Sky & Fog palette thumbnails: drag right/up to raise the value (fog: x intensity, y height);
     /// the sun control turns the sun about the vertical and horizontal axes.
+    /// REBORN_SKYPAL_OLD: these rates; `drag_sky_palette` has the original's.
     fn drag_sky(&mut self, el: &str, dx: i32, dy: i32) -> bool {
+        if let Some(done) = self.drag_sky_palette(el, dx, dy) {
+            return done;
+        }
         let Some(scene) = &mut self.scene_data else { return false };
         let sky = &mut scene.sky;
         match el {
@@ -3905,7 +4903,9 @@ impl App {
             // Bryce 3D.exe's own formulas (Sky::thumb_states); the state counts come from the ixim lists.
             let (pals, tabs) = (&self.ws.palettes, &self.ws.tabs);
             let count = |n: &str| pals.iter().map(|p| &p.ui).chain(tabs.iter()).flat_map(|u| u.elements.iter()).find(|e| e.name == n && !e.states.is_empty()).map_or(21, |e| e.states.len());
-            for (n, s) in sky.thumb_states(count) {
+            // The palette's own numbers where it has them: they run ahead of the scene in a drag.
+            let states = self.sky_state.pal.as_ref().map(|p| reborn_core::sky::Sky::thumbs(p.env, &count)).unwrap_or_else(|| sky.thumb_states(&count));
+            for (n, s) in states {
                 self.ws.states.insert(n.to_string(), s);
             }
         }
@@ -3939,17 +4939,27 @@ impl App {
     fn drag_edit(&mut self, el: &str, dx: i32, dy: i32, part: usize, both: bool) -> bool {
         use reborn_core::glam::{Mat3, Vec3};
         use reborn_core::scene::Xform;
-        if !matches!(el, "resize" | "rotate" | "reposition") {
+        if !matches!(el, "resize" | "rotate" | "reposition" | "unit") {
             return false;
         }
         // Locked objects (Attributes) don't move.
-        let sel: Vec<usize> = self.sel_all().into_iter().filter(|i| !self.obj_flags.get(i).is_some_and(|f| f[1])).collect();
+        self.edited = true;
+        let sel = self.movable();
         // The boxes of whole groups in the selection (wire-only objects) take the same change as
         // their members; they stayed as the file had them (see obj_move). REBORN_DRAG_STATICBOX:
         // left as they are.
         let nobj = self.scene_data.as_ref().map_or(0, |s| s.objects.len());
-        let boxes: Vec<usize> = if reborn_core::envflag::flag("REBORN_DRAG_STATICBOX") { Vec::new() } else { self.wire_sel().into_iter().filter(|&i| i >= nobj).map(|i| i - nobj).collect() };
+        let boxes: Vec<usize> = if reborn_core::envflag::flag("REBORN_DRAG_STATICBOX") { Vec::new() } else { self.wire_sel().into_iter().filter(|&i| i >= nobj).map(|i| i - nobj).filter(|&k| !self.box_locked(k)).collect() };
         let lit = self.lights_edited();
+        let first = self.scene_data.as_ref().map_or(0, |s| s.wire_only.len().saturating_sub(s.group_boxes));
+        let whole: Vec<(u32, usize)> = if reborn_core::envflag::flag("REBORN_EDIT_MEMBERS") {
+            Vec::new()
+        } else {
+            self.selected_file_groups().into_iter().filter_map(|g| Some((g, first + self.box_chains.iter().position(|c| c.len() == 1 && c[0] == g)?))).collect()
+        };
+        if part >= 1 && !reborn_core::envflag::flag("REBORN_EDIT_NOSPACE") {
+            return self.drag_tool(el, dx, part, both, sel, boxes, lit, whole, first);
+        }
         let Some(scene) = &mut self.scene_data else { return false };
         // A light's matrix over the unit cube its box is drawn round (`wire::light_frame`), and centre.
         let lplace = |l: &reborn_core::scene::Light| {
@@ -3966,7 +4976,18 @@ impl App {
             return false;
         }
         // Several objects turn and scale about their common centre.
-        let c = sel.iter().map(|&i| place(&scene.objects[i]).1).chain(lit.iter().map(|&k| lplace(&scene.lights[k]).1)).sum::<Vec3>() / (sel.len() + lit.len()) as f32;
+        // A group selected whole counts once, with its own place: real's umbrella (Group 4),
+        // resized, keeps its record's offset (real/gr3). REBORN_EDIT_MEMBERS: its members' places.
+        let chains = &self.file_chains;
+        let own: Vec<(u32, Vec3)> = whole.iter().filter_map(|&(g, k)| Some((g, scene.wire_only.get(k)?.xform?.origin))).collect();
+        let at: Vec<Vec3> = sel
+            .iter()
+            .filter(|&&i| !chains.get(i).and_then(|c| c.first()).is_some_and(|g| own.iter().any(|o| o.0 == *g)))
+            .map(|&i| place(&scene.objects[i]).1)
+            .chain(own.iter().map(|o| o.1))
+            .chain(lit.iter().map(|&k| lplace(&scene.lights[k]).1))
+            .collect();
+        let c = at.iter().sum::<Vec3>() / at.len() as f32;
         let cam = scene.camera.clone();
         let acc = self.edit_acc;
         self.edit_acc += dx;
@@ -4059,6 +5080,229 @@ impl App {
         true
     }
 
+    /// The three tools as the original has them (press loops 0x431ad0 resize, 0x4321a0 rotate,
+    /// 0x4328c0 reposition; the selection's own handlers 0x5f0a90, 0x5f0380, 0x5f0270). Each
+    /// object, light or whole group is changed by itself:
+    /// - The space is one setting for the three tools (the document's word 0x4dc, menu 0x4134c4):
+    ///   0 the world's axes, the one it starts with, 1 the object's own, 2 the camera's.
+    /// - Resize (0x60e990, 0x60f950): the size at the press times 1 + 0.01 a pixel, never under
+    ///   0.01 units, about a point of the object's box, the world's box in world and camera space
+    ///   and its own in object space: the middle for the cube (state 1), the far face for a handle,
+    ///   the near one with Ctrl; with Alt, and for what rides a path, the object's origin.
+    /// - Rotate (0x60e5d0, 0x60e350): about the object's origin, half a degree a pixel, with Alt
+    ///   0.000845 radians, with Shift 45 degrees every 64 pixels.
+    /// - Reposition (0x60e180): 0.1 units a pixel.
+    ///
+    /// REBORN_EDIT_NOSPACE: the menu's space ignored, several objects about their common centre.
+    #[allow(clippy::too_many_arguments)]
+    fn drag_tool(&mut self, el: &str, dx: i32, part: usize, alt: bool, sel: Vec<usize>, boxes: Vec<usize>, lit: Vec<usize>, whole: Vec<(u32, usize)>, first: usize) -> bool {
+        use reborn_core::glam::{Mat3, Vec3};
+        use reborn_core::scene::{Object, Shape, Xform};
+        let (ctrl, shift) = (self.modifiers.control_key(), self.modifiers.shift_key());
+        let riders: Vec<usize> = if el == "reposition" { sel.iter().copied().filter(|&i| self.rides(i)).collect() } else { Vec::new() };
+        let mut along = Vec::new();
+        let Some(scene) = &mut self.scene_data else { return false };
+        let sel: Vec<usize> = sel.into_iter().filter(|&i| i < scene.objects.len()).collect();
+        if sel.is_empty() && lit.is_empty() {
+            return false;
+        }
+        let place = |o: &Object| o.xform.as_ref().map_or((Mat3::IDENTITY, Vec3::ZERO), |x| (x.to_local.inverse(), x.origin));
+        let lplace = |l: &reborn_core::scene::Light| {
+            let (m, c) = reborn_core::wire::light_record(l);
+            (if matches!(l.kind, reborn_core::scene::LightKind::Radial | reborn_core::scene::LightKind::Spot) { m * 2.0 } else { m }, c)
+        };
+        let acc = self.edit_acc;
+        self.edit_acc += dx;
+        if el != "resize" || acc == 0 || self.edit_press.at != (sel.len(), boxes.len(), lit.len()) {
+            let chains = &self.file_chains;
+            let mut units: Vec<EditUnit> = whole
+                .iter()
+                .filter_map(|&(_, k)| {
+                    let b = scene.wire_only.get(k)?;
+                    let (m, t) = place(b);
+                    let own = match &b.shape {
+                        Shape::Cube { min, max } => (*min, *max),
+                        _ => (Vec3::splat(-0.5), Vec3::splat(0.5)),
+                    };
+                    let world = (0..8)
+                        .map(|c| m * Vec3::new(if c & 1 == 0 { own.0.x } else { own.1.x }, if c & 2 == 0 { own.0.y } else { own.1.y }, if c & 4 == 0 { own.0.z } else { own.1.z }) + t)
+                        .fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |a, p| (a.0.min(p), a.1.max(p)));
+                    Some(EditUnit { m, t, origin: t, own, world })
+                })
+                .collect();
+            let group = |c: Option<&Vec<u32>>| c.and_then(|c| c.first()).and_then(|g| whole.iter().filter(|w| scene.wire_only.get(w.1).is_some()).position(|w| w.0 == *g));
+            let mut objs = Vec::new();
+            for &i in &sel {
+                let (m, t) = place(&scene.objects[i]);
+                let u = group(chains.get(i)).unwrap_or_else(|| {
+                    let own = match &scene.objects[i].shape {
+                        Shape::Cube { min, max } if min.x > -1000.0 => (*min, *max),
+                        Shape::Cube { min, max } => (Vec3::new(-5.0, min.y, -5.0), Vec3::new(5.0, max.y, 5.0)),
+                        Shape::Plane { y } => (Vec3::new(-5.0, *y, -5.0), Vec3::new(5.0, *y, 5.0)),
+                        Shape::Sphere { center, radius } => (*center - *radius, *center + *radius),
+                        _ => Self::local_box_of(&scene.objects[i], true),
+                    };
+                    units.push(EditUnit { m, t, origin: scene.origin_of(i).unwrap_or(t), own, world: fit_box(scene, None, Some((&[i], &[]))).unwrap_or((t, t)) });
+                    units.len() - 1
+                });
+                objs.push((u, m, t));
+            }
+            let bx = boxes.iter().filter(|&&k| k < scene.wire_only.len()).map(|&k| {
+                let (m, t) = place(&scene.wire_only[k]);
+                (k.checked_sub(first).and_then(|j| group(self.box_chains.get(j))), k, m, t)
+            }).collect();
+            let mut lights = Vec::new();
+            for &k in &lit {
+                let (m, t) = lplace(&scene.lights[k]);
+                units.push(EditUnit { m, t, origin: t, own: (Vec3::splat(-0.5), Vec3::splat(0.5)), world: fit_box(scene, None, Some((&[], &[k]))).unwrap_or((t, t)) });
+                lights.push((units.len() - 1, m, t));
+            }
+            self.edit_press = EditPress { at: (sel.len(), boxes.len(), lit.len()), units, objs, boxes: bx, lights };
+        }
+        let fwd = (scene.camera.target - scene.camera.position).normalize_or_zero();
+        let right = scene.camera.up.unwrap_or(Vec3::Y).cross(fwd).normalize_or_zero();
+        let cam = Mat3::from_cols(right, fwd.cross(right), fwd);
+        let space = self.opts.space[0];
+        // Each one's change: a matrix about a point, and a move.
+        let mut acts: Vec<(Mat3, Vec3, Vec3)> = self
+            .edit_press
+            .units
+            .iter()
+            .map(|u| {
+                let own = Mat3::from_cols(u.m.x_axis.normalize_or_zero(), u.m.y_axis.normalize_or_zero(), u.m.z_axis.normalize_or_zero());
+                let axes = match space {
+                    0 => own,
+                    2 => cam,
+                    _ => Mat3::IDENTITY,
+                };
+                match el {
+                    "resize" => {
+                        let (lo, hi) = if space == 0 { u.own } else { u.world };
+                        let d = u.m * (u.own.1 - u.own.0);
+                        let least = |d: f32| if d.abs() < 1e-10 { None } else { Some((0.01 / d).min(1.0)) };
+                        let total = 1.0 + 0.01 * (acc + dx) as f32;
+                        let mut p = (lo + hi) * 0.5;
+                        let (mut k, mut k3) = (total, Vec3::ONE);
+                        if part == 1 {
+                            k = k.max(least(d.min_element()).unwrap_or(0.01));
+                            k3 = Vec3::splat(k);
+                        } else {
+                            // States 2..7: x+, x-, z+, z-, y+, y-.
+                            let (axis, plus) = ([0, 0, 2, 2, 1, 1][(part - 2).min(5)], part % 2 == 0);
+                            k = k.max(least(d[axis]).unwrap_or(1.0));
+                            k3[axis] = k;
+                            p[axis] = if plus != ctrl { lo[axis] } else { hi[axis] };
+                        }
+                        let p = if alt { u.origin } else if space == 0 { u.m * p + u.t } else { p };
+                        // The three stretches one after the other (0x60e780).
+                        let s = (0..3).fold(Mat3::IDENTITY, |m, a| {
+                            let v = axes.col(a);
+                            (Mat3::IDENTITY + Mat3::from_cols(v * v.x, v * v.y, v * v.z) * (k3[a] - 1.0)) * m
+                        });
+                        (s, p, Vec3::ZERO)
+                    }
+                    "rotate" => {
+                        // States 1..3: the rings about y, x and z; a drag to the right reads
+                        // +Y, -X, -Z in Object Attributes (real/ed4, ed5, ed6).
+                        let a = if shift {
+                            if (acc + dx) / 64 == acc / 64 { 0.0 } else { std::f32::consts::FRAC_PI_4.copysign(dx as f32) }
+                        } else if alt {
+                            dx as f32 * 0.000_845_33
+                        } else {
+                            dx as f32 * 0.008_726_64
+                        };
+                        let (v, a) = [(axes.y_axis, a), (axes.x_axis, -a), (axes.z_axis, -a)][(part - 1).min(2)];
+                        (if a == 0.0 || v == Vec3::ZERO { Mat3::IDENTITY } else { Mat3::from_axis_angle(v, a) }, u.origin, Vec3::ZERO)
+                    }
+                    // States 1..6: the arrows x+, x-, y+, y-, z+, z-. A drag to the right moves along
+                    // + whichever end is taken: the X- arrow 30 px right reads origin X 30.72, a
+                    // tenth of a unit a pixel (real/ed7; the double at 0x621f60).
+                    _ => (Mat3::IDENTITY, u.t, axes.col(((part - 1) / 2).min(2)) * (dx as f32 * 0.1)),
+                }
+            })
+            .collect();
+        // Rotate says how far it has come (0x5f0380; real/sp1 s6, sp3 s14).
+        // REBORN_NOROTATETEXT: the tool's name, as before.
+        if el == "rotate" && dx != 0 && !reborn_core::envflag::flag("REBORN_NOROTATETEXT") {
+            let px = acc + dx;
+            let a = if shift { (px / 64) as f32 * std::f32::consts::FRAC_PI_4 } else if alt { px as f32 * 0.000_845_33 } else { px as f32 * 0.008_726_64 };
+            let (axis, way) = [("Y", 57.295_78), ("X", -57.295_78), ("Z", -57.295_78f32)][(part - 1).min(2)];
+            self.ws.readout = Some(vec![format!("16Rotate {} {axis}", ["Object", "World", "Camera"][space.min(2)]), format!("10{:.2}", a * way)]);
+        }
+        if el == "unit" {
+            // The = key (0x571720): each side of the own box 2 units (one of none keeps its
+            // scale), no turn, no shear, then the box's middle goes to the nearest multiple of 2
+            // on each axis (0x571830; real/ky1 s11).
+            acts = self
+                .edit_press
+                .units
+                .iter()
+                .map(|u| {
+                    let (side, mid) = (u.own.1 - u.own.0, (u.own.1 + u.own.0) * 0.5);
+                    let had = [u.m.x_axis.length(), u.m.y_axis.length(), u.m.z_axis.length()];
+                    let k = Vec3::from_array(std::array::from_fn(|a| if (side[a] * had[a]).abs() < 1e-10 { had[a] } else { 2.0 / side[a] }));
+                    let r = Mat3::from_diagonal(k) * u.m.inverse();
+                    // The sides change about the middle, the turn is about the origin.
+                    let (own, mid0) = (Mat3::from_cols(u.m.x_axis.normalize_or_zero(), u.m.y_axis.normalize_or_zero(), u.m.z_axis.normalize_or_zero()), u.m * mid + u.t);
+                    let c = u.origin + own.inverse() * (mid0 - u.origin);
+                    let snap = |v: f32| {
+                        let r = v % 2.0;
+                        if r.abs() < 1e-4 { v } else if r.abs() < 1.0 { v - r } else { v - r + 2.0f32.copysign(r) }
+                    };
+                    let to = Vec3::new(snap(c.x), snap(c.y), snap(c.z));
+                    let now = r * (mid0 - u.origin) + u.origin;
+                    if r.is_finite() { (r, u.origin, to - now) } else { (Mat3::IDENTITY, u.t, Vec3::ZERO) }
+                })
+                .collect();
+        }
+        let put = |u: usize, m: Mat3, t: Vec3| {
+            let (r, p, d) = acts[u];
+            (r * m, p + r * (t - p) + d)
+        };
+        let before: Vec<(Mat3, Vec3)> = sel.iter().map(|&i| place(&scene.objects[i])).collect();
+        for (&i, &(u, m, t)) in sel.iter().zip(&self.edit_press.objs) {
+            if riders.contains(&i) {
+                along.push((i, dx as f64 * 0.005));
+                continue;
+            }
+            let (m, t) = put(u, m, t);
+            if let Some(x) = Xform::from_world(m, t) {
+                scene.objects[i].xform = Some(x);
+            }
+        }
+        for &(u, k, m, t) in &self.edit_press.boxes {
+            let (Some(u), Some(b)) = (u, scene.wire_only.get_mut(k)) else { continue };
+            let (m, t) = put(u, m, t);
+            if let Some(x) = Xform::from_world(m, t) {
+                b.xform = Some(x);
+            }
+        }
+        let moved: Vec<(usize, Mat3, Vec3)> = lit
+            .iter()
+            .zip(&self.edit_press.lights)
+            .map(|(&k, &(u, m, t))| {
+                let (m2, t2) = put(u, m, t);
+                (k, m2 * lplace(&scene.lights[k]).0.inverse(), t2)
+            })
+            .collect();
+        for (k, d, t) in moved {
+            self.edit_light(k, d, t);
+        }
+        for (i, ds) in along {
+            self.ride_on(i, ds);
+        }
+        // Linked children follow their parents.
+        for (k, &i) in sel.iter().enumerate() {
+            let Some(x) = self.scene_data.as_ref().and_then(|s| s.objects.get(i)?.xform) else { continue };
+            let (m0, t0) = before[k];
+            self.propagate(i, m0, t0, x.to_local.inverse(), x.origin, 0);
+        }
+        self.apply_links();
+        self.rendered = false;
+        self.refresh();
+        true
+    }
+
     /// Bryce 3D.exe 0x409410: the camera controls are off in the orthographic views (its view
     /// indexes 2..7, ours 1..6) and in camera view when the camera tracks an object.
     fn camera_controls_off(&self) -> bool {
@@ -4071,27 +5315,36 @@ impl App {
     /// (set by 0x418160): Trackball, the centre of the box around every object (0x416d90);
     /// Center to Selection, the centre of the selection's box (0x416af0); Tripod, the camera
     /// itself, at half the angle. Free keeps the pivot the camera has: its record's second
-    /// translation, which is the camera's own place when the first is zero (duck); a free
-    /// camera with an offset pivot turns in place here, which is not matched.
+    /// translation, which is the camera's own place when the first is zero (duck); that is
+    /// `Camera::pivot`.
     fn trackball_pivot(&self) -> (Option<reborn_core::glam::Vec3>, f32) {
         use reborn_core::glam::Vec3;
         let Some(sc) = &self.scene_data else { return (None, 0.01) };
-        let centre = |ids: &mut dyn Iterator<Item = usize>| -> Option<Vec3> {
-            let (mut a, mut b) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
-            for i in ids {
-                let Some(o) = sc.objects.get(i) else { continue };
-                let (lo, hi) = Self::world_box(o);
-                a = a.min(lo);
-                b = b.max(hi);
+        // Read with gdb at 0x416d90 (real/pv3, the bouncing ball scene): the boxes are the ones the
+        // Motion Lab fits, and the middle, (0, 2.1454, 4.4874), is the pivot the file is saved with.
+        // REBORN_CAMCTL_ONEMODE: each object's own bounds, lights left out.
+        let old = reborn_core::envflag::flag("REBORN_CAMCTL_ONEMODE");
+        let centre = |ids: Option<(&[usize], &[usize])>| -> Option<Vec3> {
+            if old {
+                let all: Vec<usize> = (0..sc.objects.len()).collect();
+                let ids = ids.map_or(&all[..], |i| i.0);
+                return ids.iter().filter_map(|&i| sc.objects.get(i)).map(Self::world_box).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))).map(|(a, b)| (a + b) * 0.5);
             }
-            (a.is_finite() && b.is_finite()).then(|| (a + b) * 0.5)
+            // The sun counts, as a box of -1..1 at the middle of the world (real/pv3, pv4).
+            let one = Vec3::splat(if ids.is_none() { 1.0 } else { f32::NEG_INFINITY });
+            fit_box(sc, None, ids).map(|(a, b)| (a.min(-one) + b.max(one)) * 0.5)
         };
-        match self.cam_mode {
-            0 => (centre(&mut (0..sc.objects.len())), 0.01),
-            1 => (centre(&mut self.sel_all().into_iter()).or_else(|| centre(&mut (0..sc.objects.len()))), 0.01),
+        match self.cam_mode() {
+            0 => (centre(None), 0.01),
+            1 => (centre(Some((&self.sel_all(), &self.lights_selected()))).or_else(|| centre(None)), 0.01),
             2 => (None, 0.005),
-            _ => (None, 0.01),
+            _ => (sc.camera.pivot.filter(|_| !reborn_core::envflag::flag("REBORN_CAMCTL_ONEMODE")), 0.01),
         }
+    }
+
+    /// The trackball mode of the camera shown.
+    fn cam_mode(&self) -> usize {
+        self.cam_modes[self.director as usize]
     }
 
     /// A camera control's drag as the original's loop passes it on (Bryce 3D.exe
@@ -4130,6 +5383,26 @@ impl App {
         // target's distance, both the other way round).
         let old = reborn_core::envflag::flag("REBORN_CAMCTL_OLD");
         let (pivot, turn) = self.trackball_pivot();
+        // REBORN_CAMCTL_FOVOLD: the field of view a quarter degree a pixel, the bank without Alt,
+        // the fly through control a drag, as before.
+        let old_buttons = old || reborn_core::envflag::flag("REBORN_CAMCTL_FOVOLD");
+        let alt = self.modifiers.alt_key() && !old_buttons;
+        if el == "fly through control" && !old_buttons {
+            return;
+        }
+        if dx == 0.0 && dy == 0.0 || el == "pan" && reborn_core::envflag::flag("REBORN_NOPANBUTTON") {
+            return;
+        }
+        // REBORN_CAMDRAG_FULL: the whole wireframe while it is held, as before.
+        self.cam_held = (self.drag.is_some() || self.space_tool.is_some()) && !reborn_core::envflag::flag("REBORN_CAMDRAG_FULL");
+        // The original's loop takes one step a poll and draws in between; ours has every movement
+        // the mouse reports, so in the window it is held to one step in 30 ms.
+        if el == "field of view button" && !old_buttons && self.window.is_some() {
+            if self.fov_step.is_some_and(|t| t.elapsed().as_millis() < 30) {
+                return;
+            }
+            self.fov_step = Some(std::time::Instant::now());
+        }
         let Some(scene) = &mut self.scene_data else { return };
         let cam = &mut scene.camera;
         let fwd = (cam.target - cam.position).normalize();
@@ -4144,16 +5417,24 @@ impl App {
         // enters. real/tball agrees on the directions (duck: XZ dragged right slides the scene
         // right, XY dragged down slides it down, YZ dragged right backs the camera off).
         let step = 0.02;
+        // The axes are the camera's own, its bank with them (real/cmbx: banked 0.6, 9 right and 4
+        // down on the XY cross move it 0.1034 to its left and 0.1677 up, and not 0.18 and 0.08).
+        // REBORN_CAMCTL_NOBANK: the level camera's, as before.
+        let (right0, up0) = (right, up);
+        let up = cam.up.filter(|_| !old && !reborn_core::envflag::flag("REBORN_CAMCTL_NOBANK")).map_or(up, |u| fwd.cross(u.cross(fwd)).normalize());
+        let right = up.cross(fwd);
         match el {
             "trackball control" if !old => {
                 // 0x415d3f: yaw += k dx, pitch += k dy with k = 0.01 (0x6217a8), 0.005 in tripod
                 // mode (0x6217a0), no clamp; 0x52e6d0 rebuilds the camera's matrix and keeps its
                 // pivot, so the whole camera turns about that point (see trackball_pivot).
                 let p = pivot.unwrap_or(cam.position);
-                let rot = Mat3::from_rotation_y(dx * turn) * Mat3::from_axis_angle(right, dy * turn);
+                let rot = Mat3::from_rotation_y(dx * turn) * Mat3::from_axis_angle(right0, dy * turn);
                 let (off, dir) = (cam.position - p, cam.target - cam.position);
                 cam.position = p + rot * off;
                 cam.target = cam.position + rot * dir;
+                // The press leaves the pivot it used in the camera (real/cmt).
+                cam.pivot = pivot;
                 if let Some(u) = cam.up {
                     cam.up = Some(rot * u);
                 }
@@ -4161,23 +5442,39 @@ impl App {
             "trackball control" => {
                 // Orbit the camera around its target.
                 let off = cam.position - cam.target;
-                let rot = Mat3::from_rotation_y(-dx * 0.01) * Mat3::from_axis_angle(right, -dy * 0.01);
+                let rot = Mat3::from_rotation_y(-dx * 0.01) * Mat3::from_axis_angle(right0, -dy * 0.01);
                 cam.position = cam.target + rot * off;
             }
             "camera XY control" => {
                 let d = if old { right * (dx * k * 0.05) - up * (dy * k * 0.05) } else { up * (dy * step) - right * (dx * step) };
                 cam.position += d;
+                cam.pivot = cam.pivot.map(|p| p + d);
                 cam.target += d;
             }
             "camera XZ control" => {
                 let d = if old { right * (dx * k * 0.05) - fwd * (dy * k * 0.05) } else { fwd * (dy * step) - right * (dx * step) };
                 cam.position += d;
+                cam.pivot = cam.pivot.map(|p| p + d);
                 cam.target += d;
             }
+            // With Alt the camera is put level (real/cmbka: the bank 0.06 is 0 again).
+            "banking button" if alt => cam.up = None,
             "banking button" => {
-                // Bank: roll the camera's up vector about the view direction.
-                let u = cam.up.unwrap_or(up);
-                cam.up = Some(Mat3::from_axis_angle(fwd, dx * 0.01) * u);
+                // 0x41675e: the bank grows by 0.01 a pixel to the right, and the camera's up leans to
+                // its right by that much (real/cmbk: 6 pixels give the bank 0.06, 0 pixels off;
+                // REBORN_CAMCTL_FOVOLD: to the left, as before).
+                let u = cam.up.unwrap_or(up0);
+                cam.up = Some(Mat3::from_axis_angle(fwd, if old_buttons { dx * 0.01 } else { -dx * 0.01 }) * u);
+            }
+            // 0x416835: one step a poll, 5 % wider for a move to the right below 179 degrees, 5 %
+            // narrower otherwise above 1 degree; with Alt 60 degrees (0x3ff0c152382d7a79, 1.0472).
+            "field of view button" if alt => cam.fov_deg = 60.0,
+            "field of view button" if !old_buttons => {
+                if dx > 0.0 && cam.fov_deg < 178.995 {
+                    cam.fov_deg *= 1.05;
+                } else if dx <= 0.0 && cam.fov_deg > 0.99997 {
+                    cam.fov_deg *= 0.95;
+                }
             }
             "field of view button" => {
                 cam.fov_deg = (cam.fov_deg + dx * 0.25).clamp(1.0, 179.0);
@@ -4190,9 +5487,19 @@ impl App {
                 cam.position += d;
                 cam.target = cam.position + rot * off;
             }
+            // 0x4114e0, the hand by the document: the view's 2D pan (+0xb48, +0xb50) by a hundredth a
+            // pixel, 0 with Alt (real/wd4: 29 left and 20 up slide a 640x480 view 185.6 and 96).
+            "pan" => {
+                let f = |v: f64, d: f32| if alt { 0.0 } else { v + d as f64 * 0.01 };
+                if let Some(h) = &mut cam.hi {
+                    h.pan = (f(h.pan.0, dx), f(h.pan.1, dy));
+                }
+                cam.pan = (f(cam.pan.0 as f64, dx) as f32, f(cam.pan.1 as f64, dy) as f32);
+            }
             "camera YZ control" => {
                 let d = if old { fwd * (dx * k * 0.05) - Vec3::Y * (dy * k * 0.05) } else { up * (dy * step) - fwd * (dx * step) };
                 cam.position += d;
+                cam.pivot = cam.pivot.map(|p| p + d);
                 cam.target += d;
             }
             _ => return,
@@ -4203,7 +5510,7 @@ impl App {
 
     /// The view shown: self.view, or 7 for Director's View.
     fn view_shown(&self) -> usize {
-        if self.view == 0 && self.director { 7 } else { self.view.min(6) }
+        if self.flyaround.is_some() || (self.view == 0 && self.director) { 7 } else { self.view.min(6) }
     }
 
     /// Show a view: 0 camera, 1..6 the orthographic ones (see next_view), 7 Director's View.
@@ -4227,6 +5534,7 @@ impl App {
                         eprintln!("view camera {} {} {:?} {} / other {} {} {:?} {}", sc.camera.position, sc.camera.target, sc.camera.up, sc.camera.fov_deg, o.position, o.target, o.up, o.fov_deg);
                     }
                     self.director = want;
+                    self.camera_hidden = self.hides_camera(!want);
                     self.doc_camera = None;
                     self.rendered = false;
                     self.refresh();
@@ -4242,6 +5550,11 @@ impl App {
         }
     }
 
+    /// Whether the camera is hidden after a view switch, `into` its own view or out of it.
+    fn hides_camera(&self, into: bool) -> bool {
+        into || (self.camera_hidden && reborn_core::envflag::flag("REBORN_DIRCAM_ALWAYS"))
+    }
+
     /// Switch between the camera and the director (the other perspective view).
     fn set_director(&mut self, want: bool) {
         if want == self.director || reborn_core::envflag::flag("REBORN_NODIRECTOR") {
@@ -4250,6 +5563,8 @@ impl App {
         if let (Some(sc), Some(other)) = (self.scene_data.as_mut(), self.other_cam.take()) {
             self.other_cam = Some(std::mem::replace(&mut sc.camera, other));
             self.director = want;
+            // Back in the camera's own view it is not drawn (0x42ef6a sets the bit so).
+            self.camera_hidden = self.hides_camera(!want);
             self.doc_camera = None;
             self.rendered = false;
             self.refresh();
@@ -4269,6 +5584,9 @@ impl App {
         if !old && self.view == 0 && self.director {
             self.set_director(false);
             return;
+        }
+        if self.view == 0 && self.scene_data.is_some() {
+            self.camera_hidden = self.hides_camera(false);
         }
         let Some(scene) = &mut self.scene_data else { return };
         if self.doc_camera.is_none() {
@@ -4493,6 +5811,8 @@ impl App {
                 }
             }
         }
+        *self.added_blocks.borrow_mut() = (added.clone(), added_lights.clone());
+        let mut in_new_group: std::collections::HashSet<usize> = Default::default();
         // Groups made in Bryce Reborn: each becomes a C3dGroupType with its own object list. Only
         // top-level members can move into one (objects already in a file group stay where they are).
         {
@@ -4502,14 +5822,23 @@ impl App {
             let mut gn = 1;
             for g in ids {
                 let idx: Vec<usize> = (0..n).filter(|&i| self.groups.get(i) == Some(&g)).collect();
-                let blocks: Vec<Option<u32>> = idx
-                    .iter()
-                    .map(|&i| match links[i] {
-                        Some(k) => sources.get(k).cloned().flatten().filter(|s| s.group.is_none()).map(|s| s.block),
-                        None => added.iter().find(|(j, _)| *j == i).map(|(_, ib)| *ib),
-                    })
-                    .collect();
-                if idx.len() < 2 || blocks.iter().any(|b| b.is_none()) {
+                // A file group wholly inside goes in as itself, and an object linked to another
+                // comes out of it (`br3write::make_group`; real/gn1).
+                // REBORN_GROUP_TOPONLY: a group with either in it was not saved, as before.
+                let top_only = reborn_core::envflag::flag("REBORN_GROUP_TOPONLY");
+                let whole = |i: usize| (!top_only).then(|| self.file_chains.get(i)?.iter().copied().find(|g| self.group_names.contains_key(g) && (0..n).all(|j| idx.contains(&j) || self.is_glow(j) || !self.file_chains.get(j).is_some_and(|c| c.contains(g))))).flatten();
+                let mut blocks: Vec<Option<u32>> = Vec::new();
+                for &i in &idx {
+                    let b = match (whole(i).filter(|_| !fresh), links[i]) {
+                        (Some(g), _) => w.instances().get("C3dGroupType").and_then(|v| v.iter().find(|x| x.ptr == g).map(|x| x.ib)),
+                        (_, Some(k)) => sources.get(k).cloned().flatten().filter(|s| !top_only || s.group.is_none()).map(|s| s.block),
+                        _ => added.iter().find(|(j, _)| *j == i).map(|(_, ib)| *ib),
+                    };
+                    if b.is_none() || !blocks.contains(&b) {
+                        blocks.push(b);
+                    }
+                }
+                if blocks.len() < 2 || blocks.iter().any(|b| b.is_none()) {
                     eprintln!("bryce-reborn: group of {} objects not saved (a member is already in a group from the file)", idx.len());
                     continue;
                 }
@@ -4518,12 +5847,28 @@ impl App {
                     gn += 1;
                 }
                 let blocks: Vec<u32> = blocks.into_iter().flatten().collect();
-                if reborn_core::br3write::make_group(&mut w, Some(&library), &format!("Group {gn}"), &blocks).is_none() {
-                    eprintln!("bryce-reborn: couldn't write a group (no group in the file or library to copy)");
+                let box_ = idx.iter().map(|&i| Self::world_box_of(&scene.objects[i], true)).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
+                let centre = box_.map(|(a, b)| ((a + b) * 0.5).as_dvec3().to_array()).filter(|_| !reborn_core::envflag::flag("REBORN_GROUP_TEMPLATEPOSE"));
+                match reborn_core::br3write::make_group(&mut w, Some(&library), &format!("Group {gn}"), &blocks, centre) {
+                    // Selected whole, it is saved as its own bit, like a file's (real/gn1).
+                    Some(gib) => {
+                        let sel = self.sel_all();
+                        let whole = idx.iter().all(|i| sel.contains(i)) && !reborn_core::envflag::flag("REBORN_NOGROUPSEL");
+                        let mut d = w.block(gib).to_vec();
+                        if br3::group_selected_bit(&d).is_some_and(|b| b != whole) {
+                            br3::put_group_selected_bit(&mut d, whole);
+                            w.put_block(gib, &d);
+                        }
+                        if whole {
+                            in_new_group.extend(idx.iter().copied());
+                        }
+                    }
+                    None => eprintln!("bryce-reborn: couldn't write a group (no group in the file or library to copy)"),
                 }
                 gn += 1;
             }
         }
+        self.write_links(&mut w, &library, &added, &added_lights, &links, &sources, fresh);
         // New terrains (copies, replicas, new terrain objects): write their own grid into the copied record.
         for &(i, ib) in &added {
             if let (reborn_core::scene::Shape::Terrain(t), None) = (&scene.objects[i].shape, std::env::var_os("REBORN_NOHFREC")) {
@@ -4540,6 +5885,11 @@ impl App {
                 if m.primitive == Some("stone") {
                     let old = w.block(ib).to_vec();
                     if let Some(rec) = br3::record_endian(&old).and_then(|le| br3::stone_record(&old, le, m)) {
+                        w.put_block(ib, &rec);
+                    }
+                } else if m.primitive.is_none() {
+                    let old = w.block(ib).to_vec();
+                    if let Some(rec) = br3::record_endian(&old).and_then(|le| br3::mesh_record(&old, le, m)) {
                         w.put_block(ib, &rec);
                     }
                 }
@@ -4645,7 +5995,14 @@ impl App {
                 }
             }
         }
-        let mut out = br3::save_edits(&data, &srcs, placed.as_deref().unwrap_or(&scene.objects), posed);
+        // One that tracks another keeps its own turn's keys (`ObjKeys::set_some`).
+        let mut to_write = srcs.clone();
+        for (i, s) in to_write.iter_mut().enumerate() {
+            if let (Some(s), true, false) = (s, self.obj_la.get(&i).is_some_and(|la| la.track != reborn_core::links::Link::None), follow::old_links()) {
+                s.orient = None;
+            }
+        }
+        let mut out = br3::save_edits(&data, &to_write, placed.as_deref().unwrap_or(&scene.objects), posed, &self.object_parents());
         // A new object still as it was made gets the original's own split: all of its shape
         // in the first matrix, the second the identity, the centre in full precision.
         // REBORN_NEWREC_M2: the template's first matrix and the rest in the second, as before.
@@ -4674,10 +6031,57 @@ impl App {
         // A file's light that was moved, turned or resized here goes back with its new place
         // (real saves it: real/lm1, real/lm4). REBORN_LIGHT_NOEDIT: only its selection is saved.
         if let (false, false, Ok(comp)) = (fresh, reborn_core::envflag::flag("REBORN_LIGHT_NOEDIT"), br3::Composite::parse(out.clone())) {
-            for (k, l) in scene.lights.iter().enumerate() {
+            for (k, l) in scene.lights.iter().enumerate().filter(|_| !self.lights_linked()) {
                 let (Some(e), Some(b)) = (l.moved, self.light_file.get(k).copied().flatten()) else { continue };
                 let (Some((off, len)), Some(j)) = (comp.block_range(b), imp.light_blocks.iter().position(|&i| i == b)) else { continue };
                 br3::save_light_place(&mut out, off, len, &imp.light_tracks[j], reborn_core::wire::light_record(&imp.scene.lights[j]), e);
+            }
+        }
+        // With lights linked to something, their place in the file as it now stands is what counts:
+        // one that only went along with its parent is right already.
+        if let (true, Ok(now), Ok(comp)) = (self.lights_linked(), if posed { br3::import_at(out.clone(), Some(self.time)) } else { br3::import(out.clone()) }, br3::Composite::parse(out.clone())) {
+            let mut moved_on = false;
+            for (k, l) in scene.lights.iter().enumerate() {
+                let Some(b) = self.light_file.get(k).copied().flatten().filter(|_| !fresh).or_else(|| added_lights.iter().find(|a| a.0 == k).map(|a| a.1)) else { continue };
+                let comp2;
+                let comp = if moved_on {
+                    let Ok(c) = br3::Composite::parse(out.clone()) else { break };
+                    comp2 = c;
+                    &comp2
+                } else {
+                    &comp
+                };
+                let (Some((off, len)), Some(j)) = (comp.block_range(b), now.light_blocks.iter().position(|&i| i == b)) else { continue };
+                let (is, want) = (reborn_core::wire::light_record(&now.scene.lights[j]), reborn_core::wire::light_record(l));
+                let s = want.0.to_cols_array().iter().fold(1e-6f32, |a, v| a.max(v.abs()));
+                if is.0.abs_diff_eq(want.0, 1e-4 * s) && (is.1 - want.1).length() <= 1e-4 * (1.0 + want.1.length()) || is.0.determinant().abs() < 1e-12 {
+                    continue;
+                }
+                let d = want.0 * is.0.inverse();
+                // As `commit_lights` has it, with a key at this time; one that tracks something
+                // is turned in its record only. REBORN_LIGHT_NOKEYS: into the keys it has.
+                if !reborn_core::envflag::flag("REBORN_LIGHT_NOKEYS") && !bake::off() {
+                    let tracks = self.light_la.get(&k).is_some_and(|v| v.track != reborn_core::links::Link::None);
+                    let still = (is.1 - want.1).length() <= 1e-4 * (1.0 + want.1.length());
+                    let new = reborn_core::br3write::Writer::new(out.clone()).and_then(|mut w| {
+                        let v = want.1 - is.1;
+                        let fresh = self.fresh.contains(&b);
+                        if !tracks {
+                            return bake::move_light(&mut w, b, self.time, d, want.1 - d * is.1, fresh).then(|| w.serialize());
+                        }
+                        if !still && !bake::move_light(&mut w, b, self.time, Mat3::IDENTITY, v, fresh) {
+                            return None;
+                        }
+                        let f = reborn_core::br3write::frame_of(&w, reborn_core::br3write::ptr_of(&w, b)?);
+                        reborn_core::objkeys::turn_record(&mut w, b, f.0.inverse() * want.0.as_dmat3()).then(|| w.serialize())
+                    });
+                    if let Some(new) = new {
+                        out = new;
+                        moved_on = true;
+                        continue;
+                    }
+                }
+                br3::save_light_place(&mut out, off, len, &now.light_tracks[j], is, (d, want.1 - d * is.1));
             }
         }
         let edits: Vec<_> = edits_old.iter().map(|(i, m)| (*i, m, &scene.objects[*i].material)).collect();
@@ -4710,7 +6114,7 @@ impl App {
             let sel = self.sel_all();
             for (i, s) in srcs.iter().enumerate() {
                 if let Some(s) = s {
-                    let in_group = self.file_chains.get(i).and_then(|c| c.first()).is_some_and(|g| sel_groups.contains(g));
+                    let in_group = self.file_chains.get(i).and_then(|c| c.first()).is_some_and(|g| sel_groups.contains(g)) || in_new_group.contains(&i);
                     br3::put_selected_bit(&mut out, s.record, s.le, sel.contains(&i) && !in_group);
                 }
             }
@@ -4720,6 +6124,14 @@ impl App {
             for (i, s) in srcs.iter().enumerate() {
                 if let Some(s) = s {
                     br3::put_locked_bits(&mut out, s.record, s.le, self.obj_flags.get(&i).is_some_and(|f| f[1]));
+                }
+            }
+        }
+        if !reborn_core::envflag::flag("REBORN_NOFILETICKS") {
+            for (i, s) in srcs.iter().enumerate() {
+                let f = self.obj_flags.get(&i).copied().unwrap_or_default();
+                if let (Some(s), Some(o)) = (s, scene.objects.get(i)) {
+                    br3::put_display_bits(&mut out, s.record, s.le, f[0] || o.unrendered, self.as_box.contains(&i), f[3]);
                 }
             }
         }
@@ -4742,10 +6154,14 @@ impl App {
                 d.aa = (o[0].min(2) + 1 != self.doc_aa || self.aa_set).then_some(self.doc_aa.saturating_sub(1));
                 d.report = (o[2] == 0 && self.report_time).then_some(true);
             }
+            if let Some((_, _, f)) = imp.scene.screen_render.filter(|_| !reborn_core::envflag::flag("REBORN_BALLS_OLD")) {
+                d.fast = ((f & 0x4000 != 0) != self.opts.fast).then_some(self.opts.fast);
+                d.textures = ((f & 0x200 != 0) != self.nano_textures).then_some(self.nano_textures);
+            }
             if let Some(a) = imp.anim {
-                let end = if (a[4] - a[0]).abs() < 1e-3 { self.anim[0] } else { a[4].min(self.anim[0]) };
+                let end = if (a[4] - a[0]).abs() < 1e-3 { self.anim[0] as f32 } else { a[4].min(self.anim[0] as f32) };
                 let range = self.work_range.map_or([a[3].min(end), end], |r| [r.0 as f32, r.1 as f32]);
-                for (i, v) in [self.anim[0], self.anim[1], self.time as f32, range[0], range[1]].into_iter().enumerate() {
+                for (i, v) in [self.anim[0] as f32, self.anim[1] as f32, self.time as f32, range[0], range[1]].into_iter().enumerate() {
                     d.anim[i] = (v != a[i] && !(i == 1 && a[1] <= 0.0)).then_some(v);
                 }
             }
@@ -4753,9 +6169,42 @@ impl App {
                 br3::save_doc(&mut out, &d);
             }
         }
+        // The cameras, their view and the trackball's mode.
+        if !reborn_core::envflag::flag("REBORN_NOCAMSAVE") {
+            if let Some(mut w) = reborn_core::br3write::Writer::new(out.clone()) {
+                let was = w.serialize();
+                self.write_cameras(&mut w, imp.view_ptrs, fresh);
+                // The bit is on the camera shown and on no other (real/cmt, cmdv, cmtv).
+                let shown = self.view_shown();
+                let file = imp.saved_side.map_or(if imp.in_director { 7 } else { 0 }, |k| SIDE_VIEWS[k]);
+                for (k, &p) in imp.side_ptrs.iter().enumerate().filter(|_| shown != file) {
+                    if let Some(b) = p.and_then(|p| reborn_core::br3write::block_of(&w, p)) {
+                        reborn_core::camsave::write_view(&mut w, b, false, Some(shown == SIDE_VIEWS[k]), None);
+                    }
+                }
+                for k in 0..2 {
+                    if let Some(b) = imp.view_ptrs[k].and_then(|p| reborn_core::br3write::block_of(&w, p)) {
+                        let view = (shown != file).then_some(shown == [0, 7][k]);
+                        reborn_core::camsave::write_checks(&mut w, b, self.cam_checks[k]);
+                        if k == 0 && !reborn_core::envflag::flag("REBORN_NOCAMPICK") {
+                            reborn_core::camsave::write_selected(&mut w, b, self.sel_cam);
+                        }
+                        if k == 0 && shown == file && self.camera_hidden != imp.camera_hidden {
+                            reborn_core::camsave::write_drawn(&mut w, b, self.camera_hidden);
+                        }
+                        reborn_core::camsave::write_view(&mut w, b, k == 0, view, (fresh || self.cam_modes[k] != self.cam_mode_file[k]).then_some(self.cam_modes[k]));
+                    }
+                }
+                self.write_view_dots(&mut w, imp.view_ptrs, &imp.side_ptrs);
+                let now = w.serialize();
+                if now != was {
+                    out = now;
+                }
+            }
+        }
         // The objects' own keys go into their tracks last: a longer track moves what follows it.
         // REBORN_NOKEYSAVE: not saved, as before.
-        if self.keys.values().any(|k| k.animated()) && !reborn_core::envflag::flag("REBORN_NOKEYSAVE") {
+        if self.keys.values().any(|k| k.to_save()) && !reborn_core::envflag::flag("REBORN_NOKEYSAVE") {
             if let Some(mut w) = reborn_core::br3write::Writer::new(out.clone()) {
                 for (&i, ks) in &self.keys {
                     let Some(s) = srcs.get(i).and_then(|s| s.as_ref()) else { continue };
@@ -4765,10 +6214,22 @@ impl App {
                     }
                     let made = if new {
                         let Some(x) = placed.as_deref().unwrap_or(&scene.objects)[i].xform else { continue };
-                        Some((x.to_local.inverse(), s.k, matches!(scene.objects[i].shape, reborn_core::scene::Shape::Terrain(_)), self.time))
+                        let m = x.to_local.inverse();
+                        let m = self.group_of(i).filter(|_| !follow::old_links()).map_or(m, |g| g.0.inverse() * m);
+                        Some((m, s.k, matches!(scene.objects[i].shape, reborn_core::scene::Shape::Terrain(_)), self.time))
                     } else {
                         None
                     };
+                    // In a group made here its keys go into the group's own frame.
+                    let grouped = self.groups.get(i).is_some_and(|g| *g != 0) && !reborn_core::envflag::flag("REBORN_GROUP_TEMPLATEPOSE");
+                    let mut ks = ks.clone();
+                    if !reborn_core::envflag::flag("REBORN_NOPLAYMODE") {
+                        ks.set_play(self.obj_la.get(&i).map_or(0, |v| v.play_word()));
+                    }
+                    if let (true, Some(p)) = (grouped, reborn_core::br3write::ptr_of(&w, s.block)) {
+                        let f = reborn_core::br3write::frame_of(&w, p);
+                        ks.regroup(None, Some((f.0.as_mat3(), f.1.as_vec3())));
+                    }
                     if !ks.write(&mut w, s.block, made) {
                         eprintln!("bryce-reborn: {}: its keys could not be saved", scene.objects[i].name);
                     }
@@ -4776,11 +6237,13 @@ impl App {
                 out = w.serialize();
             }
         }
+        self.pose_saved(&mut out);
         Some((path, out))
     }
 
     fn save(&mut self) -> Option<std::path::PathBuf> {
         self.commit_keys(false);
+        self.commit_cameras();
         let (path, out) = self.scene_bytes()?;
         let p = std::path::Path::new(&path);
         let dest = p.with_file_name(format!("{} (Bryce Reborn).br3", p.file_stem()?.to_string_lossy()));
@@ -4892,9 +6355,12 @@ impl App {
             "ndoc" if !reborn_core::envflag::flag("REBORN_NEWDOC_NOPROMPT") && self.ask_save("ndoc2") => {}
             "rndr" | "crnd" => {
                 self.rendered = true;
+                self.patch.veiled = false;
                 MENU_RENDER.store(true, std::sync::atomic::Ordering::Relaxed);
                 WANT_REPORT.store(true, std::sync::atomic::Ordering::Relaxed);
-                self.render_doc();
+                if !self.patch_only() {
+                    self.render_doc();
+                }
                 if let Some(w) = &self.window {
                     w.request_redraw();
                 }
@@ -4906,6 +6372,7 @@ impl App {
             "ugrp" => self.group_selected(false),
             "sela" => {
                 let n = self.scene_data.as_ref().map_or(0, |s| s.objects.len());
+                let first = self.first_selected();
                 // The session's lights too: real duck with two new radial lights reads "6
                 // objects" / "2836 polygons" and has both red (real/ml1 s7).
                 // REBORN_SELA_NOLIGHTS: the objects only, as before.
@@ -4913,23 +6380,52 @@ impl App {
                 let ls: Vec<usize> = if reborn_core::envflag::flag("REBORN_SELA_NOLIGHTS") { Vec::new() } else { (0..nl).filter(|&k| self.light_pos.get(k).copied().flatten().is_some()).collect() };
                 if ls.is_empty() {
                     self.set_selection((0..n).collect());
-                    self.refresh();
                 } else {
                     self.select_mixed((0..n).collect(), ls);
                 }
+                // The paths as well (real/tq5). REBORN_SELA_NOPATHS: not, as before.
+                if !reborn_core::envflag::flag("REBORN_SELA_NOPATHS") {
+                    self.add_paths((0..self.path_lines.len()).collect());
+                }
+                self.sel_first = first;
+                self.refresh();
             }
             "desa" => {
+                // With the picture up, its part goes too (0x42d0e3).
+                if self.rendered {
+                    self.patch_hide();
+                }
                 self.set_selection(Vec::new());
                 self.refresh();
             }
             "invs" => {
                 let n = self.scene_data.as_ref().map_or(0, |s| s.objects.len());
                 let cur = self.sel_all();
-                self.set_selection((0..n).filter(|i| !cur.contains(i)).collect());
+                // The lights and paths too, as Select All has them. REBORN_INVERT_OBJECTS: the
+                // objects only, as before.
+                let all = !reborn_core::envflag::flag("REBORN_INVERT_OBJECTS");
+                let (lit, paths) = (self.lights_selected(), self.paths_selected());
+                let nl = self.scene_data.as_ref().map_or(0, |s| s.lights.len());
+                let ls: Vec<usize> = (0..nl).filter(|k| all && !lit.contains(k) && self.light_pos.get(*k).copied().flatten().is_some()).collect();
+                let ps: Vec<usize> = (0..self.path_lines.len()).filter(|k| all && !paths.contains(k)).collect();
+                let objs: Vec<usize> = (0..n).filter(|i| !cur.contains(i)).collect();
+                if ls.is_empty() {
+                    self.set_selection(objs);
+                } else {
+                    self.set_selection(Vec::new());
+                    self.select_mixed(objs, ls);
+                }
+                self.add_paths(ps);
                 self.refresh();
             }
             "edit" => {
-                self.open_tedit();
+                // A light has its own editor, as with the Edit tool (real/lh6 s2).
+                // REBORN_EDIT_NOLIGHT: nothing, as before.
+                // Of several lights the first, and what is done goes on them all (real/nc1).
+                match self.lights_selected().first().copied().filter(|_| self.selected.is_none() && !reborn_core::envflag::flag("REBORN_EDIT_NOLIGHT")) {
+                    Some(k) => self.open_lightlab(k),
+                    None => self.open_tedit(),
+                }
                 if let Some(w) = &self.window {
                     w.request_redraw();
                 }
@@ -4944,7 +6440,13 @@ impl App {
                 }
             }
             "mrnd" => {
-                self.render_animation(320, 240);
+                // Its dialog (real/mk11 s2). REBORN_MOVIE_PNGS: straight away, numbered pictures of
+                // 320 x 240, as before.
+                if reborn_core::envflag::flag("REBORN_MOVIE_PNGS") {
+                    self.render_animation(320, 240);
+                } else {
+                    self.open_movie();
+                }
             }
             "attr" => {
                 self.open_attrs();
@@ -5006,6 +6508,9 @@ impl App {
                             f.owner = Some(("check aa".into(), vec!["check aa normal".into(), "check aa fine".into()]));
                         }
                         f.labels.push(("doc title".into(), title));
+                        if !reborn_core::envflag::flag("REBORN_DSET_ATOK") {
+                            f.sizes = RENDER_RES.to_vec();
+                        }
                         f.focus(0);
                     }
                     f.actions = (0..DOC_PRESETS.len()).map(|k| format!("doc size{k}")).collect();
@@ -5014,35 +6519,44 @@ impl App {
             }
             "aset" => {
                 let (d, fps) = (self.anim[0].max(0.0), self.anim[1].max(1.0));
-                let ((c, cn), (dd, dn)) = (aset_split(self.time as f32, fps), aset_split(d, fps));
+                let ((c, cn), (dd, dn)) = (aset_split(self.time, fps), aset_split(d, fps));
                 // The "Current" menu's three times; the working range defaults to the whole
                 // animation (real duck: Working Range Low reads 0).
-                let (lo, hi) = self.work_range.unwrap_or((0.0, d as f64));
-                self.aset_vals = [self.time, lo, hi];
-                self.aset_mode = 0;
+                let (lo, hi) = self.work_range.unwrap_or((0.0, d));
+                self.aset_vals = [c, aset_split(lo, fps).0, aset_split(hi, fps).0];
+                // The menu keeps its choice from the last time (real/wr1 s14, wr2 s14).
+                if reborn_core::envflag::flag("REBORN_ASET_RANGE_KEEP") {
+                    self.aset_mode = 0;
+                }
+                let (c, cn) = [(c, cn), aset_split(lo, fps), aset_split(hi, fps)][self.aset_mode.min(2)];
                 let f: Vec<(&str, f32)> = vec![
                     ("text cur hour", c[0]), ("text cur minute", c[1]), ("text cur second", c[2]), ("text cur frame", c[3]),
+                    ("text cur number", cn), ("text fps", fps as f32),
                     ("text dur hour", dd[0]), ("text dur minute", dd[1]), ("text dur second", dd[2]), ("text dur frame", dd[3]),
-                    ("text fps", fps), ("text cur number", cn), ("text dur number", dn),
+                    ("text dur number", dn),
                 ];
                 let modes = ["check once", "check repeat", "check pendulum"];
                 let tf = self.time_frames;
                 // Real Animation Setup on duck and oldcanyon opens with "Extend or Clip" set;
                 // REBORN_ASET_SCALE keeps the old "Scale" default.
-                let scale = reborn_core::envflag::flag("REBORN_ASET_SCALE");
+                let scale = self.aset_scale || reborn_core::envflag::flag("REBORN_ASET_SCALE");
                 self.form = form::Form::open(&self.bryce, "edittime.dat", &f, &[("check once", self.play_mode == 0), ("check repeat", self.play_mode == 1), ("check pendulum", self.play_mode == 2), ("check time", !tf), ("check frames", tf), ("check scale", scale), ("check crop", !scale)], &[&modes, &["check time", "check frames"], &["check scale", "check crop"]]).map(|mut f| {
                     // "text mode" names the display mode; clicking it switches SMPTE / frames.
                     // Real capture (duck, oldcanyon): the label reads "Current" in its ixtx style.
-                    let cur = if reborn_core::envflag::flag("REBORN_FORM_OLD") { if tf { "Frames" } else { "SMPTE" } } else { "Current" };
+                    let cur = if reborn_core::envflag::flag("REBORN_FORM_OLD") { if tf { "Frames" } else { "SMPTE" } } else { ["Current", "Low", "High"][self.aset_mode.min(2)] };
                     f.labels.push(("text mode".into(), cur.into()));
                     f.actions.push("text mode".into());
+                    f.tie(&[("text cur", Some("text cur number")), ("text dur", Some("text dur number"))], Some("text fps"), fps);
                     (cmd.to_string(), f)
                 });
             }
             "mrep" => {
                 if self.selected.is_some() {
-                    let f = [("quanity", 3.0), ("offset x", 1.0), ("offset y", 0.0), ("offset z", 0.0), ("rotate x", 0.0), ("rotate y", 0.0), ("rotate z", 0.0), ("scale x", 100.0), ("scale y", 100.0), ("scale z", 100.0)];
-                    self.form = form::Form::open(&self.bryce, "replicate.dat", &f, &[("scale translation check", false)], &[]).map(|f| (cmd.to_string(), f));
+                    let f = [("quanity", 1.0), ("offset x", 0.0), ("offset y", 0.0), ("offset z", 0.0), ("rotate x", 0.0), ("rotate y", 0.0), ("rotate z", 0.0), ("scale x", 100.0), ("scale y", 100.0), ("scale z", 100.0)];
+                    // White between the title and the backdrop (real/mk2 s2: the 9 rows under the title bar).
+                    // REBORN_REPL_GREY: the grey of the other dialogs, as before.
+                    let paper = if reborn_core::envflag::flag("REBORN_REPL_GREY") { [200, 200, 200, 255] } else { [255; 4] };
+                    self.form = form::Form::open_on(&self.bryce, "replicate.dat", &f, &[("scale translation check", false)], &[], &[], paper).map(|f| (cmd.to_string(), f));
                 }
             }
             "pref" => {
@@ -5064,23 +6578,36 @@ impl App {
                 if let Some(mut l) = objlib::ObjLib::load(&self.bryce, kind) {
                     // With objects selected the preview shows them (real/oadd).
                     if !reborn_core::envflag::flag("REBORN_OBJLIB_NOSELPREV") {
-                        l.current = self.scene_data.as_ref().and_then(|sc| objlib::selection_preview(kind, sc, &self.sel_all()));
+                        l.current = self.scene_data.as_ref().and_then(|sc| {
+                            let (objs, light) = self.first_things();
+                            objlib::selection_preview(kind, sc, &objs, light)
+                        });
+                    }
+                    // Texture Gels: the light being edited. REBORN_LL_LIBBALL: the ball, as before.
+                    if let Some((_, ll)) = self.lightlab.as_ref().filter(|_| !reborn_core::envflag::flag("REBORN_LL_LIBBALL")) {
+                        let kept = self.lib_mat.as_ref().filter(|_| !reborn_core::envflag::flag("REBORN_LIB_FORGETS"));
+                        l.current = Some(ll.in_library(kept));
+                    } else if let Some(m) = self.matlab.as_ref().filter(|_| !reborn_core::envflag::flag("REBORN_LIB_FORGETS")) {
+                        // From the Materials Lab: what is being edited (0x4b6b3e).
+                        l.current = Some(objlib::material_preview(&m.material()));
+                        self.lib_mat = Some(m.rec.clone());
                     }
                     let fonts = &self.ws.fonts;
-                    self.form = l.open(&self.bryce, &|f, s, z| fonts.get(f).map_or(s.len() as f32 * z * 0.5, |x| x.width(s, z))).map(|f| (cmd.to_string(), f));
+                    self.form = l.open(&self.bryce, &|f, s, z| objlib::measure(fonts, f, s, z)).map(|f| (cmd.to_string(), f));
                     self.objlib = Some(l);
                 }
             }
             "skylib" => {
                 if let Some(mut l) = skylib::SkyLib::load(&self.bryce) {
                     l.current = self.scene_data.as_ref().map(|sc| skylib::sky_preview(sc));
-                    self.form = l.open(&self.bryce).map(|f| (cmd.to_string(), f));
+                    let fonts = &self.ws.fonts;
+                    self.form = l.open(&self.bryce, &|f, s, z| objlib::measure(fonts, f, s, z)).map(|f| (cmd.to_string(), f));
                     self.skylib = Some(l);
                 }
             }
             "esky" => {
                 let Some(sc) = &self.scene_data else { return true };
-                let s = skyedit::SkyEdit::from_sky(&sc.sky, self.scene.as_deref().map(std::path::Path::new));
+                let s = skyedit::SkyEdit::from_sky(&sc.sky, self.sky_state.pal.as_ref(), self.scene.as_deref().map(std::path::Path::new));
                 self.form = s.open(&self.bryce).map(|f| (cmd.to_string(), f));
                 self.skyedit = Some(s);
             }
@@ -5093,35 +6620,28 @@ impl App {
             "e3dT" => self.open_dte(),
             "e2dP" => {
                 PICT_NEW.store(false, std::sync::atomic::Ordering::Relaxed);
-                // The selection's picture texture, if it has one, starts in the editor.
-                let cur = self.selected.and_then(|i| self.scene_data.as_ref()?.objects.get(i)).and_then(|o| match &o.material.texture {
-                    reborn_core::material::Texture::Picture { pict, .. } => Some((*pict.image).clone()),
-                    _ => None,
-                });
-                self.pictedit = pictedit::PictEdit::open(&self.bryce, cur, &|p| load_image(p));
+                self.open_pictures(None);
             }
             "flya" => {
-                // Flyaround toggles; any click stops it.
-                self.flyaround = match self.flyaround {
-                    Some(_) => None,
-                    None => Some((std::time::Instant::now(), 0.0)),
-                };
+                match self.flyaround {
+                    Some(_) => self.fly_end(false),
+                    None => self.fly_start(),
+                }
+                self.rendered = false;
                 self.update_doc();
                 if let Some(w) = &self.window {
                     w.request_redraw();
                 }
             }
-            "open" | "open2" | "mrge" | "impt" | "pict" | "2dpc" | "gelp" | "tpic" | "pe_pict" | "pe_alpha" | "pe_total" | "pe_list" => {
+            "open" | "open2" | "mrge" | "impt" | "pict" | "gelp" | "tpic" | "pe_pict" | "pe_alpha" | "pe_total" => {
                 let cmd = if cmd == "open2" { "open" } else { cmd };
                 let start = self.scene.as_ref().and_then(|p| std::path::Path::new(p).parent().map(|d| d.to_path_buf())).filter(|d| d.is_dir()).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
                 let (title, exts): (&str, &[&str]) = match cmd {
                     "open" => ("Open Scene", &["br3"]),
                     "mrge" => ("Merge Scene", &["br3"]),
                     "impt" => ("Import Object", &["obj", "dxf"]),
-                    "2dpc" => ("Picture for 2D Face", &["bmp", "png"]),
                     "gelp" => ("Picture Gel", &["bmp", "png"]),
                     "tpic" => ("Terrain Picture Source", &["bmp", "png"]),
-                    "pe_list" => ("Open Picture List (any picture in the folder)", &["bmp", "png"]),
                     c if c.starts_with("pe_") => ("Load Picture", &["bmp", "png"]),
                     _ => ("Open Image", &["bmp", "png"]),
                 };
@@ -5130,52 +6650,74 @@ impl App {
             "copy" | "cut " => {
                 let sel = self.sel_all();
                 if let Some(sc) = &self.scene_data {
-                    let lit = self.lights_edited();
-                    if !sel.is_empty() || !lit.is_empty() {
-                        self.clip = sel.iter().filter_map(|&i| sc.objects.get(i).cloned()).collect();
-                        self.clip_lights = lit.iter().map(|&k| sc.lights[k].clone()).collect();
+                    let _ = sc;
+                    if !sel.is_empty() || !self.lights_edited().is_empty() {
+                        self.clip = self.lift_selected();
                     }
                 }
                 if cmd == "cut " {
+                    self.cutting = true;
+                    self.key_keep = self.key_shown.as_ref().map(|k| k.1);
                     self.delete_selected();
+                    self.cutting = false;
+                    // No status text after it (real/mk10 s2). REBORN_NUDGE_INFO: the counts.
+                    if !reborn_core::envflag::flag("REBORN_NUDGE_INFO") {
+                        self.ws.info = Vec::new();
+                    }
                 }
             }
             "pste" => self.paste(),
             "cpmt" => {
-                if let (Some(sc), Some(i)) = (&self.scene_data, self.selected) {
-                    self.clip_mat = sc.objects.get(i).map(|o| o.material.clone());
+                if let Some(i) = self.selected {
+                    self.clip_mat = self.whole_material(i);
                 }
             }
             "pamt" => {
-                if let Some(m) = self.clip_mat.clone() {
+                // Nothing copied yet: the document's default (0x42cf47).
+                if let Some(m) = self.clip_mat.clone().or_else(|| self.def_mat.clone()).or_else(|| Some(matui::WholeMat::plain(matlab::MatLab::lab_default()))) {
                     self.checkpoint();
-                    for i in self.sel_all() {
-                        if let Some(o) = self.scene_data.as_mut().and_then(|s| s.objects.get_mut(i)) {
-                            o.material = m.clone();
-                        }
-                        if let Some(Some(k)) = self.links.get(i) {
-                            self.mat_edited.insert(*k);
-                        }
-                    }
+                    let sel = self.sel_all();
+                    self.put_whole(&sel, &m);
                     self.rendered = false;
                     self.refresh();
+                    // No status text after it (real/mk4 s4). REBORN_NUDGE_INFO: the selection's.
+                    if !reborn_core::envflag::flag("REBORN_NUDGE_INFO") {
+                        self.ws.info = Vec::new();
+                    }
                 }
             }
             "cpma" => {
                 if let (Some(sc), Some(i)) = (&self.scene_data, self.selected) {
-                    self.clip_xform = sc.objects.get(i).and_then(|o| o.xform).map(|x| (x.to_local.inverse(), x.origin));
+                    self.clip_xform = sc.objects.get(i).and_then(|o| Some((o, o.xform?))).map(|(o, x)| (x.to_local.inverse(), x.origin, Self::local_box_of(o, true)));
                 }
             }
             "pama" => {
-                if let Some((m, t)) = self.clip_xform {
+                if let Some((m, t, (lo, hi))) = self.clip_xform {
                     self.checkpoint();
                     for i in self.sel_all() {
                         if let Some(o) = self.scene_data.as_mut().and_then(|s| s.objects.get_mut(i)) {
+                            // It fills the other's own box, whatever that object's is: real duck's
+                            // skull copied and pasted on Sphere 1 gives the sphere the skull's box
+                            // (its rows by 4/2, 3.7854/2 and 3.8467/2, in the middle of it; real/mk3).
+                            // REBORN_PASTEMATRIX_RAW: the bare matrix, as before.
+                            let (a, b) = Self::local_box_of(o, true);
+                            let (m, t) = if reborn_core::envflag::flag("REBORN_PASTEMATRIX_RAW") { (m, t) } else {
+                                let k = |p: f32, q: f32| if p > 1e-6 && q > 1e-6 { p / q } else { 1.0 };
+                                let (s, r) = (hi - lo, b - a);
+                                let n = m * Mat3::from_diagonal(Vec3::new(k(s.x, r.x), k(s.y, r.y), k(s.z, r.z)));
+                                (n, t + m * ((lo + hi) * 0.5) - n * ((a + b) * 0.5))
+                            };
                             o.xform = Xform::from_world(m, t);
                         }
                     }
+                    self.apply_links();
+                    self.commit_keys(false);
                     self.rendered = false;
                     self.refresh();
+                    // No status text after it (real/mk3 s4). REBORN_NUDGE_INFO: the selection's.
+                    if !reborn_core::envflag::flag("REBORN_NUDGE_INFO") {
+                        self.ws.info = Vec::new();
+                    }
                 }
             }
             "repl" => self.replicate(1),
@@ -5200,7 +6742,7 @@ impl App {
                 self.refresh();
             }
             "rvrt" | "rvrt2" => {
-                if self.scene.is_some() {
+                if self.scene.clone().is_some_and(|s| self.scene_ready(std::path::Path::new(&s))) {
                     self.checkpoint();
                     self.scene_data = None;
                     self.load_scene();
@@ -5253,6 +6795,8 @@ impl App {
                     eprintln!("bryce-reborn: printed {}", out.display());
                 }
             }
+            // Objects > Advanced Motion Lab, Ctrl+T (real/la1). REBORN_TR_NOKEY: nothing, as before.
+            "time" if !reborn_core::envflag::flag("REBORN_TR_NOKEY") => self.open_timeroom(),
             "help" => {
                 let hlp = self.bryce.join("Bryce 3D.hlp");
                 self.overlay = Some(format!(
@@ -5269,6 +6813,27 @@ impl App {
     /// Objects ▸ Create Path: the selected objects' motion, sampled once per frame across the
     /// animation, becomes a path drawn in the wireframe (objects that don't move get none).
     fn create_path(&mut self) {
+        // A path object through the position keys. REBORN_PATH_SAMPLED: the motion drawn as a line,
+        // as before.
+        if !reborn_core::envflag::flag("REBORN_PATH_SAMPLED") {
+            if self.sel_all().is_empty() {
+                // With only a path selected none is made (real/rf3's file has the one path), but it
+                // is a step to undo: Ctrl+Z after it leaves Path 1 there and selected (real/re5 s4).
+                // REBORN_PATH_NOSTEP: no step, as before.
+                if !self.paths_selected().is_empty() && !reborn_core::envflag::flag("REBORN_PATH_NOSTEP") {
+                    self.checkpoint();
+                    self.ws.info = Vec::new();
+                }
+                return;
+            }
+            self.checkpoint();
+            if self.new_paths() {
+                self.rendered = false;
+                self.refresh();
+                self.ws.info = Vec::new();
+            }
+            return;
+        }
         let sel = self.sel_all();
         let Some((bytes, _)) = &self.source else { return };
         let (dur, fps) = (self.anim[0].max(0.0) as f64, self.anim[1].max(1.0) as f64);
@@ -5333,8 +6898,8 @@ impl App {
         }
         match name {
             "edit material" => self.command_core("emat"),
-            "edit object" if self.selected.is_none() && self.sel_light.is_some() => {
-                self.open_lightlab(self.sel_light.unwrap());
+            "edit object" if self.selected.is_none() && !self.lights_selected().is_empty() => {
+                self.open_lightlab(self.lights_selected()[0]);
                 false
             }
             "edit object" => {
@@ -5348,13 +6913,26 @@ impl App {
                 }
                 false
             }
-            "randomize control" => {
+            "randomize control" if reborn_core::envflag::flag("REBORN_RANDOMIZE_OLD") => {
                 self.randomize(self.random_amount);
                 false
             }
+            // The two balls are the document's render flags 0x200 and 0x4000 (0x412a26, 0x412b31):
+            // textures, for the preview as well, and Fast Preview, the 4 x 4 adaptive renderer.
+            // REBORN_BALLS_OLD: the preview alone, and Sky Only for the second, as before.
             "textures on/off button" => {
                 self.nano_textures = !self.nano_textures;
                 self.update_doc();
+                false
+            }
+            // A click is the Fly Around command, no drag (0x4070e0 posts it to the document,
+            // 0x436a16). REBORN_CAMCTL_FOVOLD: nothing on a click, as before.
+            "fly through control" if !reborn_core::envflag::flag("REBORN_CAMCTL_FOVOLD") => {
+                self.command_core("flya")
+            }
+            "preview mode button" if !reborn_core::envflag::flag("REBORN_BALLS_OLD") => {
+                self.opts.fast = !self.opts.fast;
+                self.refresh();
                 false
             }
             "preview mode button" => {
@@ -5362,20 +6940,23 @@ impl App {
                 self.update_doc();
                 false
             }
-            "view 0 dot" => {
-                // Memory dot: option-click stores the camera, click recalls it.
-                if let Some(sc) = &mut self.scene_data {
-                    match (&self.saved_view, alt) {
-                        (Some(c), false) => sc.camera = c.clone(),
-                        _ => self.saved_view = Some(sc.camera.clone()),
-                    }
+            n if n.starts_with("memory dot ") => {
+                if let Some(k) = n[11..].parse::<usize>().ok().filter(|k| (1..=7).contains(k)) {
+                    self.press_time_dot(k - 1, alt);
                 }
-                self.rendered = false;
-                self.refresh();
+                false
+            }
+            n if n.starts_with("view ") && n.ends_with(" dot") => {
+                if let Some(k) = n[5..n.len() - 4].parse::<usize>().ok().filter(|k| *k < 8) {
+                    self.press_view_dot(k, alt);
+                }
                 false
             }
             n if n.starts_with("sky ") && n.ends_with(" dot") => {
                 let Some(k) = n[4..n.len() - 4].parse::<usize>().ok().filter(|k| *k < 6) else { return false };
+                if self.press_sky_dot(k, alt) {
+                    return false;
+                }
                 if let Some(sc) = &mut self.scene_data {
                     match (&self.saved_skies[k], alt) {
                         (Some(sky), false) => sc.sky = sky.clone(),
@@ -5391,6 +6972,9 @@ impl App {
                 self.randomize_sky();
                 false
             }
+            // The sun to the other side of the sky (real/ua11: every word of its vector with the
+            // sign turned).
+            "sun / moon" if self.change_sky(|p| p.sun = p.sun.map(|v| -v)) => false,
             "sun / moon" => {
                 if let Some(sc) = &mut self.scene_data {
                     sc.sky.night = if sc.sky.night > 0.0 { 0.0 } else { 1.0 };
@@ -5432,7 +7016,13 @@ impl App {
             // The selection palette (see `select_type`). REBORN_NOSELPAL: its icons and arrows
             // do nothing, as before.
             n if SEL_TYPES.contains(&n) && !reborn_core::envflag::flag("REBORN_NOSELPAL") => {
-                self.select_type(SEL_TYPES.iter().position(|t| *t == n).unwrap_or(0));
+                let t = SEL_TYPES.iter().position(|t| *t == n).unwrap_or(0);
+                self.ws.type_there = !self.type_names(t).is_empty();
+                if self.ws.type_there && !self.rendered && !reborn_core::envflag::flag("REBORN_NOTYPEMENU") {
+                    self.type_hold = Some((t, std::time::Instant::now(), x, y));
+                } else {
+                    self.select_type(t);
+                }
                 false
             }
             // Solo Selection (see `toggle_solo`). REBORN_NOSOLO: nothing, as before.
@@ -5461,10 +7051,55 @@ impl App {
                 self.step_object(if name == "sel last object" { 1 } else { -1 });
                 false
             }
-            // Real oldcanyon (real/dcA, dcB): the camera nudged by the trackball redraws the wireframe
-            // pixel for pixel the same with and without a click on Depth Cue first, and the button looks
-            // the same, so the click changes nothing on screen. Ours does the same; the fading toggle is
-            // kept for the modern UI and REBORN_DEPTHCUE.
+            // The marker pen (see `strip::Marker`). REBORN_NOSTRIPTOOLS: nothing, as before.
+            "marker pen" if !reborn_core::envflag::flag("REBORN_NOSTRIPTOOLS") => {
+                let at = self.ws.palettes.iter().find_map(|p| p.ui.elements.iter().position(|e| e.name == name).map(|k| (p.x + p.rect(k).left, p.y + p.rect(k).top)));
+                self.ws.marker = at.map(|b| strip::Marker::new(b, ws_w(), ws_h()));
+                true
+            }
+            // The strip's switches (0x40ddb0): the wireframe's ground shadows (doc +0xbc6) and
+            // what lies under the ground (doc +0xbc5). REBORN_NOSTRIPSWITCH: nothing, as before.
+            "wireframe shadows" | "hide underground shadows" | "nano edit mode" | "plop render mode" if !reborn_core::envflag::flag("REBORN_NOSTRIPSWITCH") => {
+                if !self.ws.options_on.remove(name) {
+                    self.ws.options_on.insert(name.to_string());
+                }
+                if name.contains("shadows") {
+                    self.refresh();
+                }
+                if name == "plop render mode" {
+                    self.patch_toggle();
+                }
+                true
+            }
+            // Image Mode (Bryce 3D.exe 0x40e850): the finished picture, the wireframe, the
+            // wireframe over the picture, by the button's own count, whatever Escape and the
+            // render buttons did meanwhile. It counts from 0 while the button, never clicked,
+            // shows the wire cube (real/ds7 s1, s3, s5). REBORN_NOSTRIPTOOLS: nothing, as before.
+            "image mode" if self.scene_data.is_some() && !reborn_core::envflag::flag("REBORN_NOSTRIPTOOLS") => {
+                self.image_mode = [2, 0, 1][self.image_mode.min(2)];
+                if self.rendered != (self.image_mode == 0) {
+                    self.toggle_render();
+                }
+                let want = format!("image mode {}", self.image_mode);
+                let k = self.ws.palettes.iter().flat_map(|p| p.ui.elements.iter()).find(|e| e.name == name).and_then(|e| e.states.iter().position(|s| *s == want));
+                if let Some(k) = k {
+                    self.ws.states.insert(name.to_string(), k);
+                }
+                self.refresh();
+                true
+            }
+            // Interface Max/Min: the view area takes all the window's room, or the document's size
+            // (real/bo2 s15).
+            "ui min max" if !modern() && !reborn_core::envflag::flag("REBORN_NOSTRIPSWITCH") => {
+                FILL_AREA.fetch_xor(true, std::sync::atomic::Ordering::Relaxed);
+                set_layout(None, None);
+                self.ws.relayout();
+                self.drop_hires();
+                self.refresh();
+                true
+            }
+            // A plain click does nothing (real/dcA, dcB, real/dc1 s13): it is dragged up and down
+            // (`drag_depth_cue`). The fading toggle is kept for the modern UI and REBORN_DEPTHCUE.
             "depth cue control" if !self.prefs.modern_ui && !reborn_core::envflag::flag("REBORN_DEPTHCUE") => false,
             "depth cue control" => {
                 self.depth_cue = !self.depth_cue;
@@ -5476,6 +7111,25 @@ impl App {
                 self.update_doc();
                 false
             }
+            // With Alt the 2D zoom goes back to 1 and the pan stays (0x422250; real/az1 s7, s11).
+            // REBORN_ZOOM_NOALT: Alt makes no difference, as before.
+            // Over a finished picture both change its size on screen (`zoom_picture`; real/zr1,
+            // zr2). REBORN_ZOOM_NOPICT: the camera's zoom and the wireframe, as before.
+            "zoom in" | "zoom out" if self.rendered && self.bitmap.is_some() && !reborn_core::envflag::flag("REBORN_ZOOM_NOPICT") => {
+                self.zoom_picture(name == "zoom in", self.modifiers.alt_key());
+                false
+            }
+            "zoom in" | "zoom out" if self.modifiers.alt_key() && !reborn_core::envflag::flag("REBORN_ZOOM_NOALT") => {
+                if let Some(c) = self.scene_data.as_mut().map(|s| &mut s.camera).filter(|c| c.ortho.is_none()) {
+                    c.zoom = (1.0, 1.0);
+                    if let Some(h) = &mut c.hi {
+                        h.zoom = (1.0, 1.0);
+                    }
+                }
+                self.rendered = false;
+                self.refresh();
+                false
+            }
             "zoom in" | "zoom out" => {
                 // One zoom-in click scales the camera's 2D zoom by 2/3: real oldcanyon saved before and
                 // after a click stores 0.60150 then 0.40100 (doubles at 0x5688/0x5858/0x6284/0x628c of
@@ -5483,12 +7137,39 @@ impl App {
                 let zk: f32 = std::env::var("REBORN_ZOOMK").ok().and_then(|v| v.parse().ok()).unwrap_or(1.5);
                 let k = if name == "zoom in" { zk } else { 1.0 / zk };
                 if let Some(sc) = &mut self.scene_data {
+                    let old = sc.camera.zoom;
                     match &mut sc.camera.ortho {
                         Some(e) => *e /= k,
                         // The 2D zoom scales the image plane's half extent (wire::Projector), so zooming in
                         // divides it. REBORN_ZOOMBACK: multiplied, as before (which zoomed out).
                         None if reborn_core::envflag::flag("REBORN_ZOOMBACK") => sc.camera.zoom = (sc.camera.zoom.0 * k, sc.camera.zoom.1 * k),
                         None => sc.camera.zoom = (sc.camera.zoom.0 / k, sc.camera.zoom.1 / k),
+                    }
+                    // 0x422839: zoomed out past the whole picture the view goes back to the middle,
+                    // short of it the pan shrinks by the step; past 100 nothing changes, nor in
+                    // past 0.01 (real/wd4 s6). REBORN_ZOOM_KEEPPAN: the pan stays, as before.
+                    if sc.camera.ortho.is_none() && !reborn_core::envflag::flag("REBORN_ZOOM_KEEPPAN") {
+                        let c = &mut sc.camera;
+                        // The step in is 0.6666667 (0x422776), so once in and once out
+                        // ends a hair past 1 and the pan goes.
+                        let q = if name == "zoom in" { 0.666_666_7 } else { 1.5 };
+                        let was = c.hi.map_or((old.0 as f64, old.1 as f64), |h| h.zoom);
+                        let mut z = (was.0 * q, was.1 * q);
+                        if name == "zoom in" && z.0.min(z.1) < 0.01 || name == "zoom out" && z.0.max(z.1) > 100.0 {
+                            z = was;
+                        }
+                        c.zoom = (z.0 as f32, z.1 as f32);
+                        if name == "zoom out" {
+                            let f = |z: f64, was: f64| if z > 1.0 { 0.0 } else { was / z };
+                            let s = (f(z.0, was.0), f(z.1, was.1));
+                            c.pan = ((c.pan.0 as f64 * s.0) as f32, (c.pan.1 as f64 * s.1) as f32);
+                            if let Some(h) = &mut c.hi {
+                                h.pan = (h.pan.0 * s.0, h.pan.1 * s.1);
+                            }
+                        }
+                        if let Some(h) = &mut c.hi {
+                            h.zoom = z;
+                        }
                     }
                 }
                 self.rendered = false;
@@ -5500,34 +7181,104 @@ impl App {
         true
     }
 
-    /// Objects ▸ Edit Current Camera (editcamera.dat): placement, target, field of view, 2D pan and
-    /// zoom, and the camera's trackball mode.
-    fn open_camera(&mut self) {
+    /// Objects ▸ Edit Current Camera (editcamera.dat): the camera's place and pivot, its turn,
+    /// field of view, 2D pan and zoom, and the trackball's mode. Real, duck's camera after a
+    /// trackball and a banking drag (real/cd1): Origin (the pivot) and Position in Bryce's units,
+    /// -113.50 30.72 91.85 for -11.08407 3 8.97013; Rotate the record's pitch and yaw and, turned
+    /// round, its bank, 1.72 138.44 -3.44 for 0.03 2.41619 0.06; Scale 100 for the zoom 1.
+    /// REBORN_CAMDLG_OLD: our units, the point looked at as Origin and the other yaw, as before.
+    fn open_camera(&mut self, pick: bool) {
         let Some(sc) = &self.scene_data else { return };
-        let c = &sc.camera;
-        let f = (c.target - c.position).normalize_or_zero();
-        let yaw = f.x.atan2(-f.z).to_degrees();
-        let pitch = f.y.clamp(-1.0, 1.0).asin().to_degrees();
-        let bank = c.up.map_or(0.0, |u| {
-            let right = f.cross(Vec3::Y).normalize_or_zero();
-            let up0 = right.cross(f);
-            u.dot(right).atan2(u.dot(up0)).to_degrees()
-        });
-        let fields = [
-            ("offset x", c.position.x), ("offset y", c.position.y), ("offset z", c.position.z),
-            ("origin x", c.target.x), ("origin y", c.target.y), ("origin z", c.target.z),
-            ("rotate x", pitch), ("rotate y", yaw), ("rotate z", bank),
-            ("field of view", c.fov_deg), ("pan h", c.pan.0), ("pan v", c.pan.1), ("scale", c.zoom.0 * 100.0),
-        ];
+        // Of the selected camera, else of the one looked through.
+        self.dlg_pick = pick && self.picked_camera().is_some();
+        let c = if self.dlg_pick { self.picked_camera().unwrap() } else { &sc.camera };
+        let director = self.director && !self.dlg_pick;
         let modes = ["trackball check", "center check", "tripod check", "free check"];
-        let checks: Vec<(&str, bool)> = modes.iter().enumerate().map(|(k, n)| (*n, k == self.cam_mode)).chain([("hidden check", false), ("locked check", false), ("show as box check", false), ("show origin check", false)]).collect();
+        let old = reborn_core::envflag::flag("REBORN_CAMDLG_OLD");
+        let mut v = Self::camera_numbers(c, (self.doc_res.0 as usize, self.doc_res.1 as usize));
+        if old {
+            (v[10], v[11], v[12]) = (c.pan.1, c.pan.0, c.zoom.0 * 100.0);
+            let f = (c.target - c.position).normalize_or_zero();
+            v[0..3].copy_from_slice(&c.target.to_array());
+            v[3..6].copy_from_slice(&c.position.to_array());
+            (v[6], v[7]) = (f.y.clamp(-1.0, 1.0).asin().to_degrees(), f.x.atan2(-f.z).to_degrees());
+        }
+        let k = self.cam_checks[director as usize];
+        let fields: Vec<(&str, f32)> = CAMERA_FIELDS.iter().copied().zip(v).collect();
+        let checks: Vec<(&str, bool)> = modes.iter().enumerate().map(|(k, n)| (*n, k == self.cam_modes[director as usize])).chain(CAMERA_CHECKS.iter().copied().zip([k.hidden, k.locked, k.fov, k.origin])).collect();
         self.form = form::Form::open_skipping(&self.bryce, "editcamera.dat", &fields, &checks, &[&modes], &["tab 2", "tab 3", "link", "anim", "flags grayed", "disabled", "single tab"]).map(|mut f| {
-            f.texts.push(("object name".into(), self.camera_name.clone()));
-            if let Ok(ui) = reborn_core::ui::UiFile::load(&self.bryce.join("Data").join("editcamera.dat")) {
-                f.tabs = Some(tabs::Tabs::new(&ui, self.camera_la.clone()));
+            f.texts.push(("object name".into(), if director && !old { "Director".into() } else { self.camera_name.clone() }));
+            if !old {
+                f.disabled = CAMERA_FIELDS[..3].iter().map(|n| n.to_string()).collect();
+                f.faint = f.disabled.clone();
+                f.styled.push(("object name".into(), 5));
+                f.label_flags.push(("hierarchy text".into(), 0x20, -10));
+                // The camera's trackball modes always show the grey art with Free on, whatever is
+                // clicked (real/ce1 s1..s3); the director's can be picked, its ticks not, and it
+                // has the General tab alone (real/ce2 s1).
+                f.grey(if director { &["flags grayed 2", "single tab"] } else { &["flags grayed 1"] });
+                f.labels.push(("hierarchy text".into(), "Absolute Coordinates".into()));
+            }
+            if let Some(ui) = (old || !director).then(|| reborn_core::ui::UiFile::load(&self.bryce.join("Data").join("editcamera.dat")).ok()).flatten() {
+                f.tabs = Some(tabs::Tabs::new(&ui, self.camera_la.clone(), self.link_choices(reborn_core::links::Link::Camera)));
             }
             ("camera".to_string(), f)
         });
+    }
+
+    /// Take the dialog's numbers into the camera; the ones left alone keep their full precision
+    /// (real/ce1: a position shown as -113.50 stays -11.08407).
+    fn camera_typed(c: &mut reborn_core::scene::Camera, v: &[f32; 13], doc: (usize, usize)) {
+        use reborn_core::{camsave::Pose, glam::{DMat3, DVec3, Mat3, Vec3}};
+        let was = Self::camera_numbers(c, doc);
+        let changed = |r: std::ops::Range<usize>| r.clone().any(|k| (v[k] - was[k]).abs() > 1e-4 * (1.0 + was[k].abs()));
+        if changed(6..9) {
+            let [mut p, mut y, b] = [v[6], v[7], v[8]].map(|a| a.to_radians());
+            // A pitch past straight up or down is taken from the other side, the bank left alone
+            // (real/ce3: 100, 135 save as 80, -45).
+            if p.sin().abs() <= 1.0 && p.cos() < 0.0 {
+                (p, y) = (std::f32::consts::PI - p, y - std::f32::consts::PI);
+            }
+            let r = Mat3::from_rotation_y(y) * Mat3::from_rotation_x(p);
+            let dist = (c.target - c.position).length().max(1.0);
+            // It turns about its pivot.
+            if let (Some(p), Some(q)) = (c.pivot, Pose::of(c, (DMat3::IDENTITY, DVec3::ZERO), [0.0; 3])) {
+                let m = DMat3::from_rotation_y(q.yaw) * DMat3::from_rotation_x(q.pitch);
+                c.position = p + r * (m.inverse() * (c.position - p).as_dvec3()).as_vec3();
+            }
+            c.target = c.position + r.z_axis * dist;
+            // The third number is the bank turned round, and up leans to the right by the bank.
+            c.up = Some(r.y_axis * b.cos() - r.x_axis * b.sin());
+        }
+        if changed(3..6) {
+            let d = Vec3::new(v[3], v[4], v[5]).clamp(Vec3::splat(-99999.0), Vec3::splat(99999.0)) / attrs::unit(0) - c.pivot.unwrap_or(c.position);
+            c.position += d;
+            c.target += d;
+            c.pivot = c.pivot.map(|p| p + d);
+        }
+        if changed(9..10) {
+            c.fov_deg = v[9].clamp(1.0, 180.0);
+        }
+        if changed(10..12) {
+            c.pan = (v[11].trunc() / doc.0.max(1) as f32, v[10].trunc() / doc.1.max(1) as f32);
+        }
+        if changed(12..13) {
+            let z = 100.0 / v[12].clamp(1.0, 1000.0);
+            c.zoom = (z, z);
+        }
+    }
+
+    /// The numbers of the camera dialog, in the order of `CAMERA_FIELDS`. The pan is in the
+    /// document's pixels and the scale a hundred over the zoom (real/ce3: 100, 200 and 1 typed on
+    /// 640 x 480 save the pan 0.20833, 0.3125 and the zoom 100).
+    fn camera_numbers(c: &reborn_core::scene::Camera, doc: (usize, usize)) -> [f32; 13] {
+        use reborn_core::{camsave::Pose, glam::{DMat3, DVec3}};
+        let p = Pose::of(c, (DMat3::IDENTITY, DVec3::ZERO), [0.0; 3]);
+        let [pitch, yaw, bank] = p.map_or([0.0; 3], |p| [p.pitch, p.yaw, -p.bank].map(|a| (a as f32).to_degrees()));
+        // Both places are the record's own second translation, which is the pivot of a camera that has
+        // one: the director at (10, 3, -10) round (0, 0, 0) shows 0 0 0 twice (real/ce2 s1).
+        let o = c.pivot.unwrap_or(c.position) * attrs::unit(0);
+        [o.x, o.y, o.z, o.x, o.y, o.z, pitch, yaw, bank, c.fov_deg, c.pan.1 * doc.1 as f32, c.pan.0 * doc.0 as f32, 100.0 / c.zoom.0].map(tidy).map(|v| v + 0.0)
     }
 
     /// The native popup's box (x, y, width, height) opened by a click at (x, y): 3 px right of
@@ -5546,7 +7297,16 @@ impl App {
     /// s9): the popup is x 863..999, the row y 833..851, the submenu x 1000..1121, y 833..908.
     fn popup_sub_rect(&self, parent: (i32, i32, i32, i32), row: usize, items: &[String]) -> (i32, i32, i32, i32) {
         let (_, _, w, h) = self.popup_rect(items, 0, 0);
-        (parent.0 + parent.2, parent.1 + 19 * row as i32, w, h)
+        // No room to the right: on the left, as the system places it.
+        let x = if parent.0 + parent.2 + w > ws_w() as i32 { parent.0 - w } else { parent.0 + parent.2 };
+        (x, parent.1 + 19 * row as i32, w, h)
+    }
+
+    /// Which of `submenu_items` carries the tick.
+    fn submenu_tick(&self, owner: &str, item: &str) -> Option<usize> {
+        let k = ["Motion>", "Static>", "Selected>"].iter().position(|s| *s == item).filter(|_| owner == "wireframe resolution")?;
+        let now = self.opts.wire_res[k].to_string();
+        self.submenu_items(owner, item).iter().position(|s| *s == now)
     }
 
     /// The items of the submenu that `item` (ending in ">") of popup `owner` opens.
@@ -5560,6 +7320,10 @@ impl App {
                 }
                 v
             }
+            // Bryce 3D.exe 0x40e490; real/wq2 s5, wq3 s11.
+            ("wireframe resolution", "Motion>") => ["8", "12", "16", "24", "32", "40", "48", "56", "64"].map(String::from).to_vec(),
+            (o, _) if o.starts_with("mat ") => self.matlab.as_ref().map_or(Vec::new(), |l| l.submenu(item)),
+            ("wireframe resolution", _) => ["8", "16", "32", "64", "128"].map(String::from).to_vec(),
             _ => Vec::new(),
         }
     }
@@ -5591,10 +7355,17 @@ impl App {
     fn aset_switch(&mut self, item: &str) {
         let Some(k) = ASET_MODES.iter().position(|m| *m == item) else { return };
         let Some((_, f)) = self.form.as_mut() else { return };
-        let fps = f.get("text fps").clamp(1.0, 120.0);
-        let cur = f.get("text cur hour") * 3600.0 + f.get("text cur minute") * 60.0 + f.get("text cur second") + f.get("text cur frame") / fps;
-        self.aset_vals[self.aset_mode.min(2)] = cur as f64;
-        let (c, n) = aset_split(self.aset_vals[k] as f32, fps);
+        f.finish();
+        let fps = (f.get("text fps") as f64).clamp(1.0, 999.0);
+        self.aset_vals[self.aset_mode.min(2)] = ["hour", "minute", "second", "frame"].map(|p| f.get(&format!("text cur {p}")));
+        // A frame number typed for either end of the range is the current time's too: 0x4a899e
+        // runs on into the current time's own case (real/wr1, wr2: saved at 0.5 s and 1.25 s).
+        // REBORN_ASET_RANGE_KEEP: the ends alone, and the range kept on OK, as before.
+        if let Some((_, t)) = f.numbered.take().filter(|n| n.0 == "text cur" && !reborn_core::envflag::flag("REBORN_ASET_RANGE_KEEP")) {
+            self.aset_vals[0] = t;
+        }
+        let c = self.aset_vals[k];
+        let n = (form::join_time(c, fps) * fps).trunc() as f32;
         for (name, v) in ["hour", "minute", "second", "frame"].iter().zip(c) {
             f.set(&format!("text cur {name}"), v);
         }
@@ -5617,6 +7388,7 @@ impl App {
             (v.into_iter().map(String::from).collect::<Vec<_>>(), vec![o.space[k]])
         };
         Some(match name {
+            "wireframe resolution" if !reborn_core::envflag::flag("REBORN_NOSTRIPTOOLS") => (["Motion>", "Static>", "Selected>"].map(String::from).to_vec(), Vec::new()),
             "nano preview options menu" => (
                 NANO_MENU.iter().map(|s| s.to_string()).collect(),
                 [Some(o.nano_mode), o.nano_auto.then_some(4), Some(6 + o.nano_view)].into_iter().flatten().collect(),
@@ -5626,11 +7398,13 @@ impl App {
                 let row = [1, 2, 7, 4, 6, 5, 3, 0][self.view_shown()];
                 (VIEW_MENU.iter().map(|s| s.to_string()).collect(), vec![row])
             }
+            // No row is ticked (real/ds3). REBORN_NOSTRIPTOOLS: nothing, as before.
+            "background selector" if !reborn_core::envflag::flag("REBORN_NOSTRIPTOOLS") => (strip::PAPERS.iter().map(|s| s.to_string()).collect(), Vec::new()),
             "camera options menu" => (CAMERA_MENU.iter().map(|s| s.to_string()).collect(), Vec::new()),
             "trackball options menu" => {
                 // Real duck with nothing selected greys the three selection-based modes.
                 let grey = if self.selected.is_none() { "!" } else { "" };
-                (TRACKBALL_MENU.iter().enumerate().map(|(k, s)| if k < 3 { format!("{grey}{s}") } else { s.to_string() }).collect(), vec![self.cam_mode.min(3)])
+                (TRACKBALL_MENU.iter().enumerate().map(|(k, s)| if k < 3 { format!("{grey}{s}") } else { s.to_string() }).collect(), vec![self.cam_mode().min(3)])
             }
             "render options menu" => {
                 let aa = match self.doc_aa {
@@ -5691,6 +7465,8 @@ impl App {
     fn option_choose(&mut self, owner: &str, item: &str) -> bool {
         let rows = |m: &[&str]| m.iter().position(|s| *s == item);
         match owner {
+            // The wireframe comes back for it when the picture is up (0x42f2e0).
+            "background selector" => return self.set_paper(item),
             "nano preview options menu" => match rows(&NANO_MENU) {
                 Some(k @ 0..=2) => {
                     self.opts.nano_mode = k;
@@ -5725,7 +7501,7 @@ impl App {
                 }
                 "Center Selection" => self.popup_choose("", "Center Selection"),
                 "Eye-Level Camera" => self.popup_choose("", "Eye Level Camera"),
-                "Edit Current Camera..." => self.open_camera(),
+                "Edit Current Camera..." => self.open_camera(false),
                 // Copy one view's camera onto the other (by the items' names; not captured).
                 "Camera >> Director" | "Director >> Camera" => {
                     let to_director = item == "Camera >> Director";
@@ -5741,7 +7517,7 @@ impl App {
                 _ => return false,
             },
             "trackball options menu" => match rows(&TRACKBALL_MENU) {
-                Some(k) => self.cam_mode = k,
+                Some(k) => self.cam_modes[self.director as usize] = k,
                 None => return false,
             },
             "render options menu" => match rows(&RENDER_MENU) {
@@ -5768,9 +7544,16 @@ impl App {
             "resize options" | "rotate options" | "reposition options" => {
                 let k = ["resize options", "rotate options", "reposition options"].iter().position(|n| *n == owner).unwrap_or(0);
                 match item {
-                    "Object Space" => self.opts.space[k] = 0,
-                    "World Space" => self.opts.space[k] = 1,
-                    "Camera Space" => self.opts.space[k] = 2,
+                    // One setting for the three tools (Bryce 3D.exe 0x4134c4, the document's word
+                    // 0x4dc). REBORN_EDIT_NOSPACE: one each, with no effect.
+                    "Object Space" | "World Space" | "Camera Space" => {
+                        let v = ["Object Space", "World Space", "Camera Space"].iter().position(|n| *n == item).unwrap_or(1);
+                        if reborn_core::envflag::flag("REBORN_EDIT_NOSPACE") {
+                            self.opts.space[k] = v;
+                        } else {
+                            self.opts.space = [v; 3];
+                        }
+                    }
                     "Unscale" => self.transform_selected("Reset Size"),
                     "Unrotate" => self.transform_selected("Reset Rotation"),
                     "Unreposition" => self.transform_selected("Center at Origin"),
@@ -5802,7 +7585,10 @@ impl App {
                 _ => {}
             },
             "randomize options" => match rows(&DISPERSE_MENU) {
-                Some(k) => self.opts.disperse = k,
+                Some(k) => {
+                    self.opts.disperse = k;
+                    self.show_disperse();
+                }
                 None => return false,
             },
             "sky&fog menu" => match item {
@@ -5821,12 +7607,71 @@ impl App {
         true
     }
 
+    /// The view's background becomes the one named in the background selector's menu.
+    fn set_paper(&mut self, item: &str) -> bool {
+        // The dialog begins at the view's colour, the usual grey behind a picture (0x40e1b0).
+        if item == "Select Color..." && !reborn_core::envflag::flag("REBORN_NOSTRIPTOOLS") {
+            let c = self.ws.paper.as_ref().filter(|p| p.w == 1).map_or([0xca; 4], |p| p.px[0]);
+            self.back_color = colordlg::ColorDialog::open(&self.bryce, Vec3::new(c[0] as f32, c[1] as f32, c[2] as f32) / 255.0);
+            if let Some(w) = &self.window {
+                w.request_redraw();
+            }
+            return self.back_color.is_some();
+        }
+        let Some(p) = strip::paper(self.ws.docwin.as_ref(), item) else { return false };
+        self.ws.paper = (item != "Paper").then_some(p);
+        self.rendered = false;
+        self.refresh();
+        true
+    }
+
+    /// The background's colour dialog, centred on the screen (real/bg3 s3: x 458, y 440).
+    fn back_color_xy(&self) -> (i32, i32) {
+        self.back_color.as_ref().map_or((0, 0), |d| ((ws_w() as i32 - d.w + 1) / 2, (ws_h() as i32 - d.h + 1) / 2))
+    }
+
+    fn back_color_result(&mut self, r: colordlg::ColorResult) {
+        match r {
+            colordlg::ColorResult::None => return,
+            colordlg::ColorResult::Redraw => {}
+            colordlg::ColorResult::Cancel => self.back_color = None,
+            colordlg::ColorResult::Ok(c) => {
+                self.back_color = None;
+                let c = c * 255.0;
+                self.ws.paper = Some(strip::flat([c.x.round() as u8, c.y.round() as u8, c.z.round() as u8]));
+                self.rendered = false;
+                self.refresh();
+            }
+        }
+        if self.back_color.is_none() {
+            // The counts are back at once (real/bg3 s6).
+            self.hover_now();
+            self.ws.help_gone = None;
+        }
+        if let Some(w) = &self.window {
+            w.request_redraw();
+        }
+    }
+
     /// An item chosen from a palette options popup.
     fn popup_choose(&mut self, owner: &str, item: &str) {
         self.popup = None;
         self.popup_ticks.clear();
-        self.popup_sub = None;
+        let sub = self.popup_sub.take();
+        // The row, for lists in which two objects can have one name.
+        let row = self.popup_row.take();
         // Select Meshes' submenu: every mesh, or the one named.
+        // Wireframe Resolution (Bryce 3D.exe 0x40e490): every round shape is made anew in that many
+        // steps (0x52bcf0).
+        if owner == "wireframe resolution>" {
+            if let (Some((k, _)), Ok(n)) = (sub, item.parse::<usize>()) {
+                if let Some(r) = self.opts.wire_res.get_mut(k) {
+                    *r = n;
+                }
+                self.refresh();
+            }
+            return;
+        }
         if owner == "sel pal options>" {
             let v: Vec<usize> = self.scene_data.as_ref().map_or(Vec::new(), |sc| {
                 sc.objects.iter().enumerate().filter(|(_, o)| matches!(&o.shape, reborn_core::scene::Shape::Mesh(m) if m.primitive.is_none()) && (item == "Select All Meshes" || o.name == item)).map(|(i, _)| i).collect()
@@ -5837,13 +7682,49 @@ impl App {
             }
             return;
         }
+        if owner.starts_with("lab ") {
+            self.lab_choose(owner, item);
+            return;
+        }
+        if owner == "light options" && self.lightlab.is_some() {
+            self.lightlab_choose(item);
+            return;
+        }
+        if owner.starts_with("mat ") {
+            self.mat_choose(owner, item, row, sub.map(|s| s.0));
+            return;
+        }
         if owner == "aset mode" {
             self.aset_switch(item);
+            return;
+        }
+        if let Some(k) = owner.strip_prefix("link list ").and_then(|k| k.parse::<usize>().ok()) {
+            let at = row.or_else(|| self.link_tabs().and_then(|t| t.menu_items(k).0.iter().position(|n| n == item)));
+            if let (Some(t), Some(i)) = (self.link_tabs(), at) {
+                t.menu_choose(k, i);
+            }
+            if let Some(w) = &self.window {
+                w.request_redraw();
+            }
+            return;
+        }
+        if let Some(t) = owner.strip_prefix("type ").and_then(|t| t.parse().ok()) {
+            self.type_choose(t, row.unwrap_or(0));
             return;
         }
         if let Some(plane) = owner.strip_prefix("plane kind ") {
             let slab = plane.replace(" plane", " slab");
             self.create(if item == "Volume" { &slab } else { plane });
+            return;
+        }
+        // The renderers: a card's that cannot be had leaves Bryce's own wireframe and its tick,
+        // without a word (real/im2 to im4). None of them is in ours.
+        if owner == "renderer" {
+            self.refresh();
+            return;
+        }
+        if owner == "patch menu" {
+            self.patch_choose(item);
             return;
         }
         if owner.starts_with("dte ") {
@@ -5890,7 +7771,7 @@ impl App {
                 self.view = 0;
                 self.doc_camera = None;
             }
-            "Edit Current Camera..." => self.open_camera(),
+            "Edit Current Camera..." => self.open_camera(false),
             v if v.ends_with(" View") => {
                 let k = ["Camera View", "Top View", "Bottom View", "Front View", "Back View", "Left View", "Right View"].iter().position(|n| *n == v).unwrap_or(0);
                 for _ in 0..7 {
@@ -5943,6 +7824,7 @@ impl App {
             }
             c if c.starts_with("convert to ") => self.convert(c),
             "Randomize Sky" => self.randomize_sky(),
+            "Reset Sky" if self.reset_sky() => {}
             "Reset Sky" => {
                 if let Some(sc) = &mut self.scene_data {
                     let keep_raw = sc.sky.raw;
@@ -5958,6 +7840,11 @@ impl App {
                     "Custom Sky" => reborn_core::sky::SkyMode::Custom,
                     _ => reborn_core::sky::SkyMode::AtmosphereOff,
                 };
+                // The low bits of the flags (real/ua2-ua4, ua12: 0, 3, 5, 9).
+                let low = [("Soft Sky", 3), ("Darker Sky", 5), ("Custom Sky", 9)].iter().find(|m| m.0 == item).map_or(0, |m| m.1);
+                if self.change_sky(|p| p.flags = (p.flags & !0xf) | low) {
+                    return;
+                }
                 if let Some(b) = self.scene_data.as_mut().and_then(|s| s.sky.bryce.as_mut()) {
                     b.mode = mode;
                 }
@@ -5971,7 +7858,7 @@ impl App {
 
     /// Resize / Rotate / Reposition options that set one channel of the selection's placement.
     fn transform_selected(&mut self, item: &str) {
-        let sel = self.sel_all();
+        let sel = self.movable();
         if sel.is_empty() {
             return;
         }
@@ -6017,42 +7904,6 @@ impl App {
         self.refresh();
     }
 
-    /// Light Lab on light `k`.
-    fn open_lightlab(&mut self, k: usize) {
-        let Some(l) = self.scene_data.as_ref().and_then(|s| s.lights.get(k)) else { return };
-        self.lightlab = lightlab::LightLab::open(&self.bryce, l).map(|lab| (k, lab));
-    }
-
-    fn lightlab_result(&mut self, r: matlab::LabResult) {
-        match r {
-            matlab::LabResult::None => return,
-            matlab::LabResult::Redraw => {
-                if self.lightlab.as_ref().is_some_and(|l| l.1.want_picture) {
-                    self.lightlab.as_mut().unwrap().1.want_picture = false;
-                    self.command_core("gelp");
-                }
-            }
-            matlab::LabResult::Ok => {
-                if let Some((k, lab)) = self.lightlab.take() {
-                    self.checkpoint();
-                    if let Some(l) = self.scene_data.as_mut().and_then(|s| s.lights.get_mut(k)) {
-                        let pos = (l.position, l.cone, l.parallel);
-                        let (apex, frame, moved) = (l.apex, l.mat_frame, l.moved);
-                        *l = lab.light;
-                        (l.position, l.cone, l.parallel) = pos;
-                        (l.apex, l.mat_frame, l.moved, l.relit) = (apex, frame, moved, true);
-                    }
-                    self.rendered = false;
-                    self.refresh();
-                }
-            }
-            matlab::LabResult::Cancel => self.lightlab = None,
-        }
-        if let Some(w) = &self.window {
-            w.request_redraw();
-        }
-    }
-
     /// Objects ▸ Edit 3d Textures…: the Deep Texture Editor on the selection's procedural texture
     /// (a new one when it has none).
     fn open_dte(&mut self) {
@@ -6089,25 +7940,7 @@ impl App {
             matlab::LabResult::Ok => {
                 if let (Some(d), Some(i)) = (self.dte.take(), self.selected) {
                     self.checkpoint();
-                    let perm = std::sync::Arc::new(d.perm().clone());
-                    if let Some(o) = self.scene_data.as_mut().and_then(|s| s.objects.get_mut(i)) {
-                        let fallback = match &o.material.texture {
-                            reborn_core::material::Texture::Solid(c) => *c,
-                            reborn_core::material::Texture::Bryce { fallback, .. } => *fallback,
-                            _ => Vec3::splat(0.6),
-                        };
-                        let space = match &o.material.texture {
-                            reborn_core::material::Texture::Bryce { space, .. } => *space,
-                            _ => reborn_core::material::TexSpace::identity(),
-                        };
-                        o.material.texture = reborn_core::material::Texture::Bryce { tex: std::sync::Arc::new(d.tex.clone()), perm, fallback, space };
-                        if let Some(x) = o.xform {
-                            o.material.place_textures(x.to_local.inverse() * 0.5, x.origin, Vec3::splat(-1.0), Vec3::splat(1.0), reborn_core::material::ParamShape::Other);
-                        }
-                    }
-                    if let Some(Some(k)) = self.links.get(i) {
-                        self.mat_edited.insert(*k);
-                    }
+                    self.put_texture(i, reborn_core::matrec::Tex::Proc(std::sync::Arc::new(d.tex.clone())));
                     self.rendered = false;
                     self.refresh();
                 }
@@ -6117,6 +7950,11 @@ impl App {
                 self.dte_slot = None;
             }
         }
+        // Behind it the lab's status text goes by the pointer again (real/nc9 s8).
+        if let Some(l) = self.matlab.as_mut() {
+            l.let_go();
+        }
+        self.lab_pointer();
         if let Some(w) = &self.window {
             w.request_redraw();
         }
@@ -6126,6 +7964,9 @@ impl App {
     fn open_timeroom(&mut self) {
         let dur = self.anim[0].max(1.0) as f64;
         self.timeroom = timeroom::TimeRoom::open(&self.bryce, dur);
+        if !lab::off() {
+            self.lab_open();
+        }
         self.tr_wire();
     }
 
@@ -6249,10 +8090,15 @@ impl App {
         // put and the camera turns to the middle of the scene (`lab_fit_centre`).
         // REBORN_TR_OLDVIEW (or REBORN_TR_VIEW): the fitted view.
         // Bryce counts the camera object, which in Director's View is the other camera.
+        // While the time or a curve is dragged it is drawn in draft too (real/lc8 s5, lc5 s9).
+        style.dragging |= self.timeroom.as_ref().and_then(|t| t.lab.as_ref()).is_some_and(|l| l.draft_view()) && !reborn_core::envflag::flag("REBORN_TR_NODRAFT");
         let fit_cam = if self.director { self.other_cam.as_ref().unwrap_or(&scene.camera) } else { &scene.camera };
         let lab_cam = !pcam && !reborn_core::envflag::flag("REBORN_TR_OLDVIEW") && !reborn_core::envflag::flag("REBORN_TR_VIEW") && !reborn_core::envflag::flag("REBORN_TR_CAMVIEW");
+        // No box about the selection there (real/la1 s3). REBORN_TR_HANDLES: with it, as before.
+        style.no_handles = !reborn_core::envflag::flag("REBORN_TR_HANDLES");
         if lab_cam {
-            let cam = sc.camera.clone();
+            // The scene's camera, also when the director's is looked through (real/la2 s1).
+            let cam = fit_cam.clone();
             let eye = Vec3::new(10.0, 3.0, -10.0);
             sc.camera.position = eye;
             sc.camera.target = if pfit { lab_fit_centre(scene, fit_cam) } else { eye + Vec3::new(-std::f32::consts::FRAC_1_SQRT_2, 0.0, std::f32::consts::FRAC_1_SQRT_2) };
@@ -6264,6 +8110,9 @@ impl App {
             sc.camera.ortho = None;
             sc.camera.hi = None;
             style.camera_obj = Some(cam);
+            // Its rays go through the corners of the document's picture, not of this one
+            // (real/la8 s5: every second dot of three rays, off by one before).
+            style.camera_size = Some(self.doc_res).filter(|_| !reborn_core::envflag::flag("REBORN_TR_CAMASPECT"));
         }
         let view = std::env::var("REBORN_TR_VIEW").ok().map(|v| v.split(',').filter_map(|x| x.parse::<f32>().ok()).collect::<Vec<_>>()).filter(|v| v.len() >= 4).unwrap_or_else(|| vec![30.0, 187.0, 0.0, 0.906]);
         if let Some(v) = Some(view).filter(|_| !lab_cam && !pcam && !reborn_core::envflag::flag("REBORN_TR_CAMVIEW")) {
@@ -6317,6 +8166,30 @@ impl App {
                 h
             });
         }
+        // What the lab's eyes have shut is left out here, and only here (real/la2 s3, lc2 s5: in the
+        // document, and in the file saved, it is as it was).
+        if let Some(l) = self.timeroom.as_ref().and_then(|t| t.lab.as_ref()) {
+            for w in &l.gone {
+                match w {
+                    lab::What::Object(i) => style.hidden.push(*i),
+                    lab::What::Light(k) => {
+                        if let Some(x) = sc.lights.get_mut(*k) {
+                            x.wire_hidden = true;
+                        }
+                    }
+                    lab::What::Path(k) => {
+                        if let Some(p) = style.paths.get_mut(*k) {
+                            p.points.clear();
+                        }
+                    }
+                    lab::What::Camera => style.camera_obj = None,
+                    _ => {}
+                }
+            }
+        }
+        // Chosen in the lab the camera is red in the preview, whatever the document looks through
+        // (real/lf8 s6). REBORN_LAB_CAMBLUE: blue, as before.
+        style.sel_cam |= self.sel_cam && !reborn_core::envflag::flag("REBORN_LAB_CAMBLUE");
         let wire = reborn_core::wire::draw_with(&sc, 232, 176, &style, &self.wire_sel(), &self.as_box, &paths);
         // Over docwindow.dat's "paper", tiled from the screen's corner.
         let mut px = vec![[216u8, 216, 216, 255]; 232 * 176];
@@ -6361,6 +8234,7 @@ impl App {
                 }
             }
             TrAction::Close => {
+                self.camera_hidden |= self.timeroom.as_ref().and_then(|t| t.lab.as_ref()).is_some_and(|l| l.unseen);
                 self.timeroom = None;
                 self.refresh();
             }
@@ -6430,6 +8304,12 @@ impl App {
 
     /// The combined placement of the file groups object `i` is in, at the current time.
     fn group_of(&self, i: usize) -> Option<(Mat3, Vec3)> {
+        if !follow::old_links() && matches!(self.parent_link(i), reborn_core::links::Link::Obj(_) | reborn_core::links::Link::Camera | reborn_core::links::Link::Light(_)) {
+            return self.frame_of(reborn_core::links::Link::Obj(i), &self.places());
+        }
+        if self.parent_link(i) == reborn_core::links::Link::None && !follow::old_links() {
+            return None;
+        }
         let k = self.links.get(i).copied().flatten()?;
         match &self.file_pose {
             Some(p) if p.0 == self.time => p.3.get(k).copied().flatten(),
@@ -6443,6 +8323,10 @@ impl App {
         let v = ks.times();
         // Animation tab: one-shot / repeat / pendulum / circular past the last key.
         let mode = self.obj_la.get(&i).map_or(0, |v| v.play);
+        // Each track has its own length (0x51d0e0): `ObjKeys::at` works that out.
+        if self.obj_la.get(&i).map_or(0, |v| v.play_word()) == ks.play() && self.ease.get(&i).is_none_or(|e| *e == 0) {
+            return Some(ks.at(t, self.group_of(i)));
+        }
         let mut t = tabs::play_time(mode, t, *v.first()?, *v.last()?);
         // The Time Room's velocity curve, between two keys.
         if let (Some(&e), Some(w)) = (self.ease.get(&i).filter(|e| **e != 0), v.windows(2).find(|w| t > w[0] && t < w[1])) {
@@ -6453,6 +8337,9 @@ impl App {
 
     /// Sky & Fog randomize: new sun angle, cloud cover, haze and fog within Bryce's ranges.
     fn randomize_sky(&mut self) {
+        if self.random_sky() {
+            return;
+        }
         let Some(sc) = &mut self.scene_data else { return };
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.as_nanos() as u64);
         let mut r = reborn_core::noise::Rng::new(seed);
@@ -6490,24 +8377,34 @@ impl App {
     /// Objects riding a parent, and ones with a keyed shear or origin, keep to `time_edits`.
     /// REBORN_NOOBJKEYS: none, as before.
     fn commit_keys(&mut self, leaving: bool) {
+        self.commit_groups();
         if !self.auto_key || reborn_core::envflag::flag("REBORN_NOOBJKEYS") || reborn_core::envflag::flag("REBORN_TIME_RESET") {
             return;
         }
+        self.key_rides();
         self.read_file_pose();
         let t = self.time;
         let Some(sc) = &self.scene_data else { return };
         self.motion_cache.borrow_mut().clear();
+        self.light_paths.borrow_mut().clear();
+        self.motion_keys.borrow_mut().clear();
         let mut writer: Option<Option<reborn_core::br3write::Writer>> = None;
+        let mut sheared: Vec<(u32, Vec3, Option<(Mat3, Vec3)>)> = Vec::new();
         for (i, o) in sc.objects.iter().enumerate() {
             let Some(x) = &o.xform else { continue };
-            if self.obj_la.get(&i).is_some_and(|la| !la.parent.is_empty() || !la.track.is_empty() || la.align == 1) || self.paths.contains_key(&i) {
+            if self.obj_la.get(&i).is_some_and(|la| la.align == 1 || (follow::old_links() && (la.parent != reborn_core::links::Link::None || la.track != reborn_core::links::Link::None))) || self.paths.contains_key(&i) {
                 continue;
             }
             let (m, p) = (x.to_local.inverse(), x.origin);
             let link = self.links.get(i).copied().flatten();
-            let group = link.and_then(|k| self.file_pose.as_ref().and_then(|f| f.3.get(k).copied().flatten()));
+            let turns = follow::old_links() || self.obj_la.get(&i).is_none_or(|la| la.track == reborn_core::links::Link::None);
+            // What it hangs on now, not when the file was opened.
+            let group = if follow::old_links() { link.and_then(|k| self.file_pose.as_ref().and_then(|f| f.3.get(k).copied().flatten())) } else { self.group_of(i) };
+            let block = link.and_then(|k| self.source.as_ref()?.1.get(k)?.as_ref()).map(|s| s.block);
             if let Some(ks) = self.keys.get_mut(&i) {
-                ks.set(t, m, p, group);
+                if ks.set_some(t, m, p, group, turns) && block.is_some_and(|b| self.fresh.remove(&b)) {
+                    ks.key_all(t);
+                }
                 continue;
             }
             let Some(k) = link else {
@@ -6516,7 +8413,7 @@ impl App {
                 }
                 continue;
             };
-            if self.link_parent.get(k).copied().flatten().is_some() || self.time_edits.contains_key(&i) {
+            if (follow::old_links() && self.link_parent.get(k).copied().flatten().is_some()) || self.time_edits.contains_key(&i) {
                 continue;
             }
             let near = |m1: Mat3, p1: Vec3| {
@@ -6525,14 +8422,42 @@ impl App {
             };
             let Some(info) = self.source.as_ref().and_then(|(_, v)| v.get(k)).and_then(|s| s.as_ref()) else { continue };
             let file = self.file_pose.as_ref().and_then(|f| f.1.get(k).copied().flatten());
+            // Woken, it stands where its tracks have it, not its record (`wake`): real torusballet's
+            // Torus 2, nudged there, gets a position key at that time and no turn (real/tp2).
+            // REBORN_KEYS_FROMRECORD: against the record, as before.
+            let file = file.map(|f| if reborn_core::envflag::flag("REBORN_KEYS_FROMRECORD") { f } else { sc.track_pose(i, &f).unwrap_or(f) });
+            if reborn_core::envflag::flag("REBORN_KEYS_LOG") {
+                eprintln!("keys {}: at {p:?} file {:?} loaded {:?} dm {:?}", o.name, file.map(|f| f.origin), info.loaded.map(|l| l.1), file.map(|f| f.to_local.to_cols_array().iter().zip(x.to_local.to_cols_array()).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max)));
+            }
             if file.is_none_or(|f| near(f.to_local, f.origin)) || info.loaded.is_some_and(|(m1, p1)| near(m1, p1)) {
                 continue;
             }
             let w = writer.get_or_insert_with(|| self.source.as_ref().and_then(|(b, _)| reborn_core::br3write::Writer::new(b.clone())));
-            if let Some(mut ks) = w.as_ref().and_then(|w| reborn_core::objkeys::ObjKeys::from_file(w, info)) {
-                ks.set(t, m, p, group);
+            let read = w.as_ref().and_then(|w| reborn_core::objkeys::ObjKeys::read(w, info));
+            // One with a shear, only moved, gets its key straight in its record: discogateway's
+            // Sphere 14 and 15 (real/dm2). REBORN_SHEAR_NOKEYS: none, as before.
+            if let (Some((_, true)), Some(f), false) = (&read, file, reborn_core::envflag::flag("REBORN_SHEAR_NOKEYS") || bake::off()) {
+                let s = f.to_local.to_cols_array().iter().fold(1e-6f32, |a, v| a.max(v.abs()));
+                if x.to_local.abs_diff_eq(f.to_local, 1e-4 * s) {
+                    sheared.push((info.block, x.origin - f.origin, group));
+                }
+            }
+            if let Some((mut ks, false)) = read {
+                if ks.set_some(t, m, p, group, turns) && self.fresh.remove(&info.block) {
+                    ks.key_all(t);
+                }
                 self.keys.insert(i, ks);
             }
+        }
+        if sheared.is_empty() {
+            return;
+        }
+        let Some(mut w) = self.source.as_ref().and_then(|(b, _)| reborn_core::br3write::Writer::new(b.clone())) else { return };
+        let n = sheared.iter().filter(|(b, v, g)| bake::move_in(&mut w, *b, t, *v, *g, self.fresh.contains(b))).count();
+        if n > 0 && self.rebase_source(w.serialize()).is_some() {
+            sheared.iter().for_each(|(b, ..)| {
+                self.fresh.remove(b);
+            });
         }
     }
 
@@ -6559,11 +8484,40 @@ impl App {
         // A key past the end makes the animation longer.
         if let Some(end) = self.keys.values().flat_map(|k| k.times()).reduce(f64::max) {
             if end > self.anim[0] as f64 {
-                self.anim[0] = end as f32;
+                self.anim[0] = end;
             }
         }
         self.motion_cache.borrow_mut().clear();
+        self.light_paths.borrow_mut().clear();
+        self.motion_keys.borrow_mut().clear();
         self.refresh();
+    }
+
+    /// Where Previous Keyframe goes with objects selected: the latest of what each of their tracks
+    /// gives, and a track gives the key before the last one not after `now` (0x51d754: the index
+    /// found by 0x51ce60, less one). So between two keys it skips the nearer: real torusballet's
+    /// Torus 2, keys at 0, 5 and 10.0399997, goes from the end of the document, 10.039999, to 0
+    /// (real/kn2 s9, kp2). Past a track's last key by more than 0.0001 it is that key.
+    /// REBORN_PREVKEY_NEAR: the nearest key before, as before.
+    fn sel_prev_key(&self, now: f64) -> f64 {
+        let mut tracks: Vec<Vec<f64>> = Vec::new();
+        for i in self.sel_all() {
+            match self.keys.get(&i) {
+                Some(k) => tracks.extend(k.track_times()),
+                None => {
+                    let b = self.links.get(i).copied().flatten().and_then(|k| self.source.as_ref()?.1.get(k)?.as_ref().map(|s| s.block));
+                    tracks.extend(b.and_then(|b| self.track_times.get(&b)).into_iter().flatten().map(|t| t.1.clone()));
+                }
+            }
+        }
+        tracks.iter().filter_map(|t| {
+            let last = *t.last()?;
+            if now - last > 1e-4 {
+                return Some(last);
+            }
+            let k = t.iter().rposition(|&k| k <= now + 1e-10).unwrap_or(0);
+            Some(t[k.saturating_sub(1)]).filter(|&v| v < now)
+        }).fold(0.0, f64::max)
     }
 
     /// The key times of the selected objects, in order.
@@ -6606,7 +8560,10 @@ impl App {
                     Ok(()) => eprintln!("bryce-reborn: exported preset to {}", p.display()),
                     Err(e) => eprintln!("bryce-reborn: export failed: {e}"),
                 },
-                None => eprintln!("bryce-reborn: export: this preset cannot be exported yet"),
+                None => {
+                    eprintln!("bryce-reborn: export: this preset cannot be exported yet");
+                    self.overlay = Some("EXPORT PRESETS\nA preset added in Bryce Reborn cannot be exported yet.\nIt stays in your library.".into());
+                }
             }
             return;
         }
@@ -6633,7 +8590,21 @@ impl App {
             return;
         }
         match cmd {
+            "mrnd set" => {
+                let p = p.with_extension("avi");
+                if let Some(("mrnd", f)) = self.form.as_mut().map(|(c, f)| (c.as_str(), f)) {
+                    for (n, t) in [("fname", p.file_name().map(|n| n.to_string_lossy().into_owned())), ("dest loc", p.parent().map(|d| d.display().to_string()))] {
+                        if let (Some(l), Some(t)) = (f.labels.iter_mut().find(|l| l.0 == n), t) {
+                            l.1 = t;
+                        }
+                    }
+                }
+                self.movie_to = Some(p);
+            }
             "open" => {
+                if !self.scene_ready(p) {
+                    return;
+                }
                 self.scene = Some(p.display().to_string());
                 self.scene_data = None;
                 self.source = None;
@@ -6652,12 +8623,15 @@ impl App {
                 eprintln!("bryce-reborn: opened {}", p.display());
             }
             "mrge" => {
-                let Ok(bytes) = std::fs::read(p) else { return };
-                let Ok(imp) = reborn_core::br3::import(bytes) else {
-                    eprintln!("bryce-reborn: {} is not a scene Bryce Reborn can read", p.display());
+                let Ok(bytes) = std::fs::read(p) else {
+                    tell(&format!("{}\n\nThis scene can't be merged: the file can't be read.", p.display()));
                     return;
                 };
-                self.merge_import(imp, &p.display().to_string(), false);
+                let Ok(imp) = read_scene(&bytes) else {
+                    tell(&format!("{}\n\nThis scene can't be merged: it is damaged or not a Bryce scene.", p.display()));
+                    return;
+                };
+                self.merge_import(imp, Some((bytes, None)), &p.display().to_string(), false);
             }
             "impt" => match reborn_core::import::import_mesh(p) {
                 Ok(m) => {
@@ -6666,16 +8640,22 @@ impl App {
                         self.new_document();
                     }
                     self.pad();
+                    // Named, coloured and dressed as every new object: the imported models of duck,
+                    // thelight and dockworld4 are "Mesh 1" and on. REBORN_IMPORT_FILENAME: named
+                    // after the file, in a matte grey of ours, as before.
+                    let old = reborn_core::envflag::flag("REBORN_IMPORT_FILENAME");
+                    let name = if old { p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "import".into()) } else { self.copy_name("Mesh") };
+                    let wears = self.default_material();
                     let Some(sc) = &mut self.scene_data else { return };
                     let (lo, _) = m.bounds();
-                    sc.objects.push(reborn_core::scene::Object {
+                    sc.push_object(reborn_core::scene::Object {
                         csg: None,
-                        name: p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "import".into()),
+                        name,
                         shape: reborn_core::scene::Shape::Mesh(std::sync::Arc::new(m)),
-                        material: reborn_core::material::Material::matte(Vec3::splat(0.6)),
+                        material: if old { reborn_core::material::Material::matte(Vec3::splat(0.6)) } else { wears },
                         // Sit the object on the ground like new Bryce objects.
                         xform: Xform::from_world(Mat3::IDENTITY, Vec3::new(0.0, -lo.y, 0.0)),
-                        light_box: false, wire: None,
+                        light_box: false, unrendered: false, wire: (!old).then_some([85, 85, 85]),
                     });
                     self.links.push(None);
                     self.groups.push(0);
@@ -6688,55 +8668,20 @@ impl App {
                 Err(e) => self.overlay = Some(format!("IMPORT\n{e}")),
             },
             c if c.starts_with("pe_") => {
-                let which = &c[3..];
-                let Some(pe) = self.pictedit.as_mut() else { return };
-                if which == "list" {
-                    // Every picture in the chosen file's folder joins the library.
-                    let dir = p.parent().map(|d| d.to_path_buf()).unwrap_or_default();
-                    let mut files: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|f| f.extension().is_some_and(|x| x.eq_ignore_ascii_case("bmp") || x.eq_ignore_ascii_case("png"))).collect();
-                    files.sort();
-                    for f in files.into_iter().take(60) {
-                        if let Some(img) = load_image(&f) {
-                            pe.loaded("list", &f.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), img);
-                        }
-                    }
-                } else if let Some(img) = load_image(p) {
-                    pe.loaded(which, "", img);
-                }
+                self.picture_file(&c[3..], p);
             }
             "tpic" => {
                 // Terrain Editor picture source: the image's brightness as heights.
                 let img = std::fs::read(p).ok().and_then(|b| reborn_core::import::decode_bmp(&b).or_else(|| decode_png(&b)));
-                let k = self.tpic_src;
-                if let (Some(img), Some(ed)) = (img, self.tedit.as_mut()) {
-                    let n = ed.field.res;
-                    ed.set_source(k, tedit::heights_from_image(&img, n));
+                if let Some(img) = img {
+                    self.terrain_picture(&img);
                 }
             }
             "gelp" => {
                 // Light Lab picture gel: the image the light projects.
                 let img = std::fs::read(p).ok().and_then(|b| reborn_core::import::decode_bmp(&b).or_else(|| decode_png(&b)));
-                if let (Some(img), Some((_, lab))) = (img, self.lightlab.as_mut()) {
-                    lab.set_gel(1, Some(img));
-                }
-            }
-            "2dpc" => {
-                // Create ▸ 2D Picture: the chosen image becomes the face's colour, mapped across it.
-                let img = std::fs::read(p).ok().and_then(|b| reborn_core::import::decode_bmp(&b).or_else(|| decode_png(&b)));
-                let (Some(img), Some(i)) = (img, self.selected) else { return };
-                let Some(o) = self.scene_data.as_mut().and_then(|s| s.objects.get_mut(i)) else { return };
-                let Some(x) = o.xform else { return };
-                let mapping = reborn_core::btexture::Mapping { mode: 2, flags: 0, scale: [0.0; 3], offset: [0.0; 3], quat: [0.0; 4], picture: true };
-                let pict = std::sync::Arc::new(reborn_core::picture::PictTexture { mapping, image: std::sync::Arc::new(img) });
-                let mut m = reborn_core::material::Material::matte(Vec3::ONE);
-                // One copy of the picture across the face: (u, v) from the face's own [-1, 1] square.
-                let mut space = reborn_core::material::TexSpace::identity();
-                space.param = Some((reborn_core::material::ParamShape::Plane, (x.to_local * 2.0).as_dmat3(), x.origin.as_dvec3()));
-                m.texture = reborn_core::material::Texture::Picture { pict, space };
-                o.material = m;
-                o.name = format!("2D picture {}", p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
-                self.rendered = false;
-                self.refresh();
+                let p = img.map(|i| pictedit::Pict { name: String::new(), image: std::sync::Arc::new(i) });
+                self.lightlab_picture(p.as_ref());
             }
             "pict" => {
                 let img = std::fs::read(p).ok().and_then(|b| reborn_core::import::decode_bmp(&b).or_else(|| decode_png(&b)));
@@ -6766,6 +8711,9 @@ impl App {
     /// Flip a Sky & Fog menu toggle (see `sky_flag`); returns the new state.
     fn toggle_sky_flag(&mut self, bit: u32, own: bool) -> bool {
         let on = !self.sky_flag(bit, own);
+        if self.change_sky(|p| p.flags = (p.flags & !bit) | if on { bit } else { 0 }) {
+            return on;
+        }
         if let Some(s) = self.scene_data.as_mut().filter(|_| !reborn_core::envflag::flag("REBORN_SKYMENU_OPTS")) {
             s.sky.flags = (s.sky.flags & !bit) | if on { bit } else { 0 };
         }
@@ -6775,13 +8723,41 @@ impl App {
     /// Add another file's objects to the scene and select them (File > Merge Scene). With
     /// `group`, two or more objects become one new group, as an Objects library preset arrives
     /// in real Bryce (real/olib2: "Group 3" selected after OK).
-    fn merge_import(&mut self, imp: reborn_core::br3::Import, from: &str, group: bool) {
+    /// `bytes`: the file it was read from, with the blocks of the preset when it is one of many.
+    fn merge_import(&mut self, imp: reborn_core::br3::Import, bytes: Option<(Vec<u8>, Option<(u32, u32)>)>, from: &str, group: bool) {
         self.checkpoint();
         self.pad();
         if self.scene_data.is_none() {
             self.new_document();
         }
         self.pad();
+        // Its records go into the open file whole (`bake`): meshes, materials, keys, groups and
+        // lights were mostly lost at the next save.
+        if let Some((b, range)) = bytes.filter(|_| !bake::off()) {
+            if let Some((objs, lit, blocks)) = self.merge_records(&b, &imp, range) {
+                if self.prefs.copy_sky && !group {
+                    if let Some(sc) = self.scene_data.as_mut() {
+                        sc.sky = imp.scene.sky;
+                    }
+                }
+                let first = self.path_lines.len();
+                self.path_lines.extend(imp.path_lines.iter().filter(|p| !blocks.contains(&p.id)).cloned());
+                if group && objs.len() >= 2 && objs.iter().all(|&i| self.file_groups[i] == 0) {
+                    let id = self.groups.iter().copied().max().unwrap_or(0) + 1;
+                    objs.iter().for_each(|&i| self.groups[i] = id);
+                }
+                eprintln!("bryce-reborn: merged {} objects, {} lights and {} paths from {from}", objs.len(), lit.len(), self.path_lines.len() - first);
+                if self.path_lines.len() > first && objs.is_empty() {
+                    self.sel_path = Some(self.path_lines.len() - 1);
+                }
+                self.set_selection(objs);
+                self.sel_light = lit.first().copied().filter(|_| self.selected.is_none());
+                self.more_lights = lit.into_iter().filter(|k| Some(*k) != self.sel_light).collect();
+                self.rendered = false;
+                self.refresh();
+                return;
+            }
+        }
         let Some(sc) = &mut self.scene_data else { return };
         let first = sc.objects.len();
         // A preset's own groups come in as file groups with their bounding boxes (real/olib2:
@@ -6809,7 +8785,7 @@ impl App {
             if let Some((g, r)) = o.csg {
                 o.csg = Some((if g == 0 { 0 } else { g + 2_000_000 }, r));
             }
-            sc.objects.push(o);
+            sc.push_object(o);
             self.links.push(None);
             self.groups.push(0);
         }
@@ -6857,10 +8833,10 @@ impl App {
         let Some(sc) = self.scene_data.as_ref() else { return };
         let (count, picked, preview) = if lib == "skylib" {
             let Some(l) = self.skylib.as_ref() else { return };
-            (l.presets.len(), l.sel.is_some(), skylib::sky_preview_sized(sc, 96, 96))
+            (l.presets.len(), !l.marks.is_empty(), skylib::sky_preview_sized(sc, 96, 96))
         } else {
             let Some(l) = self.objlib.as_ref() else { return };
-            (l.presets.len(), l.sel.is_some(), l.current.clone().unwrap_or_else(|| objlib::empty_preview(l.kind)))
+            (l.presets.len(), !l.marks.is_empty(), l.current.clone().unwrap_or_else(|| objlib::empty_preview(l.kind)))
         };
         let f = match a {
             // Both on white paper (real/ladd: the fields and the strip left of the preview).
@@ -6879,6 +8855,7 @@ impl App {
                 let ext = match lib {
                     "skylib" => "bsk",
                     "objlib" => "obp",
+                    "texlib" => "brt",
                     _ => "mat",
                 };
                 let start = self.bryce.join("Presets");
@@ -6915,26 +8892,40 @@ impl App {
         }
     }
 
-    /// The picked preset as a preset file of its own: sky and material presets of the Bryce
-    /// file or of an imported file (object presets and ones added in Bryce Reborn: not yet).
+    /// The framed presets as a preset file of their own: those of the Bryce file or of an imported
+    /// file (ones added in Bryce Reborn: not yet).
     fn lib_export(&self, lib: &str) -> Option<Vec<u8>> {
         use objlib::Src;
-        let (src, file, class) = if lib == "skylib" {
+        let (srcs, file, class): (Vec<Src>, String, &str) = if lib == "skylib" {
             let l = self.skylib.as_ref()?;
-            (l.presets.get(l.sel?)?.src.clone(), skylib::FILE.to_string(), "skyprevcimage")
+            (l.marks.iter().filter_map(|&k| Some(l.presets.get(k)?.src.clone())).collect(), skylib::FILE.to_string(), "skyprevcimage")
         } else {
             let l = self.objlib.as_ref()?;
-            if l.kind != objlib::Kind::Materials {
-                return None;
+            if l.kind == objlib::Kind::Objects {
+                let mine: Vec<&objlib::Preset> = l.marks.iter().filter_map(|&k| l.presets.get(k)).filter(|p| !matches!(p.src, Src::User(..))).collect();
+                let path = mine.first()?.path.clone();
+                let ranges: Vec<(u32, u32)> = mine.iter().filter(|p| p.path == path).map(|p| p.ids).collect();
+                return reborn_core::presetfile::extract_objects(&std::fs::read(path).ok()?, &ranges);
             }
-            (l.presets.get(l.sel?)?.src.clone(), l.file()?.to_string(), "matprevcimage")
+            (l.marks.iter().filter_map(|&k| Some(l.presets.get(k)?.src.clone())).collect(), l.file()?.to_string(), l.kind.prev_class())
         };
-        let (path, i) = match src {
-            Src::File(i) => (self.bryce.join("Presets").join(&file), i),
-            Src::Imp(id, i) => (userpresets::import_path(&file, id), i),
-            Src::User(..) => return None,
-        };
-        reborn_core::presetfile::extract(&std::fs::read(path).ok()?, class, i)
+        // Several come from one file: those of the first one's.
+        let mut from: Option<(std::path::PathBuf, Vec<usize>)> = None;
+        for src in srcs {
+            let (path, i) = match src {
+                Src::File(i) => (self.bryce.join("Presets").join(&file), i),
+                Src::Imp(id, i) => (userpresets::import_path(&file, id), i),
+                Src::User(..) => continue,
+            };
+            let (p, v) = from.get_or_insert_with(|| (path.clone(), Vec::new()));
+            if *p == path {
+                v.push(i);
+            } else {
+                eprintln!("bryce-reborn: a preset of another file left out of the export");
+            }
+        }
+        let (path, list) = from?;
+        reborn_core::presetfile::extract(&std::fs::read(path).ok()?, class, &list)
     }
 
     /// Add Preset's OK: the document as saved, the selection's objects (or the sky) and the
@@ -6942,7 +8933,11 @@ impl App {
     fn lib_add(&mut self, lib: &str, f: &form::Form) {
         let name = f.text_now("preset name");
         let desc = f.text_now("preset description");
-        let Some((_, bytes)) = self.scene_bytes() else { return };
+        self.commit_cameras();
+        let Some((_, mut bytes)) = self.scene_bytes() else { return };
+        if let Some(l) = self.objlib.as_ref().filter(|_| lib == "texlib") {
+            bytes = l.tray.1.clone();
+        }
         let Some(sc) = self.scene_data.as_ref() else { return };
         let sel: Vec<(usize, String)> = self.sel_all().into_iter().filter_map(|i| Some((i, sc.objects.get(i)?.name.clone()))).collect();
         let (file, prev, objs) = if lib == "skylib" {
@@ -6966,6 +8961,7 @@ impl App {
                 let n = l.presets.len();
                 l.current = current;
                 l.sel = n.checked_sub(1);
+                l.marks = l.sel.into_iter().collect();
                 l.framed = false;
                 l.top = n.saturating_sub(skylib::CELLS);
                 self.skylib = Some(l);
@@ -6978,21 +8974,23 @@ impl App {
     /// Delete's OK: the picked preset leaves the library (a Bryce preset is hidden, an added
     /// one dropped).
     fn lib_delete(&mut self, lib: &str) {
-        let (file, src) = if lib == "skylib" {
-            let Some(p) = self.skylib.as_ref().and_then(|l| l.presets.get(l.sel?)) else { return };
-            (skylib::FILE.to_string(), p.src.clone())
+        let (file, srcs): (String, Vec<objlib::Src>) = if lib == "skylib" {
+            let Some(l) = self.skylib.as_ref() else { return };
+            (skylib::FILE.to_string(), l.marks.iter().filter_map(|&k| Some(l.presets.get(k)?.src.clone())).collect())
         } else {
             let Some(l) = self.objlib.as_ref() else { return };
-            let (Some(file), Some(p)) = (l.file(), l.sel.and_then(|k| l.presets.get(k))) else { return };
-            (file.to_string(), p.src.clone())
+            let Some(file) = l.file() else { return };
+            (file.to_string(), l.marks.iter().filter_map(|&k| Some(l.presets.get(k)?.src.clone())).collect())
         };
-        let r = match src {
-            objlib::Src::File(i) => userpresets::hide(&file, i),
-            objlib::Src::User(id, _) => userpresets::drop(&file, id),
-            objlib::Src::Imp(id, i) => userpresets::hide_imported(&file, id, i),
-        };
-        if let Err(e) = r {
-            eprintln!("bryce-reborn: preset not deleted: {e}");
+        for src in srcs {
+            let r = match src {
+                objlib::Src::File(i) => userpresets::hide(&file, i),
+                objlib::Src::User(id, _) => userpresets::drop(&file, id),
+                objlib::Src::Imp(id, i) => userpresets::hide_imported(&file, id, i),
+            };
+            if let Err(e) = r {
+                eprintln!("bryce-reborn: preset not deleted: {e}");
+            }
         }
         if lib == "skylib" {
             let (current, top) = self.skylib.as_ref().map_or((None, 0), |l| (l.current.clone(), l.top));
@@ -7009,10 +9007,13 @@ impl App {
     /// Rebuild the open library's window from its state.
     fn lib_reopen(&mut self, lib: &str) {
         let nf = if lib == "skylib" {
-            self.skylib.as_ref().and_then(|l| l.open(&self.bryce))
+            {
+            let fonts = &self.ws.fonts;
+            self.skylib.as_ref().and_then(|l| l.open(&self.bryce, &|f, s, z| objlib::measure(fonts, f, s, z)))
+        }
         } else {
             let fonts = &self.ws.fonts;
-            self.objlib.as_ref().and_then(|l| l.open(&self.bryce, &|f, s, z| fonts.get(f).map_or(s.len() as f32 * z * 0.5, |x| x.width(s, z))))
+            self.objlib.as_ref().and_then(|l| l.open(&self.bryce, &|f, s, z| objlib::measure(fonts, f, s, z)))
         };
         if let (Some(nf), Some((cmd, f))) = (nf, self.form.as_mut()) {
             if cmd == lib {
@@ -7025,7 +9026,11 @@ impl App {
     /// at the top palette's corner + (15, 5) (duck: 395, 237 with the palette at 380, 232;
     /// oldcanyon: 475, 297 with it at 460, 292). REBORN_SKYLIB_CENTRE centres it too.
     fn form_xy(&self, cmd: &str, w: i32, h: i32) -> (i32, i32) {
-        if (cmd == "skylib" || cmd == "objlib" || cmd == "matlib") && !reborn_core::envflag::flag("REBORN_SKYLIB_CENTRE") {
+        // The selected camera's dialog hangs off its A chiclet like an object's (real/sc3 s3).
+        if let ("camera", true, Some((x, y))) = (cmd, self.dlg_pick, self.dlg_at) {
+            return ((x + 18).clamp(0, (ws_w() as i32 - w).max(0)), (y + 13).clamp(0, (ws_h() as i32 - h).max(0)));
+        }
+        if matches!(cmd, "skylib" | "objlib" | "matlib" | "texlib") && !reborn_core::envflag::flag("REBORN_SKYLIB_CENTRE") {
             if let Some(p) = self.ws.palettes.get(1) {
                 return (p.x + 15, p.y + 5);
             }
@@ -7043,6 +9048,7 @@ impl App {
 
     /// A preset in a setup dialog was clicked (Document Setup's size list).
     fn form_fired(&mut self) {
+        let shift = self.modifiers.shift_key();
         let Some((cmd, f)) = self.form.as_mut() else { return };
         let Some(a) = f.fired.take() else { return };
         let up = f.fired_y < 0.5;
@@ -7054,9 +9060,41 @@ impl App {
             }
             return;
         }
-        if matches!(cmd.as_str(), "objlib" | "matlib" | "skylib") && matches!(a.as_str(), "add" | "delete" | "import" | "export") {
+        if matches!(cmd.as_str(), "objlib" | "matlib" | "texlib" | "skylib") && matches!(a.as_str(), "add" | "delete" | "import" | "export") {
             let lib = cmd.clone();
             self.lib_button(&lib, &a);
+            return;
+        }
+        // Set: a save chooser with the film's name in it (real/re1 s8). Format: a menu of the one
+        // kind there is, at the click (s4). Edit: the original shows Windows' compressor chooser at
+        // "Full Frames (Uncompressed)" (s6), which is all ours writes, so it only says so.
+        if cmd == "mrnd" && a == "set loc" {
+            let path = self.movie_path();
+            let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
+            let dir = path.parent().filter(|d| d.is_dir()).map_or_else(|| std::path::PathBuf::from("."), |d| d.to_path_buf());
+            self.browse = Some(("mrnd set".into(), browser::Browser::save_as("Save As", &dir, &["avi"], &name)));
+            return;
+        }
+        if cmd == "mrnd" && a == "format" {
+            let (cx, cy) = self.ws_cursor();
+            self.popup = Some(("movie format".into(), vec!["AVI Movie".into()], cx, cy));
+            self.popup_ticks = vec![0];
+            return;
+        }
+        if cmd == "mrnd" && a == "set compression" {
+            self.overlay = Some("COMPRESSOR\nFull Frames (Uncompressed)".into());
+            return;
+        }
+        if cmd == "mrnd" && a.starts_with("button ") {
+            let fps = self.anim[1].max(1.0);
+            let d = self.anim[0].max(0.0) as f64;
+            f.set_check(&a, true);
+            let (lo, hi) = if a == "button working" { self.work_range.unwrap_or((0.0, d)) } else { (0.0, d) };
+            for (n, t) in [("start", lo), ("end", hi)] {
+                for (p, v) in ["hour", "minute", "second", "frame"].iter().zip(aset_split(t, fps).0) {
+                    f.set(&format!("text {n} {p}"), v);
+                }
+            }
             return;
         }
         if cmd == "aset" && a == "text mode" && !reborn_core::envflag::flag("REBORN_FORM_OLD") {
@@ -7075,11 +9113,24 @@ impl App {
             }
             return;
         }
-        if cmd == "objlib" || cmd == "matlib" {
+        if matches!(cmd.as_str(), "objlib" | "matlib" | "texlib") {
             let fonts = &self.ws.fonts;
             if let Some(l) = self.objlib.as_mut() {
-                if l.fired(&a, up) {
-                    if let Some(nf) = l.open(&self.bryce, &|f, s, z| fonts.get(f).map_or(s.len() as f32 * z * 0.5, |x| x.width(s, z))) {
+                if l.fired(&a, up, shift) {
+                    let old = reborn_core::envflag::flag("REBORN_LL_LIBBALL");
+                    if let Some((p, file)) = l.sel.and_then(|k| l.presets.get(k)).zip(l.file()).filter(|_| cmd == "matlib") {
+                        self.lib_mat = objlib::preset_material(&self.bryce, file, p).map(|m| reborn_core::matrec::MatRec::of(&m)).or(self.lib_mat.take());
+                    }
+                    l.worn = self.lightlab.as_ref().filter(|_| !old && l.sel.is_some()).zip(self.lib_mat.as_ref()).map(|((_, ll), m)| ll.in_library(Some(m)));
+                    // The picked material is on the library's own ball (real/nc4 s6), whatever its
+                    // small picture shows. REBORN_LIB_STOREDPREV: that picture, as before.
+                    if l.worn.is_none() && cmd == "matlib" && l.sel.is_some() && !reborn_core::envflag::flag("REBORN_LIB_STOREDPREV") {
+                        l.worn = self.lib_mat.as_ref().map(|m| objlib::material_preview(&m.material()));
+                    }
+                    if let Some((p, file)) = l.sel.and_then(|k| l.presets.get(k)).zip(l.file()).filter(|_| cmd == "texlib" && !reborn_core::envflag::flag("REBORN_LIB_STOREDPREV")) {
+                        l.worn = objlib::preset_texture(file, p).and_then(|t| objlib::texture_preview(&t));
+                    }
+                    if let Some(nf) = l.open(&self.bryce, &|f, s, z| objlib::measure(fonts, f, s, z)) {
                         *f = nf;
                     }
                 }
@@ -7088,8 +9139,9 @@ impl App {
         }
         if cmd == "skylib" {
             if let Some(l) = self.skylib.as_mut() {
-                if l.fired(&a, up) {
-                    if let Some(nf) = l.open(&self.bryce) {
+                if l.fired(&a, up, shift) {
+                    let fonts = &self.ws.fonts;
+                    if let Some(nf) = l.open(&self.bryce, &|f, s, z| objlib::measure(fonts, f, s, z)) {
                         *f = nf;
                     }
                 }
@@ -7115,12 +9167,20 @@ impl App {
         }
         if cmd == "dset" {
             if let Some(k) = a.strip_prefix("doc size").and_then(|k| k.parse::<usize>().ok()) {
-                if let Some(&(w, h)) = DOC_PRESETS.get(k) {
-                    let g = gcd(w as usize, h as usize).max(1) as f32;
+                let l = lay();
+                if let Some(([w, h], [ax, ay])) = preset(k, l.sw, l.sh) {
                     f.set("doc res x", w);
                     f.set("doc res y", h);
-                    f.set("doc aspect x", w / g);
-                    f.set("doc aspect y", h / g);
+                    f.set("doc aspect x", ax);
+                    f.set("doc aspect y", ay);
+                    // The width is picked, all of it (real/lh1 s3..s21). REBORN_DSET_PRESETLOSE: none.
+                    if !reborn_core::envflag::flag("REBORN_DSET_PRESETLOSE") {
+                        f.focus_field("doc res x");
+                    }
+                    // The sizes below follow, 1 : 1.00 chosen (0x4716c9..0x4716e1).
+                    if !f.sizes.is_empty() {
+                        f.list_sizes();
+                    }
                 }
             }
         }
@@ -7168,7 +9228,25 @@ impl App {
     }
 
     fn close_form(&mut self, ok: bool) {
+        // Called off, a dialog leaves an empty status text empty (real/th2 s20, after a
+        // Multi-Replicate). REBORN_CANCEL_COUNTS: the counts, as before.
+        let blank = !ok && self.form.is_some() && self.ws.info.is_empty() && !reborn_core::envflag::flag("REBORN_CANCEL_COUNTS");
+        self.close_form_now(ok);
+        if blank {
+            self.ws.info = Vec::new();
+        }
+    }
+
+    fn close_form_now(&mut self, ok: bool) {
         let Some((cmd, f)) = self.form.take() else { return };
+        // The counts are back once a library closes, by OK or Escape (real/pi2 s3 s9, pi3 s9).
+        if matches!(cmd.as_str(), "objlib" | "matlib" | "skylib") {
+            self.ws.help_gone = None;
+        }
+        // The pointer counts again where it is by now (real/uc8 s7: the menu's arrow is dark and
+        // the counts are back).
+        self.ws.help_under = true;
+        self.hover_now();
         if cmd == "rprt" {
             self.refresh();
             return;
@@ -7184,6 +9262,24 @@ impl App {
                 }
             }
             self.refresh();
+            return;
+        }
+        // The question before a film replaces a file (`ask_replace`).
+        if let Some(t) = cmd.strip_prefix("mreplace ") {
+            let mut t = t.split(' ').filter_map(|v| v.parse::<f64>().ok());
+            match (ok, t.next(), t.next()) {
+                (true, Some(a), Some(b)) => self.start_movie((a, b), self.movie_path()),
+                _ => {
+                    self.open_movie();
+                    if let Some((_, f)) = &mut self.form {
+                        f.unfocus();
+                    }
+                }
+            }
+            self.refresh();
+            return;
+        }
+        if self.picture_answer(&cmd, &f, ok) {
             return;
         }
         // Add Preset / Delete over a library: back to the library, changed on OK.
@@ -7202,21 +9298,24 @@ impl App {
             return;
         }
         let sky_edit = self.skyedit.take();
+        // The Materials Lab's status line goes by the pointer again (real/nc4 s8).
+        self.lab_pointer();
         if !ok {
             self.refresh();
             return;
         }
         match cmd.as_str() {
-            "objlib" | "matlib" => {
+            "objlib" | "matlib" | "texlib" => {
                 // OK with an object preset picked adds its objects, grouped and selected.
                 // REBORN_OBJLIB_NOADD only logs the pick.
                 let lib = self.objlib.take();
                 let pick = lib.as_ref().and_then(|l| Some((l.files.get(l.cat)?.clone(), l.sel.and_then(|k| l.presets.get(k))?, l.kind)));
                 match pick {
                     Some((file, p, objlib::Kind::Objects)) if !reborn_core::envflag::flag("REBORN_OBJLIB_NOADD") => match objlib::preset_scene(&self.bryce, &file, p) {
-                        Some(imp) => {
+                        Some((imp, bytes)) => {
                             let before = self.path_lines.len();
-                            self.merge_import(imp, &format!("{file} / {}", p.name), true);
+                            let range = (!matches!(p.src, objlib::Src::User(..))).then_some(p.ids);
+                            self.merge_import(imp, Some((bytes, range)), &format!("{file} / {}", p.name), true);
                             if matches!(p.src, objlib::Src::File(_) | objlib::Src::Imp(..)) {
                                 for k in before..self.path_lines.len() {
                                     self.merged_paths.push((k, p.path.clone(), p.ids));
@@ -7225,46 +9324,29 @@ impl App {
                         }
                         None => eprintln!("bryce-reborn: preset {:?} could not be read", p.name),
                     },
+                    Some((file, p, objlib::Kind::Textures)) => {
+                        let k = lib.as_ref().map_or(0, |l| l.tray.0);
+                        if let (Some(t), Some(l)) = (objlib::preset_texture(&file, p), self.matlab.as_mut()) {
+                            l.set_tray(k, reborn_core::matrec::Tex::Proc(std::sync::Arc::new(t)), true);
+                            self.mat_keyed();
+                        }
+                    }
                     // A material preset goes on every selected object, placed as the Materials
                     // Lab places its material (real/mlib2: the duck's "Mesh 2" turns red).
                     Some((file, p, objlib::Kind::Materials)) if !reborn_core::envflag::flag("REBORN_OBJLIB_NOADD") => match objlib::preset_material(&self.bryce, &file, p) {
+                        // Opened from Edit Lights: the light's gel (0x48ebf1).
+                        Some(m) if self.lightlab.is_some() => self.lightlab.as_mut().unwrap().1.take(reborn_core::matrec::MatRec::of(&m)),
+                        // Opened from the Materials Lab: the lab takes it (0x4b6b10).
+                        Some(m) if self.matlab.is_some() => self.matlab.as_mut().unwrap().take(reborn_core::matrec::MatRec::of(&m)),
                         Some(m) => {
                             let sel = self.sel_all();
                             if !sel.is_empty() {
                                 self.checkpoint();
                             }
-                            if let Some(sc) = self.scene_data.as_mut() {
-                                for &i in &sel {
-                                    if let Some(o) = sc.objects.get_mut(i) {
-                                        let mut m = m.clone();
-                                        let (xm, xt) = o.xform.map_or((Mat3::IDENTITY, Vec3::ZERO), |x| (x.to_local.inverse(), x.origin));
-                                        // Placed as the importer places a file's materials: the
-                                        // shape's own texture box and parametric kind (Object Top /
-                                        // Front normalise by the box). REBORN_PRESET_UNITBOX: +-1, as before.
-                                        use reborn_core::material::ParamShape as P;
-                                        use reborn_core::scene::Shape as S;
-                                        let (lo, hi, ps) = if reborn_core::envflag::flag("REBORN_PRESET_UNITBOX") {
-                                            (Vec3::splat(-1.0), Vec3::splat(1.0), P::Other)
-                                        } else {
-                                            let (lo, hi) = reborn_core::br3::texture_box(&o.shape);
-                                            let ps = match o.shape {
-                                                S::Sphere { .. } => P::Sphere,
-                                                S::Cube { .. } => P::Cube,
-                                                S::Cylinder => P::Cylinder,
-                                                S::Cone => P::Cone,
-                                                S::Plane { .. } => P::Plane,
-                                                _ => P::Other,
-                                            };
-                                            (lo, hi, ps)
-                                        };
-                                        m.place_textures(xm, xt, lo, hi, ps);
-                                        o.material = m;
-                                        if let Some(Some(k)) = self.links.get(i) {
-                                            self.mat_edited.insert(*k);
-                                        }
-                                    }
-                                }
-                            }
+                            // Placed as the importer places a file's materials: the shape's own
+                            // texture box and parametric kind.
+                            self.put_materials(&sel, &m, None);
+                            self.def_mat = Some(sel.first().and_then(|&i| self.whole_material(i)).unwrap_or_else(|| matui::WholeMat::plain(m.clone())));
                             self.rendered = false;
                             eprintln!("bryce-reborn: material {:?} on {} objects", p.name, sel.len());
                         }
@@ -7297,6 +9379,7 @@ impl App {
                                     if let Some(src) = self.source.as_mut() {
                                         src.0 = bytes;
                                     }
+                                    self.sky_state.pal = self.source.as_ref().filter(|_| !skypal::off()).and_then(|s| reborn_core::skyrec::Pal::read(&s.0));
                                     self.orig_sky = sky.raw;
                                 }
                                 sky
@@ -7313,6 +9396,7 @@ impl App {
                         }
                         None => eprintln!("bryce-reborn: sky preset {:?} not applied (record sizes differ)", p.name),
                     }
+                    self.show_sky_palette();
                     self.sync_sky_states();
                     self.rendered = false;
                 }
@@ -7328,7 +9412,7 @@ impl App {
                 // Constrain Proportions: a changed aspect ratio sets the height from the width.
                 let g = gcd(self.doc_res.0, self.doc_res.1).max(1) as f32;
                 let old = (self.doc_res.0 as f32 / g, self.doc_res.1 as f32 / g);
-                if f.check("constrain prop") && ax > 0.0 && ay > 0.0 && (ax, ay) != old {
+                if f.sizes.is_empty() && f.check("constrain prop") && ax > 0.0 && ay > 0.0 && (ax, ay) != old {
                     h = w * ay / ax;
                 }
                 let h = h.round().clamp(16.0, 4000.0);
@@ -7348,7 +9432,14 @@ impl App {
                 eprintln!("bryce-reborn: document {}x{} aa {}", w, h, self.doc_aa);
             }
             "esky" => {
-                if let (Some(mut s), Some(sc)) = (sky_edit, self.scene_data.as_mut()) {
+                let mut sky_edit = sky_edit;
+                if let Some(p) = sky_edit.as_mut().and_then(|s| {
+                    s.take(&f);
+                    s.pal()
+                }) {
+                    self.set_sky(p);
+                    eprintln!("bryce-reborn: environmental attributes set: {:?}", self.sky_state.pal.as_ref().map(|p| p.env));
+                } else if let (Some(mut s), Some(sc)) = (sky_edit, self.scene_data.as_mut()) {
                     s.take(&f);
                     s.apply(&mut sc.sky);
                     eprintln!("bryce-reborn: environmental attributes set: {:?}", sc.sky.env_values());
@@ -7361,7 +9452,7 @@ impl App {
                 let off = Vec3::new(f.get("offset x"), f.get("offset y"), f.get("offset z"));
                 let r = Vec3::new(f.get("rotate x"), f.get("rotate y"), f.get("rotate z")).map(f32::to_radians);
                 let s = Vec3::new(f.get("scale x"), f.get("scale y"), f.get("scale z")) / 100.0;
-                let rot = Mat3::from_euler(reborn_core::glam::EulerRot::XYZ, r.x, r.y, r.z);
+                let rot = attrs::turned(r.x, r.y, r.z);
                 let sel = self.sel_all();
                 if !sel.is_empty() {
                     self.checkpoint();
@@ -7375,58 +9466,104 @@ impl App {
                 self.rendered = false;
                 self.refresh();
             }
+            "mrnd" => {
+                let fps = self.anim[1].max(1.0);
+                let t = |p: &str| form::join_time(["hour", "minute", "second", "frame"].map(|x| f.get(&format!("text {p} {x}"))), fps);
+                let (t, path) = ((t("start"), t("end")), self.movie_path());
+                if !self.ask_replace(t, &path) {
+                    self.start_movie(t, path);
+                }
+            }
             "aset" => {
-                let fps = f.get("text fps").clamp(1.0, 120.0);
-                let t = |p: &str| f.get(&format!("text {p} hour")) * 3600.0 + f.get(&format!("text {p} minute")) * 60.0 + f.get(&format!("text {p} second")) + f.get(&format!("text {p} frame")) / fps;
-                self.anim = [t("dur").max(0.0), fps];
+                let fps = (f.get("text fps") as f64).clamp(1.0, 999.0);
+                let row = |p: &str| ["hour", "minute", "second", "frame"].map(|x| f.get(&format!("text {p} {x}")));
+                let len = form::join_time(row("dur"), fps);
+                if f.check("check scale") && (len - self.anim[0]).abs() > 1e-9 {
+                    let to = self.factor_for(len);
+                    self.stretch_to(to);
+                }
+                self.anim = [len, fps];
                 self.time_frames = f.check("check frames");
+                self.aset_scale = f.check("check scale");
                 self.play_mode = ["check once", "check repeat", "check pendulum"].iter().position(|n| f.check(n)).unwrap_or(0);
                 eprintln!("bryce-reborn: animation {}s at {} fps", self.anim[0], fps);
                 // The fields hold whichever time the "Current" menu shows.
                 let mut v = self.aset_vals;
-                v[self.aset_mode.min(2)] = t("cur") as f64;
-                let d = self.anim[0] as f64;
-                self.work_range = (v[1] > 1e-6 || (v[2] - d).abs() > 1e-6).then_some((v[1].max(0.0), v[2].max(v[1])));
+                v[self.aset_mode.min(2)] = row("cur");
+                if let Some((_, t)) = f.numbered.as_ref().filter(|n| n.0 == "text cur" && !reborn_core::envflag::flag("REBORN_ASET_RANGE_KEEP")) {
+                    v[0] = *t;
+                }
+                let (v, d) = (v.map(|v| form::join_time(v, fps)), self.anim[0]);
+                let keep = reborn_core::envflag::flag("REBORN_ASET_RANGE_KEEP");
+                if keep {
+                    self.work_range = (v[1] > 1e-6 || (v[2] - d).abs() > 1e-6).then_some((v[1].max(0.0), v[2].max(v[1])));
+                } else if self.work_range.is_some() {
+                    // Only a range already changed on the time line takes the typed ends; else the
+                    // next drawing puts it back to the whole (0x451e2c; real/wr1 s14).
+                    self.work_range = Some((v[1], v[2]));
+                }
+                // The shown time stays though the animation now ends before it: real bouncingbal at 5 s
+                // made 2 s long still shows 5 s (real/sc3 s8). REBORN_ASET_CLAMP: taken to the end.
+                self.past_end = !reborn_core::envflag::flag("REBORN_ASET_CLAMP");
                 self.set_time(v[0]);
+                self.past_end = false;
             }
             "mrep" => {
                 let n = f.get("quanity").round().clamp(1.0, 500.0) as usize;
                 let off = Vec3::new(f.get("offset x"), f.get("offset y"), f.get("offset z"));
-                let rot = Mat3::from_euler(reborn_core::glam::EulerRot::XYZ, f.get("rotate x").to_radians(), f.get("rotate y").to_radians(), f.get("rotate z").to_radians());
+                let rot = attrs::turned(f.get("rotate x").to_radians(), f.get("rotate y").to_radians(), f.get("rotate z").to_radians());
                 let sc = Vec3::new(f.get("scale x"), f.get("scale y"), f.get("scale z")) / 100.0;
                 let scale_offsets = f.check("scale translation check");
                 self.multi_replicate(n, off, rot, sc, scale_offsets);
+                if !reborn_core::envflag::flag("REBORN_MREP_WORLD") {
+                    return;
+                }
             }
             "camera" => {
                 if let Some(t) = &f.tabs {
                     self.camera_la = t.v.clone();
                 }
                 let n = f.text("object name");
-                if !n.trim().is_empty() {
+                if !n.trim().is_empty() && (!self.director || self.dlg_pick || reborn_core::envflag::flag("REBORN_CAMDLG_OLD")) {
                     self.camera_name = n;
                 }
-                self.cam_mode = ["trackball check", "center check", "tripod check", "free check"].iter().position(|n| f.check(n)).unwrap_or(0);
-                if let Some(sc) = &mut self.scene_data {
-                    let c = &mut sc.camera;
-                    let pos = Vec3::new(f.get("offset x"), f.get("offset y"), f.get("offset z"));
-                    let tgt = Vec3::new(f.get("origin x"), f.get("origin y"), f.get("origin z"));
-                    let (pitch, yaw, bank) = (f.get("rotate x").to_radians(), f.get("rotate y").to_radians(), f.get("rotate z").to_radians());
-                    // The target moved: aim at it. Otherwise the angles decide the aim.
-                    let moved_target = (tgt - c.target).length() > 1e-4;
-                    let dist = (c.target - c.position).length().max(1.0);
-                    let fwd = if moved_target { (tgt - pos).normalize_or_zero() } else { Vec3::new(yaw.sin() * pitch.cos(), pitch.sin(), -yaw.cos() * pitch.cos()) };
-                    c.position = pos;
-                    c.target = if moved_target { tgt } else { pos + fwd * dist };
-                    let right = fwd.cross(Vec3::Y).normalize_or_zero();
-                    let up0 = right.cross(fwd);
-                    c.up = (bank.abs() > 1e-5).then(|| up0 * bank.cos() + right * bank.sin());
-                    c.fov_deg = f.get("field of view").clamp(1.0, 179.0);
-                    c.pan = (f.get("pan h"), f.get("pan v"));
-                    let z = (f.get("scale") / 100.0).max(0.01);
-                    c.zoom = (z, z);
+                let old = reborn_core::envflag::flag("REBORN_CAMDLG_OLD");
+                let d = (self.director && !self.dlg_pick) as usize;
+                if !f.covered("free check") {
+                    self.cam_modes[d] = ["trackball check", "center check", "tripod check", "free check"].iter().position(|n| f.check(n)).unwrap_or(0);
                 }
-                self.doc_camera = None;
-                self.view = 0;
+                if !f.covered(CAMERA_CHECKS[0]) {
+                    self.camera_hidden = f.check(CAMERA_CHECKS[0]);
+                    self.cam_checks[d] = reborn_core::camsave::Checks { hidden: f.check(CAMERA_CHECKS[0]), locked: f.check(CAMERA_CHECKS[1]), fov: f.check(CAMERA_CHECKS[2]), origin: f.check(CAMERA_CHECKS[3]) };
+                }
+                let cam = if !self.dlg_pick { self.scene_data.as_mut().map(|s| &mut s.camera) } else if self.director { self.other_cam.as_mut() } else { self.doc_camera.as_mut() };
+                if let Some(c) = cam {
+                    if old {
+                        let pos = Vec3::new(f.get("offset x"), f.get("offset y"), f.get("offset z"));
+                        let tgt = Vec3::new(f.get("origin x"), f.get("origin y"), f.get("origin z"));
+                        let (pitch, yaw, bank) = (f.get("rotate x").to_radians(), f.get("rotate y").to_radians(), f.get("rotate z").to_radians());
+                        // The target moved: aim at it. Otherwise the angles decide the aim.
+                        let moved_target = (tgt - c.target).length() > 1e-4;
+                        let dist = (c.target - c.position).length().max(1.0);
+                        let fwd = if moved_target { (tgt - pos).normalize_or_zero() } else { Vec3::new(yaw.sin() * pitch.cos(), pitch.sin(), -yaw.cos() * pitch.cos()) };
+                        c.position = pos;
+                        c.target = if moved_target { tgt } else { pos + fwd * dist };
+                        let right = fwd.cross(Vec3::Y).normalize_or_zero();
+                        let up0 = right.cross(fwd);
+                        c.up = (bank.abs() > 1e-5).then(|| up0 * bank.cos() + right * bank.sin());
+                        c.fov_deg = f.get("field of view").clamp(1.0, 179.0);
+                        c.pan = (f.get("pan h"), f.get("pan v"));
+                        let z = (f.get("scale") / 100.0).max(0.01);
+                        c.zoom = (z, z);
+                    } else {
+                        Self::camera_typed(c, &CAMERA_FIELDS.map(|n| f.get(n)), (self.doc_res.0 as usize, self.doc_res.1 as usize));
+                    }
+                }
+                // In a side view that view's camera is the one edited, the document's stays.
+                if self.view == 0 || old {
+                    self.doc_camera = None;
+                    self.view = 0;
+                }
             }
             "pref" => {
                 self.prefs.reopen_last = f.check("prev state");
@@ -7441,8 +9578,140 @@ impl App {
         self.refresh();
     }
 
+    /// Multi-Replicate (Bryce 3D.exe 0x5d0580): `n` times a copy of the copies before, turned by `rot`
+    /// about the world's axes through its own place (real/th3: a tilted group, 20 degrees about x and
+    /// 30 about y, both steps), put `off` further along its own axes before the turn, then sized by
+    /// `sc` along those same axes about the middle of the box it had (so the step is sized too), and
+    /// the next step's offset is `sc` times this one's. The size stays between 0.01 and 9999. All the
+    /// copies are left selected. Real duck's skull, twice, 5 along x, 30 degrees about y, 50 % along
+    /// x: real/rd1, and the same with Scale Translation ticked (real/rd2), whose value the routine is
+    /// given but never looks at. A path of several position keys has them all moved by the offset.
+    /// REBORN_MREP_WORLD: in the world's axes, the tick obeyed, objects only, as before.
+    fn multi_replicate(&mut self, n: usize, mut off: Vec3, rot: Mat3, sc: Vec3, scale_offsets: bool) {
+        if reborn_core::envflag::flag("REBORN_MREP_WORLD") {
+            return self.multi_replicate_world(n, off, rot, sc, scale_offsets);
+        }
+        if self.sel_all().is_empty() && self.lights_edited().is_empty() && self.paths_selected().is_empty() {
+            return;
+        }
+        self.checkpoint();
+        // The key indicator stays as it was: grey with a group's keyed copies selected (real/th3 s15).
+        let shown = self.key_shown.as_ref().map(|k| k.1);
+        off /= 10.24;
+        let mut offs: Vec<Vec3> = Vec::new();
+        let (mut objs, mut lights, mut paths) = (Vec::new(), Vec::new(), Vec::new());
+        for _ in 0..n {
+            self.duplicate_now();
+            let sel = self.sel_all();
+            let lit = self.lights_edited();
+            let lines = self.paths_selected();
+            objs.extend(sel.iter().copied());
+            lights.extend(lit.iter().copied());
+            paths.extend(lines.iter().copied());
+            let Some(scene) = &self.scene_data else { return };
+            let place = |o: &reborn_core::scene::Object| o.xform.map_or((Mat3::IDENTITY, Vec3::ZERO), |x| (x.to_local.inverse(), x.origin));
+            // What the copies are made of: whole groups by their boxes, the objects outside them, lights
+            // and paths; each with its place and the extent and middle of its box.
+            let first = scene.wire_only.len().saturating_sub(scene.group_boxes);
+            let whole: Vec<(u32, usize)> = self.selected_file_groups().into_iter().filter_map(|g| Some((g, first + self.box_chains.iter().position(|c| c.len() == 1 && c[0] == g)?))).collect();
+            let group_at = |i: usize| self.file_chains.get(i).and_then(|c| c.first()).and_then(|g| whole.iter().position(|w| w.0 == *g));
+            let alone: Vec<usize> = sel.iter().copied().filter(|&i| group_at(i).is_none()).collect();
+            let mut units: Vec<((Mat3, Vec3), (Vec3, Vec3))> = whole.iter().filter_map(|w| scene.wire_only.get(w.1)).chain(alone.iter().filter_map(|&i| scene.objects.get(i))).map(|o| (place(o), Self::world_box(o))).collect();
+            for &k in &lit {
+                let (m, c) = reborn_core::wire::light_record(&scene.lights[k]);
+                let r = m.x_axis.abs() + m.y_axis.abs() + m.z_axis.abs();
+                units.push(((m, c), (c - r, c + r)));
+            }
+            for &k in &lines {
+                let q = &self.path_lines[k].points;
+                let (a, b) = q.iter().fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(a, b), p| (a.min(*p), b.max(*p)));
+                units.push(((Mat3::IDENTITY, (a + b) * 0.5), (a, b)));
+            }
+            offs.resize(units.len(), off);
+            // Each one's change in the world, and how far the offset alone takes it.
+            let changes: Vec<(Mat3, Vec3, Vec3)> = units
+                .iter()
+                .zip(&mut offs)
+                .map(|(((m, t), (lo, hi)), off)| {
+                    let mut s = sc;
+                    for j in 0..3 {
+                        let e = hi[j] - lo[j];
+                        s[j] = if e.abs() < 1e-10 { 1.0 } else if (e * s[j]).abs() < 0.01 { 0.01 / e } else if (e * s[j]).abs() > 9999.0 { 9999.0 / e } else { s[j] };
+                    }
+                    // Sized along its own three axes one after another (three calls at 0x5d10c6,
+                    // 0x5d114c, 0x5d11d2), and those of a slanted one are not square to each other:
+                    // real/th2's second copy, 30 degrees about y, 50 % and 150 %, to 1e-5.
+                    let own = [m.x_axis, m.y_axis, m.z_axis].map(|a| a.normalize_or_zero());
+                    let size = (0..3).fold(Mat3::IDENTITY, |w, j| {
+                        let (a, k) = (own[j], s[j] - 1.0);
+                        (Mat3::IDENTITY + Mat3::from_cols(a * (a.x * k), a * (a.y * k), a * (a.z * k))) * w
+                    });
+                    let (c, step) = ((*lo + *hi) * 0.5, own[0] * off.x + own[1] * off.y + own[2] * off.z);
+                    *off *= s;
+                    let w = size * rot;
+                    (w, c + size * (*t + step - c) - w * *t, step)
+                })
+                .collect();
+            let nw = whole.len();
+            let mut slid: Vec<(usize, Vec3)> = Vec::new();
+            let mut set: Vec<(usize, (Mat3, Vec3))> = Vec::new();
+            for &i in &sel {
+                let u = group_at(i).or_else(|| Some(nw + alone.iter().position(|&a| a == i)?));
+                let Some(&(w, v, step)) = u.and_then(|u| changes.get(u)) else { continue };
+                let (m, t) = place(&scene.objects[i]);
+                set.push((i, (w * m, w * t + v)));
+                if group_at(i).is_none() {
+                    slid.push((i, step));
+                }
+            }
+            let boxes: Vec<(usize, (Mat3, Vec3))> = (first..scene.wire_only.len())
+                .filter_map(|k| {
+                    let g = self.box_chains.get(k - first)?.first()?;
+                    let (w, v, _) = changes[whole.iter().position(|w| w.0 == *g)?];
+                    let (m, t) = place(&scene.wire_only[k]);
+                    Some((k, (w * m, w * t + v)))
+                })
+                .collect();
+            self.slide_keys(&slid);
+            if let Some(scene) = &mut self.scene_data {
+                for (i, (m, t)) in set {
+                    scene.objects[i].xform = Xform::from_world(m, t);
+                }
+                for (k, (m, t)) in boxes {
+                    scene.wire_only[k].xform = Xform::from_world(m, t);
+                }
+            }
+            // A group is moved itself, what is in it stays as it was (real/th3).
+            if nw > 0 {
+                self.commit_groups();
+            }
+            self.key_sheared(&slid.iter().map(|s| s.0).collect::<Vec<_>>());
+            let at = nw + alone.len();
+            for (j, &k) in lit.iter().enumerate() {
+                let (w, v, _) = changes[at + j];
+                let c = units[at + j].0 .1;
+                self.edit_light(k, w, w * c + v);
+            }
+            self.slide_light_keys(&lit.iter().enumerate().map(|(j, &k)| (k, changes[at + j].2)).collect::<Vec<_>>());
+            for (j, &k) in lines.iter().enumerate() {
+                let c = units[at + lit.len() + j].0 .1;
+                let (w, v, _) = changes[at + lit.len() + j];
+                self.move_path(k, w * c + v - c);
+            }
+        }
+        self.select_copies(objs, lights);
+        self.add_paths(paths);
+        self.rendered = false;
+        self.key_keep = shown;
+        self.refresh();
+        // The status text stays empty, as after Duplicate (real/rd1 s15).
+        if !reborn_core::envflag::flag("REBORN_DUP_INFO") {
+            self.ws.info = Vec::new();
+        }
+    }
+
     /// Edit ▸ Multi-Replicate: `n` copies, each moved, rotated and sized from the one before.
-    fn multi_replicate(&mut self, n: usize, off: Vec3, rot: Mat3, sc: Vec3, scale_offsets: bool) {
+    fn multi_replicate_world(&mut self, n: usize, off: Vec3, rot: Mat3, sc: Vec3, scale_offsets: bool) {
         let Some(i) = self.selected else { return };
         let Some(x0) = self.scene_data.as_ref().and_then(|s| s.objects.get(i)).and_then(|o| o.xform) else { return };
         self.checkpoint();
@@ -7462,7 +9731,7 @@ impl App {
             o.name = format!("{} {}", src.name, k + 2);
             o.xform = Xform::from_world(m, t);
             let sc_ = self.scene_data.as_mut().unwrap();
-            sc_.objects.push(o);
+            sc_.push_object(o);
             self.links.push(None);
             self.groups.push(if g != 0 { g } else { 0 });
             new.push(sc_.objects.len() - 1);
@@ -7475,22 +9744,18 @@ impl App {
 
     /// Edit ▸ Paste: the clipboard's objects, nudged so they don't sit exactly on the originals.
     fn paste(&mut self) {
-        if self.clip.is_empty() && self.clip_lights.is_empty() {
+        if self.clip.items.is_empty() && self.clip.lights.is_empty() && self.clip.paths.is_empty() {
             return;
         }
         self.checkpoint();
         self.pad();
-        let lit = self.clip_lights.clone();
-        let Some(sc) = &mut self.scene_data else { return };
-        let mut new = Vec::new();
-        for o in &self.clip {
-            sc.objects.push(o.clone());
-            self.links.push(None);
-            self.groups.push(0);
-            new.push(sc.objects.len() - 1);
+        if self.scene_data.is_none() {
+            return;
         }
-        let lit = self.add_light_copies(&lit);
+        let clip = self.clip.clone();
+        let (new, lit, paths) = self.put_down(&clip, true);
         self.select_copies(new, lit);
+        self.add_paths(paths);
         self.rendered = false;
         self.refresh();
         // The status text is empty after Paste (real/lm5 s6), as after Duplicate.
@@ -7535,6 +9800,10 @@ impl App {
         }
         self.rendered = false;
         self.refresh();
+        // The status text stays empty, as after Duplicate (real/mk1 s4, s5).
+        if !reborn_core::envflag::flag("REBORN_DUP_INFO") {
+            self.ws.info = Vec::new();
+        }
     }
 
     /// Objects ▸ Reset: undo rotation, size and shear, keeping each object where it is.
@@ -7554,152 +9823,6 @@ impl App {
         }
         self.rendered = false;
         self.refresh();
-    }
-
-    /// Objects ▸ Edit Material…: open the Materials Lab on the selected object.
-    fn open_matlab(&mut self) {
-        // Nothing selected: real Bryce still opens the lab (Ctrl+M), on its own sphere with its
-        // default material (dockworld4, a click that selected nothing; real/labcube/labdump.bin:
-        // the selection slot holds the lab sphere, identity m1, m2 1.25 at y 1.26, material 0.498
-        // grey, diffusion 1, ambience 0.1965; lab.png shows 100 / 19.7). close_matlab applies
-        // nothing without a selection. REBORN_LAB_NEEDSEL refuses as before.
-        let need_sel = reborn_core::envflag::flag("REBORN_LAB_NEEDSEL");
-        let (Some(sc), sel) = (&self.scene_data, self.selected) else {
-            eprintln!("bryce-reborn: select an object to edit its material");
-            return;
-        };
-        let Some(i) = sel.or_else(|| (!need_sel).then_some(usize::MAX)) else {
-            eprintln!("bryce-reborn: select an object to edit its material");
-            return;
-        };
-        if i == usize::MAX {
-            self.matlab = matlab::MatLab::open(&self.bryce, &matlab::MatLab::lab_floor());
-            if let Some(l) = self.matlab.as_mut() {
-                l.guide = self.ws.guide_time;
-            }
-        }
-        if let Some(o) = sc.objects.get(i) {
-            // Several objects selected (a group): real Bryce opens the lab on its own default
-            // material, not the first member's (lighttut, the lighthouse group selected; the lab
-            // copy's material in labgrp/labdump.bin is 0.498 grey, diffusion 1, ambience 0.1965,
-            // the lab default; the base's own is 0.953 white). Only checked with members whose
-            // materials differ. REBORN_LAB_GROUPFIRST keeps the first member's material.
-            let multi = self.sel_all().len() > 1 && !reborn_core::envflag::flag("REBORN_LAB_GROUPFIRST");
-            let mat = if multi { matlab::MatLab::lab_default() } else { o.material.clone() };
-            self.matlab = matlab::MatLab::open(&self.bryce, &mat);
-            if let Some(l) = self.matlab.as_mut() {
-                l.guide = self.ws.guide_time;
-            }
-            if let Some(l) = self.matlab.as_mut().filter(|_| !reborn_core::envflag::flag("REBORN_LAB_SPHEREPREVIEW")) {
-                l.sel_shape = Some(o.shape.clone());
-                if let Some(x) = &o.xform {
-                    let w = x.to_local.inverse();
-                    l.sel_size = reborn_core::glam::Vec3::new(w.x_axis.length(), w.y_axis.length(), w.z_axis.length());
-                }
-                l.preview_shape = 3;
-                l.update_preview();
-            }
-        }
-        // Tray name popup: saved presets, then the textures used in this scene.
-        let mut lib: Vec<(String, reborn_core::material::TexRef)> = Vec::new();
-        let perm = sc.objects.iter().find_map(|o| match &o.material.texture {
-            reborn_core::material::Texture::Bryce { perm, .. } => Some(perm.clone()),
-            _ => None,
-        });
-        let perm = perm.or_else(|| reborn_core::bnoise::Perm::locate().map(std::sync::Arc::new));
-        if let Some(pm) = &perm {
-            for (n, t) in texio::presets() {
-                lib.push((n, (std::sync::Arc::new(t), pm.clone(), reborn_core::material::TexSpace::identity())));
-            }
-        }
-        for o in &sc.objects {
-            if let reborn_core::material::Texture::Bryce { tex, perm, space, .. } = &o.material.texture {
-                if !lib.iter().any(|(_, t)| std::sync::Arc::ptr_eq(&t.0, tex)) && lib.len() < 30 {
-                    lib.push((o.name.clone(), (tex.clone(), perm.clone(), *space)));
-                }
-            }
-        }
-        if let Some(l) = self.matlab.as_mut() {
-            l.library = lib;
-        }
-    }
-
-    fn pictedit_result(&mut self, r: matlab::LabResult) {
-        if let Some(w) = self.pictedit.as_mut().and_then(|p| p.want_load.take()) {
-            self.command_core(&format!("pe_{w}"));
-        }
-        match r {
-            matlab::LabResult::None => return,
-            matlab::LabResult::Redraw => {}
-            matlab::LabResult::Ok => {
-                // The result becomes the selection's picture texture, once across each face.
-                // With the window opened by the 2D Picture icon the new object and its picture
-                // are one undo step: Ctrl+Z after OK takes the object away (real/pict_c_ok s6).
-                let fresh = PICT_NEW.swap(false, std::sync::atomic::Ordering::Relaxed);
-                if let (Some(pe), Some(i)) = (self.pictedit.take(), self.selected) {
-                    if let Some(img) = pe.total() {
-                        if !fresh {
-                            self.checkpoint();
-                        }
-                        if let Some(o) = self.scene_data.as_mut().and_then(|s| s.objects.get_mut(i)) {
-                            let mapping = reborn_core::btexture::Mapping { mode: 2, flags: 0, scale: [0.0; 3], offset: [0.0; 3], quat: [0.0; 4], picture: true };
-                            let pict = std::sync::Arc::new(reborn_core::picture::PictTexture { mapping, image: std::sync::Arc::new(img) });
-                            let mut space = reborn_core::material::TexSpace::identity();
-                            if let Some(x) = o.xform {
-                                let shape = match o.shape {
-                                    reborn_core::scene::Shape::Sphere { .. } => reborn_core::material::ParamShape::Sphere,
-                                    reborn_core::scene::Shape::Cylinder | reborn_core::scene::Shape::Cone => reborn_core::material::ParamShape::Cylinder,
-                                    reborn_core::scene::Shape::Cube { .. } => reborn_core::material::ParamShape::Cube,
-                                    _ => reborn_core::material::ParamShape::Plane,
-                                };
-                                space.param = Some((shape, (x.to_local * 2.0).as_dmat3(), x.origin.as_dvec3()));
-                            }
-                            o.material.texture = reborn_core::material::Texture::Picture { pict, space };
-                        }
-                        if let Some(Some(k)) = self.links.get(i) {
-                            self.mat_edited.insert(*k);
-                        }
-                        self.rendered = false;
-                        self.refresh();
-                    }
-                }
-                self.pictedit = None;
-            }
-            matlab::LabResult::Cancel => {
-                self.pictedit = None;
-                // Cancelled after the 2D Picture icon, there is no new object: "2 objects"
-                // again, Ctrl+Z changes nothing, and the next one made is still "2D Face 1"
-                // (real/pict_cancel s2, real/pict_c_ok s2, s3, s5). REBORN_2DPICT_KEEP: the
-                // object stays, as before.
-                if PICT_NEW.swap(false, std::sync::atomic::Ordering::Relaxed) && !reborn_core::envflag::flag("REBORN_2DPICT_KEEP") {
-                    if let Some(s) = self.undo.pop() {
-                        self.restore(s);
-                        if let Some(n) = NAME_SEQ.lock().unwrap().get_mut("2D Face") {
-                            *n = n.saturating_sub(1);
-                        }
-                    }
-                }
-            }
-        }
-        if let Some(w) = &self.window {
-            w.request_redraw();
-        }
-    }
-
-    /// The Materials Lab asked for an editor on one of its texture slots.
-    fn lab_request(&mut self) {
-        let Some((k, deep)) = self.matlab.as_mut().and_then(|l| l.request.take()) else { return };
-        let Some((tex, perm, _)) = self.matlab.as_ref().and_then(|l| l.slot_tex(k)) else {
-            self.overlay = Some("TEXTURE\nPicture slots are edited with Objects > Edit 2d Pictures.".into());
-            return;
-        };
-        if deep {
-            self.dte = dte::Dte::open(&self.bryce, &tex, perm);
-            self.dte_slot = Some(k);
-        } else {
-            let name = format!("Texture {}", ["A", "B", "C", "D"][k.min(3)]);
-            self.qtex = qtex::QuickTex::open(&self.bryce, &tex, perm, &name).map(|q| (k, q));
-        }
     }
 
     fn qtex_result(&mut self, r: matlab::LabResult) {
@@ -7723,6 +9846,10 @@ impl App {
 
     fn snapshot(&self) -> Snapshot {
         Snapshot {
+            unselects: false,
+            factor: self.stretch.factor,
+            sky: self.sky_state.pal.clone(),
+            base: None,
             paths: (!reborn_core::envflag::flag("REBORN_UNDO_NOPATHS")).then(|| (self.path_lines.clone(), self.merged_paths.clone(), self.sel_path, self.path_base)),
             light_pos: self.light_pos.clone(),
             light_file: self.light_file.clone(),
@@ -7742,10 +9869,40 @@ impl App {
             box_chains: self.box_chains.clone(),
             ungrouped: self.ungrouped.clone(),
             merged: self.merged.clone(),
+            options: (!reborn_core::envflag::flag("REBORN_UNDO_NOOPTIONS")).then(|| (self.obj_la.clone(), self.light_la.clone(), self.camera_la.clone(), self.obj_flags.clone(), self.as_box.clone(), self.time_edits.clone(), self.track_rest.clone())),
         }
     }
 
     /// Every selected object index: the primary first.
+    /// The selected objects that the edits move, turn, size and delete: not a locked one, nor what
+    /// is in a locked group selected whole. Real og1's cylinder, locked: the arrow keys, the three
+    /// edit controls and Delete leave it (real/rc1), Cut takes it and Object Attributes still
+    /// turns it (rc3); in a Select All the others move on (rc2). For Align, Land, Randomize and the
+    /// edit controls' menus the same is assumed. REBORN_LOCK_DRAGONLY: only the edit controls mind
+    /// it, as before.
+    fn movable(&self) -> Vec<usize> {
+        if reborn_core::envflag::flag("REBORN_LOCK_DRAGONLY") {
+            return self.sel_all();
+        }
+        let whole = self.selected_file_groups();
+        let locked = |i: &usize| match self.file_chains.get(*i).and_then(|c| c.first()).filter(|g| whole.contains(g)) {
+            Some(g) => self.group_locked(*g),
+            None => self.obj_flags.get(i).is_some_and(|f| f[1]),
+        };
+        self.sel_all().into_iter().filter(|i| !locked(i)).collect()
+    }
+
+    fn group_locked(&self, g: u32) -> bool {
+        self.group_words.get(&g).is_some_and(|w| w[0] & 2 != 0)
+    }
+
+    /// Whether wire-only object `k` is the box of a locked group, or of one inside such.
+    fn box_locked(&self, k: usize) -> bool {
+        let Some(sc) = &self.scene_data else { return false };
+        let first = sc.wire_only.len().saturating_sub(sc.group_boxes);
+        k.checked_sub(first).and_then(|j| self.box_chains.get(j)).and_then(|c| c.first()).is_some_and(|g| self.group_locked(*g)) && !reborn_core::envflag::flag("REBORN_LOCK_DRAGONLY")
+    }
+
     /// File groups selected whole: the outermost group of a selected object, when every object
     /// under it is selected. REBORN_NOGROUPSEL: none.
     fn selected_file_groups(&self) -> Vec<u32> {
@@ -7759,11 +9916,70 @@ impl App {
             if out.contains(&g) || !self.group_names.contains_key(&g) {
                 continue;
             }
-            if self.file_chains.iter().enumerate().all(|(j, c)| !c.contains(&g) || sel.contains(&j)) {
+            if self.file_chains.iter().enumerate().all(|(j, c)| !c.contains(&g) || sel.contains(&j) || self.is_glow(j)) {
                 out.push(g);
             }
         }
         out
+    }
+
+    /// The frame of handles in Object Space: with one thing selected (a whole group is one) its box
+    /// in its own frame; the world's box round everything as soon as there are two (0x6117f0 called
+    /// for each, 0x4420b3; real/sp1 s12, sp3 s12, sp5 s12). The other two spaces have the world's.
+    /// REBORN_SELBOX_WORLD: always the world's, as before.
+    fn own_box(&self) -> Option<[reborn_core::glam::Vec3; 8]> {
+        use reborn_core::glam::Vec3;
+        if self.opts.space[0] != 0 || reborn_core::envflag::flag("REBORN_SELBOX_WORLD") || self.paths_selected().len() > self.grouped_paths().len() {
+            return None;
+        }
+        let scene = self.scene_data.as_ref()?;
+        let (gs, (go, gl)) = (self.selected_file_groups(), self.grouped());
+        let objs: Vec<usize> = self.sel_all().into_iter().filter(|i| !go.contains(i)).collect();
+        let mut lights: Vec<usize> = self.more_lights.iter().chain(&self.sel_light).copied().filter(|k| !gl.contains(k)).collect();
+        lights.sort_unstable();
+        lights.dedup();
+        let unit = |m: reborn_core::glam::Mat3, t: Vec3| Some(std::array::from_fn(|c| m * Vec3::new(if c & 1 == 0 { -0.5 } else { 0.5 }, if c & 2 == 0 { -0.5 } else { 0.5 }, if c & 4 == 0 { -0.5 } else { 0.5 }) + t));
+        match (&gs[..], &objs[..], &lights[..]) {
+            ([], [i], []) => reborn_core::wire::object_frame_box(scene, *i, &self.as_box, &self.rest_boxes()),
+            ([], [], [k]) => {
+                let (m, t) = reborn_core::wire::light_frame(scene.lights.get(*k)?);
+                unit(m, t)
+            }
+            ([g], [], []) => {
+                let k = scene.wire_only.len().saturating_sub(scene.group_boxes) + self.box_chains.iter().position(|c| c.len() == 1 && c[0] == *g)?;
+                let x = scene.wire_only.get(k)?.xform?;
+                unit(x.to_local.inverse(), x.origin)
+            }
+            _ => None,
+        }
+    }
+
+    /// The selected objects and lights that are inside file groups selected whole.
+    fn grouped(&self) -> (Vec<usize>, Vec<usize>) {
+        let gs = self.selected_file_groups();
+        let inside = |i: usize| self.file_chains.get(i).is_some_and(|c| c.iter().any(|g| gs.contains(g)));
+        let objs = self.sel_all().into_iter().filter(|&i| inside(i)).collect();
+        let lights = self.more_lights.iter().chain(&self.sel_light).copied().filter(|&k| self.light_volume(k).is_some_and(inside) || self.light_top(k).is_some_and(|g| gs.contains(&g))).collect();
+        (objs, lights)
+    }
+
+    /// The outermost group path `k` is in. REBORN_PATHS_LOOSE: none, as before.
+    fn path_top(&self, k: usize) -> Option<u32> {
+        let c = self.path_chains.get(&self.path_lines.get(k)?.ptr)?;
+        c.iter().copied().find(|g| self.group_names.contains_key(g) && !self.ungrouped.contains(g)).filter(|_| !reborn_core::envflag::flag("REBORN_PATHS_LOOSE"))
+    }
+
+    /// The outermost group light `k` is in (one without a lit volume has no object to tell).
+    /// REBORN_LIGHTS_LOOSE: none, as before.
+    fn light_top(&self, k: usize) -> Option<u32> {
+        let c = self.light_chains.get(&self.light_file.get(k).copied().flatten()?)?;
+        c.iter().copied().find(|g| self.group_names.contains_key(g) && !self.ungrouped.contains(g)).filter(|_| !reborn_core::envflag::flag("REBORN_LIGHTS_LOOSE"))
+    }
+
+    /// The selected paths inside groups selected whole.
+    fn grouped_paths(&self) -> Vec<usize> {
+        let gs = self.selected_file_groups();
+        self.paths_selected().into_iter().filter(|&k| self.path_top(k).is_some_and(|g| gs.contains(&g))).collect()
     }
 
     fn sel_all(&self) -> Vec<usize> {
@@ -7794,16 +10010,21 @@ impl App {
     /// at 0x5d21c8), when the object is selected (flag word 0x878 bit 0, 0x571f10) or is a selected
     /// group (vtable +0xa8, 0x56f9f0), and the first, 32 (0x20 at 0x5d21c2), otherwise; the camera
     /// always gets 32 (class 'camr', 0x5d40bb). Members of a selected group keep their own bit clear
-    /// (real/ugrp2), so they stay at 32. REBORN_WIRE_HALFSESSION: the old rule, 16 for every object
+    /// (real/ugrp2), so the round ones stay at 32. REBORN_WIRE_HALFSESSION: the old rule, 16 for every object
     /// made in this session.
     fn wire_half(&self, merged_full: bool) -> Vec<usize> {
         if reborn_core::envflag::flag("REBORN_WIRE_HALFSESSION") {
             return (0..self.scene_data.as_ref().map_or(0, |s| s.objects.len())).filter(|&i| !matches!(self.links.get(i), Some(Some(_))) && !(merged_full && self.merged.get(i) == Some(&true))).collect();
         }
         let sel = self.sel_all();
-        let whole = |g: u32| self.file_groups.iter().enumerate().all(|(i, f)| *f != g || sel.contains(&i));
+        let whole = |g: u32| self.file_groups.iter().enumerate().all(|(i, f)| *f != g || sel.contains(&i) || self.is_glow(i));
         sel.iter().copied().filter(|&i| match self.file_groups.get(i).copied() {
-            Some(g) if g != 0 => !whole(g),
+            // The round shapes' own routines go by their own bit again (0x59c430, 0x5497b0, 0x538ed0,
+            // 0x536030); a torus's (0x5b84d0), a mesh's (0x5bcb80) and a terrain's (0x554970) take the
+            // count they are given, which is the second under a selected group too (0x5d3df7: real
+            // booleanwaist, real/du3 s1; duck's skull grouped, real/mk6 s2, s3).
+            // REBORN_TORUS_GROUPFULL: 32 there, as before.
+            Some(g) if g != 0 => !whole(g) || !reborn_core::envflag::flag("REBORN_TORUS_GROUPFULL") && self.scene_data.as_ref().is_some_and(|s| matches!(s.objects[i].shape, reborn_core::scene::Shape::Torus { .. } | reborn_core::scene::Shape::Mesh(_) | reborn_core::scene::Shape::Terrain(_))),
             _ => true,
         }).collect()
     }
@@ -7821,7 +10042,7 @@ impl App {
             let mut v: Vec<u32> = sel.iter().filter_map(|&i| self.file_groups.get(i).copied()).filter(|&g| g != 0).collect();
             v.sort_unstable();
             v.dedup();
-            v.retain(|g| self.file_groups.iter().enumerate().all(|(i, f)| f != g || sel.contains(&i)));
+            v.retain(|g| self.file_groups.iter().enumerate().all(|(i, f)| f != g || sel.contains(&i) || self.is_glow(i)));
             v
         };
         if !whole.is_empty() {
@@ -7832,8 +10053,12 @@ impl App {
     }
 
     fn set_selection(&mut self, mut v: Vec<usize>) {
+        self.wake();
         self.pad();
         self.sel_path = None;
+        self.sel_first = None;
+        self.more_paths.clear();
+        self.sel_cam = false;
         // Grouped objects select together.
         let gs: Vec<u32> = v.iter().filter_map(|&i| self.groups.get(i).copied()).filter(|&g| g != 0).collect();
         for (i, g) in self.groups.iter().enumerate() {
@@ -7847,6 +10072,16 @@ impl App {
                 v.push(i);
             }
         }
+        // A light's lit volume is the light: in the original it is drawn, picked and kept as the light's
+        // own record. REBORN_VOLUME_SOLID: an object by itself, as before.
+        let mut lit: Vec<usize> = Vec::new();
+        if let Some(sc) = self.scene_data.as_ref().filter(|_| !reborn_core::envflag::flag("REBORN_VOLUME_SOLID")) {
+            v.retain(|&i| {
+                let l = sc.light_slots.iter().find(|&&(_, o)| o == i && sc.light_volumes.contains(&i)).map(|s| s.0);
+                lit.extend(l);
+                l.is_none()
+            });
+        }
         self.selected = v.first().copied();
         self.also = v.into_iter().skip(1).collect();
         // Any change of selection drops a selected light: real, a new radial light and then
@@ -7857,25 +10092,81 @@ impl App {
             self.sel_light = None;
         }
         self.more_lights.clear();
+        match lit[..] {
+            [] => {}
+            [k] if self.selected.is_none() => self.sel_light = Some(k),
+            _ => self.more_lights = lit,
+        }
+        // The paths and lights in the groups go with them.
+        let gs = self.selected_file_groups();
+        if !gs.is_empty() {
+            let more: Vec<usize> = (0..self.light_file.len()).filter(|&k| !self.more_lights.contains(&k) && self.light_top(k).is_some_and(|g| gs.contains(&g))).collect();
+            self.more_lights.extend(more);
+            self.more_paths = (0..self.path_lines.len()).filter(|&k| self.path_top(k).is_some_and(|g| gs.contains(&g))).collect();
+        }
+    }
+
+    /// Whether object `i` is a light's lit volume, which is selected as its light.
+    fn is_glow(&self, i: usize) -> bool {
+        self.scene_data.as_ref().is_some_and(|s| s.light_volumes.contains(&i)) && !reborn_core::envflag::flag("REBORN_VOLUME_SOLID")
+    }
+
+    /// The lit volume of light `k`, an object of the scene.
+    fn light_volume(&self, k: usize) -> Option<usize> {
+        let sc = self.scene_data.as_ref()?;
+        sc.light_slots.iter().find(|&&(l, v)| l == k && sc.light_volumes.contains(&v)).map(|s| s.1).filter(|_| !reborn_core::envflag::flag("REBORN_VOLUME_SOLID"))
     }
 
     fn light_deletable(&self, k: usize) -> bool {
         let Some(sc) = &self.scene_data else { return false };
         let file = self.light_file.get(k).copied().flatten().is_some();
-        !reborn_core::envflag::flag("REBORN_NOLIGHTDELETE") && k < sc.lights.len() && self.light_pos.get(k).copied().flatten().is_some() && !(file && sc.light_slots.iter().any(|&(l, _)| l == k))
+        !reborn_core::envflag::flag("REBORN_NOLIGHTDELETE") && k < sc.lights.len() && self.light_pos.get(k).copied().flatten().is_some() && !(file && self.light_volume(k).is_none() && sc.light_slots.iter().any(|&(l, _)| l == k))
     }
 
     /// Take light `k` out of the scene; a file's light also out of the file's own counts and,
     /// at the next save, out of the file.
+    fn remove_path(&mut self, k: usize) {
+        if k >= self.path_lines.len() {
+            return;
+        }
+        if k < self.path_base {
+            self.deleted.push(self.path_lines[k].id);
+            self.path_base -= 1;
+            if let Some((n, p)) = &mut self.info_base {
+                *n -= 1;
+                *p -= 1;
+            }
+        }
+        self.path_lines.remove(k);
+        self.merged_paths.retain(|(i, _, _)| *i != k);
+        self.merged_paths.iter_mut().for_each(|(i, _, _)| if *i > k { *i -= 1 });
+    }
+
     fn remove_light(&mut self, k: usize) {
         let Some(sc) = &mut self.scene_data else { return };
         let polys = light_polys(&sc.lights[k]);
         sc.lights.remove(k);
+        if let Some(st) = sc.saved_time.as_mut().filter(|s| k < s.lights.len().min(s.view_lights.len()) && !reborn_core::envflag::flag("REBORN_SAVEDTIME_ALL")) {
+            let st = std::sync::Arc::make_mut(st);
+            st.lights.remove(k);
+            st.view_lights.remove(k);
+        }
         sc.light_slots.retain(|&(l, _)| l != k);
         sc.light_slots.iter_mut().for_each(|(l, _)| if *l > k { *l -= 1 });
         sc.light_made.retain(|&(l, _)| l != k);
         sc.light_made.iter_mut().for_each(|(l, _)| if *l > k { *l -= 1 });
         self.light_pos.remove(k);
+        self.light_la = std::mem::take(&mut self.light_la).into_iter().filter(|(l, _)| *l != k).map(|(l, v)| (if l > k { l - 1 } else { l }, v)).collect();
+        for v in self.obj_la.values_mut().chain(self.light_la.values_mut()).chain([&mut self.camera_la]) {
+            for l in [&mut v.parent, &mut v.track] {
+                match l {
+                    reborn_core::links::Link::Light(j) if *j == k => *l = reborn_core::links::Link::None,
+                    reborn_core::links::Link::Light(j) if *j > k => *j -= 1,
+                    _ => {}
+                }
+            }
+        }
+        self.seen = None;
         if k < self.light_file.len() {
             if let Some(b) = self.light_file.remove(k) {
                 self.deleted.push(b);
@@ -7888,7 +10179,7 @@ impl App {
     }
 
     fn delete_selected(&mut self) {
-        let mut sel = self.sel_all();
+        let mut sel = if self.cutting { self.sel_all() } else { self.movable() };
         // A selected path merged from a preset is deleted like an object: it leaves the view,
         // the counts and the saved file. REBORN_NOPATHDELETE: none is deleted.
         // A path that came with the file goes too and leaves the file's object list on Save:
@@ -7899,17 +10190,7 @@ impl App {
             let file_path = k < self.path_base && !reborn_core::envflag::flag("REBORN_NOFILEPATHDELETE");
             if (k >= self.path_base || file_path) && k < self.path_lines.len() {
                 self.checkpoint();
-                if file_path {
-                    self.deleted.push(self.path_lines[k].id);
-                    self.path_base -= 1;
-                    if let Some((n, p)) = &mut self.info_base {
-                        *n -= 1;
-                        *p -= 1;
-                    }
-                }
-                self.path_lines.remove(k);
-                self.merged_paths.retain(|(i, _, _)| *i != k);
-                self.merged_paths.iter_mut().for_each(|(i, _, _)| if *i > k { *i -= 1 });
+                self.remove_path(k);
                 self.sel_path = None;
                 self.rendered = false;
                 self.refresh();
@@ -7921,6 +10202,10 @@ impl App {
         // polygons" (real/sp14 s11). A file's light goes the same way and its record leaves
         // the file (real/fl1 s11); one with a lit volume object stays.
         // REBORN_NOLIGHTDELETE: no light is deleted, as before.
+        if let (true, Some(k)) = (sel.is_empty(), self.sel_light.filter(|&k| self.light_deletable(k) && self.light_volume(k).is_some())) {
+            self.sel_light = None;
+            self.more_lights = vec![k];
+        }
         if let (true, Some(k), false) = (sel.is_empty(), self.sel_light, reborn_core::envflag::flag("REBORN_NOLIGHTDELETE")) {
             if self.light_deletable(k) {
                 self.checkpoint();
@@ -7931,11 +10216,34 @@ impl App {
             }
             return;
         }
-        if sel.is_empty() && self.more_lights.is_empty() {
+        if sel.is_empty() && self.more_lights.is_empty() && self.more_paths.is_empty() {
             return;
         }
         self.checkpoint();
         self.pad();
+        let mut ps = std::mem::take(&mut self.more_paths);
+        ps.sort_unstable();
+        for k in ps.into_iter().rev() {
+            self.remove_path(k);
+        }
+        // A file's group deleted whole goes too, with its box, what else hangs on it and its record;
+        // before, its box stayed drawn until the saved file was opened. REBORN_DELETE_KEEPBOX: so.
+        let gone: Vec<u32> = if reborn_core::envflag::flag("REBORN_DELETE_KEEPBOX") { Vec::new() } else {
+            let mut v: Vec<u32> = sel.iter().filter_map(|&i| self.file_chains.get(i)).flatten().copied().collect();
+            v.sort_unstable();
+            v.dedup();
+            v.retain(|g| self.file_chains.iter().enumerate().all(|(i, c)| !c.contains(g) || sel.contains(&i) || self.is_glow(i)));
+            v
+        };
+        // What hangs on a deleted object goes with it: real duck, Mesh 1 deleted, saves without
+        // Sphere 1, which is linked to it (real/dp1). REBORN_DELETE_NOCHILD: it stays, as before.
+        if !reborn_core::envflag::flag("REBORN_DELETE_NOCHILD") {
+            use reborn_core::links::Link;
+            let hung: Vec<usize> = (0..self.scene_data.as_ref().map_or(0, |s| s.objects.len())).filter(|i| !sel.contains(i) && (sel.iter().any(|&p| self.hangs_on(Link::Obj(*i), Link::Obj(p))) || gone.iter().any(|&g| self.hangs_on(Link::Obj(*i), Link::File(g))))).collect();
+            let lit: Vec<usize> = (0..self.scene_data.as_ref().map_or(0, |s| s.lights.len())).filter(|k| !self.more_lights.contains(k) && (sel.iter().any(|&p| self.hangs_on(Link::Light(*k), Link::Obj(p))) || gone.iter().any(|&g| self.hangs_on(Link::Light(*k), Link::File(g))))).collect();
+            sel.extend(hung);
+            self.more_lights.extend(lit);
+        }
         // The session's lights of a selection of several things go with it: real duck with
         // two new radial lights, Select All and Delete leave an empty document reading "1
         // objects" / "0 polygons" (real/ml1 s8).
@@ -7943,46 +10251,32 @@ impl App {
         ls.sort_unstable_by(|a, b| b.cmp(a));
         for k in ls {
             if self.light_deletable(k) {
+                let old = reborn_core::envflag::flag("REBORN_DELETE_OLDCOUNT");
+                if let Some(v) = self.light_volume(k).filter(|v| !old || !sel.contains(v)) {
+                    if !sel.contains(&v) {
+                        sel.push(v);
+                    }
+                    // It counted with the light.
+                    let p = self.scene_data.as_ref().map_or(0, |s| shape_polys(&s.objects[v].shape));
+                    if let Some((n, q)) = &mut self.info_base {
+                        *n += 1;
+                        *q += p;
+                    }
+                }
                 self.remove_light(k);
             }
         }
         sel.sort_unstable_by(|a, b| b.cmp(a));
         for i in sel {
-            let Some(sc) = &mut self.scene_data else { break };
-            if i >= sc.objects.len() {
-                continue;
-            }
-            sc.objects.remove(i);
-            self.time_edits = std::mem::take(&mut self.time_edits).into_iter().filter(|(k, _)| *k != i).map(|(k, v)| (if k > i { k - 1 } else { k }, v)).collect();
-            self.keys = std::mem::take(&mut self.keys).into_iter().filter(|(k, _)| *k != i).map(|(k, v)| (if k > i { k - 1 } else { k }, v)).collect();
-            self.light_pos.iter_mut().flatten().for_each(|p| if *p > i { *p -= 1 });
-            // Solo mode stays on with what is left of its objects: real, both spheres shown,
-            // one deleted, the other is still the only thing drawn (real/sp12 s10).
-            if let Some(shown) = &mut self.solo {
-                shown.retain(|&v| v != i);
-                shown.iter_mut().for_each(|v| if *v > i { *v -= 1 });
-            }
-            sc.light_volumes.retain(|&v| v != i);
-            sc.light_volumes.iter_mut().for_each(|v| if *v > i { *v -= 1 });
-            sc.light_slots.retain(|&(_, v)| v != i);
-            sc.light_slots.iter_mut().for_each(|(_, v)| if *v > i { *v -= 1 });
-            sc.light_made.iter_mut().for_each(|(_, n)| if *n > i { *n -= 1 });
-            sc.origin_lines.retain(|&(v, _)| v != i);
-            sc.origin_lines.iter_mut().for_each(|(v, _)| if *v > i { *v -= 1 });
-            self.groups.remove(i);
-            if i < self.merged.len() {
-                self.merged.remove(i);
-            }
-            if i < self.file_groups.len() {
-                self.file_groups.remove(i);
-            }
-            if i < self.file_chains.len() {
-                self.file_chains.remove(i);
-            }
-            if let Some(k) = self.links.remove(i) {
-                if let Some(Some(si)) = self.source.as_ref().and_then(|(_, s)| s.get(k)) {
-                    self.deleted.push(si.block);
-                }
+            self.drop_object(i);
+        }
+        if !gone.is_empty() {
+            self.drop_group_boxes(&gone);
+            // A group is one of the things counted: calypso's lamp, a sphere, two lights and their
+            // group, takes 4 objects and 320 polygons with it (real/hg3 s0, s2).
+            // REBORN_DELETE_OLDCOUNT: the group is left in, its lights' solids go twice.
+            if let Some((n, _)) = self.info_base.as_mut().filter(|_| !reborn_core::envflag::flag("REBORN_DELETE_OLDCOUNT")) {
+                *n -= gone.len() as i64;
             }
         }
         self.selected = None;
@@ -7991,14 +10285,148 @@ impl App {
         self.refresh();
     }
 
+    /// Take object `i` out of the scene, and its record off the file.
+    fn drop_object(&mut self, i: usize) {
+        let Some(sc) = &mut self.scene_data else { return };
+        if i >= sc.objects.len() {
+            return;
+        }
+        sc.drop_item(i);
+        sc.objects.remove(i);
+        fn less<T>(m: &mut std::collections::HashMap<usize, T>, i: usize) {
+            *m = std::mem::take(m).into_iter().filter(|(k, _)| *k != i).map(|(k, v)| (if k > i { k - 1 } else { k }, v)).collect();
+        }
+        less(&mut self.time_edits, i);
+        less(&mut self.keys, i);
+        // Everything else kept by object number goes down with it: with the first of three
+        // objects deleted, a locked third one left its lock on nothing and its number to the
+        // next new object. REBORN_DELETE_OLDNUMBERS: only the two above, as before.
+        if !reborn_core::envflag::flag("REBORN_DELETE_OLDNUMBERS") {
+            less(&mut self.obj_la, i);
+            less(&mut self.obj_flags, i);
+            less(&mut self.track_rest, i);
+            less(&mut self.ease, i);
+            less(&mut self.paths, i);
+            less(&mut self.dup_src, i);
+            self.as_box.retain(|&k| k != i);
+            self.as_box.iter_mut().for_each(|k| if *k > i { *k -= 1 });
+            self.motion_cache.borrow_mut().clear();
+            self.light_paths.borrow_mut().clear();
+            self.motion_keys.borrow_mut().clear();
+        }
+        let to = |l: &mut reborn_core::links::Link| {
+            if let reborn_core::links::Link::Obj(k) = l {
+                if *k == i {
+                    *l = reborn_core::links::Link::None;
+                } else if *k > i {
+                    *k -= 1;
+                }
+            }
+        };
+        for v in self.obj_la.values_mut().chain(self.light_la.values_mut()).chain([&mut self.camera_la]) {
+            to(&mut v.parent);
+            to(&mut v.track);
+        }
+        self.seen = None;
+        self.light_pos.iter_mut().flatten().for_each(|p| if *p > i { *p -= 1 });
+        // Solo mode stays on with what is left of its objects: real, both spheres shown,
+        // one deleted, the other is still the only thing drawn (real/sp12 s10).
+        if let Some(shown) = &mut self.solo {
+            shown.retain(|&v| v != i);
+            shown.iter_mut().for_each(|v| if *v > i { *v -= 1 });
+        }
+        sc.light_volumes.retain(|&v| v != i);
+        sc.light_volumes.iter_mut().for_each(|v| if *v > i { *v -= 1 });
+        sc.light_slots.retain(|&(_, v)| v != i);
+        sc.light_slots.iter_mut().for_each(|(_, v)| if *v > i { *v -= 1 });
+        sc.light_made.iter_mut().for_each(|(_, n)| if *n > i && *n != usize::MAX { *n -= 1 });
+        sc.origin_lines.retain(|&(v, _)| v != i);
+        sc.origin_lines.iter_mut().for_each(|(v, _)| if *v > i { *v -= 1 });
+        self.groups.remove(i);
+        if i < self.merged.len() {
+            self.merged.remove(i);
+        }
+        if i < self.file_groups.len() {
+            self.file_groups.remove(i);
+        }
+        if i < self.file_chains.len() {
+            self.file_chains.remove(i);
+        }
+        if let Some(k) = self.links.remove(i) {
+            if let Some(Some(si)) = self.source.as_ref().and_then(|(_, s)| s.get(k)) {
+                self.deleted.push(si.block);
+            }
+        }
+    }
+
+    /// Take the deleted file groups' boxes out of the scene and their records off the file.
+    fn drop_group_boxes(&mut self, gone: &[u32]) {
+        if let Some(w) = self.source.as_ref().and_then(|(b, _)| reborn_core::br3write::Writer::new(b.clone())) {
+            self.deleted.extend(gone.iter().filter_map(|&g| reborn_core::br3write::block_of(&w, g)));
+        }
+        let Some(sc) = self.scene_data.as_mut() else { return };
+        let first = sc.wire_only.len().saturating_sub(sc.group_boxes);
+        for k in (0..self.box_chains.len().min(self.box_groups.len())).rev() {
+            if !self.box_chains[k].iter().any(|g| gone.contains(g)) {
+                continue;
+            }
+            if first + k < sc.wire_only.len() {
+                sc.drop_item(sc.objects.len() + first + k);
+                sc.wire_only.remove(first + k);
+                sc.group_boxes -= 1;
+                if k < sc.group_ticks.len() {
+                    sc.group_ticks.remove(k);
+                }
+            }
+            self.box_groups.remove(k);
+            self.box_chains.remove(k);
+        }
+    }
+
     fn duplicate_selected(&mut self) {
+        // The camera cannot be copied; Ctrl+D leaves nothing selected (real/sc5 s6).
+        if self.sel_cam {
+            self.sel_cam = false;
+            self.refresh();
+            self.ws.info = Vec::new();
+            return;
+        }
         let sel = self.sel_all();
         let lit: Vec<_> = self.scene_data.as_ref().map_or(Vec::new(), |s| self.lights_edited().iter().map(|&k| s.lights[k].clone()).collect());
-        if sel.is_empty() && lit.is_empty() {
+        if sel.is_empty() && lit.is_empty() && (bake::off() || self.paths_selected().is_empty()) {
             return;
         }
         self.checkpoint();
+        self.duplicate_now();
+    }
+
+    /// `duplicate_selected` without the undo step.
+    fn duplicate_now(&mut self) {
+        let sel = self.sel_all();
+        let lit: Vec<_> = self.scene_data.as_ref().map_or(Vec::new(), |s| self.lights_edited().iter().map(|&k| s.lights[k].clone()).collect());
         self.pad();
+        if !bake::off() {
+            let clip = self.lift_selected();
+            let (new, lit, paths) = self.put_down(&clip, true);
+            // Copies of objects grouped here form a new group of their own.
+            let next = self.groups.iter().copied().max().unwrap_or(0) + 1;
+            for (&i, &j) in sel.iter().zip(&new) {
+                if self.groups[i] != 0 {
+                    self.groups[j] = next + self.groups[i];
+                }
+                if let Some(x) = self.scene_data.as_ref().and_then(|s| s.objects.get(i)?.xform) {
+                    self.dup_src.insert(j, (x.to_local.inverse(), x.origin));
+                }
+            }
+            self.select_copies(new, lit);
+            self.add_paths(paths);
+            self.rendered = false;
+            self.refresh();
+            if !reborn_core::envflag::flag("REBORN_DUP_INFO") {
+                self.ws.info = Vec::new();
+            }
+            return;
+        }
         let Some(sc) = &mut self.scene_data else { return };
         // Copies of grouped objects form a new group of their own.
         let next = self.groups.iter().copied().max().unwrap_or(0) + 1;
@@ -8010,7 +10438,9 @@ impl App {
             if let Some(x) = o.xform {
                 self.dup_src.insert(sc.objects.len(), (x.to_local.inverse(), x.origin));
             }
-            sc.objects.push(copy);
+            let at = sc.origin_lines.iter().find(|l| l.0 == i).map(|l| (sc.objects.len(), l.1));
+            sc.origin_lines.extend(at);
+            sc.push_object(copy);
             self.links.push(None);
             self.groups.push(if self.groups[i] != 0 { next } else { 0 });
             new.push(sc.objects.len() - 1);
@@ -8029,11 +10459,29 @@ impl App {
     /// Objects ▸ Group Objects / UnGroup Objects.
     fn group_selected(&mut self, on: bool) {
         let sel = self.sel_all();
-        if sel.len() < 2 && on {
+        // Any two things will do, lights and paths too (0x410a50 counts the selection list).
+        // REBORN_GROUP_TWOOBJ: two objects, as before.
+        let count = if reborn_core::envflag::flag("REBORN_GROUP_TWOOBJ") { sel.len() } else { sel.len() + self.lights_edited().len() + self.paths_selected().len() };
+        if count < 2 && on {
             return;
         }
         self.checkpoint();
         self.pad();
+        // A group is a record of the file at once, with its box and name (real/mk6: duck's Select
+        // All and Group shows the group's red box). REBORN_GROUP_TAGS: numbers here until Save, as
+        // before (and what is left for things that cannot get a record).
+        if on && self.group_in_file(&sel) {
+            self.sel_first = None;
+            // What tracks something that went into the group is turned to it now: statue's camera
+            // with Sphere 1 (real/rd4 s2). REBORN_GROUP_NOAIM: with the first move, as before.
+            if !reborn_core::envflag::flag("REBORN_GROUP_NOAIM") {
+                self.links_aim_again(&sel);
+            }
+            self.rendered = false;
+            self.refresh();
+            self.ws.info = Vec::new();
+            return;
+        }
         let id = if on { self.groups.iter().copied().max().unwrap_or(0) + 1 } else { 0 };
         // In-app groups live above any group ids from the file.
         let base = 1_000_000u32;
@@ -8045,6 +10493,14 @@ impl App {
             self.peel_file_groups(&sel);
         }
         for i in sel {
+            if on {
+                let hung = !matches!(self.parent_link(i), reborn_core::links::Link::None | reborn_core::links::Link::File(_));
+                let frame = self.group_of(i);
+                if let Some(la) = self.obj_la.get_mut(&i).filter(|_| hung) {
+                    la.parent = reborn_core::links::Link::None;
+                    self.keys_relink(i, frame);
+                }
+            }
             if let Some(g) = self.groups.get_mut(i) {
                 *g = id;
             }
@@ -8053,12 +10509,19 @@ impl App {
             }
             if let Some(o) = self.scene_data.as_mut().and_then(|s| s.objects.get_mut(i)) {
                 if let Some((_, r)) = o.csg {
-                    o.csg = Some((if id == 0 { 0 } else { base + id }, r));
+                    // Out of an outer group it stays in the one inside (real/mk7: the umbrella keeps
+                    // its hollow). REBORN_UNGROUP_CSG: in none, as before.
+                    let inner = if peel && !reborn_core::envflag::flag("REBORN_UNGROUP_CSG") { self.file_chains.get(i).and_then(|c| c.last()).copied().unwrap_or(0) } else { 0 };
+                    o.csg = Some((if id == 0 { inner } else { base + id }, r));
                 }
             }
         }
         self.rendered = false;
         self.refresh();
+        // No status text after either (real/mk6 s2, mk7 s2). REBORN_GROUP_INFO: as selected.
+        if !reborn_core::envflag::flag("REBORN_GROUP_INFO") {
+            self.ws.info = Vec::new();
+        }
     }
 
     /// Take the outermost file group off the selected objects: objects and boxes inside it move
@@ -8102,6 +10565,7 @@ impl App {
                     Some(&p) => self.box_groups[k] = id_of(p),
                     None => {
                         if first + k < sc.wire_only.len() {
+                            sc.drop_item(sc.objects.len() + first + k);
                             sc.wire_only.remove(first + k);
                             sc.group_boxes -= 1;
                             if k < sc.group_ticks.len() {
@@ -8117,14 +10581,37 @@ impl App {
         self.ungrouped.extend(gone);
     }
 
+    /// The first thing done in an opened document puts every object where its tracks have it at the
+    /// document's time: only the picture it opens with shows the records. Real torusballet, saved
+    /// between keys, keeps its picture through a wait and a click on the Create tab and turns both
+    /// tori with Tab or an arrow key (real/tp1 s4, tp2 s1), and syncrovelo with a click in the view
+    /// (real/tp4 s1). REBORN_NOWAKE: the records stay, as before.
+    fn wake(&mut self) {
+        if std::mem::replace(&mut self.awake, true) || reborn_core::envflag::flag("REBORN_NOWAKE") {
+            return;
+        }
+        if self.scene_data.as_mut().is_some_and(|s| s.to_tracks()) {
+            self.links_settled();
+            self.apply_links();
+            // Seen even when nothing else comes of it, as a click on what is selected already
+            // (real/tb1 s1).
+            self.update_doc();
+        }
+    }
+
     /// Call before any edit: remembers the scene so Edit ▸ Undo can bring it back.
     fn checkpoint(&mut self) {
+        self.nano_stale = None;
+        self.wake();
         UNCHANGED.store(false, std::sync::atomic::Ordering::Relaxed);
         JUST_OPENED.store(false, std::sync::atomic::Ordering::Relaxed);
         self.motion_cache.borrow_mut().clear();
+        self.light_paths.borrow_mut().clear();
+        self.motion_keys.borrow_mut().clear();
         // Every object's place before the step is known, so a move at a later time finds a first
         // key to stand beside (real/kk5 s6: the path shows as soon as the sphere is moved).
         self.commit_keys(true);
+        self.stretch_reach();
         self.undo.push(self.snapshot());
         if self.undo.len() > 32 {
             self.undo.remove(0);
@@ -8133,7 +10620,17 @@ impl App {
     }
 
     fn restore(&mut self, s: Snapshot) {
+        self.rides.clear();
+        let factor = s.factor;
+        if let Some(b) = &s.base {
+            self.take_base(b);
+        }
         self.scene_data = s.scene;
+        if !skypal::off() {
+            self.put_sky_palette(s.sky);
+            self.orig_sky = self.scene_data.as_ref().and_then(|s| s.sky.raw);
+            self.orig_floor = self.scene_data.as_ref().map_or(self.orig_floor, |s| s.sky.diffuse_floor);
+        }
         self.light_pos = s.light_pos;
         self.light_file = s.light_file;
         // A selected light that the step takes away is no longer selected.
@@ -8155,12 +10652,19 @@ impl App {
         self.box_chains = s.box_chains;
         self.ungrouped = s.ungrouped;
         self.merged = s.merged;
+        if let Some((la, lla, cla, fl, bx, te, tr)) = s.options {
+            (self.obj_la, self.light_la, self.camera_la, self.obj_flags, self.as_box, self.time_edits, self.track_rest) = (la, lla, cla, fl, bx, te, tr);
+        }
+        self.seen = None;
         if let Some((p, m, k, b)) = s.paths {
             self.path_lines = p;
             self.merged_paths = m;
             self.sel_path = k;
             self.path_base = b;
+            let n = self.path_lines.len();
+            self.more_paths.retain(|&k| k < n);
         }
+        self.stretch_step(factor);
         self.rendered = false;
         self.refresh();
     }
@@ -8175,9 +10679,11 @@ impl App {
             return self.redo();
         }
         if let Some(s) = self.undo.pop() {
-            self.redo.push(self.snapshot());
+            let mut now = self.snapshot();
+            now.unselects = s.unselects;
+            self.redo.push(now);
             let count = |a: &App| a.scene_data.as_ref().map_or(0, |s| s.objects.len());
-            let (before, sel, also) = (count(self), self.selected, self.also.clone());
+            let (before, sel, also) = if s.unselects { (count(self), None, Vec::new()) } else { (count(self), self.selected, self.also.clone()) };
             self.restore(s);
             // Taking back a new object leaves nothing selected, not what was selected before
             // it was made: with a new ellipsoid and then a new cube, Ctrl+Z shows the ellipsoid
@@ -8185,7 +10691,10 @@ impl App {
             // undo and loses the objects that are gone. REBORN_UNDO_KEEPSEL: the selection of
             // before the step, as before.
             let after = count(self);
-            if after < before && !reborn_core::envflag::flag("REBORN_UNDO_KEEPSEL") {
+            // The same when nothing comes or goes: a move of everything taken back after a click on
+            // the skull leaves the skull selected (real/nb2 s21, and s23 for the way back).
+            // REBORN_UNDO_OLDSEL: then the selection of before the step, as before.
+            if (after < before || after == before && !reborn_core::envflag::flag("REBORN_UNDO_OLDSEL")) && !reborn_core::envflag::flag("REBORN_UNDO_KEEPSEL") {
                 self.also = also.into_iter().filter(|&i| i < after).collect();
                 self.selected = sel.filter(|&i| i < after);
                 self.refresh();
@@ -8200,8 +10709,16 @@ impl App {
 
     fn redo(&mut self) {
         if let Some(s) = self.redo.pop() {
-            self.undo.push(self.snapshot());
+            let mut now = self.snapshot();
+            now.unselects = s.unselects;
+            self.undo.push(now);
+            let count = |a: &App| a.scene_data.as_ref().map_or(0, |s| s.objects.len());
+            let (before, sel, also) = if s.unselects { (count(self), None, Vec::new()) } else { (count(self), self.selected, self.also.clone()) };
             self.restore(s);
+            if count(self) == before && !reborn_core::envflag::flag("REBORN_UNDO_OLDSEL") {
+                (self.selected, self.also) = (sel, also);
+                self.refresh();
+            }
         }
     }
 
@@ -8209,20 +10726,29 @@ impl App {
     /// placements, camera, sun and lights. Objects created here and material edits stay as they are.
     fn set_time(&mut self, t: f64) {
         let dur = self.anim[0].max(0.0) as f64;
-        let t = if dur > 0.0 { t.clamp(0.0, dur) } else { t.max(0.0) };
+        let t = if dur > 0.0 && !self.past_end && t != self.time { t.clamp(0.0, dur) } else { t.max(0.0) };
+        // The time is a double, a whole frame's exactly its number over the rate (0x5159e0); only the
+        // document's length is a float, and so a key made at the end stands at 20.049999237
+        // (real/kk4). REBORN_TIME_F32: rounded to a float, as before.
+        let t = if reborn_core::envflag::flag("REBORN_TIME_F32") { t as f32 as f64 } else { t };
         let from = self.time;
+        self.drop_time_bead();
+        self.film_clock = None;
         self.commit_keys(true);
+        self.rides.clear();
+        self.commit_cameras();
         let was_timed = self.timed;
         self.time = t;
         if self.source.is_none() {
             self.pose_keyed(t);
+            self.placed = true;
             self.apply_links();
             self.rendered = false;
             self.refresh();
             return;
         }
         let Some((bytes, infos)) = &self.source else { return };
-        let Ok(imp) = reborn_core::br3::import_at(bytes.clone(), Some(t)) else { return };
+        let Ok(imp) = reborn_core::br3::import_at(self.with_cameras(bytes.clone(), self.file_view_ptrs), Some(t)) else { return };
         // What was changed here and has no key of ours stays changed at the new time: the change
         // since the file's pose at the old time is made to its pose at the new one, so an object
         // the file does not animate stays where it was put. They went back to the file's places,
@@ -8240,6 +10766,14 @@ impl App {
         self.timed = true;
         self.file_pose = keep.then(|| file_pose_of(t, &imp));
         if let Some(sc) = &mut self.scene_data {
+            // Woken, an object stands where its tracks have it (`wake`), which is no change made
+            // here: real torusballet, sent from between its keys to 0, keeps the key left at its place
+            // (real/kn2 s1). REBORN_KEYS_FROMRECORD: against the record, as before.
+            let woken: Vec<Option<Xform>> = if reborn_core::envflag::flag("REBORN_KEYS_FROMRECORD") {
+                Vec::new()
+            } else {
+                (0..sc.objects.len()).map(|i| old.as_ref()?.1.get(self.links.get(i).copied().flatten()?).copied().flatten().and_then(|w| sc.track_pose(i, &w))).collect()
+            };
             for (i, o) in sc.objects.iter_mut().enumerate() {
                 if self.keys.contains_key(&i) {
                     continue;
@@ -8250,7 +10784,7 @@ impl App {
                             let s = m.to_cols_array().iter().fold(1e-6f32, |a, v| a.max(v.abs()));
                             x.to_local.abs_diff_eq(m, 1e-4 * s) && (x.origin - p).length() <= 1e-4 * (1.0 + p.length())
                         };
-                        let was = old.as_ref().and_then(|p| p.1.get(*k).copied().flatten());
+                        let was = old.as_ref().and_then(|p| p.1.get(*k).copied().flatten()).map(|w| woken.get(i).copied().flatten().filter(|p| o.xform.is_some_and(|x| near(&x, p.to_local, p.origin))).unwrap_or(w));
                         o.xform = match (o.xform, was, src.xform) {
                             (Some(x), Some(w), Some(n)) => {
                                 // An object the file animates keeps the change at the key it was made at
@@ -8287,13 +10821,85 @@ impl App {
                     }
                 }
             }
-            if self.doc_camera.is_none() {
+            // The two cameras at the new time, each to its place whichever is shown.
+            // REBORN_NOCAMSAVE: the file's shown one, whatever was shown here, as before.
+            if !reborn_core::envflag::flag("REBORN_NOCAMSAVE") {
+                let (shown, other) = if self.director == imp.in_director { (Some(imp.scene.camera.clone()), imp.other_camera.clone()) } else { (imp.other_camera.clone(), Some(imp.scene.camera.clone())) };
+                if let Some(c) = shown {
+                    match &mut self.doc_camera {
+                        Some(d) => *d = c,
+                        None => sc.camera = c,
+                    }
+                }
+                if self.other_cam.is_some() && other.is_some() {
+                    self.other_cam = other;
+                }
+            } else if self.doc_camera.is_none() {
                 sc.camera = imp.scene.camera.clone();
             }
             let was = old.as_ref().map(|p| p.2);
+            let mut pal = None;
+            // The sky, the clouds and the materials run with the time too: real pendulum's disc is
+            // dark at 1.4 s, greenish at 1.53 s and violet at the end, under a changing sky
+            // (real/tm1, tm4). What was edited here stays. The groups' boxes go along.
+            // REBORN_TIME_STILLSKY: as they were opened, as before.
+            if !reborn_core::envflag::flag("REBORN_TIME_STILLSKY") {
+                if self.orig_sky.is_some() && format!("{:?}", sc.sky.raw) == format!("{:?}", self.orig_sky) && sc.sky.diffuse_floor == self.orig_floor {
+                    let sun = (sc.sky.sun_dir, sc.sky.night);
+                    sc.sky = imp.scene.sky.clone();
+                    (sc.sky.sun_dir, sc.sky.night) = sun;
+                    self.orig_sky = imp.scene.sky.raw;
+                    self.orig_floor = imp.scene.sky.diffuse_floor;
+                    pal = imp.sky_pal.clone();
+                }
+                for (i, o) in sc.objects.iter_mut().enumerate() {
+                    let Some(&Some(k)) = self.links.get(i) else { continue };
+                    if let Some(src) = imp.scene.objects.get(k).filter(|_| !self.mat_edited.contains(&k)) {
+                        o.material = src.material.clone();
+                    }
+                }
+                for (k, m) in self.orig_materials.iter_mut().enumerate().filter(|(k, _)| !self.mat_edited.contains(k)) {
+                    if let Some(src) = imp.scene.objects.get(k) {
+                        *m = src.material.clone();
+                    }
+                }
+                let changed: std::collections::HashSet<u32> = (0..sc.objects.len())
+                    .filter(|i| self.time_edits.contains_key(i) || self.keys.contains_key(i))
+                    .flat_map(|i| self.file_groups.get(i).copied().into_iter().chain(self.file_chains.get(i).into_iter().flatten().copied()))
+                    .collect();
+                // An origin off the centre can be keyed too.
+                let links = &self.links;
+                sc.origin_lines.retain(|(i, _)| links.get(*i).copied().flatten().is_none());
+                for (i, k) in links.iter().enumerate() {
+                    sc.origin_lines.extend(k.and_then(|k| imp.scene.origin_lines.iter().find(|l| l.0 == k)).map(|l| (i, l.1)));
+                }
+                let first = sc.wire_only.len().saturating_sub(sc.group_boxes);
+                let from = imp.scene.wire_only.len().saturating_sub(imp.scene.group_boxes);
+                // Groups inside a group carry its number too: each takes its own, the k-th the k-th
+                // (real dockworld4, kn1 s1: the roof and the rows of columns keep their boxes).
+                // REBORN_GROUPBOX_FIRST: the outermost's for all, as before.
+                let mut seen: std::collections::HashMap<u32, usize> = Default::default();
+                let one = reborn_core::envflag::flag("REBORN_GROUPBOX_FIRST");
+                for (b, g) in sc.wire_only[first..].iter_mut().zip(&self.box_groups) {
+                    let nth = seen.entry(*g).or_insert(0);
+                    let k = if one { 0 } else { *nth };
+                    *nth += 1;
+                    if let Some(j) = imp.box_groups.iter().enumerate().filter(|(_, q)| *q == g).nth(k).map(|p| p.0).filter(|_| !changed.contains(g)) {
+                        if let Some(src) = imp.scene.wire_only.get(from + j) {
+                            b.xform = src.xform;
+                        }
+                    }
+                }
+            }
             if was.is_none_or(|(d, n)| (d - sc.sky.sun_dir).length() < 1e-4 && n == sc.sky.night) {
                 sc.sky.sun_dir = imp.scene.sky.sun_dir;
                 sc.sky.night = imp.scene.sky.night;
+                // A sun linked to the view was turned by the file's camera at this time already
+                // (real/an7: watertest at 0.8 s; turned once more it stood two pixels off).
+                // REBORN_SUNLINK_TWICE: turned from the camera of before, as it was.
+                if !reborn_core::envflag::flag("REBORN_SUNLINK_TWICE") {
+                    self.sun_link = Some(imp.scene.camera.clone());
+                }
             }
             if keep {
                 for (k, l) in sc.lights.iter_mut().enumerate() {
@@ -8312,22 +10918,35 @@ impl App {
             } else {
                 sc.lights = imp.scene.lights.clone();
             }
+            if pal.is_some() {
+                self.put_sky_palette(pal);
+            }
         }
         self.pose_keyed(t);
+        self.placed = true;
         self.apply_links();
+        self.cam_known = self.view_pair();
+        self.cam_at = self.time;
         self.rendered = false;
         self.refresh();
+        self.lab_clock();
     }
 
     /// Put the objects with keys of their own where they are at `t`.
     fn pose_keyed(&mut self, t: f64) {
-        let keyed: Vec<(usize, (Mat3, Vec3))> = self
-            .keys
-            .keys()
+        let mut who: Vec<usize> = self.keys.keys().copied().collect();
+        who.sort_by_key(|i| (self.link_depth(*i), *i));
+        for i in who {
+        // A parent first: its children's keys are inside its place at `t`.
+        let keyed: Vec<(usize, (Mat3, Vec3))> = [i]
+            .iter()
             .filter_map(|&i| {
                 let (m, p) = self.keyed_at(i, t)?;
                 // Animation tab, Align: face along the direction of travel (+Z forward).
                 let la = self.obj_la.get(&i).cloned().unwrap_or_default();
+                if la.align == 1 && !reborn_core::envflag::flag("REBORN_ALIGN_OLD") {
+                    return Some((i, self.along_path(i, t, (m, p))));
+                }
                 if la.align == 1 {
                     let dt = 1.0 / self.anim[1].max(1.0) as f64;
                     let (_, p0) = self.keyed_at(i, (t - dt).max(0.0))?;
@@ -8362,6 +10981,7 @@ impl App {
                 }
             }
         }
+        }
     }
 
     /// Where exports go: next to the scene file (or the current folder for new scenes).
@@ -8389,6 +11009,201 @@ impl App {
                 eprintln!("bryce-reborn: export failed: {e}");
                 None
             }
+        }
+    }
+
+    /// Where Render Animation's file goes.
+    fn movie_path(&self) -> std::path::PathBuf {
+        if let Some(p) = &self.movie_to {
+            return p.clone();
+        }
+        std::path::PathBuf::from(format!("{}.avi", self.export_base().display()))
+    }
+
+    /// The Render Animation dialog: the file's name, the whole animation or the working range, its
+    /// start and end, the format and the folder.
+    fn open_movie(&mut self) {
+        let fps = self.anim[1].max(1.0);
+        let (s, e) = (aset_split(0.0, fps).0, aset_split(self.anim[0].max(0.0), fps).0);
+        let names: Vec<(String, f32)> = [("start", s), ("end", e)].iter().flat_map(|(n, v)| ["hour", "minute", "second", "frame"].iter().zip(*v).map(move |(p, v)| (format!("text {n} {p}"), v))).collect();
+        let f: Vec<(&str, f32)> = names.iter().map(|(n, v)| (n.as_str(), *v)).collect();
+        let path = self.movie_path();
+        self.form = form::Form::open_skipping(&self.bryce, "makemovie.dat", &f, &[("button duration", true), ("button working", false)], &[&["button duration", "button working"]], &["replace movie", "rm replace", "rm cancel", "compression info"]).map(|mut f| {
+            f.labels.push(("fname".into(), path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned())));
+            f.labels.push(("dest loc".into(), path.parent().map_or(String::new(), |p| p.display().to_string())));
+            f.labels.push(("format".into(), "Format: AVI Movie".into()));
+            f.label_flags.push(("dest loc".into(), 0x80, 0));
+            f.actions = ["set loc", "set compression", "format", "button duration", "button working"].map(String::from).to_vec();
+            f.tie(&[("text start", None), ("text end", None)], None, fps);
+            f.focus(0);
+            ("mrnd".to_string(), f)
+        });
+    }
+
+    /// makemovie.dat's question over a file that is there already: "A file exists with this name,
+    /// are you sure you want to replace it?", in the middle of the screen, the dialog gone (real/rf4
+    /// s6). Replace renders, Cancel and Escape bring the dialog back as it first was, no field
+    /// picked (s15; 0x4af9b0). False when there is nothing to ask.
+    /// REBORN_MOVIE_OVERWRITE: replaced without asking, as before.
+    fn ask_replace(&mut self, t: (f64, f64), path: &std::path::Path) -> bool {
+        if !path.exists() || reborn_core::envflag::flag("REBORN_MOVIE_OVERWRITE") {
+            return false;
+        }
+        let skip = ["make movie", "dest loc", "set ", "ok", "cancel", "button ", "text ", "fname", "format", "compression info"];
+        self.form = form::Form::open_on(&self.bryce, "makemovie.dat", &[], &[], &[], &skip, [233, 233, 233, 255]).and_then(|mut f| {
+            for (e, i) in [("rm replace", "replace normal"), ("rm cancel", "rm cancel normal")] {
+                f.pictures.push((e.into(), f.image(i)?.clone()));
+            }
+            f.set_buttons("rm replace", "rm cancel");
+            Some((format!("mreplace {} {}", t.0, t.1), f))
+        });
+        self.form.is_some()
+    }
+
+    /// A film's frames have the size of the picture on screen, the document's render resolution:
+    /// real duck, a 640 x 480 document rendered at half, writes 230400 bytes a frame, 320 x 240
+    /// (the shot.avi of real/th1: 8 frames, 1845312 bytes). REBORN_FILM_DOCSIZE: the document's.
+    fn film_size(&self) -> (usize, usize) {
+        let (num, den) = if reborn_core::envflag::flag("REBORN_FILM_DOCSIZE") { (1, 1) } else { RENDER_RES[self.render_res.min(RENDER_RES.len() - 1)] };
+        ((self.doc_res.0 * num / den).max(8), (self.doc_res.1 * num / den).max(8))
+    }
+
+    /// Render from `t.0` to `t.1` seconds into `path`, in the background.
+    fn start_movie(&mut self, t: (f64, f64), path: std::path::PathBuf) {
+        let fps = self.anim[1].max(1.0) as f64;
+        // The end itself is not rendered: real's film from 0 to frame 2 has two frames (real/re2).
+        let (first, last) = ((t.0 * fps).round() as usize, ((t.1 * fps).round() as usize).saturating_sub(1));
+        let (w, h) = self.film_size();
+        match movie::Avi::create(&path, w, h, fps) {
+            Ok(avi) => self.movie = Some(movie::Movie { avi: Some(avi), path, frame: first, first, last: last.max(first), fps, was: self.time, rx: None, began: std::time::Instant::now(), spent: 0.0, shown: None }),
+            Err(e) => self.overlay = Some(format!("RENDER ANIMATION\n{}: {e}", path.display())),
+        }
+    }
+
+    /// Carry on with the animation being rendered: true while there is one.
+    fn movie_step(&mut self) -> bool {
+        let Some(m) = &self.movie else { return false };
+        let Some(rx) = &m.rx else {
+            let (t, res) = (m.frame as f64 / m.fps, self.film_size());
+            self.set_time(t);
+            let Some(scene) = self.visible_scene().map(|s| s.into_owned()) else { return self.movie_end(None) };
+            let aa = if self.doc_aa == 2 && !reborn_core::envflag::flag("REBORN_AA_SUPER") { 1 } else { self.doc_aa.max(1) as usize };
+            let threads = render_threads(self.prefs.render_share);
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let run = || scene.render(&RenderSettings { width: res.0, height: res.1, aa, max_depth: reborn_core::render::bryce_max_depth() });
+                let rgb = match reborn_core::rayon::ThreadPoolBuilder::new().num_threads(threads).build() {
+                    Ok(pool) => pool.install(run),
+                    Err(_) => run(),
+                };
+                let _ = tx.send(rgb);
+            });
+            let m = self.movie.as_mut().unwrap();
+            m.rx = Some(rx);
+            self.film_note();
+            return true;
+        };
+        match rx.try_recv() {
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                self.film_note();
+                true
+            }
+            Err(_) => self.movie_end(Some("a frame could not be rendered".into())),
+            Ok(rgb) => {
+                let m = self.movie.as_mut().unwrap();
+                m.rx = None;
+                let Some(avi) = &mut m.avi else { return self.movie_end(None) };
+                if let Err(e) = avi.frame(&rgb) {
+                    return self.movie_end(Some(e.to_string()));
+                }
+                let full = !avi.room();
+                m.frame += 1;
+                m.spent = m.began.elapsed().as_secs_f64();
+                m.shown = Some(rgb);
+                if !reborn_core::envflag::flag("REBORN_FILM_BACK") {
+                    self.film_picture();
+                }
+                let m = self.movie.as_ref().unwrap();
+                if m.frame > m.last {
+                    return self.movie_end(None);
+                }
+                if full {
+                    return self.movie_end(Some("the file is as large as an AVI can be".into()));
+                }
+                true
+            }
+        }
+    }
+
+    /// Finish the file with the frames it has, and go back to the time the document was at.
+    fn movie_end(&mut self, why: Option<String>) -> bool {
+        if self.movie.is_none() {
+            return false;
+        }
+        let note = self.movie.as_ref().map_or(Vec::new(), |m| if m.frame <= m.last { m.lines() } else { Vec::new() });
+        let m = self.movie.take().unwrap();
+        let done = m.avi.map(|a| a.finish(m.fps));
+        match (done, why) {
+            (Some(Err(e)), _) => self.overlay = Some(format!("RENDER ANIMATION\n{}: {e}", m.path.display())),
+            (_, Some(e)) => self.overlay = Some(format!("RENDER ANIMATION\n{}: {e}", m.path.display())),
+            (Some(Ok(n)), None) => eprintln!("bryce-reborn: wrote {n} frames to {}", m.path.display()),
+            _ => {}
+        }
+        // The last frame's picture stays and the clock keeps its time, with the document's name
+        // and size in the status (real/sg4 s9); stopped by Escape they stay too, and the panel,
+        // over an empty status (real/th1 s14..s16). Everything else is back at the time before:
+        // the slider, and the wireframe Escape gives (real/sg5 s11, as s0 but for the clock).
+        // REBORN_FILM_BACK: back to the wireframe and the time before, as before.
+        let last = self.time;
+        self.set_time(m.was);
+        if reborn_core::envflag::flag("REBORN_FILM_BACK") || m.shown.is_none() {
+            self.ws.film_panel(Vec::new());
+        } else {
+            self.film_clock = Some(last);
+            let px = m.shown.as_ref().unwrap().chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect();
+            let (w, h) = self.film_size();
+            self.bitmap = Some((w, h, px));
+            self.drop_hires();
+            self.rendered = true;
+            self.stale = true;
+            self.refresh();
+            self.ws.film_panel(note);
+            self.ws.info = if self.ws.film.is_empty() { self.info_lines() } else { Vec::new() };
+        }
+        if let Some(w) = &self.window {
+            w.request_redraw();
+        }
+        false
+    }
+
+    /// The film's last whole frame as the document's picture.
+    fn film_picture(&mut self) {
+        let Some(rgb) = self.movie.as_ref().and_then(|m| m.shown.as_ref()) else { return };
+        let px = rgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect();
+        let (w, h) = self.film_size();
+            self.bitmap = Some((w, h, px));
+        JUST_OPENED.store(false, std::sync::atomic::Ordering::Relaxed);
+        MENU_RENDER.store(false, std::sync::atomic::Ordering::Relaxed);
+        self.drop_hires();
+        self.rendered = true;
+        self.stale = true;
+        self.refresh();
+    }
+
+    /// Bring the film's panel and the status ("20AntiAliasing" of system.dat over the share of the
+    /// frame that is done) up to date.
+    fn film_note(&mut self) {
+        let Some(m) = &self.movie else { return };
+        let done = reborn_core::render::ROWS_DONE.load(std::sync::atomic::Ordering::Relaxed) * 100 / self.film_size().1.max(1);
+        let info = vec!["20AntiAliasing".to_string(), format!("12{}%", done.min(100))];
+        let lines = m.lines();
+        if lines == self.ws.film && info == self.ws.info {
+            return;
+        }
+        self.ws.film_panel(lines);
+        self.ws.info = info;
+        if let Some(w) = &self.window {
+            w.request_redraw();
         }
     }
 
@@ -8424,13 +11239,25 @@ impl App {
             "end" => self.set_time(self.anim[0] as f64),
             // "Next Keyframe" (its help label): from key to key of the selection. Real duck with
             // Mesh 2 selected goes 0, 7.85, 20.05 and stays (real/kk4 s2..s4), a new sphere, with
-            // no further key, to the end (real/kk5). With nothing selected the original stops with a
-            // program error (real/kk6); ours does nothing. REBORN_VCR_FRAMES: a frame at a time, as before.
+            // no further key, to the end (real/kk5). With nothing selected it goes over the keys of the
+            // camera, the sky and the sun: real dockworld4 from 0 to 2.028 (camera), 2.197, 2.625 (sun),
+            // 3.45, 4.35 (camera) past two lights' keys at 2.15 (real/kn1), booleanwaist past its
+            // torus's 2.016 to the camera's 10.01 (real/kn3). Duck, which has none of these, stops the
+            // original with a program error (real/kk6); ours does nothing.
+            // REBORN_VCR_FRAMES: a frame at a time, as before; REBORN_VCR_SELONLY: nothing then.
+            // With Shift a frame at a time, again and again while it is held (`step_frame`).
+            "prev" | "next" if self.modifiers.shift_key() && !reborn_core::envflag::flag("REBORN_VCR_NOSHIFT") => self.step_frame(name == "next"),
             "prev" | "next" if !reborn_core::envflag::flag("REBORN_VCR_FRAMES") => {
-                if !self.sel_all().is_empty() {
+                let none = self.sel_all().is_empty();
+                let view: Vec<f64> = if none && !reborn_core::envflag::flag("REBORN_VCR_SELONLY") {
+                    let mut v: Vec<f64> = [u32::MAX, u32::MAX - 1, u32::MAX - 2].iter().filter_map(|k| self.key_times.get(k)).flatten().copied().collect();
+                    v.sort_by(f64::total_cmp);
+                    v
+                } else { Vec::new() };
+                if !none || view.len() > 1 {
                     self.commit_keys(true);
-                    let (v, now) = (self.sel_key_times(), self.time);
-                    let to = if name == "next" { v.into_iter().find(|&t| t > now + 1e-6).unwrap_or(self.anim[0] as f64) } else { v.into_iter().rev().find(|&t| t < now - 1e-6).unwrap_or(0.0) };
+                    let (v, now) = (if none { view } else { self.sel_key_times() }, self.time);
+                    let to = if name == "prev" && !none && !reborn_core::envflag::flag("REBORN_PREVKEY_NEAR") { self.sel_prev_key(now) } else if name == "next" { v.into_iter().find(|&t| t > now + 1e-6).unwrap_or(self.anim[0] as f64) } else { v.into_iter().rev().find(|&t| t < now - 1e-6).unwrap_or(0.0) };
                     self.set_time(to);
                 }
             }
@@ -8439,7 +11266,12 @@ impl App {
             "play" => {
                 self.playing = match self.playing {
                     Some(_) => None,
-                    None => Some((std::time::Instant::now(), if self.time >= self.anim[0] as f64 { 0.0 } else { self.time })),
+                    // 0x44f7cb: from the working range's start when the time is outside it, or at
+                    // its end when playing once. REBORN_NOWORKRANGE: the whole animation.
+                    None => {
+                        let (lo, hi) = self.play_range();
+                        Some((std::time::Instant::now(), if self.time < lo || self.time > hi || self.time >= hi && self.play_mode == 0 { lo } else { self.time }))
+                    }
                 };
             }
             _ => return false,
@@ -8449,14 +11281,25 @@ impl App {
 
     /// World bounding box of an object (unit shapes span [-0.5, 0.5]; planes are flat).
     fn world_box(o: &reborn_core::scene::Object) -> (reborn_core::glam::Vec3, reborn_core::glam::Vec3) {
+        Self::world_box_of(o, false)
+    }
+
+    /// The same, a mesh by its record's own bounds when `record`: the ones real/gn1's group is
+    /// centred on (x from Mesh 2's -5.1206 to Mesh 1's 23.4910).
+    fn local_box_of(o: &reborn_core::scene::Object, record: bool) -> (reborn_core::glam::Vec3, reborn_core::glam::Vec3) {
         use reborn_core::glam::Vec3;
         use reborn_core::scene::Shape;
-        let (lo, hi) = match &o.shape {
-            Shape::Mesh(m) => m.bounds(),
+        match &o.shape {
+            Shape::Mesh(m) => m.rec_bounds.filter(|_| record).unwrap_or_else(|| m.bounds()),
             Shape::Torus { ring, tube } => (Vec3::new(-ring - tube, -tube, -ring - tube), Vec3::new(ring + tube, *tube, ring + tube)),
             Shape::Plane { y } => (Vec3::new(-0.5, *y, -0.5), Vec3::new(0.5, *y, 0.5)),
             _ => (Vec3::splat(-0.5), Vec3::splat(0.5)),
-        };
+        }
+    }
+
+    fn world_box_of(o: &reborn_core::scene::Object, record: bool) -> (reborn_core::glam::Vec3, reborn_core::glam::Vec3) {
+        use reborn_core::glam::Vec3;
+        let (lo, hi) = Self::local_box_of(o, record);
         let (m, t) = o.xform.map_or((reborn_core::glam::Mat3::IDENTITY, Vec3::ZERO), |x| (x.to_local.inverse(), x.origin));
         let (mut a, mut b) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
         for k in 0..8 {
@@ -8466,6 +11309,45 @@ impl App {
             b = b.max(w);
         }
         (a, b)
+    }
+
+    /// What was selected first. Select All leaves it first and adds the rest in the document's
+    /// order: real statue opens with Spotlight 1 selected, and copies made after Select All are in
+    /// the order Spotlight 1, plane, mesh, sphere, path, Spotlight 2 (real/tq6).
+    pub fn first_selected(&self) -> Option<reborn_core::links::Link> {
+        use reborn_core::links::Link;
+        self.sel_first.or(self.selected.map(Link::Obj)).or(self.sel_light.map(Link::Light)).or(self.more_lights.first().map(|&k| Link::Light(k)))
+    }
+
+    /// The selected paths.
+    pub fn paths_selected(&self) -> Vec<usize> {
+        self.sel_path.into_iter().chain(self.more_paths.iter().copied()).filter(|&k| k < self.path_lines.len()).collect()
+    }
+
+    /// Select paths `v` as well as what is selected now.
+    fn add_paths(&mut self, v: Vec<usize>) {
+        let mut all = self.paths_selected();
+        all.extend(v.into_iter().filter(|k| !all.contains(k)).collect::<Vec<_>>());
+        (self.sel_path, self.more_paths) = (None, Vec::new());
+        if let ([k], true, true) = (&all[..], self.sel_all().is_empty(), self.lights_selected().is_empty()) {
+            self.sel_path = Some(*k);
+            return;
+        }
+        self.more_paths = all;
+        // A light alone is no longer alone.
+        if !self.more_paths.is_empty() {
+            self.more_lights.extend(self.sel_light.take());
+        }
+    }
+
+    /// Move path `k` by `d`.
+    fn move_path(&mut self, k: usize, d: Vec3) {
+        if let Some(p) = self.path_lines.get_mut(k) {
+            p.points.iter_mut().for_each(|q| *q += d);
+            p.node_pos.iter_mut().for_each(|q| *q += d);
+            p.moved += d;
+            p.shift += d;
+        }
     }
 
     fn move_by(&mut self, i: usize, d: reborn_core::glam::Vec3) {
@@ -8486,9 +11368,10 @@ impl App {
     /// duplicated, then copied and pasted, saves "Radial Light 2" and "Radial Light 3", each in the
     /// place of the one it was made from (real/lm5). Returns their indices.
     fn add_light_copies(&mut self, src: &[reborn_core::scene::Light]) -> Vec<usize> {
+        let names: Vec<String> = src.iter().map(|l| self.copy_name(&l.name)).collect();
         let Some(sc) = &mut self.scene_data else { return Vec::new() };
         let mut new = Vec::new();
-        for l in src {
+        for (l, named) in src.iter().zip(names) {
             let mut l = l.clone();
             let label = match l.kind {
                 reborn_core::scene::LightKind::Radial => "Radial Light",
@@ -8496,14 +11379,14 @@ impl App {
                 reborn_core::scene::LightKind::SquareSpot => "Square Spotlight",
                 reborn_core::scene::LightKind::Parallel => "Parallel Light",
             };
-            l.name = format!("{label} {}", sc.lights.iter().filter(|l| l.name.starts_with(label)).count() + 1);
+            l.name = if reborn_core::envflag::flag("REBORN_COPYNAME_MAX") { format!("{label} {}", sc.lights.iter().filter(|l| l.name.starts_with(label)).count() + 1) } else { named };
             (l.moved, l.relit) = (None, true);
             let k = sc.lights.len();
             self.light_pos.resize(k, None);
             self.light_pos.push(Some(sc.objects.len()));
             self.light_file.resize(k, None);
             self.light_file.push(None);
-            sc.light_made.push((k, sc.objects.len()));
+            sc.light_made.push((k, usize::MAX));
             sc.lights.push(l);
             new.push(k);
         }
@@ -8512,6 +11395,7 @@ impl App {
 
     /// Select the copies just made.
     fn select_copies(&mut self, objs: Vec<usize>, lights: Vec<usize>) {
+        (self.sel_path, self.more_paths) = (None, Vec::new());
         self.sel_light = None;
         self.selected = objs.first().copied();
         self.also = objs.into_iter().skip(1).collect();
@@ -8556,7 +11440,7 @@ impl App {
     /// Edit palette ▸ Align: line up the selection's boxes on one axis (min, centre or max)
     /// against the box around the whole selection.
     fn align(&mut self, axis: usize, how: usize) {
-        let sel = self.sel_all();
+        let sel = self.movable();
         let lit = self.lights_edited();
         let Some(sc) = &self.scene_data else { return };
         if sel.len() + lit.len() < 2 {
@@ -8586,7 +11470,7 @@ impl App {
     /// Land: drop each selected object onto whatever is below it (the ground plane if nothing).
     fn land(&mut self) {
         use reborn_core::glam::Vec3;
-        let sel = self.sel_all();
+        let sel = self.movable();
         let lit = self.lights_edited();
         if sel.is_empty() && lit.is_empty() {
             return;
@@ -8617,7 +11501,7 @@ impl App {
     /// Edit palette ▸ Randomize: jitter position, rotation and size of the selection.
     fn randomize(&mut self, amount: f32) {
         use reborn_core::glam::{Mat3, Vec3};
-        let sel = self.sel_all();
+        let sel = self.movable();
         if sel.is_empty() {
             return;
         }
@@ -8648,6 +11532,10 @@ impl App {
 
     /// Edit palette ▸ Convert object: swap the selection's shape, keeping placement and material.
     fn convert(&mut self, name: &str) {
+        if !convert::off() {
+            self.convert_to(name);
+            return;
+        }
         use reborn_core::glam::Vec3;
         use reborn_core::scene::Shape;
         let shape = match name {
@@ -8682,13 +11570,30 @@ impl App {
         // Lesson #3's sphere; mean screen difference 0.76 at 16 steps, 0.63 at 32).
         // REBORN_WIRE_MERGEHALF: 16 like objects made in the session.
         let merged_full = !reborn_core::envflag::flag("REBORN_WIRE_MERGEHALF");
-        let mut st = reborn_core::wire::WireStyle { depth_cue: self.depth_cue, locked: flagged(1), hidden: flagged(0), origins: flagged(3), paper, sel_light: self.sel_light.filter(|_| self.selected.is_none()), more_lights: self.more_lights.clone(), half_res: self.wire_half(merged_full), hide_underground: self.ws.options_on.contains("hide underground shadows"), ..Default::default() };
+        let mut st = reborn_core::wire::WireStyle { fade_to: self.ws.paper.as_ref().filter(|p| p.w == 1 && !reborn_core::envflag::flag("REBORN_WIRE_FADEGREY")).map_or([202; 3], |p| [p.px[0][0], p.px[0][1], p.px[0][2]]), res: self.opts.wire_res, depth_cue: self.depth_cue, fade_amount: self.cue_amount, plain: self.cue_plain, locked: flagged(1), hidden: if reborn_core::envflag::flag("REBORN_HIDDEN_NOWIRE") { flagged(0) } else { Vec::new() }, origins: flagged(3), paper, sel_light: self.sel_light.filter(|_| self.selected.is_none()), more_lights: self.more_lights.clone(), half_res: self.wire_half(merged_full), hide_underground: self.ws.options_on.contains("hide underground shadows"), ..Default::default() };
         if let Some(shown) = &self.solo {
             let n = self.scene_data.as_ref().map_or(0, |s| s.objects.len());
             st.hidden.extend((0..n).filter(|i| !shown.contains(i)));
         }
+        // Paled too when a group above it is locked (vtable +0xb4 = 0x575ec0 goes up the groups):
+        // real animatematcompleted's logs, in the locked "log Group" (real/an5 s0), and its box.
+        // REBORN_LOCK_OWNONLY: by the object's own flag alone, as before.
+        if !reborn_core::envflag::flag("REBORN_LOCK_OWNONLY") {
+            let under = |c: &Vec<u32>| c.iter().any(|g| self.group_locked(*g));
+            st.locked.extend(self.file_chains.iter().enumerate().filter(|(_, c)| under(c)).map(|(i, _)| i));
+            if let Some(sc) = &self.scene_data {
+                let first = sc.objects.len() + sc.wire_only.len().saturating_sub(sc.group_boxes);
+                st.locked.extend(self.box_chains.iter().enumerate().filter(|(_, c)| under(c)).map(|(k, _)| first + k));
+            }
+        }
         st.rest = self.rest_boxes();
-        st.dragging = matches!(self.obj_drag, Some((_, true)));
+        st.own_box = self.own_box();
+        (st.grouped, st.grouped_lights) = self.grouped();
+        st.grouped_paths = self.grouped_paths();
+        // In flight the meshes are thinned as in a drag (real/cd2 s1).
+        // So with an edit tool held (real/rc1 s7: Resize, even with nothing moving for the lock;
+        // real/gr3 s6). REBORN_TOOL_FULLWIRE: whole and with its handles, as before.
+        st.dragging = matches!(self.obj_drag, Some((_, true))) || self.flyaround.is_some() || self.tool_drag || self.cam_held;
         if let Some((_, hover, true, (cx, cy))) = self.link_drag {
             let (dx, dy, _, _) = doc_rect();
             st.link = Some((hover, ((cx - dx) as f32, (cy - dy) as f32)));
@@ -8706,17 +11611,25 @@ impl App {
         // Ground shadows (see reborn-core::wire). REBORN_WIRE_SHADOW=<alpha>[,<ground y>]; alpha 0 hides them.
         let sh: Vec<f32> = std::env::var("REBORN_WIRE_SHADOW").ok().map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_default();
         st.shadow_alpha = sh.first().copied().unwrap_or(0.1);
+        if self.ws.options_on.contains("wireframe shadows") {
+            st.shadow_alpha = 0.0;
+        }
         st.shadow_y = sh.get(1).copied().unwrap_or(0.0);
         // Director's View shows the camera (real/dir1), also when its record carries the "not
         // drawn" bits (real/views s7, duck: the camera's dotted view pyramid crosses the
         // document). REBORN_VIEW_OLDCYCLE: a hidden camera stays hidden here.
-        if self.director && (!self.camera_hidden || !reborn_core::envflag::flag("REBORN_VIEW_OLDCYCLE")) && self.view == 0 {
+        // A file saved in Director's View with the bits set opens without the camera, though (real
+        // booleanwaist, real/tm3 s0): the view switch sets the bit for the camera looked through
+        // (0x42ef4b..0x42ef6c) and leaving that view clears it (duck saved from the top view,
+        // real/sc1: 0x08010041 from 0x28010044). REBORN_DIRCAM_ALWAYS: drawn, as before.
+        let hid = self.camera_hidden && !reborn_core::envflag::flag("REBORN_DIRCAM_ALWAYS");
+        if self.director && !hid && (!self.camera_hidden || !reborn_core::envflag::flag("REBORN_VIEW_OLDCYCLE")) && self.view == 0 {
             st.camera_obj = self.other_cam.clone();
         }
         // The orthographic views show the camera as well (real/views: the blue camera and its dotted
         // view pyramid in all six, though duck's camera record carries the "not drawn" bits
         // that hide it in its own view). REBORN_VIEW_OLDCYCLE: not drawn, as before.
-        if self.view != 0 && !reborn_core::envflag::flag("REBORN_VIEW_OLDCYCLE") {
+        if self.view != 0 && !hid && !reborn_core::envflag::flag("REBORN_VIEW_OLDCYCLE") {
             st.camera_obj = if self.director { self.other_cam.clone() } else { self.doc_camera.clone() };
         }
         // The camera view draws its own camera too, unless the camera is hidden (see
@@ -8726,26 +11639,90 @@ impl App {
         if !self.director && !self.camera_hidden && self.view == 0 && !reborn_core::envflag::flag("REBORN_WIRE_NOSELFCAM") {
             st.camera_obj = self.scene_data.as_ref().map(|s| s.camera.clone());
         }
+        // An Invisible camera (real/ce1) is not drawn, and without Show FOV only its body is.
+        if self.cam_checks[0].hidden {
+            st.camera_obj = None;
+        }
+        // REBORN_WIRE_FADEVIEW: a camera that is not drawn does not count, as before.
+        if st.camera_obj.is_none() && self.director && !reborn_core::envflag::flag("REBORN_WIRE_FADEVIEW") {
+            st.fade_cam = self.other_cam.clone();
+        }
+        st.camera_fov = self.cam_checks[0].fov;
         // Motion paths (C3dPath objects) are drawn as ribbons like any object (real statue's
         // camera path, real/ltstat). REBORN_WIRE_NOPATHS: none.
         if !reborn_core::envflag::flag("REBORN_WIRE_NOPATHS") {
             st.paths = self.path_lines.clone();
             st.sel_path = self.sel_path;
+            st.more_paths = self.more_paths.clone();
         }
+        st.sel_cam = self.picked_camera().is_some();
+        st.aim = self.aim.filter(|_| matches!(self.obj_drag, Some((_, true))));
         // A selected object animated in the file shows its motion path, unless its Animation tab
         // hides paths (real/sel_animatetutorcompleted). REBORN_NOMOTIONPATH: none.
         if !reborn_core::envflag::flag("REBORN_NOMOTIONPATH") {
-            for i in self.sel_all() {
-                if self.obj_la.get(&i).is_some_and(|la| la.traj == 0) || self.paths.contains_key(&i) {
+            let mut who = self.sel_all();
+            // Show Always: not selected too (real/oa2 s17). REBORN_MOTION_SELONLY: as before.
+            if !reborn_core::envflag::flag("REBORN_MOTION_SELONLY") {
+                let more: Vec<usize> = (0..self.scene_data.as_ref().map_or(0, |s| s.objects.len())).filter(|i| !who.contains(i) && self.shows_path(*i, false)).collect();
+                who.extend(more);
+            }
+            for i in who {
+                // A group that is selected does not select its members: a click on real
+                // syncrovelo's group of ten animated cones shows no path of theirs (real/tp4 s1).
+                // REBORN_MOTION_MEMBERS: theirs too, as before.
+                let own = reborn_core::envflag::flag("REBORN_MOTION_MEMBERS") || !st.grouped.contains(&i);
+                if !self.shows_path(i, own) || self.paths.contains_key(&i) {
                     continue;
                 }
                 if let Some(m) = self.motion_path(i) {
-                    st.motion.push(self.motion_moved(i, m));
+                    let m = self.motion_moved(i, m);
+                    let mut look = reborn_core::links::motion_look(self.option_word(reborn_core::links::Link::Obj(i)), &m.0, 20);
+                    // REBORN_MOTION_GREY: every curve grey, as before.
+                    let grey = reborn_core::envflag::flag("REBORN_MOTION_GREY");
+                    look.colour = self.scene_data.as_ref().and_then(|s| s.objects.get(i)?.wire).filter(|_| !grey);
+                    st.motion_look.push(look);
+                    st.motion.push(m);
                     st.motion_of.push(i);
+                }
+            }
+            // A selected light's too: real pendulum's Radial Light 2 swings on 14 keys, and its blue
+            // curve shows with everything selected (real/hg4 s1). REBORN_MOTION_NOLIGHTS: as before.
+            let lit = if reborn_core::envflag::flag("REBORN_MOTION_NOLIGHTS") { Vec::new() } else { self.sel_light.into_iter().chain(self.more_lights.iter().copied()).collect() };
+            for k in lit {
+                if !self.option_word(reborn_core::links::Link::Light(k)) & reborn_core::links::SHOW_SELECTED != 0 {
+                    continue;
+                }
+                if let Some(m) = self.light_path(k) {
+                    let mut look = reborn_core::links::motion_look(self.option_word(reborn_core::links::Link::Light(k)), &m.0, 20);
+                    look.colour = self.scene_data.as_ref().and_then(|s| s.lights.get(k)?.wire);
+                    st.motion_look.push(look);
+                    st.motion.push(m);
+                    st.motion_of.push(reborn_core::wire::LIGHT_STROKE + k);
                 }
             }
         }
         st
+    }
+
+    /// The motion path of a light of the file: its position keys', with the one a move here makes.
+    fn light_path(&self, k: usize) -> Option<(Vec<Vec3>, Vec<Vec3>)> {
+        let b = self.light_file.get(k).copied().flatten()?;
+        let moved = self.scene_data.as_ref()?.lights.get(k)?.moved.filter(|(m, v)| m.is_finite() && v.is_finite());
+        let key: LightAt = (b, moved, if moved.is_some() { self.time.to_bits() } else { 0 });
+        if let Some((_, r)) = self.light_paths.borrow().get(&k).filter(|c| c.0 == key) {
+            return r.clone();
+        }
+        let r = (|| {
+            let mut w = reborn_core::br3write::Writer::new(self.source.as_ref()?.0.clone())?;
+            if let Some((m, v)) = moved {
+                bake::move_light(&mut w, b, self.time, m, v, false);
+            }
+            let (curve, keys) = reborn_core::objkeys::track_path(&w, b, motion_times)?;
+            let still = curve.iter().all(|p| (*p - curve[0]).length() <= 1e-4);
+            Some((if still { Vec::new() } else { curve }, keys))
+        })();
+        self.light_paths.borrow_mut().insert(k, (key, r.clone()));
+        r
     }
 
     /// `motion_path` with the key the object was moved at moved along: real duck's skull moved half
@@ -8753,6 +11730,37 @@ impl App {
     /// the last frame (real/lm6 s5, s6). The curve beside it fades as `set_time` does.
     /// REBORN_MOTION_FILEKEYS: the file's keys, as before.
     fn motion_moved(&self, i: usize, (mut curve, mut keys): (Vec<Vec3>, Vec<Vec3>)) -> (Vec<Vec3>, Vec<Vec3>) {
+        // The path of the keys as the save will have them: moved at a time that is no key's, or a
+        // hair off one, the object gets a key more there. Real torusballet's Torus 2 nudged at
+        // 10.039999008, its last key at 10.039999718: the curve runs to the new place and back to
+        // the old (real/tp2 s1). REBORN_MOTION_SHIFTED: the key there moved along, as before.
+        let anew = (|| {
+            if reborn_core::envflag::flag("REBORN_MOTION_SHIFTED") || self.time_edits.get(&i).is_some_and(|e| e.0 != self.time) {
+                return None;
+            }
+            let (mut ks, g) = self.motion_keys.borrow().get(&i).cloned()?;
+            // Not before the document's first edit, while it stands where its record has it: real
+            // torusballet with only the dialog opened shows the file's three keys (real/rb4 s1).
+            // REBORN_MOTION_ASLEEP: then too, as before.
+            if !self.awake && !reborn_core::envflag::flag("REBORN_MOTION_ASLEEP") {
+                return Some(None);
+            }
+            let ((m, p), on) = self.pose_on(i)?;
+            if !ks.set(self.time, m, p, g) {
+                return Some(None);
+            }
+            let times = ks.track_times()[0].clone();
+            let at = |t: &f64| {
+                let p = ks.origin_at(*t, g);
+                on.as_ref().map_or(p, |q| q.to_local.inverse() * p + q.origin)
+            };
+            Some(Some((motion_times(&times).iter().map(at).collect::<Vec<_>>(), times.iter().map(at).collect::<Vec<_>>())))
+        })();
+        match anew {
+            Some(Some(r)) => return r,
+            Some(None) => return (curve, keys),
+            None => {}
+        }
         let moved = (|| {
             if reborn_core::envflag::flag("REBORN_MOTION_FILEKEYS") || self.keys.contains_key(&i) {
                 return None;
@@ -8765,9 +11773,10 @@ impl App {
             }
             let at = |t: f64| times.iter().position(|q| (q - t).abs() < 1e-6);
             let here = at(self.time).and_then(|n| {
-                let x = self.scene_data.as_ref()?.objects.get(i)?.xform?;
+                let sc = self.scene_data.as_ref()?;
+                let x = sc.objects.get(i)?.xform?;
                 let still = info.loaded.is_some_and(|(_, p)| (p - x.origin).length() <= 1e-4 * (1.0 + p.length()));
-                let v = x.origin - keys[n];
+                let v = if reborn_core::envflag::flag("REBORN_MOTION_CENTRE") { x.origin } else { sc.origin_of(i)? } - keys[n];
                 (!still && v.length() > 1e-4 * (1.0 + x.origin.length())).then_some((n, v))
             });
             let (n, v) = here.or_else(|| self.time_edits.get(&i).and_then(|e| Some((at(e.0)?, e.2))))?;
@@ -8790,19 +11799,65 @@ impl App {
         (curve, keys)
     }
 
+    /// Whether file object `i` stands off its keys at this time, so that it has a key of its own here.
+    fn just_keyed(&self, i: usize) -> bool {
+        if self.keys.contains_key(&i) || !self.awake {
+            return false;
+        }
+        let Some((mut ks, g)) = self.motion_keys.borrow().get(&i).cloned() else { return false };
+        self.pose_on(i).is_some_and(|((m, p), _)| ks.set(self.time, m, p, g))
+    }
+
+    /// Object `i`'s place now, in the space of what it hangs on, and that one's own place.
+    #[allow(clippy::type_complexity)]
+    fn pose_on(&self, i: usize) -> Option<((Mat3, Vec3), Option<Xform>)> {
+        let sc = self.scene_data.as_ref()?;
+        let x = sc.objects.get(i)?.xform?;
+        let (m, p) = (x.to_local.inverse(), x.origin);
+        let on = match self.motion_on(i) {
+            Some(pk) => Some(self.links.iter().position(|l| *l == Some(pk)).and_then(|j| sc.objects.get(j)?.xform)?),
+            None => None,
+        };
+        Some((on.as_ref().map_or((m, p), |q| (q.to_local * m, q.to_local * (p - q.origin))), on))
+    }
+
+    /// What object `i` of the file hangs on, in whose space its path is kept.
+    fn motion_on(&self, i: usize) -> Option<usize> {
+        let carried = reborn_core::envflag::flag("REBORN_MOTION_CARRIED");
+        self.links.get(i).copied().flatten().filter(|_| !carried && !self.keys.contains_key(&i)).and_then(|k| self.link_parent.get(k).copied().flatten())
+    }
+
     /// The motion path of a file object with keyed positions: its position sampled from the first
     /// to the last key (64 steps plus the keys themselves; one file import each, about 4 ms) and
     /// the positions at the keys. None when the object does not move.
     fn motion_path(&self, i: usize) -> Option<(Vec<Vec3>, Vec<Vec3>)> {
+        // The path of what hangs on another object is kept in that one's space and stands where it
+        // stands now: real torusballet's Torus 2 on the turning Torus 1 (real/kn2 s2, s4) shows
+        // the bare curve through its three keys. REBORN_MOTION_CARRIED: with the parent's own
+        // moves in it, as before.
+        let carried = reborn_core::envflag::flag("REBORN_MOTION_CARRIED");
+        let on = self.motion_on(i);
+        let stand = |c: Option<(Vec<Vec3>, Vec<Vec3>)>| -> Option<(Vec<Vec3>, Vec<Vec3>)> {
+            let (mut a, mut b) = c?;
+            let Some(pk) = on else { return Some((a, b)) };
+            let x = self.links.iter().position(|l| *l == Some(pk)).and_then(|j| self.scene_data.as_ref()?.objects.get(j)?.xform)?;
+            let m = x.to_local.inverse();
+            a.iter_mut().chain(b.iter_mut()).for_each(|p| *p = m * *p + x.origin);
+            Some((a, b))
+        };
         if let Some(c) = self.motion_cache.borrow().get(&i) {
-            return c.clone();
+            return stand(c.clone());
         }
+        // The path is the origin's: real torusballet's Torus 2, its origin moved off its centre and
+        // that offset keyed too, has a straight path between its keys (real/kn2 s2, s4).
+        // REBORN_MOTION_CENTRE: the centre's, as before.
+        let centre = reborn_core::envflag::flag("REBORN_MOTION_CENTRE");
         let r = (|| {
             if let Some(ks) = self.keys.get(&i) {
                 let times = ks.track_times()[0].clone();
                 times.last().filter(|t| **t > 0.0)?;
                 let g = self.group_of(i);
-                let at = |t: f64| ks.at(t, g).1;
+                let at = |t: f64| if centre { ks.at(t, g).1 } else { ks.origin_at(t, g) };
                 let ts = motion_times(&times);
                 let curve: Vec<Vec3> = ts.into_iter().map(at).collect();
                 let still = curve.iter().all(|p| (*p - curve[0]).length() <= 1e-4);
@@ -8811,12 +11866,80 @@ impl App {
             let k = self.links.get(i).copied().flatten()?;
             let (bytes, srcs) = self.source.as_ref()?;
             let block = srcs.get(k)?.as_ref()?.block;
+            // What rides a path has no keys of its own to mark: real bouncingbal's ball, only
+            // its place along the path keyed, shows none (real/ot2, sc4). REBORN_MOTION_RIDER:
+            // marked as before.
+            if self.track_times.get(&block).is_some_and(|v| v.iter().any(|t| t.0 == "Obj_ePathT" && t.1.len() > 1) && v.iter().all(|t| t.0 == "Obj_ePathT" || t.1.len() < 2)) && !reborn_core::envflag::flag("REBORN_MOTION_RIDER") {
+                return None;
+            }
             let times = self.key_times.get(&block)?;
             let last = times.iter().copied().fold(0.0f64, f64::max);
             if times.len() < 2 || last <= 0.0 {
                 return None;
             }
-            let at = |t: f64| reborn_core::br3::import_at(bytes.clone(), Some(t)).ok().and_then(|imp| imp.scene.objects.get(k).and_then(|o| o.xform).map(|x| x.origin));
+            // What stands by its own keys alone, or in groups that keep still, or on another object
+            // (whose space its path is kept in) is worked out from its keys: Select All read the
+            // whole of etw.br3 some 2000 times for its 48 objects, 105 s. REBORN_MOTION_IMPORT: the
+            // file read at each time, as before.
+            let quick = (|| {
+                let s = srcs.get(k)?.as_ref()?;
+                if centre || carried || reborn_core::envflag::flag("REBORN_MOTION_IMPORT") || reborn_core::envflag::flag("REBORN_MOTION_WORLD") {
+                    return None;
+                }
+                let w = reborn_core::br3write::Writer::new(bytes.clone())?;
+                let (ks, more) = reborn_core::objkeys::ObjKeys::read(&w, s)?;
+                let g = match on {
+                    // Its keys count from the parent's origin and turn, the path from its shape:
+                    // torusballet's Torus 1 has its origin 4 units off its centre.
+                    Some(pk) => {
+                        let p = srcs.get(pk)?.as_ref()?;
+                        let to = (p.m1 * p.k).inverse();
+                        to.is_finite().then_some(Some((to, to * -p.t1)))?
+                    }
+                    // In a group the path stands in the group as it stands now, whether that moves
+                    // too or not. REBORN_MOTION_STILLGROUPS: only in groups that stay still, as
+                    // before.
+                    None if !reborn_core::envflag::flag("REBORN_MOTION_STILLGROUPS") || reborn_core::objkeys::in_still_groups(&w, block) => s.group,
+                    None => return None,
+                };
+                Some((ks, g, more))
+            })();
+            if let Some((ks, g, more)) = quick {
+                self.motion_keys.borrow_mut().insert(i, (ks.clone(), g));
+                let ts = motion_times(&times);
+                let curve: Vec<Vec3> = ts.iter().map(|&t| ks.origin_at(t, g)).collect();
+                let keys: Vec<Vec3> = times.iter().map(|&t| ks.origin_at(t, g)).collect();
+                let spread = |v: &[Vec3]| v.iter().map(|p| (*p - v[0]).length()).fold(0.0f32, f32::max);
+                if on.is_some() && !more && spread(&times.iter().map(|&t| ks.at(t, None).1).collect::<Vec<_>>()) <= 1e-3 {
+                    return None;
+                }
+                if spread(&curve) <= 1e-4 {
+                    return (!reborn_core::envflag::flag("REBORN_MOTION_NOSTILL")).then(|| (Vec::new(), keys));
+                }
+                return Some((curve, keys));
+            }
+            // Objects in moving groups share their key times: heirspinner's Select All read the file
+            // once for each object and time, 10 s.
+            let stood = |t: f64| -> Option<std::rc::Rc<Vec<(Option<Xform>, Option<Vec3>)>>> {
+                let mut c = self.stood_cache.borrow_mut();
+                if c.0 != self.loaded_at {
+                    *c = (self.loaded_at, Default::default());
+                }
+                if let Some(v) = c.1.get(&t.to_bits()) {
+                    return Some(v.clone());
+                }
+                let s = reborn_core::br3::import_at(bytes.clone(), Some(t)).ok()?.scene;
+                let v = std::rc::Rc::new((0..s.objects.len()).map(|i| (s.objects[i].xform, s.origin_of(i))).collect::<Vec<_>>());
+                c.1.insert(t.to_bits(), v.clone());
+                Some(v)
+            };
+            let at = |t: f64| stood(t).and_then(|v| if centre { v.get(k)?.0.map(|x| x.origin) } else {
+                let p = v.get(k)?.1?;
+                match on {
+                    Some(pk) => v.get(pk)?.0.map(|x| x.to_local * (p - x.origin)),
+                    None => Some(p),
+                }
+            });
             let ts = motion_times(&times);
             let curve: Vec<Vec3> = ts.iter().filter_map(|&t| at(t)).collect();
             let keys: Vec<Vec3> = times.iter().filter_map(|&t| at(t)).collect();
@@ -8828,9 +11951,9 @@ impl App {
             // parent's frame, as far as it moves there. REBORN_MOTION_WORLD: the world curve.
             if let Some(Some(pk)) = self.link_parent.get(k).copied() {
                 if !reborn_core::envflag::flag("REBORN_MOTION_WORLD") {
-                    let rel = |t: f64| reborn_core::br3::import_at(bytes.clone(), Some(t)).ok().and_then(|imp| {
-                        let c = imp.scene.objects.get(k)?.xform?.origin;
-                        let px = imp.scene.objects.get(pk)?.xform?;
+                    let rel = |t: f64| stood(t).and_then(|v| {
+                        let c = v.get(k)?.0?.origin;
+                        let px = v.get(pk)?.0?;
                         Some(px.to_local * (c - px.origin))
                     });
                     let r: Vec<Vec3> = times.iter().filter_map(|&t| rel(t)).collect();
@@ -8853,7 +11976,7 @@ impl App {
             Some((curve, keys))
         })();
         self.motion_cache.borrow_mut().insert(i, r.clone());
-        r
+        stand(r)
     }
 
     /// Motion paths to draw, by each object's Animation tab: hidden, shown when selected (the
@@ -8902,7 +12025,8 @@ impl App {
         let clear = self.view >= 1 && !reborn_core::envflag::flag("REBORN_ORTHO_HAZE");
         // Paths render as their ribbons (`wire::path_render_objects`).
         let ribbons = reborn_core::wire::path_render_objects(&self.path_lines);
-        if !self.obj_flags.values().any(|f| f[0]) && !clear && self.solo.is_none() && ribbons.is_empty() {
+        let flat = !self.nano_textures && !reborn_core::envflag::flag("REBORN_BALLS_OLD");
+        if !self.obj_flags.values().any(|f| f[0]) && !clear && self.solo.is_none() && ribbons.is_empty() && !flat {
             return Some(base);
         }
         let mut c = base.into_owned();
@@ -8922,14 +12046,28 @@ impl App {
         if self.solo.is_none() {
             c.objects.extend(ribbons);
         }
+        if flat {
+            for o in &mut c.objects {
+                o.material = o.material.untextured();
+            }
+            c.sky.untextured();
+        }
         Some(std::borrow::Cow::Owned(c))
     }
 
     /// Objects ▸ Attributes…: numeric placement of the selected object.
     fn open_attrs(&mut self) {
+        if self.open_group_attrs() {
+            return;
+        }
         let (Some(sc), Some(i)) = (&self.scene_data, self.selected) else { return };
         let Some(o) = sc.objects.get(i) else { return };
-        let (m, t) = o.xform.map_or((reborn_core::glam::Mat3::IDENTITY, reborn_core::glam::Vec3::ZERO), |x| (x.to_local.inverse(), x.origin));
+        // Where its tracks have it, also before anything woke the document: real torusballet, just
+        // opened, reads -29.69, 49.44, 21.29 for its Torus 2 (real/ra1 s1). REBORN_ATTRS_RECORD:
+        // where it is drawn, as before.
+        let x = o.xform.map(|x| sc.track_pose(i, &x).filter(|_| !self.awake && !reborn_core::envflag::flag("REBORN_ATTRS_RECORD")).unwrap_or(x));
+        let (m, t) = x.map_or((reborn_core::glam::Mat3::IDENTITY, reborn_core::glam::Vec3::ZERO), |x| (x.to_local.inverse(), x.origin));
+        let origin = self.origin_of(i, (m, t));
         use reborn_core::scene::Role;
         let role = match o.csg.map(|(_, r)| r) {
             Some(Role::Positive) => 1,
@@ -8943,7 +12081,108 @@ impl App {
         if let Ok(mut g) = ATTR_AT.lock() {
             *g = None;
         }
-        self.attrs = attrs::Attrs::open(&self.bryce, &o.name, m, t, role, flags, la);
+        ATTR_SHOWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.attrs = attrs::Attrs::open(&self.bryce, &o.name, m, t, role, flags, la, self.link_choices(reborn_core::links::Link::Obj(i)), reborn_core::wire::own_size(&o.shape));
+        if let (Some(a), Some(o)) = (&mut self.attrs, origin) {
+            a.set_origin(o);
+        }
+    }
+
+    /// A file group selected alone has a dialog of its own: real arrangingobjectscompleted's
+    /// umbrella shows "Group 4", the group's place and turn (its record's second matrix) and the
+    /// size of its box (real/fg1 s2). REBORN_ATTRS_MEMBER: the first member's, as before.
+    fn open_group_attrs(&mut self) -> bool {
+        let gs = self.selected_file_groups();
+        let [g] = gs[..] else { return false };
+        if reborn_core::envflag::flag("REBORN_ATTRS_MEMBER") || !self.sel_all().iter().all(|&i| self.file_chains.get(i).is_some_and(|c| c.contains(&g))) {
+            return false;
+        }
+        self.commit_groups();
+        let Some(w) = self.source.as_ref().and_then(|(b, _)| reborn_core::br3write::Writer::new(b.clone())) else { return false };
+        let Some(ib) = reborn_core::br3write::block_of(&w, g) else { return false };
+        let (Some((m, t)), Some(word)) = (reborn_core::br3write::place_of(&w, ib), reborn_core::br3write::words_of(&w, ib)) else { return false };
+        let (m, t) = (m.as_mat3(), t.as_vec3());
+        let Some(sc) = &self.scene_data else { return false };
+        // Its box: the largest of those the selection draws, in the group's own frame.
+        let n = sc.objects.len();
+        let dims = self.wire_sel().into_iter().filter(|&i| i >= n).filter_map(|i| sc.wire_only.get(i - n)?.xform).map(|x| m.inverse() * x.to_local.inverse()).max_by(|a, b| a.determinant().abs().total_cmp(&b.determinant().abs()));
+        let dims = dims.map_or(Vec3::ONE, |d| Vec3::new(d.x_axis.length(), d.y_axis.length(), d.z_axis.length()));
+        if !(m.is_finite() && m.determinant().abs() > 1e-12 && dims.is_finite() && dims.min_element() > 1e-6) {
+            return false;
+        }
+        let role = if word[1] & 0x08 != 0 { 1 } else if word[1] & 0x10 != 0 { 2 } else if word[1] & 0x20 != 0 { 3 } else { 0 };
+        let flags = [word[1] & 1 != 0, word[0] & 2 != 0, word[0] & 8 != 0, false];
+        if let Ok(mut g) = ATTR_AT.lock() {
+            *g = None;
+        }
+        ATTR_SHOWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.attrs = attrs::Attrs::open(&self.bryce, &self.group_names[&g], m, t, role, flags, Default::default(), self.link_choices(reborn_core::links::Link::File(g)), dims);
+        if let Some(a) = &mut self.attrs {
+            (a.group, a.tied) = (Some(g), true);
+        }
+        self.attrs.is_some()
+    }
+
+    /// OK in a group's dialog: its name, ticks and role go into its record, and what is in it moves,
+    /// turns and grows with it.
+    fn close_group_attrs(&mut self, a: attrs::Attrs, g: u32) {
+        self.commit_groups();
+        let Some(mut w) = self.source.as_ref().and_then(|(b, _)| reborn_core::br3write::Writer::new(b.clone())) else { return };
+        let Some(ib) = reborn_core::br3write::block_of(&w, g) else { return };
+        let (Some((m0, t0)), Some(was)) = (reborn_core::br3write::place_of(&w, ib), reborn_core::br3write::words_of(&w, ib)) else { return };
+        let mut word = was;
+        for (k, bit, on) in [(1, 1, a.flags[0]), (0, 2, a.flags[1]), (1, 2, a.flags[1]), (0, 8, a.flags[2]), (1, 0x08, a.role == 1), (1, 0x10, a.role == 2), (1, 0x20, a.role == 3)] {
+            word[k] = if on { word[k] | bit } else { word[k] & !bit };
+        }
+        let name = a.name.trim();
+        if (word != was || self.group_names.get(&g).is_none_or(|n| n != name)) && reborn_core::br3write::put_name_words(&mut w, ib, name, word) {
+            // Show As Box goes to everything in it as well, groups too (real/fg4: Group 1 to 3, the
+            // cones and the pole get bit 3 of 0x10c). REBORN_GROUPBOX_SELF: the group's own only.
+            if (word[0] ^ was[0]) & 8 != 0 && !reborn_core::envflag::flag("REBORN_GROUPBOX_SELF") {
+                let inner: std::collections::BTreeSet<u32> = self.box_chains.iter().filter(|c| c.contains(&g)).flat_map(|c| c.iter().copied().skip_while(|&p| p != g).skip(1).collect::<Vec<_>>()).collect();
+                for p in inner {
+                    let (Some(b), Some(n)) = (reborn_core::br3write::block_of(&w, p), self.group_names.get(&p)) else { continue };
+                    if let Some(v) = reborn_core::br3write::words_of(&w, b) {
+                        reborn_core::br3write::put_name_words(&mut w, b, n, [v[0] & !8 | word[0] & 8, v[1]]);
+                    }
+                }
+                for i in self.sel_all() {
+                    self.obj_flags.entry(i).or_default()[2] = a.flags[2];
+                    self.as_box.retain(|&k| k != i);
+                    if a.flags[2] {
+                        self.as_box.push(i);
+                    }
+                }
+            }
+            self.rebase_source(w.serialize());
+        }
+        if a.moved() {
+            let ((m, t), m0, t0) = (a.placement(), m0.as_mat3(), t0.as_vec3());
+            self.move_selection(m * m0.inverse(), t0, t);
+        }
+        self.apply_links();
+        self.rendered = false;
+        self.refresh();
+    }
+
+    /// Turn and stretch the whole selection, its groups' boxes and lights by `d`, the point `a`
+    /// going to `b`.
+    fn move_selection(&mut self, d: Mat3, a: Vec3, b: Vec3) {
+        let (sel, all, lit) = (self.sel_all(), self.wire_sel(), self.lights_edited());
+        let Some(sc) = &mut self.scene_data else { return };
+        let n = sc.objects.len();
+        let on = |x: &mut Option<Xform>| {
+            if let Some(y) = x.as_ref().and_then(|x| Xform::from_world(d * x.to_local.inverse(), b + d * (x.origin - a))) {
+                *x = Some(y);
+            }
+        };
+        sel.iter().for_each(|&i| if let Some(o) = sc.objects.get_mut(i) { on(&mut o.xform) });
+        all.iter().filter(|&&i| i >= n).for_each(|&i| if let Some(o) = sc.wire_only.get_mut(i - n) { on(&mut o.xform) });
+        for k in lit {
+            if let Some(c) = self.light_centre(k) {
+                self.edit_light(k, d, b + d * (c - a));
+            }
+        }
     }
 
     fn close_attrs(&mut self, apply: bool) {
@@ -8952,13 +12191,28 @@ impl App {
             return;
         }
         self.checkpoint();
+        self.edited = true;
+        self.key_keep = (self.auto_key && a.moved()).then_some(true);
+        if let Some(g) = a.group {
+            self.close_group_attrs(a, g);
+            return;
+        }
+        // An Origin or a Position moved on its own (`bake::shift_origin`); the rest, if there is
+        // any, from there.
+        let shifted = match (a.shifts(), self.selected) {
+            (Some((o, p)), Some(i)) => self.shift_origin(i, o, p),
+            _ => false,
+        };
         if let (Some(sc), Some(i)) = (&mut self.scene_data, self.selected) {
             if let Some(o) = sc.objects.get_mut(i) {
                 let (m, t) = a.placement();
-                if let Some(x) = reborn_core::scene::Xform::from_world(m, t) {
+                if let Some(x) = reborn_core::scene::Xform::from_world(m, t).filter(|_| a.moved() && (!shifted || a.turned())) {
                     o.xform = Some(x);
                 }
                 o.name = a.name.clone();
+                if !reborn_core::envflag::flag("REBORN_NOFILETICKS") {
+                    o.unrendered = a.flags[0];
+                }
                 use reborn_core::scene::Role;
                 let ag = *self.groups.get(i).unwrap_or(&0);
                 let g = if ag != 0 { 1_000_000 + ag } else { o.csg.map_or(0, |(g, _)| g) };
@@ -8979,26 +12233,28 @@ impl App {
                 }
             }
         }
+        let relinked = a.tabs.v != a.was_tabs;
         if let Some(i) = self.selected {
+            let frame = self.group_of(i);
             self.obj_flags.insert(i, a.flags);
             self.as_box.retain(|&k| k != i);
             if a.flags[2] {
                 self.as_box.push(i);
             }
             self.obj_la.insert(i, a.tabs.v.clone());
+            self.keys_relink(i, frame);
+            self.keys_play(i);
         }
         self.apply_links();
         self.rendered = false;
         self.refresh();
-    }
-
-    /// Index of the object with this name (Linking tab fields).
-    fn object_named(&self, name: &str) -> Option<usize> {
-        let n = name.trim();
-        if n.is_empty() {
-            return None;
+        // The status text is empty after the dialog's OK (real/oa2 s5, oa5 s7, oa6 s7).
+        // REBORN_ATTRS_INFO: kept, as before.
+        // Not when only the General tab was used: "Mesh 2" stays after a tick or none (real/au1 s4,
+        // au3 s4, ot1 s3). REBORN_ATTRS_NOINFO: always empty, as before.
+        if (relinked || reborn_core::envflag::flag("REBORN_ATTRS_NOINFO")) && !reborn_core::envflag::flag("REBORN_ATTRS_INFO") {
+            self.ws.info = Vec::new();
         }
-        self.scene_data.as_ref()?.objects.iter().position(|o| o.name.eq_ignore_ascii_case(n))
     }
 
     /// Whether the ray through workspace point (x, y) meets a selected object, whatever is in front.
@@ -9011,6 +12267,9 @@ impl App {
         if self.lights_edited().iter().filter_map(|&k| scene.lights.get(k)).any(|l| light_hit(l, &ray).is_some()) {
             return true;
         }
+        if self.sel_cam {
+            return self.camera_hit(&ray).is_some();
+        }
         if sel.is_empty() {
             return false;
         }
@@ -9020,11 +12279,26 @@ impl App {
                 o.xform = Xform::from_world(Mat3::from_diagonal(Vec3::splat(1e-6)), Vec3::splat(1e9));
             }
         }
-        only.intersect(&ray).is_some_and(|h| sel.contains(&h.obj))
+        selcam::pick_surface(&only, &ray).is_some_and(|h| sel.contains(&h.obj))
     }
 
     /// A press in the document on an object: it can now be dragged.
     fn obj_press(&mut self, x: i32, y: i32) {
+        // The press began a selection rectangle: what is still selected is not held with it, or it
+        // would stay held after the rectangle's own release and take the next click's.
+        if self.marquee.is_some() {
+            return;
+        }
+        if let (Some(_), Some(sc), false) = (self.picked_camera(), &self.scene_data, self.modifiers.shift_key()) {
+            let (dx, dy, dw, dh) = doc_rect();
+            let r = sc.camera.ray((x - dx) as f32 / dw as f32 * 2.0 - 1.0, 1.0 - (y - dy) as f32 / dh as f32 * 2.0, dw as f32 / dh as f32);
+            let fwd = (sc.camera.target - sc.camera.position).normalize_or_zero();
+            if let Some(t) = self.camera_hit(&r) {
+                self.drag_depth = Some((r.d * t).dot(fwd)).filter(|d| *d > 1e-3);
+                self.obj_drag = Some(((x, y), false));
+            }
+            return;
+        }
         // A press on the selected path starts dragging it like an object: real, its own
         // document's "Path 2" pressed and dragged, moves the whole path with the cursor
         // (real/fpdrag s3). The plane goes through the path point nearest the press.
@@ -9060,6 +12334,14 @@ impl App {
             }
             return;
         }
+        // A locked object is not held: a drag from it draws the selection rectangle, and one that
+        // catches nothing leaves it selected (real/rc4 s7, s8: duck's skull). See `movable`.
+        if !self.rendered && !self.modifiers.shift_key() && !self.sel_all().is_empty() && self.movable().is_empty() && self.lights_edited().is_empty() {
+            self.marquee = Some(((x, y), false));
+            self.marquee_xor = false;
+            self.marquee_keep = true;
+            return;
+        }
         if !self.rendered && !(self.sel_all().is_empty() && self.lights_edited().is_empty()) && !self.modifiers.shift_key() && !reborn_core::envflag::flag("REBORN_NOOBJDRAG") {
             self.obj_drag = Some(((x, y), false));
             self.drag_depth = self.scene_data.as_ref().and_then(|scene| {
@@ -9072,8 +12354,19 @@ impl App {
                 // light pressed at (640, 560) and dragged 60 px right goes 56.5, its front being
                 // 0.94 of the way to its centre (real/lm2 s4).
                 let lit = self.lights_edited().iter().filter_map(|&k| light_hit(scene.lights.get(k)?, &r)).min_by(f32::total_cmp);
-                let obj = scene.intersect(&r).filter(|h| sel.contains(&h.obj)).map(|h| h.t);
-                lit.into_iter().chain(obj).min_by(f32::total_cmp).map(|t| (r.d * t).dot(fwd)).filter(|d| *d > 1e-3)
+                let obj = selcam::pick_surface(scene, &r).filter(|h| sel.contains(&h.obj)).map(|h| h.t);
+                // A group is held by the front of its own box (real/gr1: Group 4 pressed at depth
+                // 1.7078, its box there at 1.7077, where the terrain behind it had 2.55).
+                // REBORN_DRAG_GROUPCENTRE: by what of it is pressed, else its middle, as before.
+                let first = scene.wire_only.len().saturating_sub(scene.group_boxes);
+                let boxed = self.selected_file_groups().into_iter().filter(|_| !reborn_core::envflag::flag("REBORN_DRAG_GROUPCENTRE")).filter_map(|g| {
+                    let x = scene.wire_only.get(first + self.box_chains.iter().position(|c| c.len() == 1 && c[0] == g)?)?.xform?;
+                    let (o, d) = (x.to_local * (r.o - x.origin), x.to_local * r.d);
+                    let (a, b) = ((Vec3::splat(-0.5) - o) / d, (Vec3::splat(0.5) - o) / d);
+                    let (near, far) = (a.min(b).max_element(), a.max(b).min_element());
+                    (near <= far && near > 0.0).then_some(near)
+                });
+                lit.into_iter().chain(obj).chain(boxed).min_by(f32::total_cmp).map(|t| (r.d * t).dot(fwd)).filter(|d| *d > 1e-3)
             });
         }
     }
@@ -9083,7 +12376,35 @@ impl App {
     /// gets a land chiclet, so it left the ground), drawn coarse and without handles meanwhile.
     fn obj_move(&mut self, x: i32, y: i32) {
         let Some(((lx, ly), moved)) = self.obj_drag else { return };
-        let sel = self.sel_all();
+        self.edited = true;
+        let sel = self.movable();
+        if self.aim.is_some() {
+            if !moved {
+                self.checkpoint();
+            }
+            self.aim_move(x - lx, y - ly);
+            self.obj_drag = Some(((x, y), true));
+            self.refresh();
+            return;
+        }
+        if self.sel_cam {
+            let (Some(sc), Some(depth)) = (&self.scene_data, self.drag_depth) else { return };
+            let (dx, dy, dw, dh) = doc_rect();
+            let cam = &sc.camera;
+            let fwd = (cam.target - cam.position).normalize_or_zero();
+            let at = |px: i32, py: i32| {
+                let r = cam.ray((px - dx) as f32 / dw as f32 * 2.0 - 1.0, 1.0 - (py - dy) as f32 / dh as f32 * 2.0, dw as f32 / dh as f32);
+                r.o + r.d * (depth / r.d.dot(fwd).max(1e-6))
+            };
+            let d = at(x, y) - at(lx, ly);
+            if !moved {
+                self.checkpoint();
+            }
+            self.move_camera(d);
+            self.obj_drag = Some(((x, y), true));
+            self.refresh();
+            return;
+        }
         if let (true, Some(k), Some(depth)) = (sel.is_empty(), self.sel_path, self.drag_depth) {
             let Some(scene) = &self.scene_data else { return };
             let (dx, dy, dw, dh) = doc_rect();
@@ -9119,11 +12440,7 @@ impl App {
                         p.node_moved[j] += p.to_local * d;
                         p.points = reborn_core::br3::path_points(&p.node_pos, &p.tcb);
                     }
-                    None => {
-                        p.points.iter_mut().for_each(|q| *q += d);
-                        p.node_pos.iter_mut().for_each(|q| *q += d);
-                        p.moved += d;
-                    }
+                    None => self.move_path(k, d),
                 }
             }
             self.obj_drag = Some(((x, y), true));
@@ -9171,7 +12488,7 @@ impl App {
         // members: they stayed where the file had them while the group moved (user report).
         // REBORN_DRAG_STATICBOX: left behind, as before.
         let nobj = scene.objects.len();
-        let boxes: Vec<usize> = if reborn_core::envflag::flag("REBORN_DRAG_STATICBOX") { Vec::new() } else { self.wire_sel().into_iter().filter(|&i| i >= nobj).map(|i| i - nobj).collect() };
+        let boxes: Vec<usize> = if reborn_core::envflag::flag("REBORN_DRAG_STATICBOX") { Vec::new() } else { self.wire_sel().into_iter().filter(|&i| i >= nobj).map(|i| i - nobj).filter(|&k| !self.box_locked(k)).collect() };
         if !moved {
             // A move changes neither the file's tracks nor the keys the motion paths come from
             // (motion_path), so their cache outlives this checkpoint: rebuilding one re-reads the
@@ -9184,10 +12501,17 @@ impl App {
             }
         }
         for i in sel {
-            self.move_by(i, d);
+            if self.rides(i) {
+                self.ride_on(i, (x - lx) as f64 * 0.005);
+            } else {
+                self.move_by(i, d);
+            }
         }
         for k in lit {
             self.move_light(k, d);
+        }
+        for k in self.more_paths.clone() {
+            self.move_path(k, d);
         }
         if let Some(sc) = self.scene_data.as_mut() {
             for k in boxes {
@@ -9204,22 +12528,31 @@ impl App {
 
     /// Move the selection by a world offset in one undoable step (the arrow keys).
     fn nudge(&mut self, d: Vec3) {
-        let sel = self.sel_all();
+        let sel = self.movable();
         let lit = self.lights_edited();
         let Some(scene) = &self.scene_data else { return };
-        if (sel.is_empty() && lit.is_empty()) || self.rendered {
+        if (self.sel_all().is_empty() && lit.is_empty() && self.more_paths.is_empty()) || self.rendered {
             return;
         }
         let nobj = scene.objects.len();
-        let boxes: Vec<usize> = self.wire_sel().into_iter().filter(|&i| i >= nobj).map(|i| i - nobj).collect();
+        let boxes: Vec<usize> = self.wire_sel().into_iter().filter(|&i| i >= nobj).map(|i| i - nobj).filter(|&k| !self.box_locked(k)).collect();
         self.checkpoint();
+        self.edited = true;
+        self.key_keep = self.auto_key.then_some(true);
         for i in sel {
-            self.move_by(i, d);
+            if self.rides(i) {
+                self.ride_on(i, d.element_sum() as f64 * 0.05);
+            } else {
+                self.move_by(i, d);
+            }
         }
         // Lights as well: real duck's new radial light goes half a unit right, forward and up
         // with Right, Up and Page Up (real/lm1 s2..s4).
         for k in lit {
             self.move_light(k, d);
+        }
+        for k in self.more_paths.clone() {
+            self.move_path(k, d);
         }
         if let Some(sc) = self.scene_data.as_mut() {
             for k in boxes {
@@ -9246,6 +12579,17 @@ impl App {
     /// twice and Shift+Right. REBORN_NONUDGE: the keys do nothing, as before.
     fn nudge_key(&mut self, k: &winit::keyboard::NamedKey) -> bool {
         use winit::keyboard::NamedKey;
+        if matches!(k, NamedKey::Delete | NamedKey::Backspace) && !self.rendered && !reborn_core::envflag::flag("REBORN_NODELETEKEY") {
+            // 0x42c769: both keys delete what is selected and not locked.
+            if self.sel_all().is_empty() && self.lights_selected().is_empty() && self.sel_path.is_none() && self.more_paths.is_empty() {
+                return false;
+            }
+            self.delete_selected();
+            return true;
+        }
+        if self.modifiers.control_key() && !self.rendered && !(self.modifiers.alt_key() && *k == NamedKey::ArrowLeft) {
+            return self.turn_key(k);
+        }
         let axis = match k {
             NamedKey::ArrowRight => Vec3::X,
             NamedKey::ArrowLeft => -Vec3::X,
@@ -9260,13 +12604,17 @@ impl App {
         // higher, its nodes unchanged; on screen the ribbon is raised and the land chiclet shows
         // (real/pathpgup s9). REBORN_PATH_NONUDGE: the keys leave a path alone.
         if !self.modifiers.control_key() && !self.rendered && self.sel_all().is_empty() && !reborn_core::envflag::flag("REBORN_NONUDGE") && !reborn_core::envflag::flag("REBORN_PATH_NONUDGE") {
+            if self.picked_camera().is_some() {
+                self.checkpoint();
+                self.move_camera(axis * self.nudge_step());
+                self.refresh();
+                self.ws.info = Vec::new();
+                return true;
+            }
             if let Some(k) = self.sel_path.filter(|k| *k < self.path_lines.len()) {
                 self.checkpoint();
-                let d = axis * if self.modifiers.shift_key() { 1.0 } else { 0.5 };
-                let p = &mut self.path_lines[k];
-                p.points.iter_mut().for_each(|q| *q += d);
-                p.node_pos.iter_mut().for_each(|q| *q += d);
-                p.moved += d;
+                let d = axis * self.nudge_step();
+                self.move_path(k, d);
                 self.rendered = false;
                 self.refresh();
                 // The status text goes blank, as after an object's nudge (real/pathpgup s11).
@@ -9276,10 +12624,68 @@ impl App {
                 return true;
             }
         }
-        if self.modifiers.control_key() || self.rendered || (self.sel_all().is_empty() && self.lights_edited().is_empty()) || reborn_core::envflag::flag("REBORN_NONUDGE") {
+        // With nothing selected the status text still goes (real/og4 s1, hs1 s2).
+        if !self.modifiers.control_key() && !self.rendered && self.sel_all().is_empty() && self.lights_edited().is_empty() && self.more_paths.is_empty() && !reborn_core::envflag::flag("REBORN_NUDGE_INFO") && !reborn_core::envflag::flag("REBORN_NONUDGE") {
+            self.wake();
+            self.refresh();
+            self.ws.info = Vec::new();
+            return true;
+        }
+        if self.modifiers.control_key() || self.rendered || (self.sel_all().is_empty() && self.lights_edited().is_empty() && self.more_paths.is_empty()) || reborn_core::envflag::flag("REBORN_NONUDGE") {
             return false;
         }
-        self.nudge(axis * if self.modifiers.shift_key() { 1.0 } else { 0.5 });
+        self.nudge(axis * self.nudge_step());
+        true
+    }
+
+    /// 0x42c54f: with Alt 1/128 of a unit, else with Shift a whole one, else half a unit.
+    /// REBORN_NUDGE_NOALT: Alt makes no difference, as before.
+    fn nudge_step(&self) -> f32 {
+        if self.modifiers.alt_key() && !reborn_core::envflag::flag("REBORN_NUDGE_NOALT") {
+            0.007_812_5
+        } else if self.modifiers.shift_key() {
+            1.0
+        } else {
+            0.5
+        }
+    }
+
+    /// Ctrl and the arrows in Director's View turn it 5 degrees a step (0x42c03a), with Alt too
+    /// they move it 1.024 units along its own axes (0x42bd4b). In every other view the original
+    /// stops after making an undo record (0x42c00b). REBORN_NOTURNKEYS: nothing, as before.
+    fn turn_key(&mut self, k: &winit::keyboard::NamedKey) -> bool {
+        use reborn_core::glam::Mat3;
+        use winit::keyboard::NamedKey;
+        let (x, y) = match k {
+            NamedKey::ArrowLeft => (-1.0f32, 0.0f32),
+            NamedKey::ArrowRight => (1.0, 0.0),
+            NamedKey::ArrowUp => (0.0, 1.0),
+            NamedKey::ArrowDown => (0.0, -1.0),
+            _ => return false,
+        };
+        if !self.director || self.view != 0 || reborn_core::envflag::flag("REBORN_NOTURNKEYS") {
+            return false;
+        }
+        self.checkpoint();
+        let far = self.modifiers.alt_key();
+        let Some(c) = self.scene_data.as_mut().map(|s| &mut s.camera) else { return false };
+        let fwd = (c.target - c.position).normalize_or_zero();
+        let up = c.up.unwrap_or(Vec3::Y);
+        let right = up.cross(fwd).normalize_or_zero();
+        if far {
+            let d = (right * -x - fwd * y) * 1.024;
+            c.position += d;
+            c.target += d;
+            c.pivot = c.pivot.map(|p| p + d);
+        } else {
+            let a = 5.0f32.to_radians();
+            let level = Vec3::Y.cross(fwd).normalize_or_zero();
+            let rot = Mat3::from_rotation_y(x * a) * Mat3::from_axis_angle(level, y * a);
+            c.target = c.position + rot * (c.target - c.position);
+            c.up = c.up.map(|u| rot * u);
+        }
+        c.hi = None;
+        self.refresh();
         true
     }
 
@@ -9287,6 +12693,34 @@ impl App {
     /// and view keys act only then).
     fn main_keys(&self) -> bool {
         self.popup.is_none() && self.overlay.is_none() && self.ws.open_menu.is_none() && self.matlab.is_none() && self.skyedit.is_none() && self.skylib.is_none() && self.objlib.is_none() && self.timeroom.is_none() && self.family.is_none() && self.tedit.is_none() && self.picture.is_none()
+    }
+
+    /// Keys with Ctrl or Alt that are in no menu. Ctrl+1, 2 and 3 show the Create, Edit and
+    /// Sky&Fog palettes; Ctrl+4 shows the view of 4 (0x42bfcb..0x42c1c0; real/ky3; 5 and 6 ask
+    /// for the time and display palettes, which are there already). Alt+O turns Show Origin
+    /// Handle over for each selected object (0x42c874). REBORN_NOCTRLKEYS: nothing.
+    fn control_key(&mut self, c: &str) -> bool {
+        if reborn_core::envflag::flag("REBORN_NOCTRLKEYS") || self.modifiers.shift_key() {
+            return false;
+        }
+        match (c, self.modifiers.control_key(), self.modifiers.alt_key()) {
+            ("1" | "2" | "3", true, false) => {
+                self.ws.switch_tab(c.parse::<usize>().unwrap_or(1) - 1);
+                self.ws.hover = None;
+            }
+            ("4", true, false) => return self.plain_key(c),
+            ("o" | "O", false, true) if !self.sel_all().is_empty() => {
+                for i in self.sel_all() {
+                    let f = self.obj_flags.entry(i).or_default();
+                    f[3] = !f[3];
+                }
+                self.edited = true;
+                self.refresh();
+            }
+            _ => return false,
+        }
+        self.ws.info = Vec::new();
+        true
     }
 
     /// The view keys: 1 the camera view, 2 from top, 3 from right, 4 from front, ` Director's
@@ -9341,6 +12775,29 @@ impl App {
                 self.ws.flip_palette();
                 return true;
             }
+            // 0x40c740: the marker pen (real/cv4 s2, with Shift s6).
+            "m" | "M" => {
+                self.palette_action("marker pen", 0, 0, false);
+                return true;
+            }
+            // 0x42c4dc, 0x42c4e4: twice and half the size, about the middle as Resize's cube does.
+            // REBORN_NOSIZEKEYS: nothing, as before.
+            // =: 2 units on every side, straight, on a grid of 2 (`drag_tool`).
+            "*" | "/" | "=" if !reborn_core::envflag::flag("REBORN_NOSIZEKEYS") => {
+                if self.rendered || self.sel_all().is_empty() && self.lights_edited().is_empty() {
+                    return false;
+                }
+                let m = std::mem::take(&mut self.modifiers);
+                self.checkpoint();
+                self.edit_acc = 0;
+                self.drag_edit(if c == "=" { "unit" } else { "resize" }, if c == "*" { 100 } else { -50 }, 0, 1, false);
+                self.edit_acc = 0;
+                self.commit_keys(false);
+                self.modifiers = m;
+                self.refresh();
+                self.ws.info = Vec::new();
+                return true;
+            }
             // - and + are the zoom out and zoom in buttons: real duck's top view grid is 98,
             // 66, 44 px wide after 2, -, - and 66, 98 after +, + again (real/pk4), about the
             // view's centre, the front and camera views alike; = alone does nothing.
@@ -9358,6 +12815,42 @@ impl App {
         };
         self.view_key(target);
         true
+    }
+
+    /// The pointer moved with the view control held: its picture steps back or on for every four
+    /// pixels, stopping at the camera and the director's chair (Bryce 0x407310..0x4073ca).
+    fn view_control_move(&mut self, x: i32) {
+        let Some((at, k, stepped)) = self.view_hold else { return };
+        let step = if x - at <= -4 { -1 } else if x - at >= 4 { 1 } else { return };
+        let to = (k as i32 + step).clamp(0, 7) as usize;
+        self.view_hold = Some((x, to, stepped || to != k));
+        // The picture turns while the button is down (real/pp5 s7). REBORN_VIEWDRAG_STILL: at the
+        // release, as before.
+        if !reborn_core::envflag::flag("REBORN_VIEWDRAG_STILL") {
+            let want = format!("view control {to}");
+            if let Some(n) = self.ws.palettes.first().and_then(|p| p.ui.elements.iter().find(|e| e.name == "view control")?.states.iter().position(|s| *s == want)) {
+                self.ws.states.insert("view control".into(), n);
+            }
+        }
+        if let Some(w) = &self.window {
+            w.request_redraw();
+        }
+    }
+
+    /// The view control let go: the view of the picture it was dragged to, or after a plain
+    /// click the one before (left half) or after (right half), around the eight (0x4073df).
+    fn view_control_up(&mut self, press_x: i32) {
+        let Some((_, k, stepped)) = self.view_hold.take() else { return };
+        let to = if stepped {
+            k
+        } else {
+            let mid = self.ws.palettes.first().and_then(|p| p.ui.elements.iter().position(|e| e.name == "view control").map(|ei| {
+                let r = p.rect(ei);
+                p.x + r.right - (r.right - r.left) / 2
+            }));
+            if mid.is_some_and(|m| press_x < m) { (k + 7) % 8 } else { (k + 1) % 8 }
+        };
+        self.view_key(VIEW_PICTURE.iter().position(|p| *p == to).unwrap_or(0));
     }
 
     fn view_key(&mut self, target: usize) {
@@ -9388,13 +12881,21 @@ impl App {
     /// light, Mesh 1 (real/sp14 s4..s9). With Shift a light is added like an object, and
     /// selected lights stay when an object is added (real/ml5 s5..s10).
     /// REBORN_TAB_NOLIGHTS: objects only, as before.
+    /// The walk itself is 0x601800: at most a step more than there are things, past what is
+    /// selected already, what is not shown and what hangs in a group (the group is one of the
+    /// list itself). A path and the camera seen from outside have their turn (real/tz1 s6, tz2
+    /// s3, sp8). REBORN_TAB_OBJECTS: only the objects and lights, one by one, as before.
     fn tab_select(&mut self, add: bool) -> bool {
+        if !reborn_core::envflag::flag("REBORN_TAB_OBJECTS") {
+            return self.tab_walk(add);
+        }
         let order = self.tab_order();
         let n = order.len();
         if n == 0 || self.rendered || reborn_core::envflag::flag("REBORN_NOTABSELECT") {
             return false;
         }
-        self.tab_cursor = (self.tab_cursor + 1) % n;
+        // 0x6018ad: backwards with Space held.
+        self.tab_cursor = if self.space { (self.tab_cursor % n + n - 1) % n } else { (self.tab_cursor + 1) % n };
         let next = match order[self.tab_cursor] {
             (false, i) => i,
             (true, k) => {
@@ -9493,6 +12994,95 @@ impl App {
         rec.or_else(|| family::COLOURS.iter().position(|k| *k == c).map(|k| k as u32)).unwrap_or(0)
     }
 
+    /// The document's list as Tab walks it (`tab_select`).
+    fn tab_list(&self) -> Vec<TabItem> {
+        let Some(sc) = &self.scene_data else { return Vec::new() };
+        let volumes = !reborn_core::envflag::flag("REBORN_VOLUME_SOLID");
+        let block = |i: usize| self.source.as_ref().and_then(|(_, s)| s.get(i)?.as_ref()).map(|s| s.block);
+        let mut v: Vec<(Option<u32>, TabItem)> = Vec::new();
+        for (light, k) in self.tab_order() {
+            if light {
+                let b = self.light_file.get(k).copied().flatten();
+                if !b.is_some_and(|b| self.light_in_group(b)) {
+                    v.push((b, TabItem::Light(k)));
+                }
+            } else if !(volumes && sc.light_volumes.contains(&k)) {
+                v.push((block(k), TabItem::Object(k)));
+            }
+        }
+        // Paths stand where their records do; one made in the session comes last.
+        for (k, p) in self.path_lines.iter().enumerate() {
+            let id = (k < self.path_base).then_some(p.id);
+            let at = id.and_then(|id| v.iter().position(|(b, _)| b.is_some_and(|b| b > id))).unwrap_or(if id.is_some() { v.iter().rposition(|(b, _)| b.is_some()).map_or(0, |k| k + 1) } else { v.len() });
+            v.insert(at, (id, TabItem::Path(k)));
+        }
+        // The camera follows all the file had (real/tz1 s6: after Group 4, before Plane 1).
+        if self.seen_camera().is_some() {
+            let at = v.iter().rposition(|(b, _)| b.is_some()).map_or(0, |k| k + 1);
+            v.insert(at, (None, TabItem::Camera));
+        }
+        // A group is one thing, at its first member.
+        let group = |i: usize| (self.groups.get(i).copied().unwrap_or(0), self.file_groups.get(i).copied().unwrap_or(0));
+        let mut seen = std::collections::HashSet::new();
+        v.into_iter().map(|x| x.1).filter(|t| match t {
+            TabItem::Object(i) => match group(*i) {
+                (0, 0) => true,
+                (0, f) => seen.insert((0, f)),
+                (g, _) => seen.insert((g, 0)),
+            },
+            _ => true,
+        }).collect()
+    }
+
+    fn tab_walk(&mut self, add: bool) -> bool {
+        // From the picture it goes back to the wireframe (real/hp2 s6). REBORN_TAB_PICTURE:
+        // nothing happens there, as before.
+        if self.scene_data.is_some() && !reborn_core::envflag::flag("REBORN_TAB_PICTURE") && !reborn_core::envflag::flag("REBORN_NOTABSELECT") {
+            self.rendered = false;
+        }
+        let list = self.tab_list();
+        let n = list.len();
+        if n == 0 || self.rendered || reborn_core::envflag::flag("REBORN_NOTABSELECT") {
+            return false;
+        }
+        let (objs, lights, paths, cam) = (self.sel_all(), self.lights_selected(), self.paths_selected(), self.sel_cam);
+        let on = |t: &TabItem| add && match t {
+            TabItem::Object(i) => objs.contains(i),
+            TabItem::Light(k) => lights.contains(k),
+            TabItem::Path(k) => paths.contains(k),
+            TabItem::Camera => cam,
+        };
+        let mut at = self.tab_cursor % n;
+        let mut left = n + 1;
+        loop {
+            // 0x6018ad: backwards with Space held.
+            at = if self.space { (at + n - 1) % n } else { (at + 1) % n };
+            left -= 1;
+            if !on(&list[at]) {
+                break;
+            }
+            if left == 0 {
+                return true;
+            }
+        }
+        self.tab_cursor = at;
+        // The status text keeps what it showed.
+        let info = std::mem::take(&mut self.ws.info);
+        let (mut objs, mut lights, mut paths, mut cam) = if add { (objs, lights, paths, cam) } else { Default::default() };
+        match list[at] {
+            TabItem::Object(i) => objs.push(i),
+            TabItem::Light(k) => lights.push(k),
+            TabItem::Path(k) => paths.push(k),
+            TabItem::Camera => cam = true,
+        }
+        self.select_mixed(objs, lights);
+        self.add_paths(paths);
+        self.sel_cam = cam;
+        self.refresh();
+        self.ws.info = info;
+        true
+    }
+
     /// The objects and the session's lights in the scene's order, for Tab: (is a light, index).
     fn tab_order(&self) -> Vec<(bool, usize)> {
         let Some(sc) = &self.scene_data else { return Vec::new() };
@@ -9560,7 +13150,17 @@ impl App {
             return;
         }
         self.set_selection(objs);
-        self.more_lights = lights;
+        let own = std::mem::take(&mut self.more_lights).into_iter().chain(self.sel_light.take());
+        for k in own {
+            if !lights.contains(&k) {
+                lights.push(k);
+            }
+        }
+        if let ([k], true) = (&lights[..], self.selected.is_none()) {
+            self.sel_light = Some(*k);
+        } else {
+            self.more_lights = lights;
+        }
         self.refresh();
     }
 
@@ -9584,6 +13184,16 @@ impl App {
     /// The light icons do the same for lights: Radial Lights selects a new radial light
     /// (real/sp13 s5), and both of two (real/ml1 s4).
     fn select_type(&mut self, t: usize) -> bool {
+        // With Shift they join the selection (0x417d90, 0x601130).
+        if self.modifiers.shift_key() && !self.rendered && !reborn_core::envflag::flag("REBORN_NOTYPEMENU") {
+            let (mut v, mut l) = (self.sel_all(), self.lights_selected());
+            v.extend(self.sel_objects_of(t).into_iter().filter(|i| !v.contains(i)).collect::<Vec<_>>());
+            l.extend(self.sel_lights_of(t).into_iter().filter(|k| !l.contains(k)).collect::<Vec<_>>());
+            self.more_lights.clear();
+            self.sel_light = None;
+            self.select_mixed(v, l);
+            return true;
+        }
         let ls = self.sel_lights_of(t);
         if !ls.is_empty() && !self.rendered {
             self.select_mixed(Vec::new(), ls);
@@ -9596,6 +13206,65 @@ impl App {
         self.set_selection(v);
         self.refresh();
         true
+    }
+
+    /// The scene's things of type `t`, objects or lights, with their names in the menu's order:
+    /// names alike up to a number go by the number, others by their letters (0x4fd6c0).
+    fn type_names(&self, t: usize) -> Vec<(String, reborn_core::links::Link)> {
+        use reborn_core::links::Link;
+        let Some(sc) = &self.scene_data else { return Vec::new() };
+        let objs = self.sel_objects_of(t).into_iter().map(|i| (sc.objects[i].name.clone(), Link::Obj(i)));
+        let mut v: Vec<_> = objs.chain(self.sel_lights_of(t).into_iter().map(|k| (sc.lights[k].name.clone(), Link::Light(k)))).collect();
+        let num = |s: &str| {
+            let a = s.find(|c: char| c.is_ascii_digit())?;
+            let b = s[a..].find(|c: char| !c.is_ascii_digit()).map_or(s.len(), |n| a + n);
+            Some((s[..a].to_string(), s[a..b].parse::<u64>().ok()?))
+        };
+        v.sort_by(|a, b| match (num(&a.0), num(&b.0)) {
+            (Some(x), Some(y)) if x.0 == y.0 => x.1.cmp(&y.1).then_with(|| a.0.cmp(&b.0)),
+            _ => a.0.cmp(&b.0),
+        });
+        v
+    }
+
+    /// An icon of the selection palette held ten ticks (0x4531a0; as `plane_hold_due`): a menu of
+    /// the type's things. Real duck, Spheres held: "Select All of Type", a line, "Sphere 1"
+    /// (real/bt5 s3); let go beside it nothing is selected (s5).
+    /// REBORN_NOTYPEMENU: the icon selects as it is pressed, as before.
+    fn type_menu(&mut self) {
+        let Some((t, _, x, y)) = self.type_hold.take() else { return };
+        let names = self.type_names(t);
+        self.popup = Some((format!("type {t}"), ["Select All of Type".to_string(), "-".into()].into_iter().chain(names.into_iter().map(|n| n.0)).collect(), x, y));
+        self.popup_ticks.clear();
+        self.popup_sub = None;
+        self.plane_menu_icon = self.ws.pressed;
+        if let Some(w) = &self.window {
+            w.request_redraw();
+        }
+    }
+
+    /// Row `row` of that menu: the whole type, or one thing, which with Shift joins the selection
+    /// or, in it already, leaves it (0x453320).
+    fn type_choose(&mut self, t: usize, row: usize) {
+        use reborn_core::links::Link;
+        if row == 0 {
+            self.select_type(t);
+            return;
+        }
+        let Some((_, it)) = row.checked_sub(2).and_then(|k| self.type_names(t).into_iter().nth(k)) else { return };
+        let (mut v, mut l) = if self.modifiers.shift_key() { (self.sel_all(), self.lights_selected()) } else { Default::default() };
+        let flip = |v: &mut Vec<usize>, k: usize| match v.iter().position(|&i| i == k) {
+            Some(at) => drop(v.remove(at)),
+            None => v.push(k),
+        };
+        match it {
+            Link::Obj(i) => flip(&mut v, i),
+            Link::Light(k) => flip(&mut l, k),
+            _ => {}
+        }
+        self.more_lights.clear();
+        self.sel_light = None;
+        self.select_mixed(v, l);
     }
 
     /// The large arrows step through the types the scene has objects of, in the icons' order
@@ -9702,8 +13371,10 @@ impl App {
 
     fn obj_drop(&mut self) {
         self.node_drag = None;
+        self.aim = None;
         if let Some((_, true)) = self.obj_drag.take() {
             self.commit_keys(false);
+            self.lit_by_edit();
             self.apply_links();
             self.refresh();
         }
@@ -9732,7 +13403,7 @@ impl App {
         }
         // By its surface: at (900, 330), beside the duck but inside its box on screen, real says
         // "** None **" (real/link3).
-        let best = others.intersect(&ray).map(|h| (h.t, h.obj)).filter(|(_, o)| !sel.contains(o));
+        let best = selcam::pick_surface(&others, &ray).map(|h| (h.t, h.obj)).filter(|(_, o)| !sel.contains(o));
         best.map(|(_, o)| o)
     }
 
@@ -9752,16 +13423,27 @@ impl App {
     /// selection turns to face it, Orientation +Z), real/link2 and targ1.
     fn link_drop(&mut self) {
         let Some((track, hover, _, _)) = self.link_drag.take() else { return };
-        let name = hover.and_then(|k| self.scene_data.as_ref()?.objects.get(k)).map(|o| o.name.clone());
-        if let Some(name) = name {
+        if let Some(to) = hover.map(reborn_core::links::Link::Obj) {
             self.checkpoint();
+            if self.sel_cam && !self.hangs_on(to, reborn_core::links::Link::Camera) {
+                if track {
+                    self.camera_la.track = to;
+                } else {
+                    self.camera_la.parent = to;
+                }
+            }
             for i in self.sel_all() {
+                if self.hangs_on(to, reborn_core::links::Link::Obj(i)) {
+                    continue;
+                }
+                let frame = self.group_of(i);
                 let la = self.obj_la.entry(i).or_default();
                 if track {
-                    la.track = name.clone();
+                    la.track = to;
                 } else {
-                    la.parent = name.clone();
+                    la.parent = to;
                 }
+                self.keys_relink(i, frame);
             }
             self.apply_links();
             self.rendered = false;
@@ -9771,11 +13453,16 @@ impl App {
 
     /// Linking tab effects that hold at all times: tracking (objects turn to face their track
     /// object; the camera aims at it) and position on a motion path.
+    ///
+    /// Before `links_follow` (REBORN_LINKS_OLD).
     fn apply_links(&mut self) {
+        if !follow::old_links() {
+            return;
+        }
         let la: Vec<(usize, tabs::LinkAnim)> = self.obj_la.iter().map(|(k, v)| (*k, v.clone())).collect();
-        self.track_rest.retain(|k, _| la.iter().any(|(i, v)| i == k && !v.track.trim().is_empty()));
+        self.track_rest.retain(|k, _| la.iter().any(|(i, v)| i == k && v.track != reborn_core::links::Link::None));
         for (i, v) in la {
-            if let Some(tgt) = self.object_named(&v.track).filter(|&t| t != i) {
+            if let reborn_core::links::Link::Obj(tgt) = v.track {
                 if let Some(x) = self.scene_data.as_ref().and_then(|s| s.objects.get(i)?.xform) {
                     self.track_rest.entry(i).or_insert_with(|| x.to_local.inverse());
                 }
@@ -9817,7 +13504,7 @@ impl App {
                 }
             }
         }
-        if let Some(tgt) = self.object_named(&self.camera_la.track.clone()) {
+        if let reborn_core::links::Link::Obj(tgt) = self.camera_la.track {
             let p = self.scene_data.as_ref().and_then(|s| s.objects.get(tgt)?.xform).map(|x| x.origin);
             if let (Some(p), Some(sc)) = (p, self.scene_data.as_mut()) {
                 sc.camera.target = p;
@@ -9827,18 +13514,17 @@ impl App {
 
     /// Children of `parent` (Linking tab), with what they inherit.
     fn children_of(&self, parent: usize) -> Vec<(usize, [bool; 5])> {
-        let Some(name) = self.scene_data.as_ref().and_then(|s| s.objects.get(parent)).map(|o| o.name.clone()) else { return Vec::new() };
-        self.obj_la.iter().filter(|(k, v)| **k != parent && v.parent.eq_ignore_ascii_case(&name)).map(|(k, v)| (*k, v.props)).collect()
+        self.obj_la.iter().filter(|(k, v)| **k != parent && v.parent == reborn_core::links::Link::Obj(parent)).map(|(k, v)| (*k, v.props)).collect()
     }
 
     /// A parent moved from (m0, t0) to (m1, t1): move its children (and theirs) along, passing on
     /// offset, rotation and size as each child's Linking options say.
     fn propagate(&mut self, parent: usize, m0: Mat3, t0: Vec3, m1: Mat3, t1: Vec3, depth: usize) {
-        if depth > 16 {
+        if depth > 16 || !follow::old_links() {
             return;
         }
         let (d0, d1) = (attrs::decompose(m0, t0), attrs::decompose(m1, t1));
-        let rot = |d: &[f32; 9]| Mat3::from_quat(reborn_core::glam::Quat::from_euler(reborn_core::glam::EulerRot::XYZ, d[3].to_radians(), d[4].to_radians(), d[5].to_radians()));
+        let rot = |d: &[f32; 9]| attrs::turned(d[3].to_radians(), d[4].to_radians(), d[5].to_radians());
         let dr = rot(&d1) * rot(&d0).transpose();
         let ds = Vec3::new(d1[6] / d0[6].max(1e-6), d1[7] / d0[7].max(1e-6), d1[8] / d0[8].max(1e-6));
         for (c, props) in self.children_of(parent) {
@@ -9902,28 +13588,6 @@ impl App {
         self.refresh();
     }
 
-    /// Close the lab; `apply` puts the edited material on the selected object.
-    fn close_matlab(&mut self, apply: bool) {
-        if apply && self.matlab.is_some() {
-            self.checkpoint();
-        }
-        if let (true, Some(lab), Some(sc), Some(i)) = (apply, self.matlab.take(), &mut self.scene_data, self.selected) {
-            if let Some(o) = sc.objects.get_mut(i) {
-                let mut m = lab.material();
-                // Re-place textures on the object as the importer does.
-                let (xm, xt) = o.xform.map_or((reborn_core::glam::Mat3::IDENTITY, reborn_core::glam::Vec3::ZERO), |x| (x.to_local.inverse(), x.origin));
-                m.place_textures(xm, xt, reborn_core::glam::Vec3::splat(-1.0), reborn_core::glam::Vec3::splat(1.0), reborn_core::material::ParamShape::Other);
-                o.material = m;
-                if let Some(Some(k)) = self.links.get(i) {
-                    self.mat_edited.insert(*k);
-                }
-            }
-        }
-        self.matlab = None;
-        self.rendered = false;
-        self.refresh();
-    }
-
     fn lab_result(&mut self, r: matlab::LabResult) {
         match r {
             matlab::LabResult::Ok if self.form.is_some() => self.close_form(true),
@@ -9944,12 +13608,14 @@ impl App {
 
     fn frame(&self) -> Vec<[u8; 4]> {
         let mut px = self.ws.draw();
+        self.draw_patch(&mut px, ws_w(), ws_h());
         if let Some(lab) = &self.matlab {
             // The lab takes the whole screen: the workspace is not drawn around or under it (real
             // Bryce, oldcanyon: black outside the lab's 640x476). REBORN_LAB_OVERWS keeps it.
             if !reborn_core::envflag::flag("REBORN_LAB_OVERWS") {
                 px.fill([0, 0, 0, 255]);
             }
+            lab.menu_up.set(self.popup.is_some());
             lab.draw(&mut px, ws_w(), ws_h(), lab_x(), lab_y(), &|p, x, y, s, c| text(p, x, y, s, c), &|p, r, s, f, size, argb, flags| self.ws.ftext(p, r, s, f, size, argb, flags));
         }
         // The chiclet a popup hangs off wears a white frame while the popup is up: 10 x 10, one
@@ -9970,6 +13636,18 @@ impl App {
                 }
             }
         };
+        if let Some((x, y, img)) = &self.ws.inset {
+            let (w, h) = (img.w as i32, img.h as i32);
+            for j in 0..h + 2 {
+                for i in 0..w + 2 {
+                    let edge = i == 0 || j == 0 || i == w + 1 || j == h + 1;
+                    if let Some(p) = px.get_mut((y + j) as usize * ws_w() + (x + i) as usize) {
+                        *p = if edge { [0, 0, 0, 255] } else { img.px[((j - 1) * w + i - 1) as usize] };
+                    }
+                }
+            }
+            drop_shadow(&self.bryce, &mut px, ws_w(), ws_h(), (*x, *y, w + 2, h + 2));
+        }
         if let Some((f, x, y)) = &self.family {
             frame(&mut px, "family");
             drop_shadow(&self.bryce, &mut px, ws_w(), ws_h(), (*x, *y, family::W, family::H));
@@ -10026,18 +13704,25 @@ impl App {
             if !reborn_core::envflag::flag("REBORN_PE_OVERWS") {
                 px.fill([0, 0, 0, 255]);
             }
-            pe.draw(&mut px, ws_w(), ws_h(), (ws_w() as i32 - pictedit::W) / 2, (ws_h() as i32 - pictedit::H) / 2, &|p, x, y, s, c| text(p, x, y, s, c), &|p, r, s, f, size, argb, flags| self.ws.ftext(p, r, s, f, size, argb, flags));
+            pe.draw(&mut px, ws_w(), ws_h(), (ws_w() as i32 - pictedit::W) / 2, (ws_h() as i32 - pictedit::H) / 2, &|p, r, s, f, size, argb, flags| self.ws.ftext(p, r, s, f, size, argb, flags));
         }
         if let Some((_, q)) = &self.qtex {
             q.draw(&mut px, ws_w(), ws_h(), (ws_w() as i32 - qtex::W) / 2, (ws_h() as i32 - qtex::H) / 2, &|p, x, y, s, c| text(p, x, y, s, c));
         }
-        if let Some((_, lab)) = &self.lightlab {
-            // Centred, odd sizes rounding to the right and down (real 239 x 175 lab at (521, 425)).
-            let (lx, ly) = ((ws_w() as i32 - lab.w + 1) / 2, (ws_h() as i32 - lab.h + 1) / 2);
+        // The picture window it opens has the screen to itself.
+        if let Some((_, lab)) = self.lightlab.as_ref().filter(|_| self.pictedit.is_none()) {
+            let (lx, ly) = self.lightlab_xy();
             drop_shadow(&self.bryce, &mut px, ws_w(), ws_h(), (lx, ly, lab.w, lab.h));
-            lab.draw(&mut px, ws_w(), ws_h(), lx, ly, &|p, x, y, s, c| text(p, x, y, s, c));
+            lab.draw(&mut px, ws_w(), ws_h(), lx, ly, &|p, x, y, s, c| text(p, x, y, s, c), &|p, r, s, f, size, argb, flags| self.ws.ftext(p, r, s, f, size, argb, flags));
         }
-        if let Some(tr) = &self.timeroom {
+        if let Some(d) = &self.back_color {
+            let (x, y) = self.back_color_xy();
+            drop_shadow(&self.bryce, &mut px, ws_w(), ws_h(), (x, y, d.w, d.h));
+            d.draw(&mut px, ws_w(), ws_h(), x, y, &|p, x, y, s, c| text(p, x, y, s, c));
+        }
+        if let Some(tr) = self.timeroom.as_ref().filter(|t| t.lab.is_some()) {
+            tr.draw_lab(&mut px, ws_w(), ws_h(), (ws_w() as i32 - timeroom::W) / 2, (ws_h() as i32 - timeroom::H) / 2, self.time, self.anim[1] as f64, self.time_frames, self.popup.as_ref().is_some_and(|p| p.0 == "lab options"), &|p, r, s, f, size, argb, flags| self.ws.ftext(p, r, s, f, size, argb, flags));
+        } else if let Some(tr) = &self.timeroom {
             let tracks = self.tr_tracks();
             tr.draw(&mut px, ws_w(), ws_h(), (ws_w() as i32 - timeroom::W) / 2, (ws_h() as i32 - timeroom::H) / 2, &tracks, self.selected, self.time, self.anim[1] as f64, &|p, x, y, s, c| text(p, x, y, s, c), &|p, r, s, f, size, argb, flags| self.ws.ftext(p, r, s, f, size, argb, flags));
         }
@@ -10065,6 +13750,7 @@ impl App {
             // (real/sp6 s9).
             let prect = self.popup_rect(items, *x, *y);
             let mut menus: Vec<(&Vec<String>, (i32, i32, i32, i32), Option<usize>, bool)> = vec![(items, prect, self.popup_sub.as_ref().map(|s| s.0), false)];
+            let sub_tick = self.popup_sub.as_ref().zip(self.popup.as_ref()).and_then(|((row, _), p)| self.submenu_tick(&p.0, p.1.get(*row)?));
             if let Some((row, sub)) = &self.popup_sub {
                 menus.push((sub, self.popup_sub_rect(prect, *row, sub), None, true));
             }
@@ -10112,7 +13798,8 @@ impl App {
                         }
                     }
                 }
-                if !child && self.popup_ticks.contains(&k) {
+                let ticked = if child { sub_tick == Some(k) } else { self.popup_ticks.contains(&k) };
+                if ticked {
                     for (dy, xs) in TICK.iter().enumerate() {
                         for dx in xs.iter() {
                             let (xx, yy) = (x0 + 6 + dx, ry + 5 + dy as i32);
@@ -10239,6 +13926,11 @@ impl App {
     /// horizontal extent is fixed by the field of view and its vertical one divided by the aspect
     /// (Camera::ray64).
     fn start_hires(&mut self) {
+        self.start_hires_in(None);
+    }
+
+    /// The same, for the whole view or only for a part of the document's picture (its pixels).
+    fn start_hires_in(&mut self, area: Option<[i32; 4]>) {
         let Some((w, h)) = self.hires_size() else { return };
         if w < 16 || h < 16 || (self.hires_rx.is_some() && self.hires_want == (w, h)) {
             return;
@@ -10258,13 +13950,28 @@ impl App {
         self.hires_want = (w, h);
         let (tx, rx) = std::sync::mpsc::channel();
         self.hires_rx = Some(rx);
+        let crop = area.and_then(|a| {
+            let (bw, bh) = self.bitmap.as_ref().map(|b| (b.0 as f64, b.1 as f64))?;
+            let k = h as f64 / bh;
+            let x = |v: i32| ((v as f64 - bw / 2.0) * k + w as f64 / 2.0).round().clamp(0.0, w as f64) as usize;
+            let y = |v: i32| (v as f64 * k).round().clamp(0.0, h as f64) as usize;
+            Some([x(a[0]), y(a[1]), x(a[2]), y(a[3])])
+        });
+        self.hires_crop = crop;
         let depth = reborn_core::render::bryce_max_depth();
         // Its own worker threads: on the shared pool the window's own renders (the document-size
         // picture, the nano preview) queued behind this one and the window stopped answering.
         let threads = render_threads(self.prefs.render_share);
+        let fast = self.opts.fast;
         std::thread::spawn(move || {
             let t0 = std::time::Instant::now();
-            let run = || sc.render(&RenderSettings { width: w, height: h, aa: 1, max_depth: depth });
+            let rs = RenderSettings { width: w, height: h, aa: 1, max_depth: depth };
+            let run = || if fast {
+                sc.fast_preview(&rs)
+            } else {
+                reborn_core::render::crop(crop);
+                sc.render(&rs)
+            };
             let rgb = match reborn_core::rayon::ThreadPoolBuilder::new().num_threads(threads).build() {
                 Ok(pool) => pool.install(run),
                 Err(_) => run(),
@@ -10282,7 +13989,13 @@ impl App {
         match rx.try_recv() {
             Ok((job, w, h, rgb)) => {
                 self.hires_rx = None;
-                if job == self.hires_gen && self.rendered {
+                let part = self.hires_crop.take();
+                if let (true, Some([x0, y0, x1, y1]), Some(old)) = (job == self.hires_gen && self.rendered, part, self.hires.as_mut().filter(|o| (o.0, o.1) == (w, h))) {
+                    for i in (y0..y1).flat_map(|y| (x0..x1).map(move |x| y * w + x)) {
+                        old.2[i] = (rgb[i * 3] as u32) << 16 | (rgb[i * 3 + 1] as u32) << 8 | rgb[i * 3 + 2] as u32;
+                    }
+                    self.refresh();
+                } else if job == self.hires_gen && self.rendered && part.is_none() {
                     self.hires = Some((w, h, rgb.chunks_exact(3).map(|c| (c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32).collect()));
                     self.refresh();
                 }
@@ -10322,6 +14035,7 @@ impl App {
     }
 
     fn redraw(&mut self) {
+        self.pictures_hover();
         // The frame buffer is the window itself (the original fills the screen and centres its
         // workspace); on a high-DPI display each interface pixel covers k×k device pixels.
         let Some(window) = self.window.clone() else { return };
@@ -10547,7 +14261,22 @@ impl App {
         if let Some(w) = &self.window {
             w.request_redraw();
         }
-        match native_menu::popup(&items, &ticks, x, y).and_then(|i| items.get(i).cloned()) {
+        let subs: Vec<(usize, Vec<String>, Option<usize>)> = items.iter().enumerate().filter(|(_, s)| s.ends_with('>')).map(|(k, s)| (k, self.submenu_items(&owner, s), self.submenu_tick(&owner, s))).collect();
+        let picked = native_menu::popup(&items, &ticks, &subs, x, y);
+        if let Some((k, Some(j))) = picked {
+            if let Some((_, sub, _)) = subs.into_iter().find(|s| s.0 == k) {
+                let item = sub.get(j).cloned().unwrap_or_default();
+                self.popup_sub = Some((k, sub));
+                self.popup_choose(&format!("{owner}>"), &item);
+            }
+            if let Some(w) = &self.window {
+                w.request_redraw();
+            }
+            return;
+        }
+        let picked = picked.map(|p| p.0);
+        self.popup_row = picked;
+        match picked.and_then(|i| items.get(i).cloned()) {
             Some(item) => self.popup_choose(&owner, item.trim_start_matches('!')),
             None => self.popup_ticks.clear(),
         }
@@ -10577,7 +14306,7 @@ impl App {
         self.flush_move();
         self.native_commands(el);
         if let Some((name, t, x, y)) = self.plane_hold.clone() {
-            let due = Self::plane_hold_due(t);
+            let due = if name == "image mode" { t + double_click_time() } else { Self::plane_hold_due(t) };
             if due <= std::time::Instant::now() {
                 self.plane_hold = None;
                 self.plane_menu_icon = self.ws.pressed;
@@ -10586,8 +14315,21 @@ impl App {
                 el.set_control_flow(ControlFlow::WaitUntil(due));
             }
         }
+        if let Some((_, at, ..)) = self.type_hold {
+            let due = Self::plane_hold_due(at);
+            if due <= std::time::Instant::now() {
+                self.type_menu();
+            } else {
+                el.set_control_flow(ControlFlow::WaitUntil(due));
+            }
+        }
         self.native_popup();
-        if self.plane_menu_icon.is_some() && !self.popup.as_ref().is_some_and(|p| p.0.starts_with("plane kind ")) {
+        if self.movie.is_some() {
+            self.movie_step();
+            el.set_control_flow(ControlFlow::WaitUntil(std::time::Instant::now() + std::time::Duration::from_millis(15)));
+            return;
+        }
+        if self.plane_menu_icon.is_some() && !self.popup.as_ref().is_some_and(|p| p.0.starts_with("plane kind ") || p.0.starts_with("type ") || p.0 == "renderer") {
             if self.ws.pressed == self.plane_menu_icon {
                 self.ws.pressed = None;
             }
@@ -10596,15 +14338,16 @@ impl App {
                 w.request_redraw();
             }
         }
-        if let Some((start, _)) = self.flyaround {
-            // One turn every 12 seconds.
-            let a = start.elapsed().as_secs_f32() * std::f32::consts::TAU / 12.0;
-            self.flyaround = Some((start, a));
-            self.update_doc();
+        if self.flyaround.is_some() {
+            self.fly_step();
             if let Some(w) = &self.window {
                 w.request_redraw();
             }
-            el.set_control_flow(ControlFlow::WaitUntil(std::time::Instant::now() + std::time::Duration::from_millis(40)));
+            el.set_control_flow(ControlFlow::WaitUntil(std::time::Instant::now() + fly::FRAME));
+            return;
+        }
+        if let Some(wait) = self.lab_tick() {
+            el.set_control_flow(ControlFlow::WaitUntil(std::time::Instant::now() + wait));
             return;
         }
         if self.timeroom.as_mut().is_some_and(|t| t.panning()) {
@@ -10622,13 +14365,17 @@ impl App {
             let mut t = t0 + start.elapsed().as_secs_f64();
             // Repeat starts over at the end, Pendulum turns back and forth; Once stops.
             // REBORN_PLAY_ONCE: always once, as before.
-            let d = (self.anim[0] as f64).max(1e-6);
+            // All within the working range (0x5157f0).
+            let (lo, hi) = self.play_range();
+            let d = (hi - lo).max(1e-6);
+            t -= lo;
             if t >= d && self.play_mode > 0 && !reborn_core::envflag::flag("REBORN_PLAY_ONCE") {
                 t = if self.play_mode == 1 { t % d } else { let u = t % (2.0 * d); if u > d { 2.0 * d - u } else { u } };
             }
-            if t >= self.anim[0] as f64 {
+            t += lo;
+            if t >= hi {
                 self.playing = None;
-                self.set_time(self.anim[0] as f64);
+                self.set_time(hi);
                 let end = self.time;
                 if let Some(tr) = &mut self.timeroom {
                     tr.follow(end);
@@ -10656,8 +14403,8 @@ impl App {
                 }
             }
             el.set_control_flow(ControlFlow::WaitUntil(std::time::Instant::now() + std::time::Duration::from_millis(51)));
-        } else if self.attrs.is_some() && !reborn_core::envflag::flag("REBORN_ATTR_OLDSEL") {
-            // The caret after the selected name blinks (attrs.rs).
+        } else if (self.attrs.is_some() || self.form.is_some() || self.back_color.is_some()) && !reborn_core::envflag::flag("REBORN_ATTR_OLDSEL") {
+            // The caret in the box being typed in blinks (numbox.rs).
             if let Some(w) = &self.window {
                 w.request_redraw();
             }
@@ -10736,7 +14483,16 @@ impl ApplicationHandler for App {
             el.exit();
             return;
         }
-        self.idle(el);
+        self.guarded(el, |a| a.put_aside());
+        self.guarded(el, |a| a.idle(el));
+        // 0x44e8d7: again after more than 10 sixtieths of a second.
+        if let Some((on, at)) = self.frame_hold {
+            let step = std::time::Duration::from_millis(183);
+            if at.elapsed() >= step {
+                self.step_frame(on);
+            }
+            el.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(self.frame_hold.map_or(at, |h| h.1) + step));
+        }
         if self.hires_due.is_some_and(|t| t <= std::time::Instant::now()) {
             self.hires_due = None;
             if self.rendered && self.hires_on() {
@@ -10787,23 +14543,234 @@ impl ApplicationHandler for App {
         }
         let ctx = softbuffer::Context::new(window.clone()).expect("softbuffer");
         self.surface = Some(softbuffer::Surface::new(&ctx, window.clone()).expect("surface"));
+        self.pointers.load(el, &self.bryce);
         self.window = Some(window.clone());
         self.render_doc();
         window.request_redraw();
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, ev: WindowEvent) {
-        self.handle_event(id, ev);
+        self.guarded(el, |a| a.handle_event(id, ev));
         if QUIT.with(|q| q.take()) {
             el.exit();
         }
     }
+
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        if !crash::off() {
+            self.aside.done();
+        }
+    }
+}
+
+/// A key as the program sees it.
+struct KeyIn {
+    pressed: bool,
+    logical_key: winit::keyboard::Key,
+    text: Option<String>,
 }
 
 impl App {
+    /// A script's `type:` step.
+    fn type_key(&mut self, arg: &str) {
+        use winit::keyboard::{Key, ModifiersState, NamedKey as N};
+        let mut parts: Vec<&str> = arg.split('+').collect();
+        let name = parts.pop().unwrap_or("");
+        let held = self.modifiers;
+        let mut m = held;
+        for p in parts {
+            m |= match p {
+                "ctrl" => ModifiersState::CONTROL,
+                "shift" => ModifiersState::SHIFT,
+                "alt" => ModifiersState::ALT,
+                _ => ModifiersState::empty(),
+            };
+        }
+        let id = WindowId::dummy();
+        if m != held {
+            self.handle_event(id, WindowEvent::ModifiersChanged(m.into()));
+        }
+        let (key, text) = match name {
+            "Escape" => (Key::Named(N::Escape), Some("\u{1b}")),
+            "Return" => (Key::Named(N::Enter), Some("\r")),
+            "Tab" => (Key::Named(N::Tab), Some("\t")),
+            "BackSpace" => (Key::Named(N::Backspace), Some("\u{8}")),
+            "Delete" => (Key::Named(N::Delete), None),
+            "Left" => (Key::Named(N::ArrowLeft), None),
+            "Right" => (Key::Named(N::ArrowRight), None),
+            "Up" => (Key::Named(N::ArrowUp), None),
+            "Down" => (Key::Named(N::ArrowDown), None),
+            "Home" => (Key::Named(N::Home), None),
+            "End" => (Key::Named(N::End), None),
+            "Prior" | "Page_Up" => (Key::Named(N::PageUp), None),
+            "Next" | "Page_Down" => (Key::Named(N::PageDown), None),
+            "space" => (Key::Named(N::Space), Some(" ")),
+            c => {
+                let c = match c {
+                    "KP_Multiply" | "asterisk" => "*",
+                    "KP_Divide" | "slash" => "/",
+                    "equal" => "=",
+                    "plus" => "+",
+                    "minus" => "-",
+                    "period" => ".",
+                    "comma" => ",",
+                    "grave" => "`",
+                    c => c,
+                };
+                let c = if m.shift_key() { c.to_uppercase() } else { c.to_string() };
+                // Leaked: a script types few keys, and lives as long as they do.
+                let c: &'static str = Box::leak(c.into_boxed_str());
+                (Key::Character(c.into()), Some(c))
+            }
+        };
+        let text = text.filter(|_| !m.control_key() && !m.alt_key()).map(|t| t.to_string());
+        self.key_event(KeyIn { pressed: true, logical_key: key.clone(), text });
+        self.key_event(KeyIn { pressed: false, logical_key: key, text: None });
+        if m != held {
+            self.handle_event(id, WindowEvent::ModifiersChanged(held.into()));
+        }
+    }
+
     /// A window event, apart from the event loop so that a script can send one (`mouse:`): `QUIT`
     /// is set when the program is to end.
+    /// Run `f`; a fault in it is told about with the scene saved, and the program goes on. When
+    /// another follows at once it ends.
+    fn guarded(&mut self, el: &ActiveEventLoop, f: impl FnOnce(&mut App)) {
+        if crash::off() {
+            return f(self);
+        }
+        if !self.survives(f) {
+            el.exit();
+        }
+    }
+
+    /// `guarded` without the loop: false when the program should end.
+    fn survives(&mut self, f: impl FnOnce(&mut App)) -> bool {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        if catch_unwind(AssertUnwindSafe(|| f(self))).is_ok() {
+            return true;
+        }
+        let on = self.aside.again();
+        // What was under way is dropped.
+        self.left_down = false;
+        (self.drag, self.obj_drag, self.marquee, self.popup, self.view_hold) = (None, None, None, None, None);
+        let scene = catch_unwind(AssertUnwindSafe(|| self.scene_bytes())).ok().flatten();
+        let told = crash::rescue(scene);
+        tell(&if on { told } else { format!("{told}\n\nBryce Reborn has to close.") });
+        on
+    }
+
+    /// A changed scene goes into the Recovery folder every few minutes, between two actions.
+    fn put_aside(&mut self) {
+        if self.left_down || !self.aside.due() {
+            return;
+        }
+        if UNCHANGED.load(std::sync::atomic::Ordering::Relaxed) {
+            return self.aside.later();
+        }
+        match self.scene_bytes() {
+            Some((name, bytes)) => self.aside.put(&name, bytes),
+            None => self.aside.later(),
+        }
+    }
+
     fn handle_event(&mut self, id: WindowId, ev: WindowEvent) {
+        if let WindowEvent::KeyboardInput { event, .. } = ev {
+            return self.key_event(KeyIn { pressed: event.state == ElementState::Pressed, logical_key: event.logical_key, text: event.text.map(|t| t.to_string()) });
+        }
+        if matches!(ev, WindowEvent::Focused(false)) {
+            self.space = false;
+        }
+        self.box_mods();
+        if matches!(ev, WindowEvent::MouseInput { state: ElementState::Released, .. }) {
+            if let Some((_, f)) = &mut self.form {
+                f.release();
+            }
+            if let Some(a) = &mut self.attrs {
+                a.release();
+            }
+        }
+        if let (WindowEvent::CursorMoved { position, .. }, true) = (&ev, self.popup.is_none()) {
+            self.box_drag((position.x, position.y));
+        }
+        let seen = ev.clone();
+        if self.patch_event(&ev) {
+            if matches!(ev, WindowEvent::MouseInput { .. }) {
+                self.left_down = false;
+            }
+        } else if !self.space_event(&ev) {
+            self.window_event_in(id, ev);
+        } else if let WindowEvent::MouseInput { state, .. } = &seen {
+            self.left_down = *state == ElementState::Pressed;
+        }
+        self.pointer_after(&seen);
+    }
+
+    /// The modifier keys as the dialogs' boxes read them.
+    fn box_mods(&self) {
+        let m = &self.modifiers;
+        numbox::MODS.with(|c| c.set(numbox::Mods { shift: m.shift_key(), ctrl: m.control_key(), alt: m.alt_key() }));
+        numbox::BLINK.with(|b| b.set(self.window.is_some()));
+        numbox::SPACE.set(self.space);
+    }
+
+    /// The pointer moved with the button held in a dialog's box: its selection follows.
+    fn box_drag(&mut self, at: (f64, f64)) {
+        if self.form.is_none() && self.attrs.is_none() {
+            return;
+        }
+        let was = std::mem::replace(&mut self.cursor, at);
+        let x = self.ws_cursor().0;
+        self.cursor = was;
+        let r = match (&mut self.form, &mut self.attrs) {
+            (Some((cmd, f)), _) => {
+                let (cmd, w, h) = (cmd.clone(), f.w, f.h);
+                let x0 = self.form_xy(&cmd, w, h).0;
+                self.form.as_mut().unwrap().1.motion(x - x0)
+            }
+            (_, Some(a)) => a.motion(x - attr_x()),
+            _ => matlab::LabResult::None,
+        };
+        if r == matlab::LabResult::Redraw {
+            self.lab_result(r);
+        }
+    }
+
+    fn window_event_in(&mut self, id: WindowId, ev: WindowEvent) {
+        if let WindowEvent::CursorMoved { position, .. } = &ev {
+            let at = SCRIPT_CURSOR.with(|c| c.get()).or_else(|| SCRIPT_MOUSE.with(|c| c.get())).unwrap_or_else(|| to_ws(position.x, position.y));
+            colordlg::POINTER.with(|p| p.set(at));
+            // The eyedropper reads the screen as last drawn: without a window, draw it now.
+            if self.window.is_none() && self.back_color.as_ref().is_some_and(|d| d.picking()) {
+                self.frame();
+            }
+            colordlg::ALT.with(|a| a.set(self.modifiers.alt_key()));
+        }
+        if let WindowEvent::MouseInput { state, button: MouseButton::Left, .. } = &ev {
+            self.left_down = *state == ElementState::Pressed;
+            if !self.left_down {
+                self.chic_release();
+            }
+        }
+        // The marker pen takes the mouse, and any key ends it (0x4fbdb0).
+        if self.ws.marker.is_some() && self.marker_event(&ev) {
+            return;
+        }
+        // While an animation is being rendered only Escape, which stops it, and what the window
+        // itself needs are taken.
+        if self.movie.is_none() && !self.ws.film.is_empty() {
+            // A stopped film's panel goes with the next click or key.
+            if matches!(&ev, WindowEvent::MouseInput { state: ElementState::Pressed, .. }) {
+                self.ws.film_panel(Vec::new());
+                self.refresh();
+            }
+        }
+        if self.movie.is_some() {
+            match &ev {
+                WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. } => return,
+                _ => {}
+            }
+        }
         // While an object, a palette control or a link is dragged, only the newest cursor position
         // is handled, once per pass of the event loop (about_to_wait, or before the next other
         // event): each move redraws the wireframe, and a fast mouse sends events quicker than
@@ -10818,6 +14785,9 @@ impl App {
         }
         // The pointer hidden for a camera-control drag comes back when the button goes up or
         // the window loses the keyboard.
+        if matches!(ev, WindowEvent::MouseInput { state: ElementState::Pressed, .. }) {
+            PRESSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         if matches!(ev, WindowEvent::MouseInput { state: ElementState::Released, .. } | WindowEvent::Focused(false)) && self.cam_anchor.take().is_some() {
             if let Some(w) = &self.window {
                 w.set_cursor_visible(true);
@@ -10854,57 +14824,66 @@ impl App {
                 }
                 self.dte_result(r);
             }
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && self.dte.is_some() => {
-                use winit::keyboard::{Key, NamedKey};
-                let d = self.dte.as_mut().unwrap();
-                let r = match &event.logical_key {
-                    Key::Named(NamedKey::Escape) => matlab::LabResult::Cancel,
-                    Key::Named(NamedKey::Enter) => d.key("", true, false),
-                    Key::Named(NamedKey::Backspace) => d.key("", false, true),
-                    _ => match &event.text {
-                        Some(t) => d.key(t, false, false),
-                        None => matlab::LabResult::None,
-                    },
-                };
-                self.dte_result(r);
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } if self.back_color.is_some() => {
+                let ((cx, cy), (x, y)) = (self.ws_cursor(), self.back_color_xy());
+                if let Some(d) = &mut self.back_color {
+                    let r = if state == ElementState::Pressed {
+                        d.press(cx - x, cy - y)
+                    } else {
+                        d.release();
+                        colordlg::ColorResult::Redraw
+                    };
+                    self.back_color_result(r);
+                }
             }
-            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } if self.lightlab.is_some() && self.browse.is_none() => {
+            WindowEvent::CursorMoved { position, .. } if self.back_color.is_some() => {
+                self.cursor = (position.x, position.y);
+                let ((cx, _), (x, _)) = (self.ws_cursor(), self.back_color_xy());
+                if let Some(d) = &mut self.back_color {
+                    let r = d.motion(cx - x);
+                    self.back_color_result(r);
+                }
+            }
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } if self.pictures_open() => {
+                let (x, y) = self.pictures_at();
+                let pe = self.pictedit.as_mut().unwrap();
+                let r = if state == ElementState::Pressed { pe.press(x, y) } else { pe.release() };
+                self.pictedit_result(r);
+            }
+            WindowEvent::CursorMoved { position, .. } if self.pictures_open() => {
+                self.cursor = (position.x, position.y);
+                let (x, y) = self.pictures_at();
+                let r = self.pictedit.as_mut().unwrap().motion(x, y);
+                self.pictedit_result(r);
+            }
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } if self.lightlab_open() => {
+                self.box_mods();
                 let (cx, cy) = self.ws_cursor();
+                let (x, y) = self.lightlab_xy();
                 let lab = &mut self.lightlab.as_mut().unwrap().1;
-                let (x, y) = ((ws_w() as i32 - lab.w + 1) / 2, (ws_h() as i32 - lab.h + 1) / 2);
                 let r = if state == ElementState::Pressed { lab.press(cx - x, cy - y) } else { lab.release() };
                 self.lightlab_result(r);
             }
-            WindowEvent::CursorMoved { position, .. } if self.lightlab.is_some() => {
+            WindowEvent::CursorMoved { position, .. } if self.lightlab_open() => {
                 self.cursor = (position.x, position.y);
-                let (cx, _) = self.ws_cursor();
-                let lab = &mut self.lightlab.as_mut().unwrap().1;
-                let r = lab.motion(cx - (ws_w() as i32 - lab.w + 1) / 2);
+                self.box_mods();
+                let (cx, cy) = self.ws_cursor();
+                let (x, y) = self.lightlab_xy();
+                let r = self.lightlab.as_mut().unwrap().1.motion(cx - x, cy - y);
                 self.lightlab_result(r);
             }
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && self.lightlab.is_some() && self.browse.is_none() => {
-                use winit::keyboard::{Key, NamedKey};
-                let lab = &mut self.lightlab.as_mut().unwrap().1;
-                let r = match &event.logical_key {
-                    Key::Named(NamedKey::Escape) if lab.colordlg.is_none() => matlab::LabResult::Cancel,
-                    Key::Named(NamedKey::Escape) => {
-                        lab.colordlg = None;
-                        matlab::LabResult::Redraw
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } if self.timeroom.is_some() && self.browse.is_none() && self.form.is_none() && self.popup.is_none() => {
+                let (px, py) = self.ws_cursor();
+                let (lx, ly) = (px - (ws_w() as i32 - timeroom::W) / 2, py - (ws_h() as i32 - timeroom::H) / 2);
+                if self.lab_up() && (if state == ElementState::Pressed { self.lab_press(lx, ly) } else { self.lab_release() }) {
+                    if let Some(w) = &self.window {
+                        w.request_redraw();
                     }
-                    Key::Named(NamedKey::Enter) if lab.colordlg.is_none() => matlab::LabResult::Ok,
-                    Key::Named(NamedKey::Enter) => lab.key("", true, false),
-                    Key::Named(NamedKey::Backspace) => lab.key("", false, true),
-                    _ => match &event.text {
-                        Some(t) => lab.key(t, false, false),
-                        None => matlab::LabResult::None,
-                    },
-                };
-                self.lightlab_result(r);
-            }
-            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } if self.timeroom.is_some() && self.browse.is_none() && self.form.is_none() => {
+                    return;
+                }
                 if state == ElementState::Pressed {
                     let (cx, cy) = self.ws_cursor();
-                    let tracks = self.tr_tracks();
+                    let tracks = if self.lab_up() { Vec::new() } else { self.tr_tracks() };
                     let (sel, dur, alt) = (self.selected, self.anim[0] as f64, self.modifiers.alt_key());
                     let a = self.timeroom.as_mut().unwrap().press(cx - (ws_w() as i32 - timeroom::W) / 2, cy - (ws_h() as i32 - timeroom::H) / 2, &tracks, sel, dur, alt);
                     self.tr_action(a);
@@ -10923,6 +14902,13 @@ impl App {
             }
             WindowEvent::CursorMoved { position, .. } if self.timeroom.is_some() => {
                 self.cursor = (position.x, position.y);
+                let (px, py) = self.ws_cursor();
+                if self.lab_move(px - (ws_w() as i32 - timeroom::W) / 2, py - (ws_h() as i32 - timeroom::H) / 2) {
+                    if let Some(w) = &self.window {
+                        w.request_redraw();
+                    }
+                    return;
+                }
                 let (cx, cy) = self.ws_cursor();
                 let (lx, ly) = (cx - (ws_w() as i32 - timeroom::W) / 2, cy - (ws_h() as i32 - timeroom::H) / 2);
                 let tr = self.timeroom.as_mut().unwrap();
@@ -10955,19 +14941,27 @@ impl App {
                 self.browse.as_mut().unwrap().1.scroll(rows);
                 self.browse_result(browser::BrowseResult::Redraw);
             }
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && self.browse.is_some() => {
-                use winit::keyboard::{Key, NamedKey};
-                let k = &event.logical_key;
-                let is = |n: NamedKey| *k == Key::Named(n);
-                let typed = event.text.as_deref().unwrap_or("").to_string();
-                let r = self.browse.as_mut().unwrap().1.key(is(NamedKey::ArrowUp), is(NamedKey::ArrowDown), is(NamedKey::Enter), is(NamedKey::Escape), is(NamedKey::Backspace), &typed);
-                self.browse_result(r);
+            WindowEvent::CursorMoved { position, .. } if self.flyaround.is_some() => {
+                self.cursor = (position.x, position.y);
+                let y = to_ws(position.x, position.y).1 as f64;
+                let f = self.flyaround.as_mut().unwrap();
+                if let Some(was) = f.cursor.replace(y) {
+                    f.pitch += 0.01 * (y - was) as f32;
+                }
             }
             WindowEvent::MouseInput { state: ElementState::Pressed, .. } if self.flyaround.is_some() => {
-                self.flyaround = None;
-                self.update_doc();
+                self.fly_end(false);
                 if let Some(w) = &self.window {
                     w.request_redraw();
+                }
+                // Outside the picture the press goes on to what is there (real/bo5 s10: Display
+                // Modes lit and held). REBORN_FLY_EATPRESS: it only ends the flight, as before.
+                let (x, y) = self.ws_cursor();
+                let (dx, dy, dw, dh) = doc_rect();
+                if self.flyaround.is_none() && !((dx..dx + dw).contains(&x) && (dy..dy + dh).contains(&y)) && !reborn_core::envflag::flag("REBORN_FLY_EATPRESS") {
+                    self.left_down = false;
+                    self.hover_now();
+                    self.handle_event(id, ev);
                 }
             }
             WindowEvent::MouseInput { state: ElementState::Pressed, .. } if self.picture.is_some() => {
@@ -10986,21 +14980,7 @@ impl App {
                 let r = f.press(cx - x, cy - y);
                 self.form_fired();
                 self.lab_result(r);
-            }
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && self.form.is_some() => {
-                use winit::keyboard::{Key, NamedKey};
-                let f = &mut self.form.as_mut().unwrap().1;
-                let r = match &event.logical_key {
-                    Key::Named(NamedKey::Escape) => matlab::LabResult::Cancel,
-                    Key::Named(NamedKey::Enter) => f.key("", true, false, false),
-                    Key::Named(NamedKey::Tab) => f.key("", false, true, false),
-                    Key::Named(NamedKey::Backspace) => f.key("", false, false, true),
-                    _ => match &event.text {
-                        Some(t) => f.key(t, false, false, false),
-                        None => matlab::LabResult::None,
-                    },
-                };
-                self.lab_result(r);
+                self.link_menu(cx, cy);
             }
             WindowEvent::MouseInput { state: ElementState::Pressed, .. } if self.overlay.is_some() => {
                 self.overlay = None;
@@ -11027,25 +15007,11 @@ impl App {
                 let r = f.press(cx - *x, cy - *y);
                 self.family_result(r);
             }
-            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if self.attrs.is_some() => {
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if self.attrs.is_some() && self.popup.is_none() => {
                 let (cx, cy) = self.ws_cursor();
                 let r = self.attrs.as_mut().unwrap().press(cx - attr_x(), cy - attr_y());
                 self.lab_result(r);
-            }
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && self.attrs.is_some() => {
-                use winit::keyboard::{Key, NamedKey};
-                let a = self.attrs.as_mut().unwrap();
-                let r = match &event.logical_key {
-                    Key::Named(NamedKey::Escape) => matlab::LabResult::Cancel,
-                    Key::Named(NamedKey::Enter) => a.key("", true, false, false),
-                    Key::Named(NamedKey::Tab) => a.key("", false, true, false),
-                    Key::Named(NamedKey::Backspace) => a.key("", false, false, true),
-                    _ => match &event.text {
-                        Some(t) => a.key(t, false, false, false),
-                        None => matlab::LabResult::None,
-                    },
-                };
-                self.lab_result(r);
+                self.link_menu(cx, cy);
             }
             WindowEvent::CursorMoved { position, .. } if self.tedit.is_some() => {
                 self.cursor = (position.x, position.y);
@@ -11060,7 +15026,14 @@ impl App {
                 // Pictures tab ▸ Load: choose an image for that source.
                 if let Some(k) = self.tedit.as_mut().and_then(|e| e.want_load.take()) {
                     self.tpic_src = k;
-                    self.command_core("tpic");
+                    // With Ctrl held one of the document's pictures (0x4e2347: [+0xf0]); with Alt
+                    // too the original draws a texture for it in the Deep Texture Editor (not done).
+                    // REBORN_TPIC_FILE: always from a file, as before.
+                    if self.modifiers.control_key() && !reborn_core::envflag::flag("REBORN_TPIC_FILE") {
+                        self.open_pictures(None);
+                    } else {
+                        self.command_core("tpic");
+                    }
                 }
                 self.lab_result(r);
             }
@@ -11076,27 +15049,10 @@ impl App {
             WindowEvent::CursorMoved { position, .. } if self.matlab.is_some() => {
                 self.cursor = (position.x, position.y);
                 let (cx, cy) = self.ws_cursor();
-                let r = self.matlab.as_mut().unwrap().motion(cx - lab_x(), cy - lab_y());
+                // Under an open menu the lab stays as it is (real/lj1 s4: the arrow lit, its text up).
+                let r = if self.popup.is_some() || self.form.is_some() { matlab::LabResult::None } else { self.matlab.as_mut().unwrap().motion(cx - lab_x(), cy - lab_y()) };
+                self.lab_request();
                 self.lab_result(r);
-            }
-            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if self.pictedit.is_some() && self.browse.is_none() => {
-                let (cx, cy) = self.ws_cursor();
-                let r = self.pictedit.as_mut().unwrap().press(cx - (ws_w() as i32 - pictedit::W) / 2, cy - (ws_h() as i32 - pictedit::H) / 2);
-                self.pictedit_result(r);
-            }
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && self.pictedit.is_some() && self.browse.is_none() => {
-                use winit::keyboard::{Key, NamedKey};
-                let pe = self.pictedit.as_mut().unwrap();
-                let r = match &event.logical_key {
-                    Key::Named(NamedKey::Escape) => matlab::LabResult::Cancel,
-                    Key::Named(NamedKey::Enter) => pe.key("", true, false),
-                    Key::Named(NamedKey::Backspace) => pe.key("", false, true),
-                    _ => match &event.text {
-                        Some(t) => pe.key(t, false, false),
-                        None => matlab::LabResult::None,
-                    },
-                };
-                self.pictedit_result(r);
             }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if self.qtex.is_some() => {
                 let (cx, cy) = self.ws_cursor();
@@ -11104,76 +15060,12 @@ impl App {
                 let r = q.press(cx - (ws_w() as i32 - qtex::W) / 2, cy - (ws_h() as i32 - qtex::H) / 2);
                 self.qtex_result(r);
             }
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && self.qtex.is_some() => {
-                use winit::keyboard::{Key, NamedKey};
-                let q = &mut self.qtex.as_mut().unwrap().1;
-                let r = match &event.logical_key {
-                    Key::Named(NamedKey::Escape) if q.sub == qtex::Sub::None && q.colordlg.is_none() => matlab::LabResult::Cancel,
-                    Key::Named(NamedKey::Escape) => {
-                        q.sub = qtex::Sub::None;
-                        q.colordlg = None;
-                        matlab::LabResult::Redraw
-                    }
-                    Key::Named(NamedKey::Enter) => q.key("", true, false),
-                    Key::Named(NamedKey::Backspace) => q.key("", false, true),
-                    _ => match &event.text {
-                        Some(t) => q.key(t, false, false),
-                        None => matlab::LabResult::None,
-                    },
-                };
-                self.qtex_result(r);
-            }
-            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } if self.matlab.is_some() && self.dte.is_none() => {
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } if self.matlab.is_some() && self.dte.is_none() && self.popup.is_none() => {
                 let (cx, cy) = self.ws_cursor();
                 let lab = self.matlab.as_mut().unwrap();
                 let r = if state == ElementState::Pressed { lab.press(cx - lab_x(), cy - lab_y()) } else { lab.release(cx - lab_x(), cy - lab_y()) };
                 self.lab_request();
                 self.lab_result(r);
-            }
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && self.matlab.as_ref().is_some_and(|l| l.colordlg.is_some() || l.typing.is_some()) && self.dte.is_none() && self.qtex.is_none() => {
-                use winit::keyboard::{Key, NamedKey};
-                let l = self.matlab.as_mut().unwrap();
-                let r = match &event.logical_key {
-                    Key::Named(NamedKey::Escape) => {
-                        l.colordlg = None;
-                        matlab::LabResult::Redraw
-                    }
-                    Key::Named(NamedKey::Enter) => l.key("", true, false),
-                    Key::Named(NamedKey::Backspace) => l.key("", false, true),
-                    _ => match &event.text {
-                        Some(t) => l.key(t, false, false),
-                        None => matlab::LabResult::None,
-                    },
-                };
-                self.lab_result(r);
-            }
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                use winit::keyboard::{Key, NamedKey};
-                match &event.logical_key {
-                    Key::Named(NamedKey::Enter) if self.modifiers.alt_key() => self.toggle_fullscreen(),
-                    Key::Named(NamedKey::Escape) if self.tedit.is_some() => self.close_tedit(false),
-                    Key::Named(NamedKey::Enter) if self.tedit.is_some() => self.close_tedit(true),
-                    Key::Named(NamedKey::Escape) if self.matlab.is_some() => self.close_matlab(false),
-                    Key::Named(NamedKey::Enter) if self.matlab.is_some() => self.close_matlab(true),
-                    Key::Named(NamedKey::Escape) if self.popup.is_none() && self.overlay.is_none() && self.ws.open_menu.is_none() && !reborn_core::envflag::flag("REBORN_NOESCTOGGLE") => self.toggle_render(),
-                    Key::Named(NamedKey::F11) => self.toggle_modern(),
-                    Key::Named(k) if self.main_keys() && self.nudge_key(k) => {}
-                    Key::Named(NamedKey::Tab) if self.main_keys() && !self.modifiers.control_key() && !self.modifiers.alt_key() && self.tab_select(self.modifiers.shift_key()) => {}
-                    Key::Character(c) if self.main_keys() && !self.modifiers.control_key() && !self.modifiers.alt_key() && self.plain_key(c.as_str()) => {}
-                    Key::Character(c) if self.modifiers.control_key() || self.modifiers.alt_key() => {
-                        // Match the whole key equivalent as menus.dat gives it (Ctrl/Alt/Shift + key).
-                        let (m, ch) = (self.modifiers, c.chars().next().unwrap_or(' ').to_ascii_uppercase());
-                        let want = (m.control_key(), m.alt_key(), m.shift_key(), ch);
-                        let cmd = self.ws.menus.iter().flat_map(|m| m.items.iter()).find(|it| it.shortcut() == Some(want)).map(|it| it.command.clone());
-                        if let Some(cmd) = cmd {
-                            self.command_here(&cmd);
-                        }
-                    }
-                    _ => {}
-                }
-                if let Some(w) = &self.window {
-                    w.request_redraw();
-                }
             }
             WindowEvent::ModifiersChanged(m) => {
                 self.modifiers = m.state();
@@ -11189,6 +15081,10 @@ impl App {
                 }
             }
             // The drags come first: the general arm below takes every other move.
+            WindowEvent::CursorMoved { position, .. } if self.view_hold.is_some() => {
+                self.cursor = (position.x, position.y);
+                self.view_control_move(to_ws(position.x, position.y).0);
+            }
             WindowEvent::CursorMoved { position, .. } if self.marquee.is_some() => {
                 self.cursor = (position.x, position.y);
                 let (cx, cy) = self.ws_cursor();
@@ -11236,6 +15132,11 @@ impl App {
                         return;
                     }
                 }
+                if self.guide_hold.is_some() {
+                    let x = self.ws_cursor().0;
+                    self.drag_guide(x);
+                    return;
+                }
                 if let Some(((pi, ei), last)) = self.drag {
                     // A camera drag fed by the mouse's own movement (device_event): the pointer's
                     // position only says it has left the press point, so it is put back.
@@ -11263,13 +15164,39 @@ impl App {
                     }
                     let name = self.ws.palettes[pi].ui.elements[ei].name.clone();
                     self.drag = Some(((pi, ei), now));
+                    self.ws.pointer = Some(now);
+                    // The end buttons' look goes when the pointer slides off (real/bo4 s2, s5).
+                    if pi == 2 && self.ws.palettes[2].ui.lit.is_some() {
+                        let p = &mut self.ws.palettes[2];
+                        if !p.rect(ei).contains(now.0 - p.x, now.1 - p.y) {
+                            p.ui.lit = None;
+                        }
+                    }
+                    if self.press_wait.is_some() {
+                        self.wait_look();
+                    }
+                    if name == "depth cue control" && !self.prefs.modern_ui {
+                        self.drag_depth_cue(now.1);
+                        return;
+                    }
                     if name == "scrubber" {
                         // The scrubber follows the cursor along the guide's time scale.
-                        let t = self.time + (now.0 - last.0) as f64 / self.ws.guide_scale.max(1.0) as f64;
-                        self.set_time(t);
+                        self.scrub(now.0 - last.0);
                         return;
                     }
                     if self.drag_sky(&name, now.0 - last.0, now.1 - last.1) {
+                        return;
+                    }
+                    if !reborn_core::envflag::flag("REBORN_RANDOMIZE_OLD") && matches!(name.as_str(), "randomize control" | "randomize") {
+                        if name == "randomize" {
+                            self.disperse_pick(now.0);
+                        } else {
+                            self.disperse_drag(now.0 - last.0);
+                        }
+                        return;
+                    }
+                    if self.ws.convert.is_some() {
+                        self.convert_move();
                         return;
                     }
                     if name == "randomize control" {
@@ -11279,6 +15206,33 @@ impl App {
                     // A drag that starts on a tool made of parts but on none of them does
                     // nothing (real/ed10: the sphere as it was). REBORN_EDIT_WHOLE: as before.
                     let parts = self.ws.palettes[pi].ui.elements[ei].states.iter().filter(|n| n.ends_with(" normal")).count();
+                    if matches!(name.as_str(), "resize" | "rotate" | "reposition") {
+                        let (p, (x, y)) = (&self.ws.palettes[pi], now);
+                        let r = p.rect(ei);
+                        let (lx, ly) = (x - p.x - r.left, y - p.y - r.top);
+                        // Only a press between the parts loses its text there; a part's stays
+                        // (real/sp1 s17, against real/rc1 s4).
+                        self.ws.tool_left = self.ws.pressed_part.is_none() && !(lx >= 0 && ly >= 0 && lx < r.width() && ly < r.height());
+                        // Between a tool's parts a press is none (0x431ad0, 0x4321a0 and 0x4328c0
+                        // return at once) and the pointer goes on naming and lighting up what it
+                        // is over (real/sp5 s20, gr2 s6, rc1 s4).
+                        if self.ws.pressed_part.is_none() && !reborn_core::envflag::flag("REBORN_EDIT_WHOLE") {
+                            self.ws.hover = self.ws.element_at(x, y);
+                            self.ws.tool_left = !self.ws.hover.is_some_and(|(hp, he)| self.ws.palettes[hp].ui.help.contains_key(&self.ws.palettes[hp].ui.elements[he].name));
+                            let part = self.ws.hover.and_then(|h| self.ws.part_at(h.0, h.1, x, y).map(|k| (h.0, h.1, k)));
+                            if part != self.ws.part_since.map(|p| p.0) {
+                                self.ws.part_since = part.map(|k| (k, std::time::Instant::now()));
+                            }
+                        }
+                        let was = self.tool_drag;
+                        self.tool_drag = self.ws.pressed_part.is_some() && !(self.sel_all().is_empty() && self.lights_edited().is_empty() && self.more_paths.is_empty()) && !reborn_core::envflag::flag("REBORN_TOOL_FULLWIRE");
+                        if self.tool_drag && !was {
+                            self.refresh();
+                        }
+                        if let Some(w) = &self.window {
+                            w.request_redraw();
+                        }
+                    }
                     if parts > 1 && matches!(name.as_str(), "resize" | "rotate" | "reposition") && self.ws.pressed_part.is_none() && !reborn_core::envflag::flag("REBORN_EDIT_WHOLE") {
                         return;
                     }
@@ -11298,21 +15252,10 @@ impl App {
                     }
                     return;
                 }
-                if self.window.is_some() || SCRIPT_MOUSE.with(|c| c.get()).is_some() {
-                    let (x, y) = self.ws_cursor();
-                    let hov = self.ws.element_at(x, y);
-                    let before = self.ws.tools;
-                    self.ws.point_at(x, y);
-                    let new = hov != self.ws.hover;
-                    if new {
-                        self.ws.hover = hov;
-                        self.ws.help_under = false;
-                        self.ws.hover_since = Some(std::time::Instant::now());
-                    }
-                    if let Some(win) = self.window.as_ref().filter(|_| new || before != self.ws.tools) {
-                        win.request_redraw();
-                    }
-                }
+                self.hover_now();
+            }
+            WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } if self.guide_hold.is_some() => {
+                self.release_guide();
             }
             WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } if self.link_drag.is_some() => {
                 self.link_drop();
@@ -11327,6 +15270,47 @@ impl App {
                 // Auto-key: finishing a move / rotate / resize records a key at the current time.
                 self.ws.pressed_part = None;
                 self.ws.pressed = None;
+                for p in &mut self.ws.palettes {
+                    p.ui.lit = None;
+                }
+                self.ws.light_scrubber();
+                self.release_wait();
+                let bare = std::mem::take(&mut self.bare_press);
+                // The pointer counts where it is again: an icon strip it was dragged off goes
+                // (real/bo1 s6, s12) and the help follows it (real/bo3 s5). REBORN_CLICKDOWN: not
+                // before it moves. What it lies on now lights up only once it moves (bo3 s4), and
+                // the counts are back (bo2 s3, s6, s12).
+                if !reborn_core::envflag::flag("REBORN_CLICKDOWN") {
+                    let was = self.ws.hover;
+                    self.hover_now();
+                    if self.ws.hover != was {
+                        self.ws.hover = None;
+                    }
+                    self.ws.help_under |= bare;
+                    // (Behind a library its triangle opened there is still nothing.)
+                    let blank = !reborn_core::envflag::flag("REBORN_HELP_STAYS") && self.form.as_ref().is_some_and(|f| matches!(f.0.as_str(), "objlib" | "matlib" | "skylib"));
+                    self.ws.help_gone = blank.then(|| self.ws.info.clone());
+                }
+                self.frame_hold = None;
+                self.scrub_acc = 0;
+                self.disperse_picked();
+                if self.disperse.take().is_some() && self.tool_drag {
+                    self.tool_drag = false;
+                    self.refresh();
+                }
+                self.convert_release();
+                self.ws.tool_left = false;
+                if self.tool_drag {
+                    self.ws.readout = None;
+                }
+                self.tool_drag = false;
+                if std::mem::take(&mut self.cam_held) {
+                    self.refresh();
+                }
+                if self.view_hold.is_some() {
+                    let x = self.drag.map_or(self.cursor.0 as i32, |d| d.1 .0);
+                    self.view_control_up(x);
+                }
                 // A plane icon let go before its menu opened makes the plane; with Alt held,
                 // the slab. Bryce 3D.exe 0x40ba28 (the button let go inside the hold loop)
                 // puts the application's OptionDown (Axiom's CWinAppl vtable +0xec, key 0x12)
@@ -11336,18 +15320,53 @@ impl App {
                 if let Some((name, ..)) = self.plane_hold.take() {
                     self.plane_click(&name);
                 }
+                if let Some((t, ..)) = self.type_hold.take() {
+                    self.select_type(t);
+                }
+                // The selection icons' menu: let go on a row it is chosen, beside it the menu goes
+                // (real/bt5 s5).
+                if let Some((owner, items, px, py)) = self.popup.clone().filter(|p| p.0.starts_with("type ") || p.0 == "renderer") {
+                    let (cx, cy) = self.ws_cursor();
+                    let (x0, y0, w, h) = self.popup_rect(&items, px, py);
+                    let k = ((cy - y0).max(0) / 19) as usize;
+                    let on = (x0..x0 + w).contains(&cx) && (y0..y0 + h).contains(&cy) && items.get(k).is_some_and(|i| i != "-");
+                    self.popup = None;
+                    self.plane_menu_icon = None;
+                    self.ws.pressed = None;
+                    if on {
+                        self.popup_row = Some(k);
+                        self.popup_choose(&owner, &items[k]);
+                    }
+                    self.refresh();
+                }
                 if self.plane_menu_icon.is_some() && self.popup.is_some() {
                     self.ws.pressed = self.plane_menu_icon;
                 }
-                if let Some(((pi, ei), _)) = self.drag.take() {
-                    if matches!(self.ws.palettes[pi].ui.elements[ei].name.as_str(), "resize" | "rotate" | "reposition") {
+                // A tab let go may have put a shorter palette there (Edit to Sky & Fog ended the
+                // program).
+                let held = self.drag.take().filter(|((pi, ei), _)| self.ws.palettes.get(*pi).is_some_and(|p| *ei < p.ui.elements.len()));
+                if let Some(((pi, ei), _)) = held {
+                    let name = self.ws.palettes[pi].ui.elements[ei].name.clone();
+                    if matches!(name.as_str(), "resize" | "rotate" | "reposition") {
                         self.commit_keys(false);
+                        if self.edit_acc != 0 {
+                            self.lit_by_edit();
+                        }
                     }
+                    self.end_sky_drag(&name);
                     // The nano preview held still during the drag (update_doc); bring it up to date.
                     self.refresh();
                 }
             }
-            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
+            // The right button does nothing but put the document's status text up over a help text
+            // (real/le2 s11, s13; ld3).
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Right, .. } => {
+                self.ws.help_under = true;
+                if let Some(w) = &self.window {
+                    w.request_redraw();
+                }
+            }
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, device_id } => {
                 let (cx, cy) = self.ws_cursor();
                 // An open options popup takes the click: an item, or anywhere else to close it.
                 if let Some((owner, items, px, py)) = self.popup.clone() {
@@ -11378,10 +15397,17 @@ impl App {
                         self.popup_sub = None;
                     }
                     if inside && !dead {
+                        self.popup_row = Some(k as usize);
                         self.popup_choose(&owner, &items[k as usize]);
                     }
                     if let Some(w) = &self.window {
                         w.request_redraw();
+                    }
+                    // Beside the menu the press also does what it would without one, as Windows
+                    // passes it on (real/ds3 s9, ds6 s7: the button's menu again).
+                    // REBORN_POPUP_EATS: it only closed the menu.
+                    if self.popup.is_none() && !inside && native_popup() && !reborn_core::envflag::flag("REBORN_POPUP_EATS") {
+                        self.window_event_in(id, WindowEvent::MouseInput { device_id, state: ElementState::Pressed, button: MouseButton::Left });
                     }
                     return;
                 }
@@ -11415,9 +15441,17 @@ impl App {
                 }
                 let (dx, dy, dw, dh) = doc_rect();
                 if self.ws.hover.is_none() && (dx..dx + dw).contains(&cx) && (dy..dy + dh).contains(&cy) {
-                    let chic = self.ws.chiclets.iter().find(|c| (c.1..c.1 + 17).contains(&cx) && (c.2..c.2 + 13).contains(&cy)).map(|c| c.0);
+                    // Each takes its whole 17 px picture, the upper one where they overlap: 356 px
+                    // down, 13 under the link chiclet's top, is link (real/bo6 s9).
+                    let chic = self.ws.chiclets.iter().find(|c| (c.1..c.1 + 17).contains(&cx) && (c.2..c.2 + 17).contains(&cy)).map(|c| c.0);
                     match chic {
-                        Some(name) => self.chiclet_click(name),
+                        // A's and the family square's dialogs open at the press and go again when
+                        // the button is let go elsewhere (`chic_release`).
+                        Some(name) => {
+                            self.chic_wait = Some(name).filter(|n| matches!(*n, "attr" | "family") && !reborn_core::envflag::flag("REBORN_CLICKDOWN"));
+                            self.chiclet_click(name);
+                            self.chic_since = Some(std::time::Instant::now());
+                        }
                         None => {
                             // A press on the selection keeps it, whatever is in front (real/drag1:
                             // the new sphere inside the duck's head stays selected and moves).
@@ -11426,10 +15460,18 @@ impl App {
                             // (real/crender2: the same click then selects Mesh 2).
                             // REBORN_RENDER_CLICKPICK: it picks and drops to wireframe, as before.
                             if self.rendered && !reborn_core::envflag::flag("REBORN_RENDER_CLICKPICK") {
+                                self.patch_press(cx, cy);
                                 return;
                             }
                             self.info_hold = Some(self.ws.info.clone());
-                            if self.modifiers.shift_key() || !self.on_selection(cx, cy) {
+                            if self.aim_press(cx, cy) {
+                                return;
+                            }
+                            // What stands under the pointer counts, the objects move after it
+                            // (real/tb1 s1: Torus 2 stays selected and is turned).
+                            let keeps = !self.modifiers.shift_key() && self.on_selection(cx, cy);
+                            self.wake();
+                            if !keeps {
                                 self.pick_add(cx, cy, self.modifiers.shift_key(), true);
                             }
                             self.obj_press(cx, cy);
@@ -11443,6 +15485,11 @@ impl App {
                     let plop = self.ws.palettes.get(1).and_then(|p| p.ui.elements.iter().enumerate().find(|(ei, e)| (e.name == "sky&fog plopup" || (e.name == "create plopup" || e.name == "edit plopup") && objlib::enabled()) && p.rect(*ei).contains(cx - p.x, cy - p.y)).map(|(_, e)| e.name.clone()));
                     if let Some(n) = plop {
                         self.command_core(match n.as_str() { "create plopup" => "objlib", "edit plopup" => "matlib", _ => "skylib" });
+                        // Its help goes, and nothing takes its place (real/pa7 s4, olib, mlib, lib).
+                        // REBORN_HELP_STAYS: it stays behind the library, as before.
+                        if self.form.is_some() && !reborn_core::envflag::flag("REBORN_HELP_STAYS") {
+                            (self.ws.hover, self.ws.help_gone) = (None, Some(self.ws.info.clone()));
+                        }
                         if let Some(w) = &self.window {
                             w.request_redraw();
                         }
@@ -11451,6 +15498,37 @@ impl App {
                 }
                 if let Some(h) = self.ws.hover {
                     self.drag = Some((h, (cx, cy)));
+                    if self.hold_chip(h, cx) {
+                        return;
+                    }
+                    let name = self.ws.palettes[h.0].ui.elements[h.1].name.clone();
+                    if name == "depth cue control" && !self.prefs.modern_ui {
+                        self.press_depth_cue(cy);
+                    }
+                    // The sun's ball takes no press outside its circle, half the control's width
+                    // round its middle (0x44703a: real/sb1, 795 245 and 850 300, the sun as it
+                    // was). REBORN_SUNSQUARE: the whole square, as before.
+                    if name == "sun light control" && !reborn_core::envflag::flag("REBORN_SUNSQUARE") {
+                        let p = &self.ws.palettes[h.0];
+                        let r = p.rect(h.1);
+                        let (rx, ry) = (r.width() / 2, r.height() / 2);
+                        let (x, y) = (cx - p.x - r.left - rx, cy - p.y - r.top - ry);
+                        if ((x * x + y * y) as f64).sqrt() as i32 > rx {
+                            self.drag = None;
+                            // A press on nothing: the counts stay up, the control tells its name
+                            // when the pointer comes onto it, and they are back at the release
+                            // (real/sb1 s5..s7). REBORN_SUNSQUARE_HELP: its name all along.
+                            if !reborn_core::envflag::flag("REBORN_SUNSQUARE_HELP") {
+                                (self.ws.hover, self.ws.help_gone, self.bare_press) = (None, None, true);
+                            }
+                            return;
+                        }
+                    }
+                    if h.0 == 2 && self.press_guide(&name, cx) {
+                        self.drag = None;
+                        return;
+                    }
+                    self.show_sky_value(&name);
                     self.ws.pressed_part = self.ws.part_at(h.0, h.1, cx, cy).map(|k| (h.0, h.1, k));
                     self.cam_zone = self.ws.alpha_at(h.0, h.1, cx, cy);
                     // Bryce 3D.exe 0x407490 (the loop all four camera controls run while the
@@ -11458,6 +15536,20 @@ impl App {
                     // document and SetCursorPos puts the pointer back on the press point, so a
                     // drag never runs out of screen and the pointer reappears where it went
                     // down. REBORN_CAMCTL_POINTER: the pointer stays visible and travels.
+                    // A double click on a camera control opens the camera's dialog (real/dc1: the XY
+                    // cross, banking and field of view; real/ce1: the trackball).
+                    // REBORN_CAMCTL_NODBL: two clicks.
+                    let name = self.ws.palettes[h.0].ui.elements[h.1].name.clone();
+                    if CAMERA_CONTROLS.contains(&name.as_str()) || matches!(name.as_str(), "banking button" | "field of view button") {
+                        let again = self.cam_click.take().is_some_and(|(n, t, p)| n == name && t.elapsed().as_millis() < 500 && p + 1 == PRESSES.load(std::sync::atomic::Ordering::Relaxed));
+                        if again && !reborn_core::envflag::flag("REBORN_CAMCTL_NODBL") {
+                            self.drag = None;
+                            self.ws.pressed = None;
+                            self.open_camera(false);
+                            return;
+                        }
+                        self.cam_click = Some((name, std::time::Instant::now(), PRESSES.load(std::sync::atomic::Ordering::Relaxed)));
+                    }
                     let cam = CAMERA_CONTROLS.contains(&self.ws.palettes[h.0].ui.elements[h.1].name.as_str());
                     if cam && !self.abs_pointer && !self.camera_controls_off() && SCRIPT_CURSOR.with(|c| c.get()).is_none() && !reborn_core::envflag::flag("REBORN_CAMCTL_POINTER") && !reborn_core::envflag::flag("REBORN_CAMCTL_OLD") {
                         if let Some(w) = &self.window {
@@ -11469,92 +15561,617 @@ impl App {
                         }
                     }
                     self.ws.pressed = Some(h);
+                    // The transport buttons at the ends show their own picture, not drawn at rest,
+                    // while held (real/bo4 s1, s4). REBORN_NOPRESSLOOK: not.
+                    let ends = matches!(self.ws.palettes[h.0].ui.elements[h.1].name.as_str(), "start" | "prev" | "next" | "end");
+                    if h.0 == 2 && ends && !reborn_core::envflag::flag("REBORN_NOPRESSLOOK") {
+                        self.ws.palettes[2].ui.lit = Some(h.1);
+                    }
+                    self.ws.light_scrubber();
                     self.edit_acc = 0;
                 }
-                if let Some((pi, ei)) = self.ws.hover {
-                    let name = self.ws.palettes[pi].ui.elements[ei].name.clone();
-                    // Tabs, the view control and render buttons change nothing worth undoing.
-                    if !(name.ends_with(" text") || name == "view control" || name.contains("render")) {
-                        self.checkpoint();
-                    }
-                    if pi == 2 && self.time_button(&name) {
-                        return;
-                    }
-                    if let Some(rest) = name.strip_prefix("align ") {
-                        let axis = match rest.as_bytes().first() {
-                            Some(b'x') => Some(0),
-                            Some(b'y') => Some(1),
-                            Some(b'z') => Some(2),
-                            _ => None,
-                        };
-                        let how = if rest.ends_with("left") || rest.ends_with("bottom") || rest.ends_with("back") { 0 } else if rest.ends_with("center") { 1 } else { 2 };
-                        if let Some(a) = axis {
-                            self.align(a, how);
-                            return;
+                if let Some(h) = self.ws.hover {
+                    if self.waits_release(h).is_some() {
+                        self.press_wait = Some(h);
+                        self.wait_look();
+                        let name = self.ws.palettes[h.0].ui.elements[h.1].name.clone();
+                        if name == "fly through control" {
+                            self.refresh();
                         }
-                    }
-                    if name == "randomize" {
-                        self.randomize(0.3);
-                        return;
-                    }
-                    if name.starts_with("convert to ") {
-                        self.convert(&name);
-                        return;
-                    }
-                    // A plane icon waits to see whether it is held (`plane_menu`).
-                    if matches!(name.as_str(), "water plane" | "cloud plane" | "ground plane") && !reborn_core::envflag::flag("REBORN_NOSLABMENU") {
-                        self.plane_hold = Some((name, std::time::Instant::now(), cx, cy));
-                        return;
-                    }
-                    if self.create(&name) {
-                        if name == "2d pict" {
-                            // The 2D Picture icon opens the Pictures window (real/prims1 s7),
-                            // not a file list. REBORN_2DPICT_FILE: the file list, as before.
-                            self.command_core(if reborn_core::envflag::flag("REBORN_2DPICT_FILE") { "2dpc" } else { "e2dP" });
-                            PICT_NEW.store(self.pictedit.is_some(), std::sync::atomic::Ordering::Relaxed);
+                        // Clear & Render clears as it is pressed and renders when let go (real/bt3
+                        // s7, s8). REBORN_CLEAR_LATE: both when let go, as before.
+                        // The other two show the picture there is as they are pressed (real/bt4 s1,
+                        // s2). REBORN_CLEAR_LATE: not.
+                        if matches!(name.as_str(), "render all button" | "resume render button") && !self.rendered && !reborn_core::envflag::flag("REBORN_CLEAR_LATE") {
+                            self.toggle_render();
+                        }
+                        if name == "clear & render button" && self.scene_data.is_some() && !reborn_core::envflag::flag("REBORN_CLEAR_LATE") {
+                            let (num, den) = RENDER_RES[self.render_res.min(RENDER_RES.len() - 1)];
+                            let (w, h) = ((self.doc_res.0 * num / den).max(8), (self.doc_res.1 * num / den).max(8));
+                            match (self.patch.area, &mut self.bitmap) {
+                                (Some(a), Some(b)) if patch::on() && (b.0, b.1) == (w, h) => {
+                                    for y in a[1].clamp(0, h as i32) as usize..a[3].clamp(0, h as i32) as usize {
+                                        b.2[y * w + a[0].clamp(0, w as i32) as usize..y * w + a[2].clamp(0, w as i32) as usize].fill([0, 0, 0, 255]);
+                                    }
+                                }
+                                _ => self.bitmap = Some((w, h, vec![[0, 0, 0, 255]; w * h])),
+                            }
+                            (self.rendered, self.stale) = (true, true);
+                            if self.patch.area.is_none() || !patch::on() {
+                                self.drop_hires();
+                            }
+                            self.refresh();
                         }
                         return;
                     }
-                    if name == "view control" {
-                        self.next_view();
-                        return;
-                    }
-                    if self.palette_action(&name, cx, cy, self.modifiers.alt_key()) {
-                        if let Some(w) = &self.window {
-                            w.request_redraw();
-                        }
-                        return;
-                    }
-                    let name = self.ws.palettes[pi].ui.elements[ei].name.clone();
-                    eprintln!("bryce-reborn: clicked {name}");
-                    // Palette tabs: swap the top palette.
-                    let tab = match name.as_str() {
-                        "create text" => Some(0),
-                        "edit text" => Some(1),
-                        "sky&fog text" => Some(2),
-                        _ => None,
-                    };
-                    if let Some(t) = tab {
-                        self.ws.switch_tab(t);
-                        self.ws.hover = None;
-                        if let Some(w) = &self.window {
-                            w.request_redraw();
-                        }
-                    }
-                    if name.contains("render") {
-                        self.rendered = true;
-                        MENU_RENDER.store(false, std::sync::atomic::Ordering::Relaxed);
-                        WANT_REPORT.store(true, std::sync::atomic::Ordering::Relaxed);
-                        self.render_doc();
-                        if let Some(w) = &self.window {
-                            w.request_redraw();
-                        }
-                    }
+                    self.palette_click(h.0, h.1, cx, cy);
                 }
             }
             _ => {}
         }
     }
+
+    /// A key pressed or let go, wherever it comes from: the window or a script's `type:` step
+    /// (winit's own event cannot be made by hand). It goes to the topmost thing that takes keys.
+    fn key_event(&mut self, event: KeyIn) {
+        use winit::keyboard::{Key, NamedKey};
+        if event.logical_key == Key::Named(NamedKey::Space) {
+            self.space_key(event.pressed);
+        }
+        if event.pressed {
+            self.key_down(&event);
+        }
+        self.pointer_key();
+    }
+
+    fn key_down(&mut self, event: &KeyIn) {
+        use winit::keyboard::{Key, NamedKey};
+        self.box_mods();
+        // The key as a dialog's box takes it.
+        let typed = match &event.logical_key {
+            Key::Named(NamedKey::Enter) => Some(numbox::DlgKey::Enter),
+            Key::Named(NamedKey::Tab) => Some(numbox::DlgKey::Tab),
+            k => match k {
+                Key::Named(NamedKey::Backspace) => Some(numbox::EditKey::Back),
+                Key::Named(NamedKey::Delete) => Some(numbox::EditKey::Delete),
+                Key::Named(NamedKey::ArrowLeft) => Some(numbox::EditKey::Left),
+                Key::Named(NamedKey::ArrowRight) => Some(numbox::EditKey::Right),
+                Key::Named(NamedKey::ArrowUp) => Some(numbox::EditKey::Up),
+                Key::Named(NamedKey::ArrowDown) => Some(numbox::EditKey::Down),
+                Key::Named(NamedKey::Home) => Some(numbox::EditKey::Home),
+                Key::Named(NamedKey::End) => Some(numbox::EditKey::End),
+                Key::Character(c) if self.modifiers.control_key() => Some(numbox::EditKey::Type(c.as_str())),
+                _ => event.text.as_deref().map(numbox::EditKey::Type),
+            }
+            .map(numbox::DlgKey::Edit),
+        };
+        // The marker pen: any key ends it (0x4fbdb0).
+        if self.ws.marker.take().is_some() {
+            if let Some(w) = &self.window {
+                w.request_redraw();
+            }
+            return;
+        }
+        if self.movie.is_some() {
+            if event.logical_key == Key::Named(NamedKey::Escape) {
+                self.movie_end(None);
+            }
+            return;
+        }
+        if !self.ws.film.is_empty() {
+            self.ws.film_panel(Vec::new());
+            self.refresh();
+        }
+        self.flush_move();
+        // A message box goes with any key, which does nothing else (real/re1 s7: Escape closes the
+        // compressor's window, not the dialog under it). REBORN_OVERLAY_KEYS: the key went past it.
+        if self.overlay.is_some() && !reborn_core::envflag::flag("REBORN_OVERLAY_KEYS") {
+            self.overlay = None;
+            if let Some(w) = &self.window {
+                w.request_redraw();
+            }
+            return;
+        }
+        // An open menu has the keyboard: Escape closes it and nothing under it (as1 s5 cancelled
+        // the dialog and left the menu). REBORN_POPUP_NOKEYS: they go past it, as before.
+        // A key with Ctrl puts it away and does its own work (real/lc7 s7: Ctrl+A over the Motion
+        // Lab's menu).
+        let past = self.modifiers.control_key() && !matches!(event.logical_key, Key::Named(NamedKey::Control));
+        if self.popup.is_some() && past && !reborn_core::envflag::flag("REBORN_POPUP_NOKEYS") {
+            self.popup = None;
+            self.popup_sub = None;
+            self.popup_ticks.clear();
+            self.plane_menu_icon = None;
+        }
+        if self.popup.is_some() && !reborn_core::envflag::flag("REBORN_POPUP_NOKEYS") {
+            if event.logical_key == Key::Named(NamedKey::Escape) {
+                self.popup = None;
+                self.popup_sub = None;
+                self.popup_ticks.clear();
+                self.plane_menu_icon = None;
+                self.lab_pointer();
+                if let Some(w) = &self.window {
+                    w.request_redraw();
+                }
+            }
+            return;
+        }
+        match () {
+            _ if self.lab_up() && self.browse.is_none() && self.form.is_none() => {
+                let name = match &event.logical_key {
+                    Key::Named(NamedKey::Delete) => "delete".to_string(),
+                    Key::Named(NamedKey::Backspace) => "backspace".to_string(),
+                    Key::Named(NamedKey::Escape) => "escape".to_string(),
+                    Key::Character(c) => c.to_lowercase(),
+                    _ => String::new(),
+                };
+                self.lab_key(&name);
+                if let Some(w) = &self.window {
+                    w.request_redraw();
+                }
+            }
+            _ if self.dte.is_some() => {
+                use winit::keyboard::{Key, NamedKey};
+                let d = self.dte.as_mut().unwrap();
+                let r = match &event.logical_key {
+                    Key::Named(NamedKey::Escape) => matlab::LabResult::Cancel,
+                    _ => typed.map_or(matlab::LabResult::None, |k| d.key(k)),
+                };
+                self.dte_result(r);
+            }
+            _ if self.back_color.is_some() => {
+                use winit::keyboard::{Key, NamedKey};
+                if let Some(d) = self.back_color.as_mut() {
+                    let r = match &event.logical_key {
+                        Key::Named(NamedKey::Escape) => colordlg::ColorResult::Cancel,
+                        _ => typed.map_or(colordlg::ColorResult::None, |k| d.key(k)),
+                    };
+                    self.back_color_result(r);
+                }
+            }
+            _ if self.lightlab_open() => {
+                use winit::keyboard::{Key, NamedKey};
+                let lab = &mut self.lightlab.as_mut().unwrap().1;
+                let r = match &event.logical_key {
+                    Key::Named(NamedKey::Escape) if lab.colordlg.is_none() => matlab::LabResult::Cancel,
+                    Key::Named(NamedKey::Escape) => {
+                        lab.colordlg = None;
+                        matlab::LabResult::Redraw
+                    }
+                    Key::Named(NamedKey::Enter) if lab.colordlg.is_none() => matlab::LabResult::Ok,
+                    _ => typed.map_or(matlab::LabResult::None, |k| lab.key(k)),
+                };
+                self.lightlab_result(r);
+            }
+            _ if self.browse.is_some() => {
+                use winit::keyboard::{Key, NamedKey};
+                let k = &event.logical_key;
+                let is = |n: NamedKey| *k == Key::Named(n);
+                let typed = event.text.as_deref().unwrap_or("").to_string();
+                let r = self.browse.as_mut().unwrap().1.key(is(NamedKey::ArrowUp), is(NamedKey::ArrowDown), is(NamedKey::Enter), is(NamedKey::Escape), is(NamedKey::Backspace), &typed);
+                self.browse_result(r);
+            }
+            _ if self.flyaround.is_some() && self.fly_key(&event.logical_key) => {
+                if let Some(w) = &self.window {
+                    w.request_redraw();
+                }
+            }
+            _ if self.form.is_some() => {
+                use winit::keyboard::{Key, NamedKey};
+                let f = &mut self.form.as_mut().unwrap().1;
+                let r = match &event.logical_key {
+                    Key::Named(NamedKey::Escape) => matlab::LabResult::Cancel,
+                    _ => typed.map_or(matlab::LabResult::None, |k| f.key(k)),
+                };
+                self.lab_result(r);
+            }
+            _ if self.attrs.is_some() => {
+                use winit::keyboard::{Key, NamedKey};
+                let a = self.attrs.as_mut().unwrap();
+                let r = match &event.logical_key {
+                    Key::Named(NamedKey::Escape) => matlab::LabResult::Cancel,
+                    _ => typed.map_or(matlab::LabResult::None, |k| a.key(k)),
+                };
+                self.lab_result(r);
+            }
+            _ if self.pictedit.is_some() && self.browse.is_none() => {
+                use winit::keyboard::{Key, NamedKey};
+                let pe = self.pictedit.as_mut().unwrap();
+                let r = match &event.logical_key {
+                    Key::Named(NamedKey::Escape) => matlab::LabResult::Cancel,
+                    _ => typed.map_or(matlab::LabResult::None, |k| pe.key(k)),
+                };
+                self.pictedit_result(r);
+            }
+            _ if self.qtex.is_some() => {
+                use winit::keyboard::{Key, NamedKey};
+                let q = &mut self.qtex.as_mut().unwrap().1;
+                let r = match &event.logical_key {
+                    Key::Named(NamedKey::Escape) if q.sub == qtex::Sub::None && q.colordlg.is_none() => matlab::LabResult::Cancel,
+                    Key::Named(NamedKey::Escape) => {
+                        q.sub = qtex::Sub::None;
+                        q.colordlg = None;
+                        matlab::LabResult::Redraw
+                    }
+                    _ => typed.map_or(matlab::LabResult::None, |k| q.key(k)),
+                };
+                self.qtex_result(r);
+            }
+            _ if self.matlab.as_ref().is_some_and(|l| l.colordlg.is_some() || l.typing.is_some() || event.logical_key == Key::Named(NamedKey::Tab)) && self.dte.is_none() && self.qtex.is_none() && self.pictedit.is_none() && self.form.is_none() => {
+                use winit::keyboard::{Key, NamedKey};
+                let l = self.matlab.as_mut().unwrap();
+                let r = match &event.logical_key {
+                    Key::Named(NamedKey::Escape) if l.typing.is_some() => {
+                        l.end_typing(true);
+                        matlab::LabResult::Redraw
+                    }
+                    Key::Named(NamedKey::Escape) => {
+                        l.colordlg = None;
+                        matlab::LabResult::Redraw
+                    }
+                    _ => typed.map_or(matlab::LabResult::None, |k| l.key(k)),
+                };
+                self.mat_keyed();
+                self.lab_result(r);
+            }
+            _ => {
+                use winit::keyboard::{Key, NamedKey};
+                match &event.logical_key {
+                    Key::Named(NamedKey::Enter) if self.modifiers.alt_key() => self.toggle_fullscreen(),
+                    Key::Named(NamedKey::Escape) if self.tedit.is_some() => self.close_tedit(false),
+                    Key::Named(NamedKey::Enter) if self.tedit.is_some() => self.close_tedit(true),
+                    Key::Named(NamedKey::Escape) if self.matlab.is_some() => self.close_matlab(false),
+                    Key::Named(NamedKey::Enter) if self.matlab.is_some() => self.close_matlab(true),
+                    // Ctrl+Z, C and V are the lab's own (0x4b5ff0); no other key goes to the document under it.
+                    Key::Character(c) if self.matlab.is_some() => {
+                        if self.modifiers.control_key() {
+                            self.matlab.as_mut().unwrap().hotkey(c);
+                            self.mat_keyed();
+                        }
+                    }
+                    Key::Named(NamedKey::Escape) if self.popup.is_none() && self.overlay.is_none() && self.ws.open_menu.is_none() && !reborn_core::envflag::flag("REBORN_NOESCTOGGLE") => self.toggle_render(),
+                    Key::Named(NamedKey::F11) => self.toggle_modern(),
+                    Key::Named(k) if self.main_keys() && self.nudge_key(k) => {}
+                    Key::Named(NamedKey::Tab) if self.main_keys() && !self.modifiers.control_key() && !self.modifiers.alt_key() && self.tab_select(self.modifiers.shift_key()) => {}
+                    Key::Character(c) if self.main_keys() && !self.modifiers.control_key() && !self.modifiers.alt_key() && self.plain_key(c.as_str()) => {}
+                    // Ctrl+Alt+1 to 9: the first nine backgrounds (0x40c740).
+                    Key::Character(c) if self.main_keys() && self.modifiers.control_key() && self.modifiers.alt_key() && self.paper_key(c.as_str()) => {}
+                    Key::Character(c) if self.main_keys() && (self.modifiers.control_key() || self.modifiers.alt_key()) && self.control_key(c.as_str()) => {}
+                    // Return only empties the status text (real/ky4 s4).
+                    Key::Named(NamedKey::Enter) if self.main_keys() && !self.rendered => self.ws.info = Vec::new(),
+                    Key::Character(c) if self.modifiers.control_key() || self.modifiers.alt_key() => {
+                        // Match the whole key equivalent as menus.dat gives it (Ctrl/Alt/Shift + key).
+                        let (m, ch) = (self.modifiers, c.chars().next().unwrap_or(' ').to_ascii_uppercase());
+                        let want = (m.control_key(), m.alt_key(), m.shift_key(), ch);
+                        let cmd = self.ws.menus.iter().flat_map(|m| m.items.iter()).find(|it| it.shortcut() == Some(want)).map(|it| it.command.clone());
+                        if let Some(cmd) = cmd {
+                            self.command_here(&cmd);
+                        }
+                    }
+                    _ => {}
+                }
+                if let Some(w) = &self.window {
+                    w.request_redraw();
+                }
+            }
+        }
+    }
+}
+
+impl App {
+    /// A palette element clicked at (cx, cy): what it does.
+    fn palette_click(&mut self, pi: usize, ei: usize, cx: i32, cy: i32) {
+        let name = self.ws.palettes[pi].ui.elements[ei].name.clone();
+        // Tabs, the view control and render buttons change nothing worth undoing.
+        // Nor do the buttons that change only what is shown: each took an Undo of its own, and the
+        // page flip put animated objects on their tracks, which the original does not (real/wk3
+        // s5; the preview ball, wk6 s3). REBORN_VIEW_CHECKPOINT: they did, as before.
+        let shows = matches!(name.as_str(), "page flip" | "zoom in" | "zoom out" | "pan" | "marker pen" | "ui min max" | "nano edit mode" | "depth cue control" | "wireframe shadows" | "hide underground shadows" | "wireframe resolution" | "image mode" | "background selector" | "time room button" | "fly through control" | "smpte" | "preview mode button" | "textures on/off button")
+            && !reborn_core::envflag::flag("REBORN_VIEW_CHECKPOINT");
+        if !(shows || name.ends_with(" text") || name == "view control" || name.contains("render") || name == "randomize" || name == "convert object" || name == "2d pict") {
+            self.checkpoint();
+        }
+        if pi == 2 && self.time_button(&name) {
+            return;
+        }
+        if let Some(rest) = name.strip_prefix("align ") {
+            let axis = match rest.as_bytes().first() {
+                Some(b'x') => Some(0),
+                Some(b'y') => Some(1),
+                Some(b'z') => Some(2),
+                _ => None,
+            };
+            let how = if rest.ends_with("left") || rest.ends_with("bottom") || rest.ends_with("back") { 0 } else if rest.ends_with("center") { 1 } else { 2 };
+            if let Some(a) = axis {
+                self.align(a, how);
+                return;
+            }
+        }
+        // REBORN_RANDOMIZE_OLD: both the icon and its ball jitter place, turn and size at once.
+        if !reborn_core::envflag::flag("REBORN_RANDOMIZE_OLD") && matches!(name.as_str(), "randomize" | "randomize control") {
+            if name == "randomize" {
+                self.disperse_from = Some((cx, false));
+            } else {
+                self.disperse_start();
+            }
+            return;
+        }
+        if name == "convert object" && !convert::off() {
+            self.convert_press(pi, ei);
+            return;
+        }
+        if name == "randomize" {
+            self.randomize(0.3);
+            return;
+        }
+        if name.starts_with("convert to ") {
+            self.convert(&name);
+            return;
+        }
+        // A plane icon waits to see whether it is held (`plane_menu`).
+        // Image Mode likewise. REBORN_NORENDERERMENU: it only clicks, as before.
+        if matches!(name.as_str(), "water plane" | "cloud plane" | "ground plane") && !reborn_core::envflag::flag("REBORN_NOSLABMENU") || name == "image mode" && !reborn_core::envflag::flag("REBORN_NORENDERERMENU") {
+            self.plane_hold = Some((name, std::time::Instant::now(), cx, cy));
+            return;
+        }
+        // The 2D Picture icon opens the Pictures window (real/prims1 s7); the face is made by its OK
+        // (0x415009, 0x4152ba), so that Cancel leaves nothing (real/pict_cancel s2).
+        if name == "2d pict" {
+            self.new_picture();
+            return;
+        }
+        if self.create(&name) {
+            return;
+        }
+        if name == "view control" {
+            // REBORN_VIEW_CLICKON: the press alone goes on to the next view.
+            if reborn_core::envflag::flag("REBORN_VIEW_OLDCYCLE") || reborn_core::envflag::flag("REBORN_VIEW_CLICKON") {
+                self.next_view();
+            } else {
+                self.view_hold = Some((cx, VIEW_PICTURE[self.view_shown()], false));
+            }
+            return;
+        }
+        if self.palette_action(&name, cx, cy, self.modifiers.alt_key()) {
+            if let Some(w) = &self.window {
+                w.request_redraw();
+            }
+            return;
+        }
+        let name = self.ws.palettes[pi].ui.elements[ei].name.clone();
+        eprintln!("bryce-reborn: clicked {name}");
+        // Palette tabs: swap the top palette.
+        let tab = match name.as_str() {
+            "create text" => Some(0),
+            "edit text" => Some(1),
+            "sky&fog text" => Some(2),
+            _ => None,
+        };
+        if let Some(t) = tab {
+            // Opening the Edit palette puts the objects where their tracks have them; Sky & Fog, the
+            // tab already open and the page flip leave the picture alone (real/wk1 to wk5, rp1 s1).
+            // REBORN_TAB_NOWAKE: none does, as before.
+            if t == 1 && !self.awake && self.ws.palettes[1].ui.elements.first().is_some_and(|e| !e.name.starts_with("edit")) && !reborn_core::envflag::flag("REBORN_TAB_NOWAKE") {
+                self.wake();
+                self.refresh();
+            }
+            self.ws.switch_tab(t);
+            self.drag = None;
+            self.ws.hover = None;
+            if let Some(w) = &self.window {
+                w.request_redraw();
+            }
+        }
+        if name.contains("render") {
+            // Render All takes the part's rectangle away (0x413b15), the other two leave it.
+            if name == "render all button" {
+                self.patch_hide();
+            }
+            self.patch.veiled = false;
+            self.rendered = true;
+            MENU_RENDER.store(false, std::sync::atomic::Ordering::Relaxed);
+            WANT_REPORT.store(true, std::sync::atomic::Ordering::Relaxed);
+            // The other two render only the part there is (0x42e010; real/pp5 s19).
+            if !(name != "render all button" && self.patch_only()) {
+                self.render_doc();
+            }
+            if let Some(w) = &self.window {
+                w.request_redraw();
+            }
+        }
+    }
+
+    /// The button let go after a press on the A or family chiclet: off the chiclet and off the
+    /// dialog the press opened, the dialog goes unchanged (real/bo6 s3..s5, s6..s8).
+    fn chic_release(&mut self) {
+        let Some(name) = self.chic_wait.take() else { return };
+        let (x, y) = self.ws_cursor();
+        let on = self.ws.chiclets.iter().any(|c| c.0 == name && (c.1..c.1 + 17).contains(&x) && (c.2..c.2 + 17).contains(&y));
+        // Let go on the chiclet it stays, unless it was held until the dialog stood there: then
+        // that too is a click beside it (real/bo7 s3..s5, three seconds held).
+        if on && !self.chic_since.take().is_some_and(|t| t.elapsed().as_millis() > 400) {
+            return;
+        }
+        if let (true, Some((_, fx, fy))) = (name == "family", &self.family) {
+            if !((*fx..fx + family::W).contains(&x) && (*fy..fy + family::H).contains(&y)) {
+                self.family = None;
+                self.refresh();
+            }
+        }
+        if name == "attr" && self.attrs.is_some() {
+            let (ax, ay, w, h) = (attr_x(), attr_y(), attrs::W, attrs::H);
+            if !((ax..ax + w).contains(&x) && (ay..ay + h).contains(&y)) {
+                self.close_attrs(false);
+                self.refresh();
+            }
+        }
+    }
+
+    /// The pointer where it is now: what lies under it, its help and the icon strips it shows.
+    /// While a button is held nothing new lights up (real/bo5 s2: YZ Camera slid over).
+    fn hover_now(&mut self) {
+        // Behind the background's colour dialog all stays as it was, the display strip and its
+        // help too (real/cp11 s3..s16), and behind a menu (real/im1: "Display Modes" with the
+        // pointer over the document).
+        // And behind the other dialogs (real/uc8 s3: "Sky&Fog Options..." stays while Edit Sky & Fog
+        // is up). REBORN_FORM_HOVER: not those, as before.
+        let form = self.form.is_some() && !reborn_core::envflag::flag("REBORN_FORM_HOVER");
+        if (self.back_color.is_some() || form || self.popup.is_some() && native_popup()) && !reborn_core::envflag::flag("REBORN_COLORDLG_FREE") {
+            return;
+        }
+        if self.left_down && !self.bare_press && !reborn_core::envflag::flag("REBORN_CLICKDOWN") {
+            return;
+        }
+        if self.window.is_some() || SCRIPT_MOUSE.with(|c| c.get()).is_some() {
+            let (x, y) = self.ws_cursor();
+            let hov = self.ws.element_at(x, y);
+            let before = self.ws.tools;
+            self.ws.point_at(x, y);
+            let new = hov != self.ws.hover;
+            if new {
+                self.ws.hover = hov;
+                self.ws.help_under = false;
+                self.ws.hover_since = Some(std::time::Instant::now());
+            }
+            if let Some(win) = self.window.as_ref().filter(|_| new || before != self.ws.tools) {
+                win.request_redraw();
+            }
+        }
+    }
+
+    /// Whether a button acts when it is let go: Some(true) wherever the pointer is by then,
+    /// Some(false) only if it is still on it, None as it is pressed. Real, pressed and slid off:
+    /// the Cube icon, both zooms and the strip's shadow buttons act (real/bo1), so do the tab
+    /// titles, the page flip and Interface Max/Min (real/bo2); the sun / moon and Randomize do
+    /// not (real/bo3). The strip's switches wait for the button in 0x40d760 and the zooms in
+    /// 0x40d690, neither looking where the pointer is.
+    /// REBORN_CLICKDOWN: every button acts as it is pressed, as before.
+    fn waits_release(&self, h: (usize, usize)) -> Option<bool> {
+        if reborn_core::envflag::flag("REBORN_CLICKDOWN") {
+            return None;
+        }
+        let p = &self.ws.palettes[h.0];
+        let name = p.ui.elements[h.1].name.as_str();
+        let create = h.0 == 1 && p.ui.elements.first().is_some_and(|e| e.name.starts_with("create"));
+        match name {
+            // The two labs do not open when the pointer is let go beside their buttons (real/bt1
+            // s16, bt2 s7).
+            "edit material" | "edit object" => Some(false),
+            "sun / moon" | "randomize button" => Some(false),
+            // Not where they repeat while held (Shift). Slid off, neither moves the time (real/bo4).
+            "start" | "end" => Some(false),
+            "prev" | "next" if !(self.modifiers.shift_key() && !reborn_core::envflag::flag("REBORN_VCR_NOSHIFT")) => Some(false),
+            // The flight starts only once the button is up, the pointer 40 px off (real/bo5 s9).
+            "fly through control" => Some(true),
+            // The render buttons too (real/bt3 s7..s9, bt4 s1..s3, s5..s7).
+            "render all button" | "resume render button" | "clear & render button" => Some(true),
+            "create text" | "edit text" | "sky&fog text" | "page flip" | "zoom in" | "zoom out" => Some(true),
+            "ui min max" | "nano edit mode" | "plop render mode" | "wireframe shadows" | "hide underground shadows" => Some(true),
+            "image mode" if reborn_core::envflag::flag("REBORN_NORENDERERMENU") => Some(true),
+            // The plane icons wait by themselves (`plane_menu`).
+            "water plane" | "cloud plane" | "ground plane" => None,
+            n if create && !n.ends_with("plopup") && !n.ends_with("options") => Some(true),
+            _ => None,
+        }
+    }
+
+    /// The sun / moon button shows the other picture while it is held under the pointer
+    /// (real/sb1 s2, s3).
+    fn wait_look(&mut self) {
+        // A button that acts only when let go on it looks at rest while the pointer is off it
+        // (Edit Material: real/bt1 s14, s15).
+        if let Some(h) = self.press_wait.filter(|&h| self.waits_release(h) == Some(false)) {
+            let (x, y) = self.ws_cursor();
+            let p = &self.ws.palettes[h.0];
+            let on = p.rect(h.1).contains(x - p.x, y - p.y).then_some(h);
+            if self.ws.hover != on {
+                self.ws.hover = on;
+                if let Some(w) = &self.window {
+                    w.request_redraw();
+                }
+            }
+        }
+        let Some(sun) = self.sky_state.pal.as_ref().map(|p| p.sun[1]) else { return };
+        let (x, y) = self.ws_cursor();
+        let on = self.press_wait.is_some_and(|h| {
+            let p = &self.ws.palettes[h.0];
+            p.ui.elements.get(h.1).is_some_and(|e| e.name == "sun / moon") && p.rect(h.1).contains(x - p.x, y - p.y)
+        });
+        let pic = if (sun > 0.0) != on { "day" } else { "night" };
+        for e in self.ws.palettes.iter_mut().flat_map(|p| p.ui.elements.iter_mut()).filter(|e| e.name == "sun / moon") {
+            e.states = vec![pic.to_string()];
+            e.rest = Some(pic.to_string());
+        }
+    }
+
+    /// What the marker pen makes of an event; false: not one of its own.
+    fn marker_event(&mut self, ev: &WindowEvent) -> bool {
+        if let WindowEvent::CursorMoved { position, .. } = ev {
+            self.cursor = (position.x, position.y);
+        }
+        let (x, y) = self.ws_cursor();
+        let Some(m) = self.ws.marker.as_mut() else { return false };
+        let mut keep = true;
+        let shown = match ev {
+            WindowEvent::CursorMoved { .. } => m.motion(x, y),
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
+                if *state == ElementState::Pressed {
+                    keep = m.press(x, y);
+                } else if !m.lift() {
+                    return false;
+                }
+                true
+            }
+            WindowEvent::MouseInput { state, button: MouseButton::Right, .. } => {
+                m.palette(*state == ElementState::Pressed, x, y);
+                true
+            }
+            WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. } => false,
+            WindowEvent::CloseRequested => {
+                keep = false;
+                true
+            }
+            WindowEvent::Resized(_) => {
+                self.ws.marker = None;
+                return false;
+            }
+            _ => return false,
+        };
+        if !keep {
+            self.ws.marker = None;
+        }
+        if let (true, Some(w)) = (shown, &self.window) {
+            w.request_redraw();
+        }
+        true
+    }
+
+    /// Ctrl+Alt and a digit.
+    fn paper_key(&mut self, c: &str) -> bool {
+        let k = c.parse::<usize>().ok().filter(|k| (1..=9).contains(k) && !reborn_core::envflag::flag("REBORN_NOSTRIPTOOLS"));
+        k.is_some_and(|k| self.set_paper(strip::PAPERS[k - 1]))
+    }
+
+    /// The button let go of a button that waited for it.
+    fn release_wait(&mut self) {
+        let Some(h) = self.press_wait.take() else { return };
+        self.wait_look();
+        let (x, y) = self.ws_cursor();
+        let p = &self.ws.palettes[h.0];
+        if h.1 < p.ui.elements.len() && (self.waits_release(h) == Some(true) || p.rect(h.1).contains(x - p.x, y - p.y)) {
+            self.palette_click(h.0, h.1, x, y);
+            self.ws.help_under = true;
+        }
+    }
+}
+
+/// One of the things Tab walks through (`App::tab_list`).
+#[derive(Clone, Copy)]
+enum TabItem {
+    Object(usize),
+    Light(usize),
+    Path(usize),
+    Camera,
 }
 
 /// Where the Motion Lab's "fit in view" aims (Bryce 0x460c60): the middle of the box round every
@@ -11569,13 +16186,24 @@ impl App {
 /// Director's View: Bryce counts its Camera at (-10, 3, 10) only). Lights other than the sun
 /// count in Bryce but are left out here: their box was not read (no capture scene has one).
 fn lab_fit_centre(scene: &reborn_core::scene::Scene, cam: &reborn_core::scene::Camera) -> Vec3 {
+    let (lo, hi) = fit_box(scene, Some(cam), None).unwrap_or_default();
+    let c = (lo + hi) * 0.5;
+    if reborn_core::envflag::flag("REBORN_TR_FITDEBUG") {
+        eprintln!("lab fit box {lo:?} {hi:?} centre {c:?} cam {:?} -> {:?}", cam.position, cam.target);
+    }
+    c
+}
+
+/// The box round every object's box (0x56f680): the scene's, or only the objects and lights named
+/// in `only`; the camera's six points too when one is given.
+fn fit_box(scene: &reborn_core::scene::Scene, cam: Option<&reborn_core::scene::Camera>, only: Option<(&[usize], &[usize])>) -> Option<(Vec3, Vec3)> {
     let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
     let mut add = |p: Vec3| {
         lo = lo.min(p);
         hi = hi.max(p);
     };
     use reborn_core::scene::Shape;
-    for (i, o) in scene.objects.iter().enumerate() {
+    for (i, o) in scene.objects.iter().enumerate().filter(|(i, _)| only.map_or(true, |(s, _)| s.contains(i))) {
         let (m, t) = o.xform.as_ref().map_or((Mat3::IDENTITY, Vec3::ZERO), |x| (x.to_local.inverse(), x.origin));
         let mut cube = |a: Vec3, b: Vec3| {
             for c in 0..8 {
@@ -11600,6 +16228,9 @@ fn lab_fit_centre(scene: &reborn_core::scene::Scene, cam: &reborn_core::scene::C
             Shape::Cube { min, max } if min.x <= -1000.0 => cube(Vec3::new(-5.0, min.y, -5.0), Vec3::new(5.0, max.y, 5.0)),
             // A terrain: its whole unit box, not its heights (lighttut Terrain 1 up to y 4.02).
             Shape::Terrain(_) => cube(Vec3::splat(-0.5), Vec3::splat(0.5)),
+            // A mesh: the bounds its record holds, a little wider than its points (real/pv4: Mesh 2
+            // from y 0.2174 to 8.1214, its points from 0.2949 to 8.0439).
+            Shape::Mesh(k) if k.rec_bounds.is_some() => k.rec_bounds.iter().for_each(|b| cube(b.0, b.1)),
             Shape::Sphere { center, radius } => {
                 let half = Vec3::new(m.row(0).length(), m.row(1).length(), m.row(2).length()) * *radius;
                 add(m * *center + t - half);
@@ -11625,7 +16256,7 @@ fn lab_fit_centre(scene: &reborn_core::scene::Scene, cam: &reborn_core::scene::C
     // Group boxes too: real calypso's fit loop (0x460eac) takes Groups 6, 7 and 8 (box function
     // 0x5500d0), whose 1% pad sets the box's bottom (y -10.523 against the lights' -10.306).
     // REBORN_TR_FITNOGROUP: groups left out, as before.
-    if !reborn_core::envflag::flag("REBORN_TR_FITNOGROUP") {
+    if only.is_none() && !reborn_core::envflag::flag("REBORN_TR_FITNOGROUP") {
         let n = scene.wire_only.len();
         for o in &scene.wire_only[n.saturating_sub(scene.group_boxes)..] {
             if let (Some(x), Shape::Cube { min, max }) = (&o.xform, &o.shape) {
@@ -11647,7 +16278,7 @@ fn lab_fit_centre(scene: &reborn_core::scene::Scene, cam: &reborn_core::scene::C
     // REBORN_LIGHTPTS_CONEONLY: cone lights only, as before.
     if !reborn_core::envflag::flag("REBORN_TR_FITNOLIGHT") {
         let all = !reborn_core::envflag::flag("REBORN_LIGHTPTS_CONEONLY");
-        for l in &scene.lights {
+        for l in scene.lights.iter().enumerate().filter(|(k, _)| only.map_or(true, |(_, s)| s.contains(k))).map(|(_, l)| l) {
             // Each light's box points from its record frame (wire::light_record).
             let (mw, c) = reborn_core::wire::light_record(l);
             use reborn_core::scene::LightKind;
@@ -11660,22 +16291,22 @@ fn lab_fit_centre(scene: &reborn_core::scene::Scene, cam: &reborn_core::scene::C
             };
             p.into_iter().for_each(&mut add);
         }
-        scene.light_fit.iter().for_each(|p| add(*p));
+        if only.is_none() {
+            scene.light_fit.iter().for_each(|p| add(*p));
+        }
     }
-    let fwd = (cam.target - cam.position).normalize_or_zero();
-    let right = cam.up.unwrap_or(Vec3::Y).cross(fwd).normalize_or_zero();
-    let up = fwd.cross(right);
-    for c in 0..4 {
-        let s = |k: i32| if c & k == 0 { -1.0 } else { 1.0 };
-        add(cam.position + right * s(1) + up * s(2) + fwd);
+    if let Some(cam) = cam {
+        let fwd = (cam.target - cam.position).normalize_or_zero();
+        let right = cam.up.unwrap_or(Vec3::Y).cross(fwd).normalize_or_zero();
+        let up = fwd.cross(right);
+        for c in 0..4 {
+            let s = |k: i32| if c & k == 0 { -1.0 } else { 1.0 };
+            add(cam.position + right * s(1) + up * s(2) + fwd);
+        }
+        add(cam.position - fwd);
+        add(cam.position + fwd * 2.0);
     }
-    add(cam.position - fwd);
-    add(cam.position + fwd * 2.0);
-    let c = (lo + hi) * 0.5;
-    if reborn_core::envflag::flag("REBORN_TR_FITDEBUG") {
-        eprintln!("lab fit box {lo:?} {hi:?} centre {c:?} cam {:?} -> {:?}", cam.position, cam.target);
-    }
-    c
+    (lo.x <= hi.x).then_some((lo, hi))
 }
 /// The C library's rand() as the original's runtime has it (seed 1; seed = seed * 214013 +
 /// 2531011; the result bits 16..30), whose first value is the 41 seen in the original's first
@@ -11691,9 +16322,53 @@ fn msvc_rand() -> u32 {
 /// same reading at start. REBORN_RNG_SEED fixes it (5822586 replays real/matrng's session).
 static RNG_SEED: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
 
+/// The session generator's next number, as 0 to 1 (0x514b80: CMath::gs() by CMath::rscale()).
+fn session_unit(bryce: &std::path::Path) -> Option<f32> {
+    Some((session_step(bryce)? as f64 / 4_294_967_296.0) as f32)
+}
+
+/// Its next state itself.
+fn session_step(bryce: &std::path::Path) -> Option<u32> {
+    AXIOM.with(|a| {
+        let mut a = a.borrow_mut();
+        if a.is_none() {
+            *a = reborn_core::axiom_rng::AxiomRng::from_dll(&bryce.join("Axiom.dll"), *RNG_SEED.get_or_init(time_get_time));
+        }
+        Some(a.as_mut()?.step())
+    })
+}
+
+/// The same, or without the original's generator numbers from the C library's.
+pub fn axiom_step(bryce: &std::path::Path) -> u32 {
+    session_step(bryce).unwrap_or_else(|| msvc_rand() << 17 ^ msvc_rand() << 7 ^ msvc_rand())
+}
+
+/// A new terrain as the original makes one (0x555800), for a box 1 x 1 x 1.
+fn new_terrain_shape() -> reborn_core::scene::Shape {
+    let h = reborn_core::terrain::HeightField::bryce_new(&mut msvc_rand);
+    let field = reborn_core::terrain::HeightField { res: 128, h: h.iter().map(|&v| v as f32 / 65535.0).collect() };
+    let mut ts = reborn_core::scene::TerrainShape::new(field, Vec3::splat(-0.5), Vec3::ONE);
+    ts.clip = (-1e-5, 1.00001);
+    reborn_core::scene::Shape::Terrain(ts)
+}
+
 thread_local! {
     /// The session generator (Axiom's, see reborn_core::axiom_rng), made on first use.
     static AXIOM: std::cell::RefCell<Option<reborn_core::axiom_rng::AxiomRng>> = const { std::cell::RefCell::new(None) };
+}
+
+/// How long two clicks may lie apart to count as a double one.
+fn double_click_time() -> std::time::Duration {
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetDoubleClickTime() -> u32;
+        }
+        return std::time::Duration::from_millis(unsafe { GetDoubleClickTime() } as u64);
+    }
+    #[allow(unreachable_code)]
+    std::time::Duration::from_millis(500)
 }
 
 #[cfg(windows)]
@@ -11727,6 +16402,24 @@ fn find_bryce() -> Option<std::path::PathBuf> {
     tries.into_iter().find(|p| ok(p) && (p.join("Bryce 3D.exe").is_file() || p.join("Data").join("docwindow.dat").is_file()))
 }
 
+thread_local! {
+    /// The scene `scene_ready` just read, for `load_bytes` to take instead of reading it again.
+    static READY_SCENE: std::cell::Cell<Option<(Vec<u8>, reborn_core::br3::Import)>> = const { std::cell::Cell::new(None) };
+}
+
+/// Reads a scene file; a damaged one that trips the reader is an error like any other.
+fn read_scene(bytes: &[u8]) -> Result<reborn_core::br3::Import, String> {
+    std::panic::catch_unwind(|| reborn_core::br3::import(bytes.to_vec())).map_err(|_| "the file is damaged".to_string())?.map_err(|e| e.to_string())
+}
+
+/// Tells the user something went wrong: a message window, or a line in the log when headless.
+fn tell(text: &str) {
+    eprintln!("bryce-reborn: {}", text.replace("\n\n", ": "));
+    if std::env::var("REBORN_SNAPSHOT").is_err() {
+        message_box("Bryce Reborn", text);
+    }
+}
+
 /// A plain message window (a double-clicked program has no console to read).
 #[cfg(windows)]
 fn message_box(title: &str, text: &str) {
@@ -11741,6 +16434,23 @@ fn message_box(title: &str, text: &str) {
 
 #[cfg(not(windows))]
 fn message_box(_title: &str, _text: &str) {}
+
+/// A question with Yes and No. Where there are no message windows the answer is yes.
+#[cfg(windows)]
+fn ask(title: &str, text: &str) -> bool {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn MessageBoxW(hwnd: *mut std::ffi::c_void, text: *const u16, caption: *const u16, kind: u32) -> i32;
+    }
+    let w = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let (t, c) = (w(text), w(title));
+    unsafe { MessageBoxW(std::ptr::null_mut(), t.as_ptr(), c.as_ptr(), 0x24) == 6 }
+}
+
+#[cfg(not(windows))]
+fn ask(_title: &str, _text: &str) -> bool {
+    true
+}
 
 #[cfg(not(windows))]
 fn time_get_time() -> u32 {
@@ -11785,13 +16495,25 @@ fn main() {
         let p = Prefs::load();
         p.reopen_last.then_some(p.last_scene).flatten().filter(|s| std::path::Path::new(s).exists())
     });
+    // A scene left behind by a program that went down (`crash`).
+    let scene = if std::env::var_os("REBORN_SNAPSHOT").is_some() {
+        scene
+    } else {
+        crash::left()
+            .filter(|(p, name)| {
+                let n = std::path::Path::new(name).file_name().map_or_else(|| "a scene".into(), |n| n.to_string_lossy().into_owned());
+                ask("Bryce Reborn", &format!("Bryce Reborn did not close properly last time.\n\nOpen the copy it kept of {n}?\n\nIt stays in\n{}", p.display()))
+            })
+            .map(|(p, _)| p.display().to_string())
+            .or(scene)
+    };
     // REBORN_SCREEN=WxH: the screen size (snapshots default to 1024×768, the reference captures' size).
     if let Some((w, h)) = std::env::var("REBORN_SCREEN").ok().and_then(|v| v.split_once('x').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))) {
         set_layout(Some((w, h)), None);
     }
     // Headless check: REBORN_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("REBORN_SNAPSHOT") {
-        let mut app = App { time_edits: Default::default(), file_pose: None, timed: false, aa_set: false, ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_lights: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, director: false, camera_hidden: false, camera_family: None, path_lines: Vec::new(), sel_path: None, path_base: 0, merged_paths: Vec::new(), other_cam: None, hires: None, hires_rx: None, hires_gen: 0, hires_want: (0, 0), hires_due: None, cam_zone: 0, cam_raw: (0.0, 0.0), cam_raw_seen: false, abs_pointer: false, cam_prewarp: None, tab_cursor: 0, alt_vcr: false, light_pos: Vec::new(), light_file: Vec::new(), solo: None, popup_sub: None, plane_hold: None, plane_menu_icon: None, made: Vec::new(), marquee: None, marquee_xor: false, drag_depth: None, info_hold: None, bitmap: None, stale: false, sun_link: None, cam_anchor: None, view_cams: Vec::new(), info_base: None, camera_name: "Camera".into(), auto_key: true, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, more_lights: Vec::new(), dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, play_mode: 0, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), file_chains: Vec::new(), box_chains: Vec::new(), ungrouped: Vec::new(), motion_cache: Default::default(), group_names: Default::default(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, family_nums: Default::default(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, node_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+        let mut app = App { pict_list: Vec::new(), lib_mat: None, def_mat: None, aside: Default::default(), bare_press: false, key_things: 0, cam_at: 0.0, camera_fov: None, path_chains: Default::default(), light_chains: Default::default(), lab_cleared: Default::default(), type_hold: None, chic_since: None, disperse: None, disperse_from: None, fly_button: false, pic_zoom: None, left_down: false, chic_wait: None, sky_state: Default::default(), film_clock: None, film_stop: None, sel_first: None, fresh: Default::default(), more_paths: Vec::new(), placed: false, motion_keys: Default::default(), awake: true, light_paths: Default::default(), group_on: Default::default(), group_words: Default::default(), added_blocks: Default::default(), group_blocks: Default::default(), group_hung: Default::default(), doc_no: 0, stood_cache: Default::default(), tex_at: (0, Vec::new()), file_info: (0, 0), time_edits: Default::default(), file_pose: None, timed: false, aa_set: false, ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Default::default(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, view_dots: Default::default(), saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_modes: [3, 3], camera_tracks: false, director: false, camera_hidden: false, camera_family: None, path_lines: Vec::new(), sel_path: None, sel_cam: false, dlg_pick: false, dlg_at: None, path_base: 0, merged_paths: Vec::new(), other_cam: None, hires: None, hires_rx: None, hires_gen: 0, hires_want: (0, 0), hires_due: None, cam_zone: 0, cam_raw: (0.0, 0.0), cam_raw_seen: false, fov_step: None, cam_edits: Vec::new(), cam_known: [None, None], file_view_ptrs: [None; 2], cam_mode_file: [0; 2], cam_checks: Default::default(), abs_pointer: false, cam_prewarp: None, tab_cursor: 0, alt_vcr: false, light_pos: Vec::new(), light_file: Vec::new(), solo: None, popup_sub: None, plane_hold: None, view_hold: None, key_shown: None, loaded_at: 0, cam_click: None, plane_menu_icon: None, made: Vec::new(), marquee: None, marquee_xor: false, marquee_keep: false, drag_depth: None, info_hold: None, bitmap: None, stale: false, sun_link: None, cam_anchor: None, view_cams: Vec::new(), info_base: None, camera_name: "Camera".into(), auto_key: true, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), light_la: Default::default(), file_links: Vec::new(), file_light_links: Default::default(), file_camera_link: Default::default(), file_light_blocks: Vec::new(), file_camera_ptr: None, link_names: Default::default(), seen: None, lightlab: None, sel_light: None, more_lights: Vec::new(), dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, tool_drag: false, cam_held: false, edited: false, key_keep: None, cutting: false, movie_to: None, movie: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), popup_row: None, opts: Opts::default(), aset_vals: [[0.0; 4]; 3], aset_mode: 0, aset_scale: false, guide_hold: None, time_dots: Default::default(), scrub_acc: 0, cue_amount: 0.5, cue_plain: false, cue_from: 0, press_wait: None, frame_hold: None, past_end: false, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, play_mode: 0, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), file_chains: Vec::new(), box_chains: Vec::new(), ungrouped: Vec::new(), motion_cache: Default::default(), group_names: Default::default(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, family_nums: Default::default(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, node_drag: None, edit_acc: 0, edit_press: Default::default(), rides: Default::default(), stretch: Default::default(), image_mode: 0, patch: Default::default(), hires_crop: None, nano_stale: None, pointers: Default::default(), space: false, space_tool: None, aim: None, back_color: None, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
         app.render_doc();
         // REBORN_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
         if let Ok(script) = std::env::var("REBORN_SCRIPT") {
@@ -11813,6 +16535,21 @@ fn main() {
                                 eprintln!("OBJ grid {} box {:?} {:?} clip {:?} mirror {} sum {} hash {:x}", t.field.res, t.min, t.size, t.clip, t.mirror, t.field.h.iter().map(|&v| v as f64).sum::<f64>(), t.field.h.iter().fold(0u64, |a, v| a.wrapping_mul(1099511628211) ^ v.to_bits() as u64));
                             }
                             eprintln!("OBJ {i} {} shape {:?} xf {:?} tex {:?} diff {:.3} trans {:.3} bflags {:x} vol {} trans_tex {} amb_tex {} tcol_tex {} val {:?} cmix {} amix {}", o.name, std::mem::discriminant(&o.shape), o.xform.map(|x| (x.origin, x.to_local)), std::mem::discriminant(&m.texture), m.diffuse, m.transparency, m.bflags, m.volume.is_some(), m.trans_tex.is_some(), m.ambient_tex.is_some(), m.trans_col_tex.is_some(), [m.diff_val.is_some(), m.amb_val.is_some(), m.spec_val.is_some(), m.refl_val.is_some()], m.colour_mix.is_some(), m.alt_mix.is_some());
+                            }
+                            for (i, l) in sc.lights.iter().enumerate() {
+                                eprintln!("BOX light {i} {} at {:?} moved {:?} hidden {}", l.name, reborn_core::wire::light_record(l), l.moved, l.wire_hidden);
+                                eprintln!("LIGHT {} {:?}", l.name, (l.position, l.color, l.intensity, l.cone, l.parallel, l.softness, l.falloff, l.no_shadow, l.visible, l.apex, l.edge, l.off));
+                            }
+                            for o in &sc.objects {
+                                let m = &o.material;
+                                let sp = |t: &Option<reborn_core::material::TexRef>| t.as_ref().map(|t| (t.2.a, t.2.b, t.2.param));
+                                if let Some(v) = &m.volume {
+                                    eprintln!("VOLUME {} {:?} csg {:?} hi {:?} mat {:?}", o.name, (v.base, v.color, v.color_fade, v.exact, sp(&v.density_tex), sp(&v.color_tex)), o.csg, o.xform.and_then(|x| x.hi), (m.ambient, m.diffuse, m.specular, m.transparency, m.bflags, m.trans_color, m.interior, m.ior));
+                                }
+                                eprintln!("MATERIAL {} {:?} {:?} csg {:?} box {} {} hi {:?}", o.name, (m.ambient, m.ambient_color, m.specular, m.shininess, m.spec_exp, m.specular_color, m.reflection, m.fresnel), (m.trans_color, m.interior, m.ior, m.ior_raw, m.metallic, m.min_reflect, m.bump.is_some()), o.csg, o.light_box, m.cut_owner_positive, o.xform.and_then(|x| x.hi));
+                            }
+                            for (i, b) in sc.wire_only.iter().enumerate() {
+                                eprintln!("BOX {i} {} xf {:?}", b.name, b.xform.map(|x| (x.origin, x.to_local.inverse())));
                             }
                         }
                     }
@@ -11849,6 +16586,18 @@ fn main() {
                         if matches!(what.as_str(), "click" | "down" | "rclick") {
                             app.handle_event(win, WindowEvent::MouseInput { device_id: id, state: ElementState::Pressed, button });
                         }
+                        if what == "down" {
+                            // Held on, whatever waits for that has come.
+                            if let Some((name, _, x, y)) = app.plane_hold.take() {
+                                app.plane_menu_icon = app.ws.pressed;
+                                app.plane_menu(&name, x, y);
+                            }
+                            app.type_menu();
+                        }
+                        if what == "up" {
+                            // A press and a release of their own: the button was held a while.
+                            app.chic_since = app.chic_since.and_then(|t| t.checked_sub(std::time::Duration::from_secs(1)));
+                        }
                         if matches!(what.as_str(), "click" | "up" | "rclick") {
                             app.handle_event(win, WindowEvent::MouseInput { device_id: id, state: ElementState::Released, button });
                         }
@@ -11873,7 +16622,12 @@ fn main() {
                     "trclick" if nums.len() == 2 && app.timeroom.is_some() => {
                         let tracks = app.tr_tracks();
                         let (sel, dur) = (app.selected, app.anim[0] as f64);
+                        if app.lab_up() && app.lab_press(nums[0], nums[1]) {
+                            app.lab_release();
+                            continue;
+                        }
                         let a = app.timeroom.as_mut().unwrap().press(nums[0], nums[1], &tracks, sel, dur, false);
+                        app.lab_release();
                         app.timeroom.as_mut().unwrap().release();
                         app.tr_action(a);
                     }
@@ -11881,6 +16635,9 @@ fn main() {
                     "trdown" if nums.len() == 2 && app.timeroom.is_some() => {
                         let tracks = app.tr_tracks();
                         let (sel, dur) = (app.selected, app.anim[0] as f64);
+                        if app.lab_up() && app.lab_press(nums[0], nums[1]) {
+                            continue;
+                        }
                         let a = app.timeroom.as_mut().unwrap().press(nums[0], nums[1], &tracks, sel, dur, false);
                         if matches!(a, timeroom::TrAction::Redraw | timeroom::TrAction::None) {
                             app.tr_action(a);
@@ -11898,6 +16655,12 @@ fn main() {
                     // trmove:x,y: the cursor at lab coordinates (hover highlights).
                     "trmove" if nums.len() == 2 && app.timeroom.is_some() => {
                         app.timeroom.as_mut().unwrap().hover(nums[0], nums[1]);
+                    }
+                    // crash: a fault inside the guard (`survives`), to try what follows it.
+                    "crash" => {
+                        crash::watch();
+                        let on = app.survives(|_| panic!("a fault made on purpose"));
+                        eprintln!("bryce-reborn: goes on {on}");
                     }
                     "undo" => app.undo(),
                     "redo" => app.redo(),
@@ -11935,6 +16698,26 @@ fn main() {
                         // cursor:x,y — the pointer in workspace pixels (hover looks, popup placement).
                         SCRIPT_CURSOR.with(|c| c.set(Some((nums[0], nums[1]))));
                     }
+                    // formkey:<character, tab, back, enter, left, right, home, end or delete> - typing in
+                    // the dialog's box.
+                    "formkey" => {
+                        if let Some((_, f)) = app.form.as_mut() {
+                            let r = match arg {
+                                "tab" => f.key(numbox::DlgKey::Tab),
+                                "enter" => f.key(numbox::DlgKey::Enter),
+                                "back" => f.key(numbox::DlgKey::Edit(numbox::EditKey::Back)),
+                                "left" => f.key(numbox::DlgKey::Edit(numbox::EditKey::Left)),
+                                "right" => f.key(numbox::DlgKey::Edit(numbox::EditKey::Right)),
+                                "home" => f.key(numbox::DlgKey::Edit(numbox::EditKey::Home)),
+                                "end" => f.key(numbox::DlgKey::Edit(numbox::EditKey::End)),
+                                "delete" => f.key(numbox::DlgKey::Edit(numbox::EditKey::Delete)),
+                                "up" => f.key(numbox::DlgKey::Edit(numbox::EditKey::Up)),
+                                "down" => f.key(numbox::DlgKey::Edit(numbox::EditKey::Down)),
+                                _ => f.key(numbox::DlgKey::text(arg)),
+                            };
+                            app.lab_result(r);
+                        }
+                    }
                     "formclick" => {
                         // formclick:<element name> — a preset button.
                         if let Some((_, f)) = app.form.as_mut() {
@@ -11954,20 +16737,22 @@ fn main() {
                     }
                     "flyangle" => {
                         // flyangle:<degrees> — where a running flyaround has got to.
-                        if let Some((t, _)) = app.flyaround {
-                            app.flyaround = Some((t, arg.parse::<f32>().unwrap_or(0.0).to_radians()));
+                        if let Some(f) = &mut app.flyaround {
+                            f.yaw = arg.parse::<f32>().unwrap_or(0.0).to_radians();
                             app.update_doc();
                         }
                     }
-                    // pict2d — the Create palette's 2D Picture icon: the object and the Pictures
-                    // window, as the mouse handler does it.
-                    "pict2d" => {
-                        app.checkpoint();
-                        if app.create("2d pict") {
-                            app.command_core("e2dP");
-                            PICT_NEW.store(app.pictedit.is_some(), std::sync::atomic::Ordering::Relaxed);
+                    // flyend:<keep|> — Return or a click in a running flyaround.
+                    "flyend" => app.fly_end(arg == "keep"),
+                    // flytilt:<pixels>
+                    "flytilt" => {
+                        if let Some(f) = &mut app.flyaround {
+                            f.pitch += 0.01 * arg.parse::<f32>().unwrap_or(0.0);
+                            app.update_doc();
                         }
                     }
+                    // pict2d — the Create palette's 2D Picture icon.
+                    "pict2d" => app.new_picture(),
                     "click" => {
                         // click:<palette element name> — as a mouse click on that element.
                         // At the cursor set by cursor:x,y, else at (400, 300).
@@ -12094,22 +16879,18 @@ fn main() {
                     }
                     "lightlab" => app.open_lightlab(arg.parse().unwrap_or(0)),
                     "llset" => {
-                        // llset:<intensity|softness|falloff|texture gel|color>,<value or r g b>
+                        // llset:<intensity|softness|option|color>,<number, item or r g b>
                         if let (Some((n, v)), Some((_, lab))) = (arg.split_once(','), app.lightlab.as_mut()) {
                             let f: f32 = v.parse().unwrap_or(0.0);
                             match n {
-                                "intensity" => lab.set_intensity01(f / 100.0),
-                                "softness" => lab.set_softness(f / 100.0),
-                                "falloff" => {
-                                    lab.light.falloff = (f as u8).min(2);
-                                    lab.update_preview();
-                                }
-                                "texture gel" => lab.set_gel(2, Some(lightlab::texture_gel())),
+                                "intensity" => lab.set_knob(0, f as i32),
+                                "softness" => lab.set_knob(1, f as i32),
+                                // One of the options menu's items.
+                                "option" => lab.choose(v),
                                 "color" => {
                                     let c: Vec<f32> = v.split(' ').filter_map(|x| x.parse().ok()).collect();
                                     if c.len() == 3 {
-                                        lab.light.color = Vec3::new(c[0], c[1], c[2]) / 255.0;
-                                        lab.update_preview();
+                                        lab.set_colour(Vec3::new(c[0], c[1], c[2]) / 255.0);
                                     }
                                 }
                                 _ => {}
@@ -12120,7 +16901,8 @@ fn main() {
                     "labtray" => {
                         // labtray:<slot>,<edit|deep> — a tray's edit buttons.
                         if let (Some((k, how)), Some(l)) = (arg.split_once(','), app.matlab.as_mut()) {
-                            l.request = Some((k.parse().unwrap_or(0), how == "deep"));
+                            let k = k.parse().unwrap_or(0);
+                            if how == "deep" { l.request = Some(matlab::Ask::Deep(k)) } else { l.open_panel(k, (461, 42)) }
                         }
                         app.lab_request();
                     }
@@ -12128,7 +16910,7 @@ fn main() {
                         // labmenu:<map|name|preview|material>,<slot>,<item>
                         let p: Vec<&str> = arg.split(',').collect();
                         if let (3, Some(l)) = (p.len(), app.matlab.as_mut()) {
-                            l.choose(p[0], p[1].parse().unwrap_or(0), p[2].parse().unwrap_or(0));
+                            l.choose_nth(p[0], p[1].parse().unwrap_or(0), p[2].parse().unwrap_or(0));
                         }
                     }
                     "labtype" if nums.len() == 2 => {
@@ -12150,7 +16932,7 @@ fn main() {
                     }
                     "perename" => {
                         if let Some(pe) = app.pictedit.as_mut() {
-                            pe.type_name(arg);
+                            pe.rename(arg);
                         }
                     }
                     "qtclick" => {
@@ -12162,9 +16944,9 @@ fn main() {
                     "qttype" => {
                         if let Some((_, q)) = app.qtex.as_mut() {
                             for ch in arg.chars() {
-                                q.key(&ch.to_string(), false, false);
+                                q.key(numbox::DlgKey::text(&ch.to_string()));
                             }
-                            let r = q.key("", true, false);
+                            let r = q.key(numbox::DlgKey::Enter);
                             app.qtex_result(r);
                         }
                     }
@@ -12249,10 +17031,18 @@ fn main() {
                         let (name, v) = arg.rsplit_once(',').unwrap_or((arg, "0"));
                         let (dx, dy) = v.split_once('/').map_or((v.parse().unwrap_or(0), 0), |(a, b)| (a.parse().unwrap_or(0), b.parse().unwrap_or(0)));
                         app.drag_sky(name, dx, dy);
+                        app.end_sky_drag(name);
                     }
                     "attrs" => app.open_attrs(),
                     // alt: Alt held from here on (the look of the edit tools only).
                     "alt" => app.ws.alt = true,
+                    // altkey:1 / altkey:0: Alt pressed, let go.
+                    "altkey" => {
+                        use winit::keyboard::ModifiersState as M;
+                        // altkey:ctrl / altkey:shift: those instead.
+                        let m = match arg { "1" => M::ALT, "ctrl" => M::CONTROL, "shift" => M::SHIFT, "ctrlalt" => M::CONTROL | M::ALT, "ctrlshift" => M::CONTROL | M::SHIFT, "altshift" => M::ALT | M::SHIFT, _ => M::default() };
+                        app.handle_event(WindowId::dummy(), WindowEvent::ModifiersChanged(m.into()));
+                    }
                     // familypick:<0..24>, familyok: choose in the open Family dialog and accept.
                     "familypick" => {
                         if let Some((f, _, _)) = app.family.as_mut() {
@@ -12392,12 +17182,54 @@ fn main() {
                         app.stale = false;
                         app.update_doc();
                     }
+                    "esc" if app.back_color.is_some() => app.back_color_result(colordlg::ColorResult::Cancel),
+                    "esc" if app.ws.marker.is_some() => {
+                        app.ws.marker = None;
+                        app.refresh();
+                    }
                     "esc" => app.toggle_render(),
+                    "filmstop" => app.film_stop = nums.first().map(|&n| n as usize),
+                    // type:<[ctrl+][shift+][alt+]key> — a key pressed and let go as at the keyboard,
+                    // to whatever takes keys now: a character, or Escape, Return, Tab, BackSpace,
+                    // Delete, Left, ... (the X names, as in the captures of the original).
+                    "type" => app.type_key(arg),
                     // plainkey:<character> — a plain key in the main window (plus for "+").
                     "plainkey" => {
                         app.plain_key(if arg == "plus" { "+" } else { arg });
                     }
+                    "ctrlkey" => {
+                        app.control_key(arg);
+                    }
+                    "return" => app.ws.info = Vec::new(),
+                    // namedkey:<left, right, up, down, pageup, pagedown, delete, back, tab> — the key
+                    // in the main window, with the modifiers of altkey.
+                    "namedkey" => {
+                        use winit::keyboard::NamedKey as N;
+                        let k = match arg { "left" => N::ArrowLeft, "right" => N::ArrowRight, "up" => N::ArrowUp, "down" => N::ArrowDown, "pageup" => N::PageUp, "pagedown" => N::PageDown, "delete" => N::Delete, "back" => N::Backspace, _ => N::Tab };
+                        if k == N::Tab {
+                            app.tab_select(app.modifiers.shift_key());
+                        } else {
+                            app.nudge_key(&k);
+                        }
+                    }
+                    // snap:<file.ppm>: the screen as it stands, the script going on after it.
+                    "snap" => {
+                        app.pictures_hover();
+                        let mut ppm = format!("P6\n{} {}\n255\n", ws_w(), ws_h()).into_bytes();
+                        app.frame().iter().for_each(|p| ppm.extend_from_slice(&p[..3]));
+                        if let Err(e) = std::fs::write(arg, ppm) {
+                            eprintln!("bryce-reborn: {arg}: {e}");
+                        }
+                    }
+                    // space:1 / space:0 — Space held, let go.
+                    "space" => app.space_key(arg == "1"),
+                    // pointer:x,y — the number of the pointer shown there (0 the arrow).
+                    "pointer" if nums.len() == 2 => eprintln!("bryce-reborn: pointer {} {} {}", nums[0], nums[1], app.pointer_for(nums[0], nums[1])),
                     // viewkey:<0 camera, 1 top, 6 right, 3 front, 7 director> — a view key.
+                    // paperkey:<1..9> — Ctrl+Alt and the digit.
+                    "paperkey" => {
+                        app.paper_key(arg);
+                    }
                     "viewkey" => app.view_key(nums.first().copied().unwrap_or(0) as usize),
                     // tabsel / shifttabsel — the Tab key in the main window.
                     "tabsel" => {
@@ -12424,6 +17256,14 @@ fn main() {
                     }
                     _ => eprintln!("bryce-reborn: unknown script step {cmd}"),
                 }
+                // An animation being rendered is waited for.
+                while app.movie_step() {
+                    // filmstop:<n> before the film: Escape once n frames are done.
+                    if app.movie.as_ref().is_some_and(|m| m.rx.is_some() && Some(m.frame - m.first) == app.film_stop) {
+                        app.movie_end(None);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
             }
         }
         let frame = app.frame();
@@ -12435,8 +17275,9 @@ fn main() {
         return;
     }
     let el = EventLoop::new().expect("event loop");
+    crash::watch();
     PROXY.set(std::sync::Mutex::new(el.create_proxy())).ok();
-    let mut app = App { time_edits: Default::default(), file_pose: None, timed: false, aa_set: false, ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Vec::new(), clip_lights: Vec::new(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, saved_view: None, saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_mode: 3, camera_tracks: false, director: false, camera_hidden: false, camera_family: None, path_lines: Vec::new(), sel_path: None, path_base: 0, merged_paths: Vec::new(), other_cam: None, hires: None, hires_rx: None, hires_gen: 0, hires_want: (0, 0), hires_due: None, cam_zone: 0, cam_raw: (0.0, 0.0), cam_raw_seen: false, abs_pointer: false, cam_prewarp: None, tab_cursor: 0, alt_vcr: false, light_pos: Vec::new(), light_file: Vec::new(), solo: None, popup_sub: None, plane_hold: None, plane_menu_icon: None, made: Vec::new(), marquee: None, marquee_xor: false, drag_depth: None, info_hold: None, bitmap: None, stale: false, sun_link: None, cam_anchor: None, view_cams: Vec::new(), info_base: None, camera_name: "Camera".into(), auto_key: true, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), lightlab: None, sel_light: None, more_lights: Vec::new(), dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), opts: Opts::default(), aset_vals: [0.0; 3], aset_mode: 0, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, play_mode: 0, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), file_chains: Vec::new(), box_chains: Vec::new(), ungrouped: Vec::new(), motion_cache: Default::default(), group_names: Default::default(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, family_nums: Default::default(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, node_drag: None, edit_acc: 0, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+    let mut app = App { pict_list: Vec::new(), lib_mat: None, def_mat: None, aside: Default::default(), bare_press: false, key_things: 0, cam_at: 0.0, camera_fov: None, path_chains: Default::default(), light_chains: Default::default(), lab_cleared: Default::default(), type_hold: None, chic_since: None, disperse: None, disperse_from: None, fly_button: false, pic_zoom: None, left_down: false, chic_wait: None, sky_state: Default::default(), film_clock: None, film_stop: None, sel_first: None, fresh: Default::default(), more_paths: Vec::new(), placed: false, motion_keys: Default::default(), awake: true, light_paths: Default::default(), group_on: Default::default(), group_words: Default::default(), added_blocks: Default::default(), group_blocks: Default::default(), group_hung: Default::default(), doc_no: 0, stood_cache: Default::default(), tex_at: (0, Vec::new()), file_info: (0, 0), time_edits: Default::default(), file_pose: None, timed: false, aa_set: false, ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Default::default(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, view_dots: Default::default(), saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_modes: [3, 3], camera_tracks: false, director: false, camera_hidden: false, camera_family: None, path_lines: Vec::new(), sel_path: None, sel_cam: false, dlg_pick: false, dlg_at: None, path_base: 0, merged_paths: Vec::new(), other_cam: None, hires: None, hires_rx: None, hires_gen: 0, hires_want: (0, 0), hires_due: None, cam_zone: 0, cam_raw: (0.0, 0.0), cam_raw_seen: false, fov_step: None, cam_edits: Vec::new(), cam_known: [None, None], file_view_ptrs: [None; 2], cam_mode_file: [0; 2], cam_checks: Default::default(), abs_pointer: false, cam_prewarp: None, tab_cursor: 0, alt_vcr: false, light_pos: Vec::new(), light_file: Vec::new(), solo: None, popup_sub: None, plane_hold: None, view_hold: None, key_shown: None, loaded_at: 0, cam_click: None, plane_menu_icon: None, made: Vec::new(), marquee: None, marquee_xor: false, marquee_keep: false, drag_depth: None, info_hold: None, bitmap: None, stale: false, sun_link: None, cam_anchor: None, view_cams: Vec::new(), info_base: None, camera_name: "Camera".into(), auto_key: true, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), light_la: Default::default(), file_links: Vec::new(), file_light_links: Default::default(), file_camera_link: Default::default(), file_light_blocks: Vec::new(), file_camera_ptr: None, link_names: Default::default(), seen: None, lightlab: None, sel_light: None, more_lights: Vec::new(), dte: None, dte_slot: None, qtex: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, tool_drag: false, cam_held: false, edited: false, key_keep: None, cutting: false, movie_to: None, movie: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), popup_row: None, opts: Opts::default(), aset_vals: [[0.0; 4]; 3], aset_mode: 0, aset_scale: false, guide_hold: None, time_dots: Default::default(), scrub_acc: 0, cue_amount: 0.5, cue_plain: false, cue_from: 0, press_wait: None, frame_hold: None, past_end: false, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, play_mode: 0, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), file_chains: Vec::new(), box_chains: Vec::new(), ungrouped: Vec::new(), motion_cache: Default::default(), group_names: Default::default(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, family_nums: Default::default(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, node_drag: None, edit_acc: 0, edit_press: Default::default(), rides: Default::default(), stretch: Default::default(), image_mode: 0, patch: Default::default(), hires_crop: None, nano_stale: None, pointers: Default::default(), space: false, space_tool: None, aim: None, back_color: None, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
     el.run_app(&mut app).expect("run");
 }
 
@@ -12456,8 +17297,38 @@ const RENDER_RES: [(usize, usize); 7] = [(1, 4), (1, 2), (1, 1), (3, 2), (2, 1),
 const RES_1X: usize = 2;
 
 /// Document Setup's size list (doc size0..21), top to bottom: Default, Max Recommended, Small,
-/// Square, Standard, then panorama, print and film formats at their usual aspect ratios.
-const DOC_PRESETS: [(f32, f32); 22] = [
+/// Square, Standard, then panorama, print and film formats, each its size and aspect ratio
+/// (0x470eec..0x4715ad). Without a size it is as wide as Max Recommended (`preset`).
+const DOC_PRESETS: [([f32; 2], [f32; 2]); 22] = [
+    ([480.0, 360.0], [4.0, 3.0]), ([0.0, 0.0], [0.0, 1.0]), ([320.0, 240.0], [4.0, 3.0]), ([0.0, 0.0], [1.0, 1.0]),
+    ([640.0, 480.0], [4.0, 3.0]), ([0.0, 0.0], [8.0, 3.0]), ([1248.0, 384.0], [13.0, 4.0]), ([612.0, 792.0], [17.0, 22.0]),
+    ([612.0, 1008.0], [17.0, 28.0]), ([595.0, 842.0], [0.7, 1.0]), ([768.0, 512.0], [3.0, 2.0]), ([0.0, 0.0], [3.0, 2.0]),
+    ([0.0, 0.0], [27.0, 20.0]), ([0.0, 0.0], [18.0, 13.0]), ([0.0, 0.0], [5.0, 3.0]), ([0.0, 0.0], [4.0, 3.0]),
+    ([0.0, 0.0], [8.0, 3.0]), ([0.0, 0.0], [3.0, 2.0]), ([0.0, 0.0], [11.0, 4.0]), ([0.0, 0.0], [10.0, 7.0]),
+    ([0.0, 0.0], [46.0, 21.0]), ([0.0, 0.0], [47.0, 20.0]),
+];
+
+/// Size and aspect ratio `k` of the list on a screen `sw` by `sh`: the largest leaves 160 px
+/// beside the document and 118 above and below it (0x470e99, 0x470e9f), its ratio cut to a whole
+/// number (0x470f7f). REBORN_DSET_OLDPRESETS: our own sizes, as before.
+fn preset(k: usize, sw: usize, sh: usize) -> Option<([f32; 2], [f32; 2])> {
+    if reborn_core::envflag::flag("REBORN_DSET_OLDPRESETS") {
+        let (w, h) = *OLD_PRESETS.get(k)?;
+        let g = gcd(w as usize, h as usize).max(1) as f32;
+        return Some(([w, h], [w / g, h / g]));
+    }
+    let (size, ratio) = *DOC_PRESETS.get(k)?;
+    let (w, h) = (sw.saturating_sub(160).max(1) as f32, sh.saturating_sub(118).max(1) as f32);
+    Some(if ratio[0] == 0.0 {
+        ([w, h], [(w / h).trunc(), 1.0])
+    } else if size[0] == 0.0 {
+        ([w, ((w * ratio[1] / ratio[0]) as f64 + 0.49).trunc().min(32000.0) as f32], ratio)
+    } else {
+        (size, ratio)
+    })
+}
+
+const OLD_PRESETS: [(f32, f32); 22] = [
     (640.0, 480.0), (800.0, 600.0), (320.0, 240.0), (480.0, 480.0), (640.0, 480.0), (960.0, 480.0), (1000.0, 400.0),
     (510.0, 660.0), (510.0, 840.0), (420.0, 594.0), (600.0, 400.0), (600.0, 400.0), (640.0, 480.0), (640.0, 480.0),
     (800.0, 480.0), (685.0, 500.0), (940.0, 400.0), (740.0, 400.0), (880.0, 400.0), (572.0, 400.0), (880.0, 400.0), (940.0, 400.0),
@@ -12598,8 +17469,12 @@ struct Opts {
     /// Spatial Optimization Off / Low / High; Perspective / 360 / Mask / Distance / Altitude.
     spatial: usize,
     render_kind: usize,
+    /// Fast Preview (the document's render flag 0x4000).
+    fast: bool,
     /// Resize, rotate, reposition: 0 object, 1 world, 2 camera space.
     space: [usize; 3],
+    /// The steps round shapes are drawn in: dragged, not selected, selected.
+    wire_res: [usize; 3],
     disperse: usize,
     sky_auto: bool,
     link_sun: bool,
@@ -12609,8 +17484,30 @@ struct Opts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Opts { nano_mode: 1, nano_auto: true, nano_view: 0, spatial: 0, render_kind: 0, space: [1; 3], disperse: 0, sky_auto: false, link_sun: true, stratus: false, cumulus: false }
+        Opts { nano_mode: 1, nano_auto: true, nano_view: 0, spatial: 0, render_kind: 0, fast: false, space: [1; 3], wire_res: [8, 32, 16], disperse: 0, sky_auto: false, link_sun: true, stratus: false, cumulus: false }
     }
+}
+
+/// One of the things a tool changes by itself: an object, a light or a whole group.
+#[derive(Clone, Copy)]
+struct EditUnit {
+    m: Mat3,
+    t: Vec3,
+    origin: Vec3,
+    /// Its box in its own frame, and in the world.
+    own: (Vec3, Vec3),
+    world: (Vec3, Vec3),
+}
+
+/// Where everything stood when a tool was pressed (`App::drag_tool`): each object, group box and
+/// light with the number of its unit.
+#[derive(Default)]
+struct EditPress {
+    at: (usize, usize, usize),
+    units: Vec<EditUnit>,
+    objs: Vec<(usize, Mat3, Vec3)>,
+    boxes: Vec<(Option<usize>, usize, Mat3, Vec3)>,
+    lights: Vec<(usize, Mat3, Vec3)>,
 }
 
 /// Native popup text size: helvetica 10.5 sets "Working Range High" 96 px wide as the real
@@ -12623,10 +17520,13 @@ const ASET_MODES: [&str; 3] = ["Current Time", "Working Range Low", "Working Ran
 /// A time as Animation Setup's hour / minute / second / frame fields and its frame number.
 /// Whole frames are truncated: real shows duck's 20.05 s at 15 fps as 20:00 / 300 and
 /// oldcanyon's 10.03 s at 24 fps as 10:00 / 240 (REBORN_ASET_ROUND rounds).
-fn aset_split(t: f32, fps: f32) -> ([f32; 4], f32) {
-    let n = if reborn_core::envflag::flag("REBORN_ASET_ROUND") { (t * fps).round() } else { (t * fps + 1e-3).floor() };
-    let s = (n / fps).floor();
-    ([(s / 3600.0).floor(), ((s / 60.0) % 60.0).floor(), s % 60.0, n - s * fps], n)
+fn aset_split(t: f64, fps: f64) -> ([f32; 4], f32) {
+    if reborn_core::envflag::flag("REBORN_ASET_ROUND") {
+        let n = (t * fps).round();
+        let s = (n / fps).floor();
+        return ([(s / 3600.0).floor() as f32, ((s / 60.0) % 60.0).floor() as f32, (s % 60.0) as f32, (n - s * fps) as f32], n as f32);
+    }
+    form::split_time(t, fps)
 }
 
 /// Popups in the native menu look (REBORN_POPUP_OLD: the earlier boxed list).

@@ -43,6 +43,11 @@ pub struct Sky {
     pub exact_fill: bool,
     /// Sky record colour at 392 (memory +0x1f0): the fill with flag 8, half of it otherwise.
     pub fill_c392: Vec3,
+    /// Sky record colour at 404 (memory +0x1fc): all there is to see of the sky with the
+    /// atmosphere off or without textures.
+    pub plain: Vec3,
+    /// Sky record colour at 280, the clouds'.
+    pub cloud_c280: Vec3,
     pub noise: Noise,
     /// Sky dome parameters read from a Bryce scene; when set, the dome uses Bryce's model.
     pub bryce: Option<BryceDome>,
@@ -110,12 +115,18 @@ impl Sky {
         let b = self.bryce.as_ref()?;
         let sun = if self.night > 0.0 { -self.sun_dir } else { self.sun_dir };
         let ex = ExactDome::new(b, sun, self.haze_color, self.sun_rec_a, self.sun_rec_b, (self.fog_height, self.fog_density_raw, self.fog_color));
-        let cl = self.exact_clouds.as_ref()?;
+        // The cloud colour counts without any clouds too (real/ch1 s10: duck, no clouds, given a
+        // cloud height colour). REBORN_FILL_CLOUDS: only with clouds, as before.
+        let cloud = match self.exact_clouds.as_ref() {
+            Some(c) => c.cloud_color,
+            None if crate::envflag::flag("REBORN_FILL_CLOUDS") => return None,
+            None => self.cloud_c280,
+        };
         let y = sun.y.clamp(-1.0, 1.0);
         let hue = (((255.0 + 150.0 * y) as i32).rem_euclid(255)) as f32 / 255.0;
         let hcol = hls(hue, 0.51, 1.0);
         let e = (-10.0 * y.abs()).exp();
-        let c520 = cl.cloud_color.lerp(hcol, e) * if -y < 0.125 { 1.0 + 3.0 * y } else { 0.625 };
+        let c520 = cloud.lerp(hcol, e) * if -y < 0.125 { 1.0 + 3.0 * y } else { 0.625 };
         let f = ((ex.c324 * 2.0 + ex.b + c520 + ex.a) * 0.2 + self.fill_c392) * 0.5;
         if crate::envflag::flag("REBORN_DOMEDEBUG") {
             eprintln!("fill non8: c324 {:?} b {:?} a {:?} c520 {c520:?} c392 {:?} -> {f:?}", ex.c324, ex.b, ex.a, self.fill_c392);
@@ -155,20 +166,12 @@ impl Sky {
     /// B = trunc(height·0.12f) (at most 11), state A + 6B. The x87 code multiplies by the f32
     /// constants, so 0.01 is 0.0099999998 and 20·20·0.01 lands just under 4 + 1.
     pub fn thumb_states(&self, count: impl Fn(&str) -> usize) -> Vec<(&'static str, usize)> {
+        if self.raw.is_none() { Vec::new() } else { Self::thumbs(self.env_values(), count) }
+    }
+
+    /// The thumbnails' states for the palette's integers (in the order of `env_values`).
+    pub fn thumbs([shadow, cover, height, fog, fog_h, haze]: [i64; 6], count: impl Fn(&str) -> usize) -> Vec<(&'static str, usize)> {
         const C01: f64 = 0.01f32 as f64;
-        let Some(r) = self.raw else { return Vec::new() };
-        let on = self.flags & 0x80 != 0;
-        let round = |x: f64| (x + 0.5) as i64;
-        let shadow = round(100.0 * (1.0 - self.diffuse_floor as f64));
-        let height = round(100.0 * ((r.level * 1024.0 - 5000.0) * 6.25e-6));
-        let cover = round(100.0 * (0.4 * r.cover));
-        let haze = if on {
-            let h = (r.haze * 0.2 * 100.0) as i64;
-            if h == 0 && r.haze > 0.0 { 1 } else { h }
-        } else {
-            0
-        };
-        let (fog, fog_h) = if on { (round(r.fog * 100.0), ((0.2 * r.fog_height).max(0.0).sqrt() * 100.0) as i64) } else { (0, 0) };
         let pick = |v: i64, n: usize| -> usize {
             let top = n.saturating_sub(1);
             let s = if v == 0 { 0 } else { ((v as f64 * top as f64 * C01 + 1.0) as i64).max(0) as usize };
@@ -1009,6 +1012,8 @@ impl Default for Sky {
             diffuse_floor: 0.0,
             exact_fill: false,
             fill_c392: Vec3::ZERO,
+            plain: Vec3::new(0.2, 0.2, 1.0),
+            cloud_c280: Vec3::ONE,
             noise: Noise::new(1999),
             bryce: None,
             night: 0.0,
@@ -1019,6 +1024,15 @@ impl Default for Sky {
 }
 
 impl Sky {
+    /// With Textures off the document's sky has its bit 0x800 (0x412a5f): one colour (0x5913fe),
+    /// no haze and no fog (0x594669) and no cloud shadows (0x59417e). Real duck: real/bt3.
+    /// REBORN_FLATSKY_OFF: as with textures, as before.
+    pub fn untextured(&mut self) {
+        if let Some(b) = self.bryce.as_mut().filter(|_| !crate::envflag::flag("REBORN_FLATSKY_OFF")) {
+            b.flags |= 0x800;
+        }
+    }
+
     /// Night for a sun under the horizon. `sun_dir` is the sun's own direction and `sun_color`
     /// its day colour on entry; true when night was set (the importer, and the app when Link Sun
     /// to View carries the sun under the horizon with the camera).
@@ -1074,6 +1088,9 @@ impl Sky {
             c = self.horizon * 0.8;
         }
         if let Some(b) = &self.bryce {
+            if b.flags & 0x800 != 0 {
+                return self.plain;
+            }
             let exact_ok = match std::env::var("REBORN_EXACTDOME").as_deref() {
                 Ok("all") => b.mode != SkyMode::AtmosphereOff,
                 Ok("withoff") => true,

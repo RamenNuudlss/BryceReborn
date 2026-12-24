@@ -1,84 +1,95 @@
-//! The Materials Lab (Objects ▸ Edit Material…). Its art and layout come from the user's own
-//! Data/materialcomposer.dat and colorpicker.dat at runtime; only the placement of the element
-//! groups (measured on the original, docs/ui.md) is written down here.
+//! The Materials Lab (Objects > Edit Material...). Its art and layout come from the user's own
+//! Data/materialcomposer.dat, matlabedit.dat, timecontrols.dat and colorpicker.dat at runtime.
+//! It edits the material as the original keeps it (`reborn_core::matrec`): thirteen channels with
+//! three texture slots and a selector word each. Rules read from Bryce 3D.exe 0x4b2a00..0x4be500
+//! (addresses at each function) and checked against real/li1..li3, lj1..lj5 and lh3.
 
-use reborn_core::glam::{Mat3, Vec3};
-use reborn_core::material::{Material, Texture};
+use crate::numbox::{DlgKey, EditBox, Place, Rule};
+use reborn_core::btexture::Mapping;
+use reborn_core::glam::{DMat3, DQuat, Mat3, Vec3};
+use reborn_core::material::{Material, TexRef};
+use reborn_core::matsave::Step;
+use reborn_core::matrec::{self, MatRec, Tex};
 use reborn_core::picture::Image;
 use reborn_core::render::RenderSettings;
-use reborn_core::ui::{blit, UiFile};
+use reborn_core::ui::{blit, blit_k, UiFile, OPAQUE};
+use std::sync::Arc;
 
 pub const LAB_W: i32 = 640;
 pub const LAB_H: i32 = 480;
 
-/// Colour channels, top to bottom: diffuse, ambient, specular, specular halo, transparent, volume.
-/// Value channels: diffusion, ambience, specularity, metallicity, bump height, transparency,
-/// reflection, refraction.
+type R4 = (i32, i32, i32, i32);
+type FText<'a> = &'a dyn Fn(&mut [[u8; 4]], [i32; 4], &str, &str, f32, u32, u32) -> bool;
+type BText<'a> = &'a dyn Fn(&mut [[u8; 4]], i32, i32, &str, [u8; 4]);
 
-// Element-group origins inside the 640×480 lab (child rects in the .dat are relative to these).
-const GRID_TOP: (i32, i32) = (295, 121); // colour rows
-const COLOR_ROW_Y: [i32; 6] = [0, 18, 36, 55, 73, 91];
-const GRID_BOTTOM: (i32, i32) = (150, 235); // value rows
-const VALUE_ROW_Y: [i32; 7] = [8, 27, 45, 64, 82, 113, 132];
-/// The surface/volume knob beside "SURFACE" (37×37 "surface pre" / "volume pre" art).
-const VOLUME_KNOB: (i32, i32) = (183, 126);
+// Element-group origins inside the 640 x 480 lab (child rects in the .dat are relative to these;
+// the middle part starts at y 40).
+const GRID_TOP: (i32, i32) = (295, 121);
+const GRID_BOTTOM: (i32, i32) = (150, 235);
 const SLIDERS: (i32, i32) = (108, 245);
-const SLIDER_Y: [i32; 8] = [0, 18, 36, 54, 72, 104, 122, 140];
+const SCALES: (i32, i32) = (318, 55);
 const PREVIEW: (i32, i32) = (40, 72);
-/// Top of the embedded time controls (timecontrols.dat) in the lab, fitted to the oldcanyon capture.
-const TIME_Y: i32 = 406;
-/// Origin of timecontrols.dat's elements in the lab: its "key" (423, 46) lands on the real
-/// capture's yellow key (screen rows 731..738) and "guide working" (guideline y + 1) on the
-/// green screen rows 716..719, with the lab at screen (320, 272) at 1280×1024. The clock text
-/// keeps its own fit at TIME_Y.
+/// Where a shown scale bar rests in its slot, and the slot's height (0x4b51f0, 0x4b4d70).
+const SCALE_REST: i32 = 27;
+const SCALE_H: i32 = 59;
+/// Top of the time controls.
 const TC_Y: i32 = 413;
-const OK: (i32, i32, i32, i32) = (605, 451, 627, 473);
-const CANCEL: (i32, i32, i32, i32) = (568, 451, 590, 473);
-
-/// A texture slot (A–D): a Bryce procedural or a picture.
-#[derive(Clone)]
-pub enum Slot {
-    Proc(reborn_core::material::TexRef),
-    Pict(std::sync::Arc<reborn_core::picture::PictTexture>, reborn_core::material::TexSpace),
-}
-
-impl Slot {
-    fn same(&self, o: &Slot) -> bool {
-        match (self, o) {
-            // Two records of one texture are one slot: real oldcanyon's Terrain 5 keeps its bump
-            // channel's "WAVE60" in a record of its own beside the colour channels' "WAVE60" (same
-            // name and placement), and real's lab shows a single tray A with Bump Height on A
-            // (real/labp). REBORN_LAB_SLOTPTR: one slot per record.
-            (Slot::Proc(a), Slot::Proc(b)) => {
-                std::sync::Arc::ptr_eq(&a.0, &b.0)
-                    || (!reborn_core::envflag::flag("REBORN_LAB_SLOTPTR")
-                        && !a.0.name.is_empty()
-                        && a.0.name == b.0.name
-                        && a.0.mapping.mode == b.0.mapping.mode
-                        && a.0.mapping.scale == b.0.mapping.scale
-                        && a.0.mapping.offset == b.0.mapping.offset
-                        && a.0.mapping.quat == b.0.mapping.quat)
-            }
-            (Slot::Pict(a, _), Slot::Pict(b, _)) => std::sync::Arc::ptr_eq(a, b),
-            _ => false,
-        }
-    }
-    fn proc(&self) -> Option<reborn_core::material::TexRef> {
-        match self {
-            Slot::Proc(t) => Some(t.clone()),
-            _ => None,
-        }
-    }
-}
-
-// Tray layout inside the lab: tray k at TRAYS + (1, 98 k); thumbnails 44×44. ("tray 0" is at
-// (11, 3) in the "tray area" at (447, 39): (458, 42).)
-const TRAYS: (i32, i32) = (457, 42);
+/// Tray k is at TRAYS + 98 k ("tray 0" (11, 3) in the "tray area" at (447, 39)).
+const TRAYS: (i32, i32) = (458, 42);
 const TRAY_STEP: i32 = 98;
 const THUMBS: [i32; 3] = [17, 65, 114];
 const THUMB_Y: i32 = 23;
-const GRID_COL_X: [i32; 4] = [30, 49, 68, 87];
 
+/// The colour rows' and value rows' elements with their channels (0x4b9630, 0x4b9af0).
+const COLOUR_ROWS: [&str; 5] = ["diffuse color row", "ambient color row", "specular color row", "specular halo row", "transparent color row"];
+const VALUE_ROWS: [(&str, usize); 8] = [
+    ("diffusion row", matrec::V_DIFFUSION),
+    ("ambience row", matrec::V_AMBIENCE),
+    ("specularity row", matrec::V_SPECULARITY),
+    ("metallicity row", matrec::V_METALLICITY),
+    ("bump row", matrec::V_BUMP),
+    ("transparency row", matrec::V_TRANSPARENCY),
+    ("reflection row", matrec::V_REFLECTION),
+    ("density row", matrec::V_DENSITY),
+];
+
+/// What a slider sets.
+#[derive(Clone, Copy, PartialEq)]
+enum Val {
+    Ch(usize),
+    Refraction,
+    Edge,
+    Fuzz,
+    Quality,
+}
+
+const SLIDER: [(&str, Val); 12] = [
+    ("diffusion slider", Val::Ch(matrec::V_DIFFUSION)),
+    ("ambience slider", Val::Ch(matrec::V_AMBIENCE)),
+    ("specularity slider", Val::Ch(matrec::V_SPECULARITY)),
+    ("metallicity slider", Val::Ch(matrec::V_METALLICITY)),
+    ("bump slider", Val::Ch(matrec::V_BUMP)),
+    ("transparency slider", Val::Ch(matrec::V_TRANSPARENCY)),
+    ("reflection slider", Val::Ch(matrec::V_REFLECTION)),
+    ("refraction slider", Val::Refraction),
+    ("density slider", Val::Ch(matrec::V_DENSITY)),
+    ("edge soft slider", Val::Edge),
+    ("fuzziness slider", Val::Fuzz),
+    ("quality slider", Val::Quality),
+];
+const BUMP: usize = 4;
+const REFRACTION: usize = 7;
+const DENSITY: usize = 8;
+const FUZZ: usize = 10;
+const QUALITY: usize = 11;
+
+/// The transform panel's number fields, by part (scale, rotate, offset) and axis.
+const FIELDS: [[&str; 3]; 3] = [["scale x", "scale y", "scale z"], ["rotate x", "rotate y", "rotate z"], ["offset x", "offset y", "offset z"]];
+const CONTROLS: [&str; 3] = ["scale control", "rotate control", "offset control"];
+
+pub const MAPPINGS: [&str; 11] = ["Object Space", "World Space", "Parametric", "Parametric Scaled", "World Top", "Spherical", "Cylindrical", "Reflection Map", "Random", "Object Top", "Object Front"];
+
+#[derive(PartialEq)]
 pub enum LabResult {
     None,
     Redraw,
@@ -86,52 +97,160 @@ pub enum LabResult {
     Cancel,
 }
 
+/// What the lab asks of the app around it.
+pub enum Ask {
+    /// The deep editor on tray k's texture.
+    Deep(usize),
+    /// A popup menu at the lab's (x, y).
+    Menu { owner: String, items: Vec<String>, ticks: Vec<usize>, x: i32, y: i32 },
+    /// The Materials library, to choose the lab's material from.
+    Materials,
+    /// The Textures library, for tray k.
+    Textures(usize),
+    /// A picture for tray k, when the scene has none.
+    Picture(usize),
+    /// A time control: its element's name.
+    Time(&'static str),
+    /// The scrubber dragged by so many pixels.
+    Scrub(i32),
+}
+
+/// What the held button does.
+enum Hold {
+    Sliders,
+    /// Shift on a number: finer steps with the pointer's movement.
+    Number { i: usize, x: i32 },
+    Grid,
+    Scale { k: usize, y: i32, start: [f64; 3], moved: bool },
+    View { x: i32, y: i32 },
+    Panel { x: i32, y: i32 },
+    /// A part of the panel's scale, rotate or offset picture.
+    Turn { what: usize, part: u8, x: i32 },
+    /// Shift on one of the panel's numbers.
+    Field { what: usize, axis: usize, x: i32 },
+    Scrub { x: i32 },
+    /// In the field being typed in.
+    Mark(Field),
+    Button,
+}
+
+/// What a number is typed for.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Field {
+    Slider(usize),
+    Panel(usize, usize),
+}
+
+/// The "Edit Texture" panel (matlabedit.dat) over the trays.
+struct Panel {
+    k: usize,
+    at: (i32, i32),
+}
+
+pub type Library = Vec<(String, Vec<(String, Tex)>)>;
+
 pub struct MatLab {
     ui: UiFile,
+    edit: UiFile,
     picker: UiFile,
-    background: Image,
-    pub colors: [Vec3; 6],
-    /// Percentages as Bryce shows them.
-    pub values: [f32; 12],
-    /// The values as opened: channels left alone keep the original material's settings.
-    values0: [f32; 12],
-    /// Volume material mode (values 8..12: base density, edge softness, fuzzy factor, quality).
-    pub volume: bool,
-    preview: Option<Image>,
-    /// Slider being dragged: (index, start x, start value).
-    drag: Option<(usize, i32, f32)>,
-    /// Colour picker open for channel i at lab position (x, y).
-    picking: Option<(usize, i32, i32)>,
+    /// The empty lab in surface and in volume mode.
+    backs: [Image; 2],
+    pub rec: MatRec,
+    /// The record as opened, and the material it came from: put back untouched by an OK that
+    /// changed nothing.
+    opened: MatRec,
     base: Material,
-    /// Texture slots A–D and which slot drives each colour / value channel.
-    slots: Vec<Slot>,
-    color_src: [Option<usize>; 6],
-    value_src: [Option<usize>; 8],
-    value_src0: [Option<usize>; 8],
-    thumbs: Vec<[Image; 3]>,
-    /// Options popup in the lab: (kind, slot, items, x, y).
-    pub menu: Option<(String, usize, Vec<String>, i32, i32)>,
-    /// Typed value for slider i (double-click a slider).
-    pub typing: Option<(usize, String)>,
-    last_slider: Option<(usize, std::time::Instant)>,
-    /// Asks the app for an editor on slot k: (k, deep).
-    pub request: Option<(usize, bool)>,
-    /// Textures to choose from in a tray's name popup: (name, texture, noise tables).
-    pub library: Vec<(String, reborn_core::material::TexRef)>,
-    /// Preview shape: 0 sphere, 1 cube, 2 flat.
+    /// Before the last change (0x563320 copies it to +0x7a8): Ctrl+Z swaps.
+    undo: (MatRec, [Option<Tex>; 4]),
+    /// What was done at the times left since, and where this one began.
+    pub steps: Vec<Step>,
+    pub start: MatRec,
+    pub at_time: f64,
+    /// The key buttons pressed at this time: a key for everything, or its keys away.
+    pub key_all: bool,
+    pub key_drop: bool,
+    /// The times of the keys the material had in the file when the lab opened.
+    pub key_times: Vec<f64>,
+    /// Channels the surface and volume knob emptied, as it left them. It makes no keys (0x4b6b70),
+    /// so with Auto Key on their tracks bring back what they were (real/mt5: the bump is still in
+    /// the saved material).
+    emptied: Vec<(usize, matrec::Channel)>,
+    trays: [Option<Tex>; 4],
+    thumbs: [Option<[Image; 3]>; 4],
+    /// Where each scale bar is in its slot while it is dragged.
+    bars: [i32; 4],
+    /// A control is held, and the preview is behind it.
+    busy: bool,
+    stale: bool,
+    preview: Option<Image>,
+    hold: Option<Hold>,
+    /// The colour strip is open for dot i (0 to 4 the channels, 5 the volume colour) at (x, y).
+    picking: Option<(usize, i32, i32)>,
+    /// The preview is held: drawn in lines (0x502940).
+    turning: bool,
+    pub colordlg: Option<(usize, crate::colordlg::ColorDialog)>,
+    last_dot: Option<(usize, std::time::Instant)>,
+    pub typing: Option<(Field, EditBox)>,
+    panel: Option<Panel>,
+    /// The status line at the top right: the number of its text in the list "multiplex text".
+    note: Option<usize>,
+    /// The control under the pointer that lights: its picture's place.
+    lit: Option<Lit>,
+    /// The colour the open strip gives, as last drawn.
+    seen: std::cell::Cell<Option<[u8; 3]>>,
+    /// Where the pointer is.
+    at: (i32, i32),
+    pub request: Option<Ask>,
+    /// The button pressed opened a menu, and whether that is still up.
+    by_menu: bool,
+    pub menu_up: std::cell::Cell<bool>,
+    library: Option<Library>,
+    /// The scene's pictures, for the picture trays.
+    pub pictures: Vec<(String, Tex)>,
+    /// What the preview shows: 0 sphere, 1 box, 2 ground, 3 the selection, 4 cone, 5 cylinder,
+    /// 6 terrain, 7 torus.
     pub preview_shape: usize,
+    close_up: bool,
+    /// Neutral sky and ground (ticked when the lab opens, 0x4ff212).
+    neutral: [bool; 2],
+    /// The preview camera's turn: yaw, pitch and distance (0x4ffd20), and its 2D pan.
+    view: (f64, f64, f64, (f32, f32)),
+    terrain: Option<reborn_core::scene::Shape>,
+    /// The scene's own sky, for the preview without the neutral one.
+    pub own_sky: Option<reborn_core::sky::Sky>,
+    /// Its sun in the view's frame (right, up, forward) when it is linked to the view.
+    pub own_sun: Option<Vec3>,
     /// The selected object's shape, for the "Current Selection" preview (preview_shape 3).
     pub sel_shape: Option<reborn_core::scene::Shape>,
     /// The selected object's world extents (x, y, z), for its proportions in that preview.
     pub sel_size: Vec3,
-    /// Numeric colour dialog (double-click a colour dot) for channel i.
-    pub colordlg: Option<(usize, crate::colordlg::ColorDialog)>,
-    last_dot: Option<(usize, std::time::Instant)>,
     bryce: std::path::PathBuf,
     /// timecontrols.dat: the guide, scrubber, key and clock drawn in the lab.
-    time: Option<TimeControls>,
+    pub time: Option<TimeControls>,
     /// Animation duration and current time, for the guide (the workspace's time guide rule).
     pub guide: (f32, f64),
+    pub clock: String,
+    /// The memory dots' states and whether the selection has a key at this time.
+    pub dots: [usize; 7],
+    pub key_here: bool,
+    /// The tray the picture editor is open for.
+    pub pict_tray: Option<usize>,
+}
+
+#[derive(Clone, PartialEq)]
+struct Lit {
+    /// 0 the lab's file, 1 the time controls'.
+    file: u8,
+    name: &'static str,
+    x: i32,
+    y: i32,
+    /// How much of it shows, of 256.
+    k: u32,
+}
+
+thread_local! {
+    /// The lab's own clipboard (lab object +0x420), kept from one opening to the next.
+    static CLIP: std::cell::RefCell<Option<(MatRec, [Option<Tex>; 4])>> = const { std::cell::RefCell::new(None) };
 }
 
 /// The time controls embedded at the bottom of the labs and editors (timecontrols.dat), placed at
@@ -140,6 +259,9 @@ pub struct TimeControls {
     ui: UiFile,
     /// The clock text (txel "smpte"): font, size, argb, flags, rect.
     smpte: Option<(String, f32, u32, u32, [i32; 4])>,
+    /// The time the guide starts at, and how far the scrubber was pushed over its end.
+    start: std::cell::Cell<f64>,
+    over: std::cell::Cell<i32>,
 }
 
 impl TimeControls {
@@ -151,36 +273,77 @@ impl TimeControls {
             let e = ui.elements.iter().find(|e| e.name == "smpte")?;
             Some((st.font.clone(), st.size, st.argb, *flags, [e.rect.left, e.rect.top, e.rect.right, e.rect.bottom]))
         })();
-        Some(TimeControls { ui, smpte })
+        Some(TimeControls { ui, smpte, start: Default::default(), over: Default::default() })
     }
 
-    /// The guide as the workspace guide draws it (main.rs time_guide), fitted on the real
-    /// oldcanyon lab and terrain editor captures: time at up to 100 px/s from the "guideline"
-    /// rect's left (20, 30, 600 wide); "guide working" from 0 to the duration at y + 1; white
-    /// ticks at alpha 127 every 25 px over its 5 rows (measured: 45, 70, ... 595); the scrubber
-    /// 16 px before the current time at its element's y 29 (exact on the capture); with `key`,
-    /// the yellow "key" icon at its element (423, 46).
-    pub fn draw_guide(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, top: i32, (dur, now): (f32, f64), key: bool) {
+    /// The guide, the workspace's own kind (main.rs time_guide): 0.01 s a pixel from the "guideline"
+    /// rect's left (20, 30, 600 wide); a time past its end moves the start (0x44e341), the recorded
+    /// span and its cap go with it and so do the ticks, one every quarter second; the scrubber's
+    /// centre is clamped to the line with what is over kept (0x4512e0), and it is lit while it is
+    /// held (real/lj5 s10). REBORN_LAB_GUIDEFIT: always from 0, as before.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_guide(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, top: i32, (dur, now): (f32, f64), key: bool, held: bool) {
+        use reborn_core::ui::{blit_k, OPAQUE};
         let t = &self.ui;
         let (gl, gt, len) = (20, 30, 600);
-        let sc = if dur > 0.0 { (len as f32 / dur).min(100.0) } else { 100.0 };
-        let end = gl + ((dur.max(0.0) * sc) as i32).min(len);
+        let spp = 0.01f32 as f64;
+        let span = len as f64 * spp;
+        let mut start = self.start.get();
+        if reborn_core::envflag::flag("REBORN_LAB_GUIDEFIT") {
+            start = 0.0;
+        } else if now > start + span {
+            start = now - span;
+        } else if now < start {
+            start = now;
+        }
+        let start = start.max(0.0);
+        self.start.set(start);
+        let endpx = ((dur.max(0.0) as f64 - start) / spp) as i32;
+        let end = gl + endpx.clamp(0, len);
         if let Some(g) = img_of(t, "guide working").filter(|g| g.w > 0 && g.h > 0 && end > gl) {
             let tw = (end - gl) as usize;
             let tile = Image { w: tw, h: g.h, px: (0..tw * g.h).map(|i| g.px[(i / tw) * g.w + (i % tw) % g.w]).collect() };
-            reborn_core::ui::blit_k(px, w, h, &tile, ox + gl, top + gt + 1, reborn_core::ui::OPAQUE, false);
+            blit_k(px, w, h, &tile, ox + gl, top + gt + 1, OPAQUE, false);
         }
         let tick = Image { w: 1, h: 5, px: vec![[255, 255, 255, 127]; 5] };
-        for c in (25..len).step_by(25) {
-            reborn_core::ui::blit_k(px, w, h, &tick, ox + gl + c, top + gt, 256, true);
+        for c in (25 - (start / spp) as i32 % 25..len).step_by(25) {
+            blit_k(px, w, h, &tick, ox + gl + c, top + gt, 256, true);
         }
-        if let Some(i) = img_of(t, "scrubber") {
-            reborn_core::ui::blit_k(px, w, h, i, ox + gl + (now as f32 * sc) as i32 - 16, top + 29, 256, true);
+        if (1..=len).contains(&endpx) {
+            if let Some(i) = img_of(t, "guide working cap right") {
+                blit_k(px, w, h, i, ox + end - 2, top + gt, 256, true);
+            }
+        }
+        let mut c = gl + (now / spp) as i32 - self.over.get();
+        if c > gl + len || c < gl {
+            let lim = c.clamp(gl, gl + len);
+            self.over.set(self.over.get() + c - lim);
+            c = lim;
+        }
+        if let Some(i) = state_image(t, "scrubber", held as usize).or_else(|| img_of(t, "scrubber")) {
+            blit_k(px, w, h, i, ox + c - 16, top + 29, 256, true);
         }
         if key {
             if let Some(i) = img_of(t, "key") {
                 reborn_core::ui::blit_k(px, w, h, i, ox + 423, top + 46, 256, true);
             }
+        }
+    }
+
+    /// The control at (x, y), the small ones before the guide they lie on.
+    pub fn hit(&self, x: i32, y: i32) -> Option<&'static str> {
+        const ALL: [&str; 21] = ["ok", "cancel", "add key", "del key", "key", "start", "prev", "stop", "play", "next", "end", "memory dot 1", "memory dot 2", "memory dot 3", "memory dot 4", "memory dot 5", "memory dot 6", "memory dot 7", "time options", "scrubber", "guideline"];
+        ALL.into_iter().find(|n| *n != "key" && inside(el_of(&self.ui, n), x, y))
+    }
+
+    /// The number of the lab's status text for the control at (x, y), which its record has at 0x194.
+    pub fn note_at(&self, x: i32, y: i32) -> Option<usize> {
+        let of = |n: &str| self.ui.elements.iter().find(|e| e.name == n).map(|e| e.pos[0] as usize).filter(|k| *k > 0);
+        match self.hit(x, y) {
+            // The recorded part wins over the scrubber and the line (real/li2 s13, s15).
+            Some("scrubber" | "guideline") => of("guide recorded").or_else(|| of("guideline")),
+            Some(n) => of(n),
+            None => ["key", "smpte", "scale right"].into_iter().find(|n| inside(el_of(&self.ui, n), x, y)).and_then(of),
         }
     }
 
@@ -193,199 +356,1963 @@ impl TimeControls {
     }
 }
 
+/// A fraction's hundredfold cut to a whole number, as the lab counts it (float to double).
+fn whole(v: f64) -> i32 {
+    v as i32
+}
+
+/// "%.0f" for a number that is exactly whole, else "%.1f" (0x4ba16c, 0x4bcb8f).
+fn shown(v: f64) -> String {
+    if v == v.trunc() { format!("{v:.0}") } else { format!("{v:.1}") }
+}
+
 fn img_of<'a>(ui: &'a UiFile, name: &str) -> Option<&'a Image> {
     ui.images.get(name).map(|a| a.as_ref())
+}
+
+fn inside(r: R4, x: i32, y: i32) -> bool {
+    x >= r.0 && x < r.2 && y >= r.1 && y < r.3
+}
+
+fn el_of(ui: &UiFile, name: &str) -> R4 {
+    ui.elements.iter().find(|e| e.name == name).map_or((0, 0, 0, 0), |e| (e.rect.left, e.rect.top, e.rect.right, e.rect.bottom))
+}
+
+fn moved_by(r: R4, x: i32, y: i32) -> R4 {
+    (r.0 + x, r.1 + y, r.2 + x, r.3 + y)
+}
+
+/// The picture a control lights with: its first state, else its own.
+fn lit_image<'a>(ui: &'a UiFile, name: &str) -> Option<&'a Image> {
+    let e = ui.elements.iter().find(|e| e.name == name)?;
+    state_image(ui, name, 0).or_else(|| ui.element_image(e, 0).map(|i| i.as_ref()))
+}
+
+fn differs(a: &MatRec, b: &MatRec) -> bool {
+    a.flags != b.flags
+        || a.ch.iter().zip(&b.ch).any(|(x, y)| !x.same_textures(y) || x.colour != y.colour || x.value != y.value)
+        || a.volume_colour != b.volume_colour
+        || (a.refraction, a.edge, a.fuzz, a.quality) != (b.refraction, b.edge, b.fuzz, b.quality)
+}
+
+/// A control's picture in state `k`; the states' names have a stray first byte in the files.
+fn state_image<'a>(ui: &'a UiFile, name: &str, k: usize) -> Option<&'a Image> {
+    let s = ui.elements.iter().find(|e| e.name == name)?.states.get(k)?;
+    let mut rest = s.chars();
+    rest.next();
+    img_of(ui, s).or_else(|| img_of(ui, rest.as_str()))
+}
+
+/// The original's angles of a texture's rotation (0x514ef0), in degrees about x, y and z.
+pub fn angles(q: [f64; 4]) -> [f64; 3] {
+    if q[3] == 0.0 && q[..3].iter().all(|v| *v == 0.0) {
+        return [0.0, -0.0, 0.0];
+    }
+    let m = DMat3::from_quat(DQuat::from_xyzw(q[0], q[1], q[2], q[3]));
+    let at = |r: usize, c: usize| m.col(c)[r];
+    let y = -at(0, 2);
+    let v = if y.abs() - 1.0 > -1e-10 {
+        [at(2, 1).atan2(at(1, 1)) * if y > 0.0 { 1.0 } else { -1.0 }, y.signum() * std::f64::consts::FRAC_PI_2, 0.0]
+    } else {
+        [at(1, 2).atan2(at(2, 2)), y.asin(), at(0, 1).atan2(at(0, 0))]
+    };
+    v.map(|a| a.to_degrees())
+}
+
+/// And back (0x514dc0).
+pub fn turned(a: [f64; 3]) -> [f64; 4] {
+    let r = a.map(f64::to_radians);
+    let q = DQuat::from_rotation_x(-r[0]) * DQuat::from_rotation_y(-r[1]) * DQuat::from_rotation_z(-r[2]);
+    [q.x, q.y, q.z, q.w]
+}
+
+/// The texture library's groups with their textures: the .brt files of the user's Presets.
+pub fn texture_library(bryce: &std::path::Path) -> Library {
+    let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(bryce.join("Presets")).map(|d| d.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("brt"))).collect()).unwrap_or_default();
+    files.sort();
+    // In the order objmatpresets.dat names them, any others behind (real/pa8 s4: Basic, Bump, Clouds,
+    // Rocks, Sand, Psychedelic).
+    let order = crate::objlib::file_list(&std::fs::read(bryce.join("Data").join("objmatpresets.dat")).unwrap_or_default(), ".brt");
+    files.sort_by_key(|f| f.file_name().and_then(|n| order.iter().position(|o| n.eq_ignore_ascii_case(o.as_str()))).unwrap_or(usize::MAX));
+    let mut lib = Library::new();
+    for f in files {
+        let Some(c) = std::fs::read(&f).ok().and_then(|d| reborn_core::br3::Composite::parse(d).ok()) else { continue };
+        let v: Vec<(String, Tex)> = c
+            .objects()
+            .into_iter()
+            .filter(|o| o.class == "C3dTexture" && o.data.len() >= 4)
+            .filter_map(|o| {
+                let mut t = reborn_core::btexture::Texture::parse(&o.data, o.data[0] == 1)?;
+                t.name = o.name.clone();
+                t.raw = o.data.clone();
+                Some((o.name.clone(), Tex::Proc(Arc::new(t))))
+            })
+            .collect();
+        if !v.is_empty() {
+            lib.push((f.file_stem().map_or(String::new(), |s| s.to_string_lossy().into_owned()), v));
+        }
+    }
+    lib
+}
+
+/// The original's pick out of `n` (0x4cb0d6..0x4cb141): the generator's next value over `n`, what is
+/// left. REBORN_LAB_PICKSCALED: a fraction of `n - 1`, as before.
+fn pick(bryce: &std::path::Path, n: usize) -> usize {
+    if !reborn_core::envflag::flag("REBORN_LAB_PICKSCALED") {
+        return crate::axiom_step(bryce) as usize % n.max(1);
+    }
+    ((n.max(1) - 1) as f64 * (crate::axiom_step(bryce) as f64 / 4_294_967_296.0)) as usize
+}
+
+fn slot_textures(rec: &MatRec) -> [Option<Tex>; 4] {
+    std::array::from_fn(|k| rec.tray(k).cloned())
 }
 
 impl MatLab {
     pub fn open(bryce: &std::path::Path, m: &Material) -> Option<MatLab> {
         let data = bryce.join("Data");
         let ui = UiFile::load(&data.join("materialcomposer.dat")).map_err(|e| eprintln!("bryce-reborn: {e}")).ok()?;
-        let picker = UiFile::load(&data.join("colorpicker.dat")).unwrap_or_else(|_| UiFile::empty());
-        let mut bg = Image { w: LAB_W as usize, h: LAB_H as usize, px: vec![[0, 0, 0, 255]; (LAB_W * LAB_H) as usize] };
-        // Top bar, middle panel, texture trays, time controls, value/optics panel.
-        for (name, x, y) in [("time controls top", 0, 0), ("time controls middle", 0, 40), ("time controls bottom", 0, 413), ("tray area", 447, 39), ("standard back", GRID_BOTTOM.0, GRID_BOTTOM.1)] {
-            if let Some(i) = img_of(&ui, name) {
-                // Panel art is opaque: its alpha is a mask used elsewhere (the trays' cut-outs).
-                let opaque = Image { w: i.w, h: i.h, px: i.px.iter().map(|p| [p[0], p[1], p[2], 255]).collect() };
-                // Copied exactly: two alpha blends (here and onto the screen) each floor 255/256,
-                // which left the lab 2 levels darker than the real one everywhere.
-                reborn_core::ui::blit_k(&mut bg.px, bg.w, bg.h, &opaque, x, y, reborn_core::ui::OPAQUE, false);
+        let empty = |_| UiFile::empty();
+        let picker = UiFile::load(&data.join("colorpicker.dat")).unwrap_or_else(empty);
+        let edit = UiFile::load(&data.join("matlabedit.dat")).unwrap_or_else(empty);
+        // Top bar, middle panel, texture trays, time controls, and the value and optics panel, which
+        // has a picture of its own for volume materials.
+        let back = |panel: &str| {
+            let mut bg = Image { w: LAB_W as usize, h: LAB_H as usize, px: vec![[0, 0, 0, 255]; (LAB_W * LAB_H) as usize] };
+            for (name, x, y) in [("time controls top", 0, 0), ("time controls middle", 0, 40), ("time controls bottom", 0, 413), ("tray area", 447, 39), (panel, GRID_BOTTOM.0, GRID_BOTTOM.1)] {
+                if let Some(i) = img_of(&ui, name) {
+                    // Panel art is opaque: its alpha is a mask used elsewhere (the trays' cut-outs).
+                    // Copied exactly: two alpha blends (here and onto the screen) each floor 255/256,
+                    // which left the lab 2 levels darker than the real one everywhere.
+                    let opaque = Image { w: i.w, h: i.h, px: i.px.iter().map(|p| [p[0], p[1], p[2], 255]).collect() };
+                    blit_k(&mut bg.px, bg.w, bg.h, &opaque, x, y, OPAQUE, false);
+                }
             }
-        }
-        let solid = match &m.texture {
-            Texture::Solid(c) => *c,
-            Texture::Bryce { fallback, .. } => *fallback,
-            _ => Vec3::splat(0.5),
+            bg
         };
-        let vol = m.volume.as_ref().map_or(Vec3::ONE, |v| v.color);
-        let refl = if m.fresnel { m.min_reflect } else { m.reflection };
-        let bump = m.bump.as_ref().map_or(0.0, |b| b.amount / 0.15);
-        // The record's own values when imported (oldcanyon's bump 0.271 shows as 27.1 in Bryce;
-        // the render bump amount does not convert back). REBORN_LAB_DERIVED uses the render values.
-        let lab = m.lab.filter(|_| !reborn_core::envflag::flag("REBORN_LAB_DERIVED"));
-        let lab_v = |i: usize, d: f32| lab.map_or(d, |l| l[i]) * 100.0;
-        // Distinct textures of the material, in Bryce's channel order, become slots A–D.
-        let mut slots: Vec<Slot> = Vec::new();
-        let mut slot_of = |sl: Option<Slot>| -> Option<usize> {
-            let sl = sl?;
-            if let Some(k) = slots.iter().position(|x| x.same(&sl)) {
-                return Some(k);
-            }
-            (slots.len() < 4).then(|| {
-                slots.push(sl);
-                slots.len() - 1
-            })
-        };
-        let p = |t: &Option<reborn_core::material::TexRef>| t.clone().map(Slot::Proc);
-        let diffuse = match &m.texture {
-            Texture::Bryce { tex, perm, space, .. } => Some(Slot::Proc((tex.clone(), perm.clone(), *space))),
-            Texture::Picture { pict, space } => Some(Slot::Pict(pict.clone(), *space)),
-            _ => None,
-        };
-        let ambient = p(&m.ambient_tex).or_else(|| m.ambient_pict.clone().map(|(a, b)| Slot::Pict(a, b)));
-        let color_src = [slot_of(diffuse), slot_of(ambient), None, None, None, slot_of(m.volume.as_ref().and_then(|v| p(&v.color_tex)))];
-        let value_src = [
-            slot_of(p(&m.diff_val)),
-            slot_of(p(&m.amb_val)),
-            slot_of(p(&m.spec_val)),
-            None,
-            slot_of(m.bump.as_ref().and_then(|b| p(&b.tex))),
-            slot_of(p(&m.trans_tex)),
-            slot_of(p(&m.refl_val)),
-            None,
-        ];
-        let thumbs = slots.iter().map(thumbnails).collect();
+        // The state's name has a stray first byte in the file.
+        let backs = [back("standard back"), back("hyper back")];
+        let rec = MatRec::of(m);
+        let trays = slot_textures(&rec);
+        let thumbs = std::array::from_fn(|k| trays[k].as_ref().map(thumbnails));
         let mut lab = MatLab {
-            slots,
-            color_src,
-            value_src,
-            thumbs,
             ui,
+            edit,
             picker,
-            background: bg,
-            // Specular halo: the record's colour at 468 (kept as spec_exp; oldcanyon's 0.804 grey).
-            colors: [solid, m.ambient_color.unwrap_or(solid), m.specular_color, m.spec_exp.filter(|_| !reborn_core::envflag::flag("REBORN_LAB_OLDHALO")).unwrap_or(Vec3::ONE), m.trans_color, vol],
-            values0: [0.0; 12],
-            value_src0: [None; 8],
-            values: [
-                lab_v(0, m.diffuse),
-                lab_v(1, m.ambient),
-                lab_v(2, m.specular),
-                lab_v(3, m.metallic),
-                lab_v(4, bump),
-                lab_v(5, m.transparency),
-                lab_v(6, refl),
-                m.ior * 100.0,
-                m.volume.as_ref().map_or(50.0, |v| v.base * 100.0),
-                50.0,
-                50.0,
-                50.0,
-            ],
-            volume: m.volume.is_some(),
-            preview: None,
-            drag: None,
-            picking: None,
+            backs,
+            opened: rec.clone(),
+            undo: (rec.clone(), trays.clone()),
+            steps: Vec::new(),
+            start: rec.clone(),
+            at_time: 0.0,
+            key_all: false,
+            key_drop: false,
+            key_times: Vec::new(),
+            emptied: Vec::new(),
+            rec,
             base: m.clone(),
+            trays,
+            thumbs,
+            bars: [SCALE_REST; 4],
+            busy: false,
+            stale: false,
+            preview: None,
+            hold: None,
+            picking: None,
+            turning: false,
             colordlg: None,
-            menu: None,
+            last_dot: None,
             typing: None,
-            last_slider: None,
+            panel: None,
+            note: None,
+            lit: None,
+            seen: std::cell::Cell::new(None),
+            at: (-1, -1),
             request: None,
-            library: Vec::new(),
-            preview_shape: 0,
+            by_menu: false,
+            menu_up: std::cell::Cell::new(false),
+            library: None,
+            pictures: Vec::new(),
+            preview_shape: 3,
+            close_up: false,
+            neutral: [true; 2],
+            view: Self::VIEW,
+            terrain: None,
+            own_sky: None,
+            own_sun: None,
             sel_shape: None,
             sel_size: Vec3::ONE,
-            last_dot: None,
             bryce: bryce.to_path_buf(),
             time: TimeControls::load(&data),
             guide: (0.0, 0.0),
+            clock: "00:00:00.00".into(),
+            dots: [0; 7],
+            key_here: false,
+            pict_tray: None,
         };
-        lab.values0 = lab.values;
-        lab.value_src0 = lab.value_src;
         lab.update_preview();
         Some(lab)
     }
 
-    /// The material as edited (textures and volume settings carried over from the original).
+    /// The camera of the stage (0x4ffd20): 1.25 up and 4.596 away, turned by 45 degrees.
+    const VIEW: (f64, f64, f64, (f32, f32)) = (-std::f64::consts::FRAC_PI_4, 0.0, -4.596, (0.0, 0.0));
+
+    /// The material as edited. One left alone comes back as it was.
     pub fn material(&self) -> Material {
-        let mut m = self.base.clone();
-        let v = |i: usize| self.values[i] / 100.0;
-        match &mut m.texture {
-            Texture::Solid(c) => *c = self.colors[0],
-            Texture::Bryce { fallback, .. } => *fallback = self.colors[0],
-            _ => {}
+        if !self.changed() {
+            return self.base.clone();
         }
-        // Texture assignments from the grid.
-        let slot = |k: Option<usize>| k.and_then(|k| self.slots.get(k));
-        match slot(self.color_src[0]) {
-            Some(Slot::Proc((tex, perm, space))) => m.texture = Texture::Bryce { tex: tex.clone(), perm: perm.clone(), fallback: self.colors[0], space: *space },
-            Some(Slot::Pict(pict, space)) => m.texture = Texture::Picture { pict: pict.clone(), space: *space },
-            None => {
-                if matches!(m.texture, Texture::Bryce { .. } | Texture::Picture { .. }) {
-                    m.texture = Texture::Solid(self.colors[0]);
+        let mut m = self.rec.material();
+        // What the importer takes from the object rather than the material's record.
+        if let (Some(a), Some(b)) = (m.volume.as_mut().and_then(|v| v.exact.as_mut()), self.base.volume.as_ref().and_then(|v| v.exact.as_ref())) {
+            a.unit = b.unit;
+        }
+        m
+    }
+
+    pub fn changed(&self) -> bool {
+        !self.steps.is_empty() || differs(&self.rec, &self.opened)
+    }
+
+    /// The time moves on, or the lab closes: what was done here is a step of its own. Without Auto
+    /// Key a change goes with its time, as the tracks have it (0x4b773b and the others ask for it,
+    /// document +0x91c, before they make a key).
+    pub fn end_step(&mut self, auto: bool, closing: bool) {
+        let changed = differs(&self.rec, &self.start);
+        if self.key_all || self.key_drop || changed && (auto || closing) {
+            let mut new = self.rec.clone();
+            for (c, was) in std::mem::take(&mut self.emptied) {
+                let n = &new.ch[c];
+                if auto && !self.key_all && n.same_textures(&was) && n.value == was.value {
+                    new.ch[c] = self.start.ch[c].clone();
+                }
+            }
+            new.mark_textured();
+            self.steps.push(Step { time: self.at_time, old: self.start.clone(), new, key: auto, all: self.key_all, drop: self.key_drop, still: false });
+        }
+        (self.key_all, self.key_drop) = (false, false);
+        self.start = self.rec.clone();
+    }
+
+    /// Something was changed at this time.
+    pub fn touched(&self) -> bool {
+        differs(&self.rec, &self.start)
+    }
+
+    /// The material as it is at time `t`.
+    pub fn at_other_time(&mut self, t: f64, rec: Option<MatRec>) {
+        self.at_time = t;
+        if let Some(r) = rec {
+            self.start = r.clone();
+            if differs(&r, &self.rec) {
+                self.rec = r;
+                self.trays_from_rec();
+                self.update_preview();
+            }
+        }
+    }
+
+    fn keep_undo(&mut self) {
+        self.undo = (self.rec.clone(), self.trays.clone());
+    }
+
+    /// Ctrl+Z: the material before the last change, and back (0x4b5ff0).
+    pub fn undo(&mut self) {
+        std::mem::swap(&mut self.rec, &mut self.undo.0);
+        std::mem::swap(&mut self.trays, &mut self.undo.1);
+        self.fill_thumbs();
+        self.update_preview();
+    }
+
+    fn fill_thumbs(&mut self) {
+        self.thumbs = std::array::from_fn(|k| self.trays[k].as_ref().map(thumbnails));
+    }
+
+    /// Show the trays the material uses; the others stay as they are (real/lj4 s15: after Reset the
+    /// trays are still there).
+    fn trays_from_rec(&mut self) {
+        for (k, t) in slot_textures(&self.rec).into_iter().enumerate() {
+            if t.is_some() {
+                self.trays[k] = t;
+            }
+        }
+        self.fill_thumbs();
+    }
+
+    pub fn copy(&mut self) {
+        CLIP.with(|c| *c.borrow_mut() = Some((self.rec.clone(), self.trays.clone())));
+    }
+
+    pub fn paste(&mut self) {
+        let Some((rec, _)) = CLIP.with(|c| c.borrow().clone()) else { return };
+        self.take(rec);
+    }
+
+    /// Another material altogether: pasted, from the library.
+    pub fn take(&mut self, rec: MatRec) {
+        self.keep_undo();
+        self.rec = rec;
+        self.trays = slot_textures(&self.rec);
+        self.fill_thumbs();
+        self.update_preview();
+    }
+
+    fn reset(&mut self) {
+        self.keep_undo();
+        self.rec = MatRec::default();
+        self.trays_from_rec();
+        self.update_preview();
+    }
+
+    /// The Randomize button (0x4be190, 0x5629a0). Colours from the C library's rand, values from
+    /// the session's generator; its fraction is taken of the state as a signed number in the later
+    /// ones, so they lie in -0.5..0.5 (real/lj4 s17: transparency -42.8, reflection -38.6).
+    fn randomize(&mut self) {
+        self.keep_undo();
+        let c = || (crate::msvc_rand() as f64 * (1.0 / 32768.0)) as f32;
+        let colour = || Vec3::new(c(), c(), c());
+        let bryce = self.bryce.clone();
+        let unit = || crate::axiom_step(&bryce) as f64 / 4_294_967_296.0;
+        let signed = || crate::axiom_step(&bryce) as i32 as f64 / 4_294_967_296.0;
+        let r = &mut self.rec;
+        for (a, b) in [(matrec::DIFFUSE, matrec::V_DIFFUSION), (matrec::AMBIENT, matrec::V_AMBIENCE), (matrec::SPECULAR, matrec::V_SPECULARITY)] {
+            r.ch[a].colour = colour();
+            r.ch[b].value = unit() as f32;
+        }
+        if unit() < 0.3 {
+            r.ch[matrec::HALO].colour = colour();
+        }
+        r.volume_colour = colour();
+        if signed() < 0.2 {
+            r.ch[matrec::V_TRANSPARENCY].value = signed() as f32;
+        }
+        if signed() < 0.2 {
+            r.ch[matrec::V_BUMP].value = (2.0 * unit() - 1.0) as f32;
+        }
+        if signed() < 0.2 {
+            r.ch[matrec::V_REFLECTION].value = signed() as f32;
+        }
+        self.trays = Default::default();
+        for ch in 0..13 {
+            if signed() < 0.5 {
+                let k = crate::axiom_step(&bryce) % 5;
+                self.route(ch, if k == 0 { matrec::SEL_NONE } else { matrec::SEL_ONE[k as usize - 1] });
+            }
+        }
+        self.rec.mark_textured();
+        self.fill_thumbs();
+        self.update_preview();
+    }
+
+    fn library(&mut self) -> &Library {
+        if self.library.is_none() {
+            self.library = Some(texture_library(&self.bryce));
+        }
+        self.library.as_ref().unwrap()
+    }
+
+    /// A texture for a new tray (0x4caf10): any of the library's first group, by the session's
+    /// generator. REBORN_LAB_CHECKBLUE: always "CheckBlue", as before.
+    fn new_texture(&mut self) -> Option<Tex> {
+        let fixed = reborn_core::envflag::flag("REBORN_LAB_CHECKBLUE");
+        let bryce = self.bryce.clone();
+        let v = &self.library().first()?.1;
+        let k = if fixed { v.iter().position(|t| t.0 == "CheckBlue").unwrap_or(0) } else { pick(&bryce, v.len()) };
+        v.get(k).map(|t| t.1.clone())
+    }
+
+    fn tray_or_new(&mut self, k: usize) -> Option<Tex> {
+        if self.trays[k].is_none() {
+            self.trays[k] = self.new_texture();
+            self.thumbs[k] = self.trays[k].as_ref().map(thumbnails);
+        }
+        self.trays[k].clone()
+    }
+
+    /// Give channel `ch` the selector `sel` (0x4bb980): none empties its slots, else they take the
+    /// trays', a hidden tray getting a new texture.
+    fn route(&mut self, ch: usize, sel: u32) {
+        let ks: &[usize] = match sel {
+            matrec::SEL_AB => &[0, 1],
+            matrec::SEL_ABC => &[0, 1, 2],
+            s => match matrec::SEL_ONE.iter().position(|x| *x == s) {
+                Some(k) => &[[0usize], [1], [2], [3]][k].clone(),
+                None => &[],
+            },
+        };
+        let mut slots: [Option<Tex>; 3] = Default::default();
+        for (s, &k) in ks.iter().enumerate() {
+            let fresh = self.trays[k].is_none();
+            slots[s] = self.tray_or_new(k);
+            // A new texture lies as the one it takes the place of in this channel did (0x4b8c70;
+            // real/nc7, mt4). REBORN_LAB_NEWOWNMAP: as its preset says.
+            if let (true, Some(Tex::Proc(old)), Some(t)) = (fresh && !reborn_core::envflag::flag("REBORN_LAB_NEWOWNMAP"), &self.rec.ch[ch].tex[s], &slots[s]) {
+                let t = t.with_mapping(old.mapping.clone());
+                self.trays[k] = Some(t.clone());
+                slots[s] = Some(t);
+            }
+        }
+        let c = &mut self.rec.ch[ch];
+        c.sel = sel;
+        c.tex = slots;
+        self.rec.mark_textured();
+    }
+
+    /// Which dots of a row show: 0 its own value, 1 to 4 the trays (0x4b9940).
+    fn columns(sel: u32) -> Vec<usize> {
+        match sel {
+            matrec::SEL_AB => vec![1, 2],
+            matrec::SEL_ABC => vec![1, 2, 3],
+            s => vec![matrec::SEL_ONE.iter().position(|x| *x == s).map_or(0, |k| k + 1)],
+        }
+    }
+
+    // ---- values ----
+
+    /// A slider's number as shown, in hundredths (0x4ba0b0).
+    fn value(&self, i: usize) -> f64 {
+        let r = &self.rec;
+        match SLIDER[i].1 {
+            Val::Ch(matrec::V_DENSITY) => (1.0 - r.ch[matrec::V_DENSITY].value as f64) * 100.0,
+            Val::Ch(c) => r.ch[c].value as f64 * 100.0,
+            Val::Refraction => r.refraction as f64 * 100.0,
+            Val::Edge => r.edge as f64 * 100.0,
+            Val::Fuzz => r.fuzz as f64 * 100.0,
+            Val::Quality => (1.0 - r.quality as f64) * 100.0,
+        }
+    }
+
+    /// Set slider i to a part of its range (0x4baa50).
+    fn set_part(&mut self, i: usize, f: f64) {
+        let f = if i == BUMP { f.clamp(-1.0, 1.0) } else { f.clamp(0.0, 1.0) };
+        let r = &mut self.rec;
+        match SLIDER[i].1 {
+            Val::Ch(matrec::V_DENSITY) => r.ch[matrec::V_DENSITY].value = (1.0 - f) as f32,
+            Val::Ch(c) => r.ch[c].value = f as f32,
+            Val::Refraction => r.refraction = (3.0 * f) as f32,
+            Val::Edge => r.edge = f as f32,
+            Val::Fuzz => r.fuzz = (3.0 * f) as f32,
+            Val::Quality => r.quality = (1.0 - f) as f32,
+        }
+    }
+
+    fn part(&self, i: usize) -> f64 {
+        self.value(i) / if matches!(i, REFRACTION | FUZZ) { 300.0 } else { 100.0 }
+    }
+
+    /// Visible sliders, by number.
+    fn rows(&self) -> &'static [usize] {
+        if self.rec.is_volume() { &[0, 1, 2, 8, 9, 10, 11] } else { &[0, 1, 2, 3, 4, 5, 6, 7] }
+    }
+
+    /// Visible value rows: (index in VALUE_ROWS).
+    fn value_rows(&self) -> &'static [usize] {
+        if self.rec.is_volume() { &[0, 1, 2, 7] } else { &[0, 1, 2, 3, 4, 5, 6] }
+    }
+
+    fn row_rect(&self, i: usize) -> R4 {
+        moved_by(self.lab_el(SLIDER[i].0), SLIDERS.0, SLIDERS.1)
+    }
+
+    fn number_rect(&self, i: usize) -> R4 {
+        let r = self.row_rect(i);
+        moved_by(self.lab_el("slider text"), r.0, r.1)
+    }
+
+    /// The pointer is on the bars at (x, y): every slider whose row has y takes the place's value,
+    /// wherever x is (0x4ba300).
+    fn slide(&mut self, x: i32, y: i32) -> bool {
+        let mut any = false;
+        for &i in self.rows() {
+            let r = self.row_rect(i);
+            if y >= r.1 && y < r.3 {
+                let old = self.value(i);
+                self.set_part(i, 1.0 - (x - r.0) as f64 / 59.0);
+                any |= self.value(i) != old;
+            }
+        }
+        any
+    }
+
+    // ---- places ----
+
+    /// A tray element (relative to tray k in materialcomposer.dat) in lab coordinates.
+    fn tray_el(&self, k: usize, name: &str) -> R4 {
+        moved_by(self.lab_el(name), TRAYS.0, TRAYS.1 + TRAY_STEP * k as i32)
+    }
+
+    fn tray_rect(&self, k: usize) -> R4 {
+        let (x, y) = (TRAYS.0, TRAYS.1 + TRAY_STEP * k as i32);
+        (x, y, x + 182, y + 100)
+    }
+
+    /// An element of the lab's middle part, below the title.
+    fn mid_el(&self, name: &str) -> R4 {
+        moved_by(self.lab_el(name), 0, 40)
+    }
+
+    fn lab_el(&self, name: &str) -> R4 {
+        el_of(&self.ui, name)
+    }
+
+    fn edit_el(&self, name: &str) -> R4 {
+        let at = self.panel.as_ref().map_or((0, 0), |p| p.at);
+        moved_by(el_of(&self.edit, name), at.0, at.1)
+    }
+
+    /// Colour dot i: 0 to 4 the rows', 5 the volume colour's.
+    fn dot_rect(&self, i: usize) -> R4 {
+        if i == 5 {
+            return moved_by(self.lab_el("volume color"), GRID_TOP.0, GRID_TOP.1);
+        }
+        let row = self.lab_el(COLOUR_ROWS[i]);
+        moved_by(self.lab_el("color dot"), GRID_TOP.0 + row.0, GRID_TOP.1 + row.1)
+    }
+
+    /// Dot `col` of a row: 0 its own value, 1 to 4 the trays. Colour rows have the colour itself as 0.
+    fn grid_rect(&self, colour: bool, row: usize, col: usize) -> R4 {
+        if colour {
+            if col == 0 {
+                return self.dot_rect(row);
+            }
+            let r = self.lab_el(COLOUR_ROWS[row]);
+            return moved_by(self.lab_el(["", "color grid dot 0", "color grid dot 1", "color grid dot 2", "color grid dot 3"][col]), GRID_TOP.0 + r.0, GRID_TOP.1 + r.1);
+        }
+        let r = self.lab_el(VALUE_ROWS[row].0);
+        moved_by(self.lab_el(["value grid dot 0", "value grid dot 1", "value grid dot 2", "value grid dot 3", "value grid dot 4"][col]), GRID_BOTTOM.0 + r.0, GRID_BOTTOM.1 + r.1)
+    }
+
+    /// The grid's dot at (x, y): (its channel, its column).
+    fn grid_at(&self, x: i32, y: i32) -> Option<(usize, usize)> {
+        for row in 0..5 {
+            for col in 1..5 {
+                if inside(self.grid_rect(true, row, col), x, y) {
+                    return Some((row, col));
                 }
             }
         }
-        m.ambient_tex = slot(self.color_src[1]).and_then(|s| s.proc());
-        m.ambient_pict = match slot(self.color_src[1]) {
-            Some(Slot::Pict(a, b)) => Some((a.clone(), *b)),
-            _ => None,
-        };
-        if let Some(v) = &mut m.volume {
-            v.color_tex = slot(self.color_src[5]).and_then(|s| s.proc());
+        for &row in self.value_rows() {
+            for col in 0..5 {
+                if inside(self.grid_rect(false, row, col), x, y) {
+                    return Some((VALUE_ROWS[row].1, col));
+                }
+            }
         }
-        m.diff_val = slot(self.value_src[0]).and_then(|s| s.proc());
-        m.amb_val = slot(self.value_src[1]).and_then(|s| s.proc());
-        m.spec_val = slot(self.value_src[2]).and_then(|s| s.proc());
-        m.trans_tex = slot(self.value_src[5]).and_then(|s| s.proc());
-        m.refl_val = slot(self.value_src[6]).and_then(|s| s.proc());
-        let bump_tex = slot(self.value_src[4]).and_then(|s| s.proc());
-        if self.volume {
-            let base = (self.values[8] / 100.0).max(0.001);
-            match &mut m.volume {
-                Some(v) => v.base = base,
-                None => m.volume = Some(reborn_core::material::Volume { color_fade: 1.0, base, color: self.colors[5], density_tex: None, color_tex: None, exact: None }),
+        None
+    }
+
+    /// The button is down over the grid (0x4baf80, 0x4bb250): the dot under it drives its row.
+    /// With Ctrl the first two trays are blended, or in the third column three.
+    fn grid_set(&mut self, x: i32, y: i32) -> bool {
+        let Some((ch, col)) = self.grid_at(x, y) else { return false };
+        let sel = match col {
+            0 => matrec::SEL_NONE,
+            3 if crate::numbox::MODS.get().ctrl => matrec::SEL_ABC,
+            _ if crate::numbox::MODS.get().ctrl => matrec::SEL_AB,
+            k => matrec::SEL_ONE[k - 1],
+        };
+        let c = &self.rec.ch[ch];
+        if c.sel == sel && (sel != 0 || c.tex.iter().all(|t| t.is_none())) {
+            return false;
+        }
+        self.route(ch, sel);
+        self.update_preview();
+        true
+    }
+
+    fn scale_rect(&self, k: usize) -> R4 {
+        let r = moved_by(self.lab_el(["scale slider1", "scale slider2", "scale slider3", "scale slider4"][k]), SCALES.0, SCALES.1);
+        (r.0, r.1 + self.bars[k], r.2, r.1 + SCALE_H)
+    }
+
+    // ---- textures ----
+
+    /// Slot k's procedural texture, if it has one.
+    pub fn slot_tex(&self, k: usize) -> Option<TexRef> {
+        match self.trays.get(k)?.as_ref()? {
+            Tex::Proc(t) => Some((t.clone(), Arc::new(reborn_core::bnoise::Perm::shared()?.clone()), reborn_core::material::TexSpace::identity())),
+            Tex::Pict(_) => None,
+        }
+    }
+
+    pub fn tray(&self, k: usize) -> Option<&Tex> {
+        self.trays.get(k)?.as_ref()
+    }
+
+    /// Put a texture into tray k and into every channel that uses it (0x4b8e90). `keep`: the
+    /// placement of the one it replaces stays when both are of a kind.
+    pub fn set_tray(&mut self, k: usize, t: Tex, keep: bool) {
+        self.keep_undo();
+        let t = match &self.trays[k] {
+            Some(old) if keep && old.is_picture() == t.is_picture() => t.with_mapping(old.mapping().clone()),
+            _ => t,
+        };
+        self.rec.put_in_tray(k, &t);
+        self.thumbs[k] = Some(thumbnails(&t));
+        self.trays[k] = Some(t);
+        self.update_preview();
+    }
+
+    pub fn set_slot_tex(&mut self, k: usize, t: TexRef) {
+        if k < 4 {
+            self.set_tray(k, Tex::Proc(t.0), false);
+        }
+    }
+
+    /// Place tray k's texture another way.
+    fn map(&mut self, k: usize, f: impl FnOnce(&mut Mapping)) {
+        let Some(t) = self.trays[k].clone() else { return };
+        let mut m = t.mapping().clone();
+        f(&mut m);
+        let t = t.with_mapping(m);
+        self.rec.put_in_tray(k, &t);
+        self.trays[k] = Some(t);
+        self.update_preview();
+    }
+
+    /// The T button (0x4b7ff0): a texture where a picture or nothing was.
+    fn make_texture(&mut self, k: usize) {
+        if matches!(self.trays[k], Some(Tex::Proc(_))) {
+            return;
+        }
+        if let Some(t) = self.new_texture() {
+            self.set_tray(k, t, false);
+        }
+    }
+
+    /// The P button (0x4b80e0): any of the scene's pictures.
+    fn make_picture(&mut self, k: usize) {
+        if matches!(self.trays[k], Some(Tex::Pict(_))) {
+            return;
+        }
+        if self.pictures.is_empty() {
+            self.request = Some(Ask::Picture(k));
+            return;
+        }
+        let t = self.pictures[pick(&self.bryce, self.pictures.len())].1.clone();
+        self.set_tray(k, t, false);
+    }
+
+    // ---- menus ----
+
+    fn menu(&mut self, owner: String, items: Vec<String>, ticks: Vec<usize>, x: i32, y: i32) {
+        self.by_menu = true;
+        self.request = Some(Ask::Menu { owner, items, ticks, x, y });
+    }
+
+    /// Menu 0x320 of the preview's arrow (0x501ff0; real/lj1 s4).
+    fn preview_menu(&mut self, x: i32, y: i32) {
+        let items = ["Normal View", "Up Close", "-", "Render With Neutral Sky", "Render With Neutral Ground", "-", "Current Selection", "Box", "Sphere", "Cone", "Cylinder", "Terrain", "Ground", "Torus"];
+        // The view itself has no tick, normal or close (real/lj1 s4).
+        let mut t = Vec::new();
+        t.extend((0..2).filter(|k| self.neutral[*k]).map(|k| 3 + k));
+        t.push(match self.preview_shape {
+            3 => 6,
+            1 => 7,
+            0 => 8,
+            4 => 9,
+            5 => 10,
+            6 => 11,
+            2 => 12,
+            _ => 13,
+        });
+        self.menu("mat preview".into(), items.map(String::from).to_vec(), t, x, y);
+    }
+
+    /// Menus 0x2bf and 0x2c0 of the shading arrow (0x4bbd90; real/lj1 s10).
+    fn material_menu(&mut self, x: i32, y: i32) {
+        let f = self.rec.flags;
+        let tail = [(0x2000, true), (0x80, false), (0x20, false)];
+        let (first, rest): (&[&str], &[u32]) = if self.rec.is_volume() { (&["Flat Shading", "Full Shading", "Light Sensitive"], &[0x8000, 0x4000]) } else { (&["Normal", "Blend Transparency", "Fuzzy", "Light"], &[0x10, 0x8000, 0x4000]) };
+        let mut items: Vec<String> = first.iter().map(|s| s.to_string()).collect();
+        let on = if self.rec.is_volume() { [0x100, 0x200, 0x400].iter().position(|b| f & b != 0) } else { Some([8, 2, 4].iter().position(|b| f & b != 0).map_or(0, |k| k + 1)) };
+        let mut ticks: Vec<usize> = on.into_iter().collect();
+        items.push("-".into());
+        for ((b, set), n) in tail.into_iter().zip(["Additive", "Cast Shadows", "Receive Shadows"]) {
+            if (f & b != 0) == set {
+                ticks.push(items.len());
+            }
+            items.push(n.into());
+        }
+        for &b in rest {
+            if f & b != 0 {
+                ticks.push(items.len());
+            }
+            items.push(match b { 0x10 => "Distance Blur", 0x8000 => "Volume Blend - Altitude", _ => "Volume Blend - Distance" }.into());
+        }
+        self.menu("mat options".into(), items, ticks, x, y);
+    }
+
+    /// Menu 0x2be of a tray's mapping mode (0x4b83f0).
+    fn mapping_menu(&mut self, k: usize, x: i32, y: i32) {
+        let Some(t) = &self.trays[k] else { return };
+        let m = t.mapping();
+        let mut ticks = vec![m.mode.clamp(0, 10) as usize];
+        if m.flags & 1 != 0 {
+            ticks.push(12);
+        }
+        let mut items: Vec<String> = MAPPINGS.map(String::from).to_vec();
+        items.extend(["-".into(), "Symmetric tiling".into()]);
+        self.menu(format!("mat map {k}"), items, ticks, x, y);
+    }
+
+    /// The menu of a tray's name (0x4b81d0): the scene's pictures, or the texture library's groups.
+    fn name_menu(&mut self, k: usize, x: i32, y: i32) {
+        let Some(t) = self.trays[k].clone() else { return };
+        let mods = crate::numbox::MODS.get();
+        if mods.ctrl {
+            return;
+        }
+        if mods.shift && !t.is_picture() && !reborn_core::envflag::flag("REBORN_LAB_NOTEXLIB") {
+            self.request = Some(Ask::Textures(k));
+            return;
+        }
+        let items: Vec<String> = if t.is_picture() { self.pictures.iter().map(|p| p.0.clone()).collect() } else { self.library().iter().map(|g| format!("{}>", g.0)).collect() };
+        if !items.is_empty() {
+            self.menu(format!("mat name {k}"), items, Vec::new(), x, y);
+        }
+    }
+
+    /// The textures of the library's group shown as "name>".
+    pub fn submenu(&self, item: &str) -> Vec<String> {
+        let n = item.trim_end_matches('>');
+        self.library.iter().flatten().find(|g| g.0 == n).map_or(Vec::new(), |g| g.1.iter().map(|t| t.0.clone()).collect())
+    }
+
+    /// An item of one of the lab's menus: `group` and `row` for a texture out of a submenu.
+    pub fn choose(&mut self, owner: &str, item: &str, row: Option<usize>, group: Option<usize>) {
+        let owner = owner.trim_end_matches('>');
+        if let Some(k) = owner.strip_prefix("mat map ").and_then(|k| k.parse::<usize>().ok()) {
+            if item == "Symmetric tiling" {
+                self.keep_undo();
+                self.map(k, |m| m.flags ^= 1);
+            } else if let Some(mode) = MAPPINGS.iter().position(|m| *m == item) {
+                self.keep_undo();
+                self.map(k, |m| m.mode = mode as i32);
+            }
+            return;
+        }
+        if let Some(k) = owner.strip_prefix("mat name ").and_then(|k| k.parse::<usize>().ok()) {
+            let t = match group {
+                Some(g) => self.library().get(g).and_then(|g| g.1.iter().find(|t| t.0 == item)).map(|t| t.1.clone()),
+                None => row.and_then(|r| self.pictures.get(r)).or_else(|| self.pictures.iter().find(|p| p.0 == item)).map(|p| p.1.clone()),
+            };
+            if let Some(t) = t {
+                self.set_tray(k, t, true);
+            }
+            return;
+        }
+        if owner == "mat preview" {
+            match item {
+                "Normal View" => self.close_up = false,
+                "Up Close" => self.close_up = true,
+                "Render With Neutral Sky" => self.neutral[0] ^= true,
+                "Render With Neutral Ground" => self.neutral[1] ^= true,
+                _ => self.preview_shape = ["Sphere", "Box", "Ground", "Current Selection", "Cone", "Cylinder", "Terrain", "Torus"].iter().position(|s| *s == item).unwrap_or(3),
+            }
+            self.update_preview();
+            return;
+        }
+        // 0x4bbd90: the shading modes put each other out, the rest go on and off.
+        self.keep_undo();
+        let f = &mut self.rec.flags;
+        match item {
+            "Normal" => *f &= !0xf,
+            "Blend Transparency" => *f = *f & !0xf | 8,
+            "Fuzzy" => *f = *f & !0xf | 2,
+            "Light" => *f = *f & !0xf | 4,
+            "Flat Shading" => *f = *f & !0x700 | 0x100,
+            "Full Shading" => *f = *f & !0x700 | 0x200,
+            "Light Sensitive" => *f = *f & !0x700 | 0x400,
+            "Additive" => *f ^= 0x2000,
+            "Cast Shadows" => *f ^= 0x80,
+            "Receive Shadows" => *f ^= 0x20,
+            "Distance Blur" => *f ^= 0x10,
+            "Volume Blend - Altitude" => *f ^= 0x8000,
+            "Volume Blend - Distance" => *f ^= 0x4000,
+            _ => {}
+        }
+        self.update_preview();
+    }
+
+    /// The surface and volume knob (0x4b6b70): turning to volume takes the textures and values of
+    /// transparency, reflection and bump, turning back those of the density.
+    fn toggle_volume(&mut self) {
+        self.keep_undo();
+        let none = |c: &mut matrec::Channel| {
+            c.sel = 0;
+            c.tex = Default::default();
+            c.value = 0.0;
+        };
+        if self.rec.is_volume() {
+            self.rec.flags &= !0x700;
+            none(&mut self.rec.ch[matrec::V_DENSITY]);
+            self.emptied = vec![(matrec::V_DENSITY, self.rec.ch[matrec::V_DENSITY].clone())];
+        } else {
+            self.rec.flags = self.rec.flags & !0x600 | 0x100;
+            for c in [matrec::V_TRANSPARENCY, matrec::V_REFLECTION, matrec::V_BUMP] {
+                none(&mut self.rec.ch[c]);
+            }
+            self.emptied = [matrec::V_TRANSPARENCY, matrec::V_REFLECTION, matrec::V_BUMP].map(|c| (c, self.rec.ch[c].clone())).into();
+        }
+        self.rec.mark_textured();
+        self.update_preview();
+    }
+
+    // ---- colours ----
+
+    fn colour(&self, i: usize) -> Vec3 {
+        if i == 5 { self.rec.volume_colour } else { self.rec.ch[i].colour }
+    }
+
+    pub fn set_color(&mut self, i: usize, c: Vec3) {
+        self.keep_undo();
+        if i == 5 {
+            self.rec.volume_colour = c;
+        } else if i < 5 {
+            self.rec.ch[i].colour = c;
+        }
+        self.update_preview();
+    }
+
+    /// Where the colour strip opens: under the dot, kept on the lab at the right.
+    fn strip_at(&self, i: usize) -> Option<(i32, i32, &Image)> {
+        let img = img_of(&self.picker, "color picker image")?;
+        let r = self.dot_rect(i);
+        Some((r.0, r.3 + 2, img))
+    }
+
+    /// Open the numeric colour dialog on colour i (Alt and a click, real/mt8; Ctrl and Shift are plain
+    /// ones, mt7, mt9). It takes the colour off the screen (0x4039ca GetPixel), where the dot's
+    /// picture shows 255 as 254, and its first number is selected. REBORN_LAB_DLGCOLOR: the colour
+    /// itself, as before.
+    pub fn open_color_dialog(&mut self, i: usize) {
+        self.picking = None;
+        let mut c = self.colour(i);
+        if !reborn_core::envflag::flag("REBORN_LAB_DLGCOLOR") {
+            c = c.to_array().map(|v| (((v.clamp(0.0, 1.0) * 255.0) as u32 * 255) >> 8) as f32 / 255.0).into();
+        }
+        self.colordlg = crate::colordlg::ColorDialog::open(&self.bryce, c).map(|d| (i, d));
+        if let Some((_, d)) = &mut self.colordlg {
+            d.select_first();
+        }
+    }
+
+    fn dlg_origin(&self) -> (i32, i32) {
+        self.colordlg.as_ref().map_or((0, 0), |(_, d)| ((LAB_W - d.w + 1) / 2, (LAB_H - d.h + 1) / 2))
+    }
+
+    fn dlg_result(&mut self, r: crate::colordlg::ColorResult) -> LabResult {
+        use crate::colordlg::ColorResult;
+        match r {
+            ColorResult::None => return LabResult::None,
+            ColorResult::Redraw => {}
+            ColorResult::Ok(c) => {
+                if let Some((i, _)) = self.colordlg.take() {
+                    self.set_color(i, c);
+                }
+            }
+            ColorResult::Cancel => self.colordlg = None,
+        }
+        LabResult::Redraw
+    }
+
+    // ---- typing ----
+
+    fn field_value(&self, f: Field) -> f64 {
+        match f {
+            Field::Slider(i) => self.value(i),
+            Field::Panel(what, axis) => {
+                let Some(m) = self.panel.as_ref().and_then(|p| self.trays[p.k].as_ref()).map(|t| t.mapping()) else { return 0.0 };
+                match what {
+                    0 => m.scale[axis] * 100.0,
+                    1 => angles(m.quat)[axis],
+                    _ => m.offset[axis] * 100.0,
+                }
+            }
+        }
+    }
+
+    fn field_text(&self, f: Field) -> String {
+        match f {
+            Field::Slider(i) if matches!(i, REFRACTION | FUZZ) => whole(self.value(i)).to_string(),
+            f => shown(self.field_value(f)),
+        }
+    }
+
+    /// A white field of 64 x 18 centred on the number (0x50c3b0; real/lh3 s5: 472..535, 518..535
+    /// for the first).
+    fn field_rect(&self, f: Field) -> R4 {
+        let r = match f {
+            Field::Slider(i) => self.number_rect(i),
+            Field::Panel(what, axis) => self.edit_el(FIELDS[what][axis]),
+        };
+        let (x, y) = ((r.0 + r.2) / 2 - 32, (r.1 + r.3) / 2 - 9);
+        (x, y, x + 64, y + 18)
+    }
+
+    /// The field over a number, all of it picked (0x50c3b0; real/lh3 s5).
+    fn type_in(&mut self, f: Field) {
+        let mut b = EditBox::new(&self.field_text(f), Rule::Number);
+        b.select_all();
+        self.typing = Some((f, b));
+    }
+
+    /// Take the number typed, or with `cancel` leave the value as it was.
+    pub fn end_typing(&mut self, cancel: bool) {
+        if cancel {
+            self.typing = None;
+        }
+        self.commit_typing();
+        self.note_now();
+    }
+
+    fn commit_typing(&mut self) {
+        let Some((f, t)) = self.typing.take() else { return };
+        if t.text().trim().is_empty() || t.text() == self.field_text(f) {
+            return;
+        }
+        let v = t.number();
+        self.keep_undo();
+        match f {
+            Field::Slider(i) => self.set_part(i, v / if matches!(i, REFRACTION | FUZZ) { 300.0 } else { 100.0 }),
+            Field::Panel(what, axis) => {
+                if let Some(k) = self.panel.as_ref().map(|p| p.k) {
+                    self.map(k, |m| match what {
+                        0 => m.scale[axis] = v / 100.0,
+                        1 => {
+                            let mut a = angles(m.quat);
+                            a[axis] = v;
+                            m.quat = turned(a);
+                        }
+                        _ => m.offset[axis] = v / 100.0,
+                    });
+                }
+                return;
+            }
+        }
+        self.update_preview();
+    }
+
+    /// The field after `f`: the next slider's, or with the panel open its next number (0x4b5752).
+    fn next_field(&self, f: Option<Field>) -> Field {
+        if self.panel.is_some() {
+            return match f {
+                Some(Field::Panel(w, a)) if (w, a) != (2, 2) => Field::Panel(w + (a + 1) / 3, (a + 1) % 3),
+                _ => Field::Panel(0, 0),
+            };
+        }
+        let rows = self.rows();
+        match f {
+            Some(Field::Slider(i)) => Field::Slider(rows[rows.iter().position(|r| *r == i).map_or(0, |k| (k + 1) % rows.len())]),
+            _ => Field::Slider(rows[0]),
+        }
+    }
+
+    /// Scripts: type a value into slider i.
+    pub fn type_value(&mut self, i: usize, t: &str) {
+        self.typing = Some((Field::Slider(i.min(11)), EditBox::new(t, Rule::Number)));
+        self.commit_typing();
+    }
+
+    pub fn key(&mut self, key: DlgKey) -> LabResult {
+        if let Some((f, t)) = &mut self.typing {
+            let f = *f;
+            match key {
+                DlgKey::Enter => self.end_typing(false),
+                // Takes the number and opens the next one's field, after the last the first's (0x50c210).
+                DlgKey::Tab => {
+                    self.commit_typing();
+                    self.type_in(self.next_field(Some(f)));
+                }
+                DlgKey::Edit(k) => drop(t.key(k)),
+            }
+            return LabResult::Redraw;
+        }
+        if self.colordlg.is_none() && key == DlgKey::Tab {
+            self.type_in(self.next_field(None));
+            return LabResult::Redraw;
+        }
+        let Some((_, d)) = &mut self.colordlg else { return LabResult::None };
+        let r = d.key(key);
+        self.dlg_result(r)
+    }
+
+    /// Ctrl and a letter: Z undoes the last change, C and V copy and paste the material.
+    pub fn hotkey(&mut self, c: &str) -> bool {
+        match c.to_ascii_lowercase().as_str() {
+            "z" => self.undo(),
+            "c" => self.copy(),
+            "v" => self.paste(),
+            _ => return false,
+        }
+        true
+    }
+}
+
+impl MatLab {
+    // ---- the mouse ----
+
+    /// What of the panel is at (x, y): the panel's own controls win over the trays under it.
+    fn on_panel(&self, x: i32, y: i32) -> bool {
+        let Some(img) = self.panel.as_ref().and_then(|_| img_of(&self.edit, "proc edit bk")) else { return false };
+        let r = self.edit_el("proc edit bk");
+        inside(r, x, y) && img.px.get(((y - r.1) as usize) * img.w + (x - r.0) as usize).is_some_and(|p| p[3] > 200)
+    }
+
+    /// The part of one of the panel's three pictures under the pointer: its mask's alpha is the
+    /// part's number (0x4bd5a0).
+    fn panel_part(&self, x: i32, y: i32) -> Option<(usize, u8)> {
+        for (what, c) in CONTROLS.iter().enumerate() {
+            let r = self.edit_el(c);
+            if let Some(m) = state_image(&self.edit, c, 0).filter(|_| inside(r, x, y)) {
+                let n = m.px.get((y - r.1) as usize * m.w + (x - r.0) as usize).map_or(0, |p| p[3]);
+                return (n > 0 && n < 0x40).then_some((what, n));
+            }
+        }
+        None
+    }
+
+    fn press_panel(&mut self, x: i32, y: i32) -> LabResult {
+        if inside(self.edit_el("ok"), x, y) {
+            self.panel = None;
+            return LabResult::Redraw;
+        }
+        for (k, b) in ["a button", "b button", "c button", "d button"].into_iter().enumerate() {
+            if inside(self.edit_el(b), x, y) {
+                self.open_panel(k, (0, 0));
+                return LabResult::Redraw;
+            }
+        }
+        for (what, names) in FIELDS.iter().enumerate() {
+            for (axis, n) in names.iter().enumerate() {
+                if inside(self.edit_el(n), x, y) {
+                    if crate::numbox::MODS.get().shift {
+                        self.keep_undo();
+                        self.hold = Some(Hold::Field { what, axis, x });
+                    } else {
+                        self.type_in(Field::Panel(what, axis));
+                    }
+                    return LabResult::Redraw;
+                }
+            }
+        }
+        if let Some((what, part)) = self.panel_part(x, y) {
+            self.keep_undo();
+            self.hold = Some(Hold::Turn { what, part, x });
+            return LabResult::Redraw;
+        }
+        self.hold = Some(Hold::Panel { x, y });
+        LabResult::Redraw
+    }
+
+    /// The edit button (0x4b68a2): the panel on tray k, its corner at the press unless it is open.
+    pub fn open_panel(&mut self, k: usize, at: (i32, i32)) {
+        if self.trays[k].is_none() {
+            self.keep_undo();
+            self.make_texture(k);
+        }
+        let at = self.panel.as_ref().map_or(at, |p| p.at);
+        self.panel = Some(Panel { k, at });
+    }
+
+    pub fn press(&mut self, x: i32, y: i32) -> LabResult {
+        self.by_menu = false;
+        self.hold = None;
+        self.busy = !reborn_core::envflag::flag("REBORN_LAB_LIVEPREVIEW");
+        let r = self.pressed(x, y);
+        if !matches!(self.hold, Some(Hold::Sliders | Hold::Number { .. } | Hold::Grid | Hold::Scale { .. } | Hold::Turn { .. } | Hold::Field { .. })) {
+            self.flush_preview();
+        }
+        if self.hold.as_ref().is_none_or(|h| matches!(h, Hold::Button)) && self.picking.is_none() && self.typing.is_none() && self.colordlg.is_none() && self.panel.is_none() && self.lit.as_ref().is_none_or(|l| l.name != "standard mat") {
+            self.lit = self.press_lit(x, y);
+            self.hold = Some(Hold::Button);
+        }
+        r
+    }
+
+    fn flush_preview(&mut self) {
+        self.busy = false;
+        if std::mem::take(&mut self.stale) {
+            self.update_preview();
+        }
+    }
+
+    fn pressed(&mut self, x: i32, y: i32) -> LabResult {
+        self.at = (x, y);
+        if self.colordlg.is_some() {
+            let (dx, dy) = self.dlg_origin();
+            let r = self.colordlg.as_mut().unwrap().1.press(x - dx, y - dy);
+            return self.dlg_result(r);
+        }
+        if let Some((f, r)) = self.typing.as_ref().map(|(f, _)| (*f, self.field_rect(self.typing.as_ref().unwrap().0))) {
+            // In the field itself the press puts the caret there (real/li2 s35 to s39: 2 and 0 typed
+            // into 100 after a second click).
+            if inside(r, x, y) {
+                let place = Place { r: [r.0, r.1, r.2, r.3], centre: true };
+                self.typing.as_mut().unwrap().1.press(place, x, false);
+                self.hold = Some(Hold::Mark(f));
+                return LabResult::Redraw;
+            }
+            self.commit_typing();
+        }
+        if self.on_panel(x, y) {
+            return self.press_panel(x, y);
+        }
+        for k in 0..4 {
+            if !inside(self.tray_rect(k), x, y) || self.trays[k].is_none() {
+                continue;
+            }
+            let hit = |n: &str| inside(self.tray_el(k, n), x, y);
+            if hit("tray edit button") {
+                self.open_panel(k, (x, y));
+            } else if hit("tray deep edit") || reborn_core::envflag::flag("REBORN_LAB_THUMBEDIT") && ["tray color", "tray alpha", "tray bump"].into_iter().any(hit) {
+                // The pictures do nothing (0x4b6946; real/mu2). REBORN_LAB_THUMBEDIT: the editor too.
+                self.request = Some(Ask::Deep(k));
+            } else if hit("tray name popup") || hit("tray name") {
+                self.name_menu(k, x, y);
+            } else if hit("tray map popup") || hit("tray mapping mode") {
+                self.mapping_menu(k, x, y);
+            } else if hit("tray texture sel") {
+                self.make_texture(k);
+            } else if hit("tray pict sel") {
+                self.make_picture(k);
+            } else {
+                return LabResult::None;
+            }
+            return LabResult::Redraw;
+        }
+        if let Some(n) = self.time.as_ref().and_then(|t| t.hit(x, y - TC_Y)) {
+            match n {
+                "ok" => return LabResult::Ok,
+                "cancel" => return LabResult::Cancel,
+                "time options" => self.menu("mat time".into(), vec!["Animation Setup...".into()], Vec::new(), x, y),
+                "scrubber" | "guideline" => self.hold = Some(Hold::Scrub { x }),
+                n => {
+                    self.hold = Some(Hold::Button);
+                    self.request = Some(Ask::Time(n));
+                }
+            }
+            return LabResult::Redraw;
+        }
+        if inside((PREVIEW.0, PREVIEW.1, PREVIEW.0 + 96, PREVIEW.1 + 96), x, y) {
+            if crate::numbox::MODS.get().alt {
+                self.view = Self::VIEW;
+                self.update_preview();
+            } else {
+                self.hold = Some(Hold::View { x, y });
+                self.turning = true;
+                self.update_preview();
+            }
+            return LabResult::Redraw;
+        }
+        let hit = |n: &str| inside(self.mid_el(n), x, y);
+        if hit("down arrow") {
+            self.preview_menu(x, y);
+        } else if hit("shading mode") {
+            self.material_menu(x, y);
+        } else if hit("right arrow") {
+            self.request = Some(Ask::Materials);
+        } else if hit("copy") {
+            self.copy();
+        } else if hit("paste") {
+            self.paste();
+        } else if hit("reset") {
+            self.reset();
+        } else if hit("randomize") {
+            self.randomize();
+        } else if hit("standard mat") || hit("volume text") {
+            self.toggle_volume();
+        } else {
+            return self.press_values(x, y);
+        }
+        LabResult::Redraw
+    }
+
+    /// The bars, numbers, dots and scale bars.
+    fn press_values(&mut self, x: i32, y: i32) -> LabResult {
+        for &i in self.rows() {
+            if inside(self.number_rect(i), x, y) {
+                // A click opens the number to type in (real/lh3 s5), Shift moves it finely (0x4ba6a0).
+                if crate::numbox::MODS.get().shift {
+                    self.keep_undo();
+                    self.hold = Some(Hold::Number { i, x });
+                } else {
+                    self.type_in(Field::Slider(i));
+                }
+                return LabResult::Redraw;
+            }
+        }
+        if self.rows().iter().any(|&i| inside(self.row_rect(i), x, y)) {
+            self.keep_undo();
+            self.hold = Some(Hold::Sliders);
+            if self.slide(x, y) {
+                self.update_preview();
+            }
+            return LabResult::Redraw;
+        }
+        for k in 0..4 {
+            if self.trays[k].is_some() && inside(self.scale_rect(k), x, y) {
+                self.keep_undo();
+                let start = self.trays[k].as_ref().unwrap().mapping().scale;
+                self.hold = Some(Hold::Scale { k, y, start, moved: false });
+                return LabResult::Redraw;
+            }
+        }
+        for i in 0..6 {
+            if inside(self.dot_rect(i), x, y) {
+                // The strip under the dot while the button is held (real/lj2 s8): a double click has
+                // no dialog in the original (s13). REBORN_LAB_DBLCOLOR: it opens the numbers, as before.
+                let twice = self.last_dot.is_some_and(|(k, t)| k == i && t.elapsed().as_millis() < 450);
+                self.last_dot = Some((i, std::time::Instant::now()));
+                if twice && reborn_core::envflag::flag("REBORN_LAB_DBLCOLOR") || crate::numbox::MODS.get().alt {
+                    self.last_dot = None;
+                    self.open_color_dialog(i);
+                } else {
+                    self.picking = Some((i, x, y));
+                }
+                return LabResult::Redraw;
+            }
+        }
+        if self.grid_at(x, y).is_some() {
+            self.keep_undo();
+            self.hold = Some(Hold::Grid);
+            self.grid_set(x, y);
+            return LabResult::Redraw;
+        }
+        LabResult::None
+    }
+
+    /// The pointer moved: what is held, and the status line and the lit control with it unless a button is
+    /// held or a number typed (real/lh3 s5: "Set Value" stays with the pointer away).
+    /// Another window came over the lab: the button's release went to that.
+    pub fn let_go(&mut self) {
+        self.hold = None;
+    }
+
+    pub fn motion(&mut self, x: i32, y: i32) -> LabResult {
+        // The menu is gone, and its button's release with it.
+        if std::mem::take(&mut self.by_menu) {
+            self.hold = None;
+        }
+        let r = self.moved(x, y);
+        self.at = (x, y);
+        let (note, lit) = (self.note, self.lit.clone());
+        self.note_now();
+        if r == LabResult::None && (note != self.note || lit != self.lit) { LabResult::Redraw } else { r }
+    }
+
+    /// The status line and the lit control for where the pointer is now.
+    fn note_now(&mut self) {
+        if self.hold.is_none() && self.typing.is_none() && self.colordlg.is_none() && self.picking.is_none() {
+            self.note = self.note_at(self.at.0, self.at.1);
+            self.lit = self.lit_at(self.at.0, self.at.1);
+        }
+    }
+
+    fn moved(&mut self, x: i32, y: i32) -> LabResult {
+        if self.colordlg.is_some() {
+            let (dx, _) = self.dlg_origin();
+            let r = self.colordlg.as_mut().unwrap().1.motion(x - dx);
+            return self.dlg_result(r);
+        }
+        if let Some((_, px, py)) = &mut self.picking {
+            (*px, *py) = (x, y);
+            return LabResult::Redraw;
+        }
+        let shift = crate::numbox::MODS.get().shift;
+        let Some(mut hold) = self.hold.take() else { return LabResult::None };
+        let mut r = LabResult::None;
+        match &mut hold {
+            Hold::Sliders => {
+                if self.slide(x, y) {
+                    self.update_preview();
+                    r = LabResult::Redraw;
+                }
+            }
+            // A thousandth a pixel, less to the right (0x4ba7b0); refraction and fuzziness a unit.
+            Hold::Mark(f) => {
+                let q = self.field_rect(*f);
+                if let Some((_, t)) = &mut self.typing {
+                    t.drag(Place { r: [q.0, q.1, q.2, q.3], centre: true }, x);
+                    r = LabResult::Redraw;
+                }
+            }
+            Hold::Number { i, x: from } if x != *from => {
+                let whole = matches!(*i, REFRACTION | FUZZ);
+                let step = if whole { 0.01 / 3.0 } else { 0.001 };
+                let f = self.part(*i) - (x - *from) as f64 * step;
+                self.set_part(*i, f);
+                *from = x;
+                self.update_preview();
+                r = LabResult::Redraw;
+            }
+            Hold::Grid => {
+                if self.grid_set(x, y) {
+                    r = LabResult::Redraw;
+                }
+            }
+            // 0x4b4d70: the bar's place gives the scale, with Shift by itself, else against the one
+            // at the press.
+            Hold::Scale { k, y: from, start, moved } if y != *from => {
+                let k = *k;
+                self.bars[k] = (self.bars[k] + y - *from).clamp(0, SCALE_H);
+                *from = y;
+                *moved = true;
+                let f = self.bars[k] as f64 / SCALE_H as f64;
+                let to = if shift {
+                    [1.0 - f; 3]
+                } else {
+                    // Downwards is smaller: real/lj4 s8, ten pixels down, is 1 / 1.127.
+                    let g = 0.5 + f;
+                    start.map(|s| if g > 1.0 && s == 0.0 { 0.1 } else { s } / g)
+                };
+                self.map(k, |m| m.scale = to);
+                r = LabResult::Redraw;
+            }
+            Hold::View { x: fx, y: fy } if (x, y) != (*fx, *fy) => {
+                let (dx, dy) = ((x - *fx) as f64, (y - *fy) as f64);
+                (*fx, *fy) = (x, y);
+                let m = crate::numbox::MODS.get();
+                if crate::numbox::SPACE.get() {
+                    // With the space bar the picture slides (0x5027e0).
+                    self.view.3 .0 += dx as f32 * 0.001;
+                    self.view.3 .1 += dy as f32 * 0.001;
+                } else if m.ctrl {
+                    self.view.2 += dy * 0.02;
+                    self.view.0 += dx * 0.01;
+                } else {
+                    self.view.0 += dx * 0.01;
+                    self.view.1 += dy * 0.01;
+                }
+                self.update_preview();
+                r = LabResult::Redraw;
+            }
+            Hold::Panel { x: fx, y: fy } if (x, y) != (*fx, *fy) => {
+                if let Some(p) = &mut self.panel {
+                    p.at = (p.at.0 + x - *fx, p.at.1 + y - *fy);
+                }
+                (*fx, *fy) = (x, y);
+                r = LabResult::Redraw;
+            }
+            Hold::Turn { what, part, x: from } if x != *from => {
+                let d = (x - *from) as f64;
+                *from = x;
+                // The numbers of the parts: scale 1 is the middle, all three (0x4bd9b0, 0x4bdda0).
+                let axes: &[usize] = match (*what, *part) {
+                    (0, 1) => &[0, 1, 2],
+                    (0, p) => [&[0usize][..], &[1], &[2]][(p as usize - 2).min(2)],
+                    (1, p) => [&[0usize][..], &[1], &[2]][(p as usize - 1).min(2)],
+                    (_, 1 | 2) => &[1],
+                    (_, 3 | 4) => &[0],
+                    _ => &[2],
+                };
+                for &a in axes {
+                    self.nudge(*what, a, d, shift);
+                }
+                r = LabResult::Redraw;
+            }
+            Hold::Field { what, axis, x: from } if x != *from => {
+                let d = (x - *from) as f64;
+                *from = x;
+                self.nudge(*what, *axis, d, shift);
+                r = LabResult::Redraw;
+            }
+            Hold::Scrub { x: from } if x != *from => {
+                self.request = Some(Ask::Scrub(x - *from));
+                *from = x;
+                r = LabResult::Redraw;
+            }
+            _ => {}
+        }
+        self.hold = Some(hold);
+        r
+    }
+
+    /// Move one of the panel's numbers by `d` pixels (0x4bcd30): a hundredth each, with Shift a
+    /// thousandth; an angle by a degree, within 179.9 either way.
+    fn nudge(&mut self, what: usize, axis: usize, d: f64, shift: bool) {
+        let Some(k) = self.panel.as_ref().map(|p| p.k) else { return };
+        let step = if shift { 0.001 } else { 0.01 };
+        self.map(k, |m| match what {
+            0 => m.scale[axis] += d * step,
+            1 => {
+                let mut a = angles(m.quat);
+                a[axis] = (a[axis] + d).clamp(-179.9, 179.9);
+                m.quat = turned(a);
+            }
+            _ => m.offset[axis] += d * step,
+        });
+    }
+
+    pub fn release(&mut self, x: i32, y: i32) -> LabResult {
+        self.at = (x, y);
+        if let Some((_, d)) = &mut self.colordlg {
+            d.release();
+            return LabResult::None;
+        }
+        if let Some((i, _, _)) = self.picking.take() {
+            if let Some(c) = self.seen.take() {
+                self.set_color(i, Vec3::new(c[0] as f32, c[1] as f32, c[2] as f32) / 255.0);
+            }
+            self.note_now();
+            return LabResult::Redraw;
+        }
+        let hold = self.hold.take();
+        let held = hold.is_some();
+        self.flush_preview();
+        if std::mem::take(&mut self.turning) {
+            self.update_preview();
+        }
+        if !held {
+            return LabResult::None;
+        }
+        self.bars = [SCALE_REST; 4];
+        self.note_now();
+        LabResult::Redraw
+    }
+
+    /// Which text the status line has for the place (x, y): each element's record names one, at
+    /// 0x194 (0x4b2b00). REBORN_LAB_NOSTATUS: none, as before.
+    fn note_at(&self, x: i32, y: i32) -> Option<usize> {
+        if reborn_core::envflag::flag("REBORN_LAB_NOSTATUS") {
+            return None;
+        }
+        let of = |ui: &UiFile, n: &str| ui.elements.iter().find(|e| e.name == n).map(|e| e.pos[0] as usize).filter(|k| *k > 0);
+        if self.on_panel(x, y) {
+            let e = self.edit.elements.iter().filter(|e| e.name != "proc edit bk").find(|e| inside(self.edit_el(&e.name), x, y));
+            return e.and_then(|e| of(&self.edit, &e.name)).or_else(|| of(&self.ui, "proc edit"));
+        }
+        for k in 0..4 {
+            if !inside(self.tray_rect(k), x, y) {
+                continue;
+            }
+            // An empty place names itself (real/li1 s41, li3 s36).
+            if self.trays[k].is_none() {
+                return of(&self.ui, &format!("tray {k}"));
+            }
+            for n in ["tray edit button", "tray deep edit", "tray name popup", "tray name", "tray color", "tray alpha", "tray bump", "tray texture sel", "tray pict sel", "tray map popup", "tray mapping mode"] {
+                if inside(self.tray_el(k, n), x, y) {
+                    return of(&self.ui, n);
+                }
+            }
+            return of(&self.ui, &format!("tray {k}"));
+        }
+        for n in ["copy", "paste", "down arrow", "right arrow", "shading mode", "preview", "reset", "randomize", "standard mat", "volume text"] {
+            if inside(self.mid_el(n), x, y)  {
+                return of(&self.ui, n);
+            }
+        }
+        for &i in self.rows() {
+            if inside(self.row_rect(i), x, y) {
+                return of(&self.ui, SLIDER[i].0);
+            }
+        }
+        for i in 0..6 {
+            if inside(self.dot_rect(i), x, y) {
+                return of(&self.ui, if i == 5 { "volume color" } else { "color dot" });
+            }
+        }
+        if let Some((ch, col)) = self.grid_at(x, y) {
+            return of(&self.ui, &if ch < 5 { format!("color grid dot {}", col - 1) } else { format!("value grid dot {col}") });
+        }
+        for k in 0..4 {
+            if self.trays[k].is_some() && inside(self.scale_rect(k), x, y) {
+                return of(&self.ui, ["scale slider1", "scale slider2", "scale slider3", "scale slider4"][k]);
+            }
+        }
+        self.time.as_ref().and_then(|t| t.note_at(x, y - TC_Y))
+    }
+
+    fn time_lit(&self, name: &'static str, k: u32) -> Lit {
+        let r = moved_by(self.time.as_ref().map_or((0, 0, 0, 0), |t| el_of(&t.ui, name)), 0, TC_Y);
+        Lit { file: 1, name, x: r.0, y: r.1, k }
+    }
+
+    /// The one pressed, or whose menu is open, lights fully (real/lj1 s4, s8, s10).
+    fn press_lit(&self, x: i32, y: i32) -> Option<Lit> {
+        if reborn_core::envflag::flag("REBORN_LAB_NOLIT") {
+            return None;
+        }
+        for k in (0..4).filter(|k| self.trays[*k].is_some()) {
+            for n in ["tray edit button", "tray deep edit", "tray name popup", "tray map popup", "tray texture sel", "tray pict sel"] {
+                let r = self.tray_el(k, n);
+                if inside(r, x, y) {
+                    return Some(Lit { file: 0, name: n, x: r.0, y: r.1, k: 256 });
+                }
+            }
+        }
+        for n in ["copy", "paste", "down arrow", "right arrow", "shading mode", "reset", "randomize"] {
+            let r = self.mid_el(n);
+            if inside(r, x, y) {
+                return Some(Lit { file: 0, name: n, x: r.0, y: r.1, k: 256 });
+            }
+        }
+        let n = self.time.as_ref()?.hit(x, y - TC_Y).filter(|n| !matches!(*n, "guideline" | "scrubber"))?;
+        Some(self.time_lit(n, 256))
+    }
+
+    /// The control that lights under the pointer: the knob (real/li1 s20) and, by half, the
+    /// time controls (li2 s8 to s28; the previous, stop, next and end buttons by their likeness)
+    /// and a tray's edit buttons (li3 s4, s6). OK, Cancel, the memory dots and the rest of the lab's
+    /// buttons do not (li1 to li3).
+    /// REBORN_LAB_NOLIT: none, as before.
+    fn lit_at(&self, x: i32, y: i32) -> Option<Lit> {
+        if reborn_core::envflag::flag("REBORN_LAB_NOLIT") {
+            return None;
+        }
+        if self.on_panel(x, y) {
+            return None;
+        }
+        for k in (0..4).filter(|k| self.trays[*k].is_some()) {
+            for n in ["tray edit button", "tray deep edit"] {
+                let r = self.tray_el(k, n);
+                if inside(r, x, y) {
+                    return Some(Lit { file: 0, name: n, x: r.0, y: r.1, k: 128 });
+                }
+            }
+        }
+        let r = self.mid_el("standard mat");
+        if inside(r, x, y) {
+            return Some(Lit { file: 0, name: "standard mat", x: r.0, y: r.1, k: 256 });
+        }
+        let t = self.time.as_ref()?;
+        if inside(el_of(&t.ui, "scale right"), x, y - TC_Y) {
+            return Some(self.time_lit("scale right", 128));
+        }
+        t.hit(x, y - TC_Y).filter(|n| matches!(*n, "add key" | "del key" | "start" | "prev" | "stop" | "play" | "next" | "end" | "time options")).map(|n| self.time_lit(n, 128))
+    }
+
+    // ---- scripts ----
+
+    /// labmenu:<map|name|preview|material>,<tray>,<item>
+    pub fn choose_nth(&mut self, kind: &str, k: usize, item: usize) {
+        self.request = None;
+        match kind {
+            "map" => self.mapping_menu(k.min(3), 0, 0),
+            "preview" => self.preview_menu(0, 0),
+            "material" => self.material_menu(0, 0),
+            _ => self.name_menu(k.min(3), 0, 0),
+        }
+        let Some(Ask::Menu { owner, items, .. }) = self.request.take() else { return };
+        let Some(s) = items.get(item).cloned() else { return };
+        if s.ends_with('>') {
+            if let Some(t) = self.submenu(&s).first().cloned() {
+                self.choose(&owner, &t, None, Some(item));
             }
         } else {
-            m.volume = None;
+            self.choose(&owner, &s, Some(item), None);
         }
-        m.ambient_color = Some(self.colors[1]);
-        m.specular_color = self.colors[2];
-        m.trans_color = self.colors[4];
-        if let Some(vol) = &mut m.volume {
-            vol.color = self.colors[5];
+    }
+
+    /// Route row (0 to 4 colours, 5 the volume colour, 6 on the value rows) to tray k.
+    pub fn set_source(&mut self, row: usize, k: Option<usize>) {
+        let ch = if row < 5 { row } else { VALUE_ROWS[row.saturating_sub(6).min(7)].1 };
+        self.keep_undo();
+        self.route(ch, k.map_or(0, |k| matrec::SEL_ONE[k.min(3)]));
+        self.update_preview();
+    }
+
+    pub fn set_volume(&mut self, on: bool) {
+        if on != self.rec.is_volume() {
+            self.toggle_volume();
         }
-        let (base, ch) = (&self.base, |i: usize| self.values[i] != self.values0[i]);
-        m.diffuse = if ch(0) { v(0) } else { base.diffuse };
-        m.ambient = if ch(1) { v(1) } else { base.ambient };
-        m.specular = if ch(2) { v(2) } else { base.specular };
-        m.metallic = if ch(3) { v(3).min(1.0) } else { base.metallic };
-        let bump = v(4);
-        if !ch(4) && self.value_src[4] == self.value_src0[4] {
-            m.bump = base.bump.clone();
-        } else if bump > 0.01 {
-            let amount = if bump_tex.is_some() { bump * 0.3 } else { (bump * 0.15).min(0.6) };
-            m.bump = Some(reborn_core::material::Bump { amount, scale: 1.0, tex: bump_tex, exact: false, mix: None, cube_local: None, mix_off: [false; 2] });
+    }
+
+    pub fn set_value(&mut self, i: usize, v: f32) {
+        self.keep_undo();
+        self.set_part(i.min(11), v as f64 / if matches!(i, REFRACTION | FUZZ) { 300.0 } else { 100.0 });
+        self.update_preview();
+    }
+
+    // ---- the look ----
+
+    /// A text element's font, size, colour and layout flags from materialcomposer.dat (txel +
+    /// fost); text elements without a style of their own use helvetica 12, grey 164 (the tray name and
+    /// mapping mode in the real oldcanyon capture).
+    fn text_style(&self, elem: &str) -> (String, f32, u32, u32) {
+        let Some((_, style, flags)) = self.ui.texts.get(elem) else { return ("helvetica".into(), 12.0, 0xffa4a4a4, 0) };
+        match self.ui.styles.get(style) {
+            Some(st) => (st.font.clone(), st.size, st.argb, *flags),
+            None => ("helvetica".into(), 12.0, 0xffa4a4a4, *flags),
+        }
+    }
+
+    /// Draw the lab into a w x h buffer at (ox, oy). `ftext(px, [left, top, right, bottom], text, font,
+    /// size, argb, flags)` draws with Bryce's outline fonts (false when the font is missing; the
+    /// bitmap `text` is used then).
+    pub fn draw(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, text: BText, ftext: FText) {
+        let styled = |px: &mut [[u8; 4]], elem: &str, r: R4, s: &str| {
+            let (font, size, argb, flags) = self.text_style(elem);
+            if !ftext(px, [ox + r.0, oy + r.1, ox + r.2, oy + r.3], s, &font, size, argb, flags) {
+                text(px, ox + r.0, oy + r.1 + 3, s, [230, 230, 230, 255]);
+            }
+        };
+        let volume = self.rec.is_volume();
+        blit_k(px, w, h, &self.backs[volume as usize], ox, oy, OPAQUE, false);
+        // The preview shows the render's own bytes (real/labcube2: 50 and 151 on the cube's faces).
+        if let Some(p) = &self.preview {
+            blit_k(px, w, h, p, ox + PREVIEW.0, oy + PREVIEW.1, OPAQUE, false);
+        }
+        // Each tray's scale bar, cut off at the grid's edge (real oldcanyon: rows 82 to 112).
+        if let Some(bar) = img_of(&self.ui, "blue scale bar") {
+            for k in (0..4).filter(|k| self.trays[*k].is_some()) {
+                let r = self.scale_rect(k);
+                let rows = (SCALES.1 + 59 - r.1).clamp(0, bar.h as i32) as usize;
+                let cut = Image { w: bar.w, h: rows, px: bar.px[..rows * bar.w].to_vec() };
+                blit_k(px, w, h, &cut, ox + r.0, oy + r.1, 256, true);
+            }
+        }
+        for i in 0..6 {
+            // A colour that a texture drives has no dot: the black hole shows (real/li3 s2, lj4 s2).
+            // REBORN_LAB_BLACKDOT: a black dot, as before.
+            if i < 5 && self.rec.ch[i].sel != 0 && !reborn_core::envflag::flag("REBORN_LAB_BLACKDOT") {
+                continue;
+            }
+            // The one held shows what the strip gives instead.
+            if self.picking.is_some_and(|p| p.0 == i) {
+                continue;
+            }
+            let c = self.colour(i);
+            self.draw_dot(px, w, h, ox, oy, i, [c.x, c.y, c.z].map(|v| (v.clamp(0.0, 1.0) * 255.0) as u8));
+        }
+        self.draw_sliders(px, w, h, ox, oy, &styled);
+        // The dots: a blue one in the column that drives the row; colour rows have none for their own colour.
+        for row in 0..5 {
+            for col in Self::columns(self.rec.ch[row].sel).into_iter().filter(|c| *c > 0) {
+                self.draw_grid(px, w, h, ox, oy, self.grid_rect(true, row, col));
+            }
+        }
+        for &row in self.value_rows() {
+            for col in Self::columns(self.rec.ch[VALUE_ROWS[row].1].sel) {
+                self.draw_grid(px, w, h, ox, oy, self.grid_rect(false, row, col));
+            }
+        }
+        if volume {
+            let r = self.mid_el("standard mat");
+            if let Some(i) = self.ui.images_by_id.get(&22) {
+                blit(px, w, h, i, ox + r.0, oy + r.1);
+            }
+            let r = self.mid_el("volume text");
+            if let Some(i) = self.ui.images_by_id.get(&23) {
+                blit(px, w, h, i, ox + r.0, oy + r.1);
+            }
+            // The gauge's needle, from slow to fast (0x4b9e60).
+            let r = moved_by(self.lab_el("quality gauge"), GRID_BOTTOM.0, GRID_BOTTOM.1);
+            if let Some(i) = img_of(&self.ui, "gas gauge") {
+                blit(px, w, h, i, ox + r.0 + ((r.2 - r.0 - i.w as i32) as f32 * self.rec.quality) as i32, oy + r.1);
+            }
+        }
+        self.draw_trays(px, w, h, ox, oy, &styled);
+        if let Some(tc) = &self.time {
+            tc.draw_guide(px, w, h, ox, oy + TC_Y, self.guide, self.key_here, matches!(self.hold, Some(Hold::Scrub { .. })));
+            for (k, on) in self.dots.iter().enumerate().filter(|(_, on)| **on > 0) {
+                let r = el_of(&tc.ui, &format!("memory dot {}", k + 1));
+                if let Some(i) = img_of(&tc.ui, if *on == 2 { "mem dot active" } else { "mem dot recorded" }) {
+                    blit(px, w, h, i, ox + r.0, oy + TC_Y + r.1);
+                }
+            }
+            if !tc.draw_clock(px, ox, oy + TC_Y, &self.clock, false, ftext) {
+                text(px, ox + 498, oy + 452, &self.clock, [230, 230, 230, 255]);
+            }
+        }
+        // The medium Bryce names for the index, cut to a whole number, and for these five only (the
+        // table at 0x4b9dcc; names from the file's own list).
+        if !volume {
+            let k = [100, 133, 152, 189, 242].iter().position(|v| *v == whole(self.value(REFRACTION)));
+            if let Some(s) = k.and_then(|k| self.ui.help.get("refraction text")?.get(k)) {
+                styled(px, "refraction text", moved_by(self.lab_el("refraction text"), GRID_BOTTOM.0, GRID_BOTTOM.1), s);
+            }
+        }
+        if let Some(l) = self.lit.as_ref().filter(|_| !self.by_menu || self.menu_up.get()) {
+            self.draw_lit(px, w, h, ox, oy, l);
+        }
+        // The status line: "mat comp mptxt", at the left, its ink's top at the rectangle's
+        // (real/lh3 s5: from (776, 290)).
+        if let Some(t) = self.note.and_then(|k| self.ui.help.get("multiplex text")?.get(k)) {
+            let r = self.lab_el("statustext");
+            let st = self.ui.styles.get("mat comp mptxt");
+            let (font, size, argb) = st.map_or(("helvetica", 15.0, 0xffa5a5a5), |s| (s.font.as_str(), s.size, s.argb));
+            ftext(px, [ox + r.0, oy + r.1, ox + LAB_W, (oy + r.1) * 16], t, font, size, argb, crate::lab::BASE);
+        }
+        self.draw_panel(px, w, h, ox, oy, ftext);
+        self.draw_strip(px, w, h, ox, oy);
+        if let Some((f, t)) = &self.typing {
+            let r = self.field_rect(*f);
+            let (x0, y0) = (ox + r.0, oy + r.1);
+            for y in y0.max(0)..(y0 + 18).min(h as i32) {
+                for x in x0.max(0)..(x0 + 64).min(w as i32) {
+                    px[y as usize * w + x as usize] = [255, 255, 255, 255];
+                }
+            }
+            t.draw(px, w, h, Place { r: [x0, y0, x0 + 64, y0 + 18], centre: true });
+        }
+        if let Some((_, d)) = &self.colordlg {
+            let (x, y) = (ox + (LAB_W - d.w + 1) / 2, oy + (LAB_H - d.h + 1) / 2);
+            crate::drop_shadow(&self.bryce, px, w, h, (x, y, d.w, d.h));
+            d.draw(px, w, h, x, y, text);
+        }
+    }
+
+    /// Colour dot i through the lab's "color dot" mask: its alpha alone counts, its shade does not
+    /// (real/lg11 s1: white over a pixel of shade 191 and alpha 160 gives 162 where the shaded colour gave 122).
+    fn draw_dot(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, i: usize, c: [u8; 3]) {
+        if let Some(m) = img_of(&self.ui, "color dot") {
+            let r = self.dot_rect(i);
+            let dot = Image { w: m.w, h: m.h, px: m.px.iter().map(|p| [c[0], c[1], c[2], p[3]]).collect() };
+            blit(px, w, h, &dot, ox + r.0, oy + r.1);
+        }
+    }
+
+    /// Every dot is the first of the file's twelve (real/lj4 s17, all columns).
+    fn draw_grid(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, r: R4) {
+        if let Some(d) = img_of(&self.ui, "grid dot 1") {
+            blit(px, w, h, d, ox + r.0, oy + r.1);
+        }
+    }
+
+    /// The bars slide out from under the numbers: their first columns show, ending at the box (real
+    /// oldcanyon: 0 shows just the cap, 100 the whole bar).
+    fn draw_sliders(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, styled: &dyn Fn(&mut [[u8; 4]], &str, R4, &str)) {
+        for &i in self.rows() {
+            let r = self.row_rect(i);
+            let f = self.part(i);
+            let bar = img_of(&self.ui, if i >= 5 { "green side bar" } else if i == BUMP && f < 0.0 { "neg orange side bar" } else { "orange side bar" });
+            if let Some(b) = bar {
+                // What is left out is cut to whole pixels, not what shows (0x4ba0b0; real/lg11 s1:
+                // ambience 19.7 shows 22 of 59 columns, refraction 100 of 300 28).
+                let skip = ((1.0 - f.abs()) * 59.0 * 0.8).clamp(0.0, b.w as f64) as usize;
+                let vis = b.w - skip;
+                // Cut off at the slider's own 18 rows, the last two of its shadow missing (real/lg11 s1).
+                let bh = b.h.min(18);
+                let part = Image { w: vis, h: bh, px: (0..bh).flat_map(|y| (0..vis).map(move |x| y * b.w + x)).map(|k| b.px[k]).collect() };
+                blit(px, w, h, &part, ox + r.0 + skip as i32, oy + r.1);
+            }
+            styled(px, "slider text", self.number_rect(i), &self.field_text(Field::Slider(i)));
+        }
+    }
+
+    fn draw_trays(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, styled: &dyn Fn(&mut [[u8; 4]], &str, R4, &str)) {
+        if let Some(tray) = img_of(&self.ui, "tray") {
+            for k in 0..4 {
+                let (Some(t), Some(th)) = (&self.trays[k], &self.thumbs[k]) else { continue };
+                let (tx, ty) = (ox + TRAYS.0, oy + TRAYS.1 + TRAY_STEP * k as i32);
+                blit(px, w, h, tray, tx, ty);
+                for (j, im) in th.iter().enumerate() {
+                    blit(px, w, h, im, tx + THUMBS[j], ty + THUMB_Y);
+                }
+                let name = match t.name() {
+                    "" if t.is_picture() => "Picture",
+                    "" => "Texture",
+                    n => n,
+                };
+                styled(px, "tray name", self.tray_el(k, "tray name"), name);
+                // The kind lights its button: T for a texture, P for a picture.
+                let el = if t.is_picture() { "tray pict sel" } else { "tray texture sel" };
+                if let Some(i) = img_of(&self.ui, el) {
+                    let r = self.tray_el(k, el);
+                    blit(px, w, h, i, ox + r.0, oy + r.1);
+                }
+                if let Some(m) = MAPPINGS.get(t.mapping().mode.max(0) as usize) {
+                    styled(px, "tray mapping mode", self.tray_el(k, "tray mapping mode"), m);
+                }
+            }
+        }
+        // The tray well's shadow: "tray area mask" over the area and the trays in it, each pixel
+        // moved toward the mask's colour by its alpha (real oldcanyon: the tray tops darken by
+        // exactly (1 - a/255), e.g. 126 -> 79 at a = 94).
+        if let Some(m) = img_of(&self.ui, "tray area mask") {
+            for (i, q) in m.px.iter().enumerate().filter(|(_, q)| q[3] != 0) {
+                let (sx, sy) = (ox + 447 + (i % m.w) as i32, oy + 39 + (i / m.w) as i32);
+                if sx < 0 || sy < 0 || sx as usize >= w || sy as usize >= h {
+                    continue;
+                }
+                let a = q[3] as u32;
+                let d = &mut px[sy as usize * w + sx as usize];
+                for c in 0..3 {
+                    d[c] = ((d[c] as u32 * (255 - a) + q[c] as u32 * a + 127) / 255) as u8;
+                }
+            }
+        }
+    }
+
+    fn draw_lit(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, l: &Lit) {
+        // The knob: its lit picture for surfaces, the cloud for volumes (0x4b46f0).
+        let img = match (l.file, l.name) {
+            (0, "standard mat") if !self.rec.is_volume() => img_of(&self.ui, "surface pre"),
+            (0, "standard mat") => img_of(&self.ui, "volume pre"),
+            (0, n) => lit_image(&self.ui, n),
+            (_, n) => self.time.as_ref().and_then(|t| lit_image(&t.ui, n)),
+        };
+        if let Some(i) = img {
+            blit_k(px, w, h, i, ox + l.x, oy + l.y, l.k, true);
+        }
+    }
+
+    /// The "Edit Texture" panel (0x4bc9d0; real/lj3 s5).
+    fn draw_panel(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, ftext: FText) {
+        let Some(p) = &self.panel else { return };
+        if let Some(i) = img_of(&self.edit, "proc edit bk") {
+            blit(px, w, h, i, ox + p.at.0, oy + p.at.1);
+        }
+        let b = ["a button", "b button", "c button", "d button"][p.k];
+        let r = self.edit_el(b);
+        if let Some(i) = state_image(&self.edit, b, 0) {
+            blit(px, w, h, i, ox + r.0, oy + r.1);
+        }
+        // The part held, or under the pointer, shows its lit picture.
+        let part = match &self.hold {
+            Some(Hold::Turn { what, part, .. }) => Some((*what, *part, true)),
+            None if self.typing.is_none() => self.panel_part(self.at.0, self.at.1).map(|(a, b)| (a, b, false)),
+            _ => None,
+        };
+        if let Some((what, part, held)) = part {
+            let (c, n) = (CONTROLS[what], if what == 0 { 4 } else if what == 1 { 3 } else { 6 });
+            if let Some(i) = state_image(&self.edit, c, part as usize + if held { n } else { 0 }) {
+                let r = self.edit_el(c);
+                blit(px, w, h, i, ox + r.0, oy + r.1);
+            }
+        }
+        let st = self.edit.styles.get("values");
+        let (font, size, argb) = st.map_or(("helvetica", 10.0, 0xffffffff), |s| (s.font.as_str(), s.size, s.argb));
+        for (what, names) in FIELDS.iter().enumerate() {
+            for (axis, n) in names.iter().enumerate() {
+                let r = self.edit_el(n);
+                let flags = self.edit.texts.get(*n).map_or(0x23, |t| t.2);
+                ftext(px, [ox + r.0, oy + r.1, ox + r.2, oy + r.3], &self.field_text(Field::Panel(what, axis)), font, size, argb, flags);
+            }
+        }
+    }
+
+    /// The colour strip under a held dot, which takes the colour under the pointer, on the strip or
+    /// anywhere on the screen (0x403580; real/lj2 s8, s10).
+    fn draw_strip(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32) {
+        let Some((i, x, y)) = self.picking else { return };
+        let Some((sx, sy, img)) = self.strip_at(i) else { return };
+        let (sx, sy) = ((ox + sx).min(w as i32 - img.w as i32), oy + sy);
+        let (x, y) = (ox + x, oy + y);
+        blit_k(px, w, h, img, sx, sy, OPAQUE, false);
+        if x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h {
+            let mut p = px[y as usize * w + x as usize];
+            // On the dot itself: the colour it has.
+            if inside(self.dot_rect(i), x - ox, y - oy) {
+                let c = self.colour(i);
+                p = [c.x, c.y, c.z, 1.0].map(|v| (v.clamp(0.0, 1.0) * 255.0) as u8);
+            }
+            self.seen.set(Some([p[0], p[1], p[2]]));
+            self.draw_dot(px, w, h, ox, oy, i, [p[0], p[1], p[2]]);
+        }
+    }
+
+    // ---- the preview ----
+
+    /// The preview's stage (0x4fee20, 0x4ffd20, 0x4ffa70, 0x501720): a floor, the lab's sky and camera, and
+    /// one of its own shapes, or for "Current Selection" the one that stands for the selected
+    /// object's kind (0x5010c0; gdb dumps labp, labball, labcyl, labcube2, labcone, labpyr, labtorus,
+    /// labstone).
+    /// Dragging a value leaves it as it is until the button is up: the original starts it (0x601d70)
+    /// after each control's loop (0x4ba300, 0x4b4d70; real/li2 s43 to s47, lj4 s6).
+    /// REBORN_LAB_LIVEPREVIEW: with every step, as before.
+    pub fn update_preview(&mut self) {
+        if self.busy {
+            self.stale = true;
+            return;
+        }
+        let sc = self.stage();
+        self.preview = Some(if self.turning && !reborn_core::envflag::flag("REBORN_LAB_DRAGSHADED") {
+            stage_wire(&sc, 96, 96, false)
         } else {
-            m.bump = None;
+            let rgb = sc.adaptive_render(&RenderSettings { width: 96, height: 96, aa: 1, max_depth: 4 });
+            Image { w: 96, h: 96, px: rgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect() }
+        });
+    }
+
+    /// The preview's own small scene.
+    fn stage(&mut self) -> reborn_core::scene::Scene {
+        use reborn_core::scene::{Camera, Object, Shape, Xform};
+        let mat = self.rec.material();
+        let mut sc = reborn_core::presets::classic();
+        sc.lights.clear();
+        let object = |name: &str, shape: Shape, material: Material, m: Mat3, at: Vec3| Object { csg: None, name: name.into(), shape, material, xform: Xform::from_world(m, at), light_box: false, unrendered: false, wire: None };
+        let ground = self.preview_shape == 2;
+        // Without the neutral ground, and for the ground alone, the floor has the material itself (0x501f4e).
+        let floor = if ground || !self.neutral[1] { mat.clone() } else { Self::lab_floor() };
+        sc.objects = vec![object("floor", Shape::Plane { y: 0.0 }, floor, Mat3::IDENTITY, Vec3::ZERO)];
+        if ground || !self.neutral[1] {
+            sc.objects[0].place_textures();
         }
-        if !ch(5) && !ch(6) && !ch(7) {
-            (m.transparency, m.ior, m.fresnel, m.reflection, m.min_reflect) = (base.transparency, base.ior, base.fresnel, base.reflection, base.min_reflect);
-            return m;
+        let cube = || Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) };
+        let ball = || Shape::Sphere { center: Vec3::ZERO, radius: 0.5 };
+        let whole = Mat3::from_diagonal(Vec3::splat(2.5));
+        let up = Vec3::new(0.0, 1.26, 0.0);
+        // A torus and a disk stand upright in the xy plane: m2 rows (0.3125, 0, 0), (0, 0, -0.375),
+        // (0, 0.3125, 0) and (1.25, 0, 0), (0, 0, -1), (0, 1.25, 0). Ours: ring 1.5, tube 0.5, so
+        // twice m2, and a disk of radius 0.5.
+        let torus = || (Shape::Torus { ring: 1.5, tube: 0.5 }, Mat3::from_cols(Vec3::new(0.625, 0.0, 0.0), Vec3::new(0.0, 0.0, -0.75), Vec3::new(0.0, 0.625, 0.0)), Vec3::new(0.0, 1.25, 0.0));
+        let disk = || (Shape::Disk, Mat3::from_cols(Vec3::new(2.5, 0.0, 0.0), Vec3::new(0.0, 0.0, -1.0), Vec3::new(0.0, 2.5, 0.0)), up);
+        let (shape, m, at) = match self.preview_shape {
+            1 => (cube(), whole, up),
+            4 => (Shape::Cone, whole, up),
+            5 => (Shape::Cylinder, whole, up),
+            // 0x500850: a new terrain 8 x 2 x 8.
+            6 => (self.terrain.get_or_insert_with(crate::new_terrain_shape).clone(), Mat3::from_diagonal(Vec3::new(8.0, 2.0, 8.0)), Vec3::new(0.0, 1.25, 0.0)),
+            7 => torus(),
+            3 => match &self.sel_shape {
+                Some(s @ Shape::Terrain(t)) if t.mirror => (s.clone(), Mat3::from_diagonal(Vec3::splat(3.0)), up),
+                Some(s @ Shape::Terrain(_)) => (s.clone(), Mat3::from_diagonal(Vec3::new(6.0, 1.5, 6.0)), Vec3::new(0.0, 0.91, 0.0)),
+                Some(Shape::Cylinder) => (Shape::Cylinder, whole, up),
+                Some(Shape::Cube { .. }) => (cube(), whole, up),
+                // A cone and a pyramid show the upright disk, a mesh the ball.
+                Some(Shape::Cone) => disk(),
+                Some(Shape::Mesh(m)) if m.primitive == Some("C3dPyramid") => disk(),
+                Some(Shape::Torus { .. }) => torus(),
+                _ => (ball(), whole, up),
+            },
+            _ => (ball(), whole, up),
+        };
+        if !ground {
+            let mut o = object("ball", shape, mat, m, at);
+            o.place_textures();
+            sc.objects.push(o);
         }
-        m.transparency = v(5).clamp(0.0, 1.0);
-        m.ior = v(7).max(0.01);
-        let refl = v(6).clamp(0.0, 1.0);
-        m.fresnel = m.transparency > 0.0 && m.ior > 1.0;
-        if m.fresnel {
-            m.min_reflect = refl;
-            m.reflection = 1.0;
-        } else {
-            m.reflection = refl;
-            m.min_reflect = 0.0;
+        sc.sky.haze_density = 0.0;
+        sc.sky.cloud_cover = 0.0;
+        sc.sky.bryce = None;
+        sc.sky.bryce_clouds = None;
+        sc.sky.night = 0.0;
+        // The lab's sun as dumped (sky +0x348, white): the library preview uses the same.
+        sc.sky.sun_dir = Vec3::new(1.0, 1.0, 0.0).normalize();
+        sc.sky.sun_color = Vec3::ONE;
+        match self.own_sky.as_ref().filter(|_| !self.neutral[0]) {
+            Some(s) => {
+                sc.sky = s.clone();
+                // A sun linked to the view goes with the lab's own (real/mu3 s14).
+                if let Some(v) = self.own_sun {
+                    let (yaw, pitch, ..) = self.view;
+                    sc.sky.sun_dir = Mat3::from_rotation_y(yaw as f32) * Mat3::from_rotation_x(pitch as f32) * v;
+                }
+            }
+            None => Self::lab_sky(&mut sc.sky),
         }
-        m
+        // Turned by the pitch, then the yaw, about the floor's middle (0x52e6d0).
+        let (yaw, pitch, far, pan) = self.view;
+        let turn = Mat3::from_rotation_y(yaw as f32) * Mat3::from_rotation_x(pitch as f32);
+        let eye = turn * Vec3::new(0.0, 1.25, far as f32);
+        sc.camera = Camera::look(eye, eye + turn * Vec3::Z * 4.596, 48.0);
+        if self.view.1 != 0.0 {
+            sc.camera.up = Some(turn * Vec3::Y);
+        }
+        sc.camera.pan = pan;
+        // Up Close halves the 2D zoom (0x5021f0).
+        if self.close_up {
+            sc.camera.zoom = (0.5, 0.5);
+        }
+        // The preview's one sample per pixel goes through the pixel's corner, and it is drawn by
+        // Bryce's adaptive renderer (gdb labprobe9.sh, labgrp3/). Preview error against real captures: sphere
+        // 0.00, cone 0.00, pyramid 0.00, torus 0.02, cylinder 0.09, group 0.14, oldcanyon terrain 0.14, cube 0.28.
+        sc.sample_corner = true;
+        sc.jitter_grid = false;
+        sc
     }
 
     /// The lab world's own sky (C3dBaseSky 0x233f0a0 in labp/labdump.bin, real Bryce), as the
@@ -446,6 +2373,8 @@ impl MatLab {
         m.diffuse = 1.0;
         m.ambient = 0.1965;
         m.ambient_color = Some(Vec3::ONE);
+        // Its specular halo is 0.8 grey (the record above, and real/lg11 s1's swatch).
+        m.spec_exp = Some(Vec3::splat(0.8));
         m.specular = 0.0;
         m
     }
@@ -459,858 +2388,51 @@ impl MatLab {
         let c = if !reborn_core::envflag::flag("REBORN_DEFMAT_499") { 127.0 / 255.0 } else { 0.499 };
         Self::lab_floor_coloured(c)
     }
+}
 
-    /// Bryce's preview: the material on a sphere over a grey floor under a blue sky.
-    pub fn update_preview(&mut self) {
-        use reborn_core::scene::{Camera, Object, Shape, Xform};
-        let mut sc = reborn_core::presets::classic();
-        sc.objects.clear();
-        sc.lights.clear();
-        sc.objects.push(Object { csg: None, name: "floor".into(), shape: Shape::Plane { y: 0.0 }, material: Material::matte(Vec3::splat(0.55)), xform: Xform::from_world(Mat3::IDENTITY, Vec3::ZERO), light_box: false, wire: None });
-        let mut mat = self.material();
-        // Preview shape (down-arrow popup): sphere, cube or a flat square.
-        let (shape, ps) = match self.preview_shape {
-            1 => (Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) }, reborn_core::material::ParamShape::Cube),
-            2 => (Shape::Square, reborn_core::material::ParamShape::Plane),
-            // Current Selection (the first item of the lab's "preview options" menu): the selected
-            // object's own shape in the preview's unit box (real Bryce, oldcanyon: the terrain).
-            // A terrain is parameterised as the scene import does (br3.rs: anything but a sphere,
-            // cube, cylinder, cone, plane or disc is Other). As Cube its bump took the cube rule
-            // (material.rs bumped_normal: negative faces bump the inward normal), flipping the tilt
-            // where the terrain's normal points mostly along -x, -y or -z. Real (real/labn, labt:
-            // oldcanyon terrain 5, lab point (1.94925, 0.78192, -0.35275)): texture bump vector
-            // (0.000567, -0.000690, -0.093345), ours the same; shading normal before the bump
-            // (0.4457, 0.1612, -0.8805), ours the same; after it (0.9279, 0.3522, -0.1221), ours was
-            // (0.256, 0.088, -0.963). REBORN_LAB_SELCUBE: Cube as before.
-            3 if self.sel_shape.is_some() => {
-                let ps = if matches!(self.sel_shape, Some(Shape::Terrain(_))) && !reborn_core::envflag::flag("REBORN_LAB_SELCUBE") {
-                    reborn_core::material::ParamShape::Other
-                } else {
-                    reborn_core::material::ParamShape::Cube
-                };
-                (self.sel_shape.clone().unwrap(), ps)
-            }
-            _ => (Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, reborn_core::material::ParamShape::Sphere),
-        };
-        let sel = self.preview_shape == 3 && self.sel_shape.is_some();
-        // A selected terrain: the lab's own copy of it, read from real Bryce (oldcanyon, terrain
-        // record 116 selected, scale 128 x 15.18 and rotated; labp/labdump.bin): a C3dHeightField
-        // 0x177afb0 in the lab's object list (0x22b5ac0 +0x17c) with m2 = diag(6, 1.5, 6), no
-        // rotation, t2 = (0, 0.91, 0); heightfields use m2/t2 directly (br3.rs import). It is
-        // seen by the lab's dumped camera, (3.25, 1.25, -3.25) level toward the y axis, 48°
-        // (docs/re-notes/lab-preview.md). REBORN_LAB_FITSEL keeps the earlier fitted view.
-        let lab_terrain = sel && matches!(self.sel_shape, Some(Shape::Terrain(_))) && !reborn_core::envflag::flag("REBORN_LAB_FITSEL");
-        // A selected sphere, and the plain sphere preview: the lab's own sphere. Real Bryce,
-        // arrangingobjectscompleted with the Beach Ball selected (labball/labdump.bin): the lab's
-        // selection slot (list 0x22b5ac0 +0x17c) holds the lab sphere 0x2332870 itself, m2 =
-        // 1.25 I, t2 = (0, 1.26, 0), and the preview shows the ball's material on it under the
-        // same camera, sky and floor. REBORN_LAB_FITSPHERE keeps the fitted view.
-        // A selected mesh shows the same lab sphere: duck with a new Create-palette stone selected
-        // (labstone/labdump.bin, sel.png shows the red stone): the slot holds the lab sphere
-        // 0x2332870, m2 = 1.25 I at (0, 1.26, 0). Our pyramids are meshes too, though real shows
-        // its upright disk for one (labpyr/). REBORN_LAB_FITMESH keeps the fitted view for meshes.
-        // A pyramid (our mesh marked C3dPyramid) is shown like a cone, below.
-        let pyramid = matches!(&self.sel_shape, Some(Shape::Mesh(m)) if m.primitive == Some("C3dPyramid")) && !reborn_core::envflag::flag("REBORN_LAB_PYRMESH");
-        let mesh_sel = sel && !pyramid && matches!(self.sel_shape, Some(Shape::Mesh(_))) && !reborn_core::envflag::flag("REBORN_LAB_FITMESH");
-        let lab_sphere = !reborn_core::envflag::flag("REBORN_LAB_FITSPHERE")
-            && ((sel && matches!(self.sel_shape, Some(Shape::Sphere { .. }))) || mesh_sel || (!sel && !matches!(self.preview_shape, 1 | 2)));
-        // A selected cylinder: the lab's own unit cylinder at the sphere's placement. Real Bryce,
-        // duck with a new Create-palette cylinder selected (labcyl/labdump.bin): the selection
-        // slot holds a cylinder (vtable 0x628940) with identity m1, m2 = 1.25 I, t2 = (0, 1.26,
-        // 0), not the selection's own size. REBORN_LAB_FITCYL keeps the fitted view.
-        let lab_cyl = sel && matches!(self.sel_shape, Some(Shape::Cylinder)) && !reborn_core::envflag::flag("REBORN_LAB_FITCYL");
-        // A selected cube: likewise (duck, a new cube selected; labcube2/labdump.bin): a cube
-        // (vtable 0x628528), identity m1, m2 = 2.5 I on Bryce's ±0.5 cube, t2 = (0, 1.26, 0).
-        // REBORN_LAB_FITCUBE keeps the fitted view.
-        let lab_cube = sel && matches!(self.sel_shape, Some(Shape::Cube { .. })) && !reborn_core::envflag::flag("REBORN_LAB_FITCUBE");
-        let lab_cyl = lab_cyl || lab_cube;
-        // A selected cone: real Bryce shows no cone. Duck with a new cone selected (labcone/, the
-        // capture shows the red cone selected): the slot holds a C3dCircle (vtable 0x627eb0, a
-        // disk) with m2 rows (1.25, 0, 0), (0, 0, -1), (0, 1.25, 0) at (0, 1.26, 0): a disk of
-        // radius 1.25 standing in the xy plane (the preview ellipse is 0.71 as wide as tall, the
-        // lab camera's 45° view of a circle). The sun (1, 1, 0) lies in its plane, so it is lit by
-        // ambient only and comes out dark. REBORN_LAB_FITCONE keeps the fitted view.
-        // A selected pyramid: the same upright C3dCircle (labpyr/: m2 rows (1.25, 0, 0), (0, 0, -1),
-        // (0, 1.25, 0) at (0, 1.26, 0)). REBORN_LAB_PYRMESH shows it as a mesh (the lab sphere).
-        let lab_cone = sel && (matches!(self.sel_shape, Some(Shape::Cone)) || pyramid) && !reborn_core::envflag::flag("REBORN_LAB_FITCONE");
-        // A selected torus: a torus standing in the xy plane. Duck with a new torus selected
-        // (labtorus/): the slot holds a C3dTorusType, m2 rows (0.3125, 0, 0), (0, 0, -0.375),
-        // (0, 0.3125, 0) at (0, 1.25, 0), and its world box is x ±1.25, y 0..2.5, z ±0.375
-        // (object +0x898): outer radius 1.25 in the plane, tube half-thickness 0.375 across it.
-        // Ours: ring 1.5, tube 0.5 (br3.rs import scale), so the matrix is 2 m2.
-        // REBORN_LAB_FITTORUS keeps the fitted view.
-        let lab_torus = sel && matches!(self.sel_shape, Some(Shape::Torus { .. })) && !reborn_core::envflag::flag("REBORN_LAB_FITTORUS");
-        let lab_world = lab_terrain || lab_sphere || lab_cyl || lab_cone || lab_torus;
-        let (shape, ps) = if lab_torus {
-            (Shape::Torus { ring: 1.5, tube: 0.5 }, reborn_core::material::ParamShape::Cube)
-        } else if lab_cone {
-            (Shape::Disk, reborn_core::material::ParamShape::Plane)
-        } else if lab_sphere {
-            (Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, reborn_core::material::ParamShape::Sphere)
-        } else if lab_cube {
-            (Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) }, reborn_core::material::ParamShape::Cube)
-        } else if lab_cyl {
-            (Shape::Cylinder, reborn_core::material::ParamShape::Cylinder)
-        } else {
-            (shape, ps)
-        };
-        let m = if lab_torus {
-            Mat3::from_cols(Vec3::new(0.625, 0.0, 0.0), Vec3::new(0.0, 0.0, -0.75), Vec3::new(0.0, 0.625, 0.0))
-        } else if lab_cone {
-            // Our disk is radius 0.5 in local xz: x -> world x, z -> world y, both 2.5.
-            Mat3::from_cols(Vec3::new(2.5, 0.0, 0.0), Vec3::new(0.0, 0.0, -1.0), Vec3::new(0.0, 2.5, 0.0))
-        } else if lab_terrain {
-            Mat3::from_diagonal(Vec3::new(6.0, 1.5, 6.0))
-        } else if lab_sphere || lab_cyl {
-            Mat3::from_diagonal(Vec3::splat(2.5))
-        } else if sel && !reborn_core::envflag::flag("REBORN_LAB_UNITSEL") {
-            // Its own proportions, the largest side 2 wide (real oldcanyon preview: the flat,
-            // wide terrain with its grassy valley floor). REBORN_LAB_UNITSEL squashes it into
-            // the unit box instead.
-            Mat3::from_diagonal(self.sel_size / self.sel_size.max_element().max(1e-6) * 2.0)
-        } else if self.preview_shape == 2 { Mat3::from_rotation_x(std::f32::consts::FRAC_PI_2) * Mat3::from_diagonal(Vec3::splat(2.0)) } else { Mat3::from_diagonal(Vec3::splat(2.0)) };
-        // Standing on the floor: the selection's base at y 0, the unit shapes centred at y 1.
-        let centre = if lab_torus { Vec3::new(0.0, 1.25, 0.0) } else if lab_terrain { Vec3::new(0.0, 0.91, 0.0) } else if lab_sphere || lab_cyl || lab_cone { Vec3::new(0.0, 1.26, 0.0) } else if sel { Vec3::new(0.0, m.y_axis.y * 0.5, 0.0) } else { Vec3::new(0.0, 1.0, 0.0) };
-        mat.place_textures(m, centre, Vec3::splat(-1.0), Vec3::splat(1.0), ps);
-        sc.objects.push(Object { csg: None, name: "ball".into(), shape, material: mat, xform: Xform::from_world(m, centre), light_box: false, wire: None });
-        // Preview sky: fitted to the real oldcanyon lab capture, a flat deep blue (29, 69, 203)
-        // that only brightens in the last rows above the horizon (60, 118, 230) .. (97, 157, 221).
-        // REBORN_LAB_PALESKY keeps the earlier pale gradient.
-        if reborn_core::envflag::flag("REBORN_LAB_PALESKY") {
-            sc.sky.zenith = Vec3::new(0.05, 0.25, 0.85);
-            sc.sky.horizon = Vec3::new(0.85, 0.9, 1.0);
-        } else {
-            sc.sky.zenith = Vec3::new(0.01, 0.12, 0.72);
-            sc.sky.horizon = Vec3::new(0.35, 0.6, 0.95);
-        }
-        sc.sky.haze_density = 0.0;
-        sc.sky.cloud_cover = 0.0;
-        sc.sky.bryce = None;
-        sc.sky.bryce_clouds = None;
-        sc.sky.night = 0.0;
-        // Sun from the upper left, in front of the object (the real oldcanyon preview lights the
-        // terrain's left faces); the preset's sun sat behind it and left low-ambience materials
-        // black. REBORN_LAB_BACKSUN keeps it.
-        if !reborn_core::envflag::flag("REBORN_LAB_BACKSUN") {
-            sc.sky.sun_dir = Vec3::new(-0.5, 0.6, 0.6).normalize();
-        }
-        // Current Selection is seen almost level from close in front, so the object fills the
-        // frame and the horizon sits just under the middle (real oldcanyon preview: ridge tops at
-        // ~45 % height, terrain down to the bottom edge). Fitted on oldcanyon (height 0.33 of
-        // the 2-wide box); taller selections step back in proportion. The unit shapes are seen
-        // from above.
-        let (pos, at) = if lab_world {
-            (Vec3::new(3.25, 1.25, -3.25), Vec3::new(0.0, 1.25, 0.0))
-        } else if sel {
-            let h = m.y_axis.y;
-            let back = (h / 0.33).max(1.0);
-            (Vec3::new(0.0, 0.73 * h, 1.5 * back), Vec3::new(0.0, 0.6 * h, 0.0))
-        } else {
-            (Vec3::new(0.0, 1.9, 3.4), Vec3::new(0.0, 1.0, 0.0))
-        };
-        sc.camera = Camera::look(pos, at, if lab_world { 48.0 } else { 45.0 });
-        if lab_world {
-            // The lab's sun as dumped (sky +0x348, white): the library preview uses the same.
-            sc.sky.sun_dir = Vec3::new(1.0, 1.0, 0.0).normalize();
-            sc.sky.sun_color = Vec3::ONE;
-            if !reborn_core::envflag::flag("REBORN_LAB_FLATSKY") {
-                Self::lab_sky(&mut sc.sky);
-                // The lab's own floor (REBORN_LAB_OLDFLOOR keeps the fitted 0.55 matte).
-                if !reborn_core::envflag::flag("REBORN_LAB_OLDFLOOR") {
-                    sc.objects[0].material = Self::lab_floor();
-                }
-            }
-        }
-        // The preview's one sample per pixel goes through the pixel's corner, as a document with
-        // sample word 1 does (render.rs). Against nine real captures (cube, sphere, cylinder, cone,
-        // torus, pyramid, no selection, group, oldcanyon terrain) the preview error with the centre
-        // was 0.67 1.39 1.39 0.70 1.13 0.70 0.99 1.73 2.96, with the corner 0.35 0.35 0.49 0.15
-        // 0.23 0.15 0.34 1.23 0.44: every curved face had led real's by about half a pixel.
-        // REBORN_LAB_SAMPLE=centre: the centre.
-        sc.sample_corner = std::env::var("REBORN_LAB_SAMPLE").map_or(true, |v| v != "centre");
-        sc.jitter_grid = false;
-        let rs = RenderSettings { width: 96, height: 96, aa: 1, max_depth: 4 };
-        // Drawn by Bryce's adaptive renderer (Scene::adaptive_render): gdb on real's lab render
-        // (labprobe9.sh, labgrp3/) samples pixel corners on a four-pixel lattice, splits cells
-        // that differ and ends with quarter-pixel antialiasing samples. Preview error, every pixel
-        // traced -> adaptive: sphere 0.35 -> 0.00, cone 0.15 -> 0.00, pyramid 0.15 -> 0.00, torus
-        // 0.23 -> 0.02, no selection 0.34 -> 0.03, cylinder 0.49 -> 0.09, group 1.23 -> 0.14,
-        // oldcanyon terrain 0.44 -> 0.14, cube 0.35 -> 0.28. REBORN_LAB_FULLRENDER traces every pixel.
-        let rgb = if !reborn_core::envflag::flag("REBORN_LAB_FULLRENDER") { sc.adaptive_render(&rs) } else { sc.render(&rs) };
-        self.preview = Some(Image { w: 96, h: 96, px: rgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect() });
-    }
-
-    fn color_dot(i: usize) -> (i32, i32) {
-        (GRID_TOP.0 + 2, GRID_TOP.1 + COLOR_ROW_Y[i] + 5)
-    }
-
-    /// Visible value rows: (value index, slider y offset, label drawn over the panel art).
-    fn rows(&self) -> Vec<(usize, i32, Option<&'static str>)> {
-        if self.volume {
-            // The density/edge/fuzziness/quality slider rects of materialcomposer.dat.
-            vec![(0, 0, None), (1, 18, None), (2, 36, None), (8, 68, Some("BASE DENSITY")), (9, 86, Some("EDGE SOFTNESS")), (10, 104, Some("FUZZY FACTOR")), (11, 122, Some("QUALITY/SPEED"))]
-        } else {
-            (0..8).map(|i| (i, SLIDER_Y[i], None)).collect()
+/// A lab's stage in lines, as a drag in its preview shows it from the press to the release (0x502940;
+/// real/mu2 s8 to s12, na3 s29): on the view's plain grey, the light in the selection's red.
+/// REBORN_LAB_DRAGSHADED: the finished picture all the while.
+pub fn stage_wire(sc: &reborn_core::scene::Scene, w: usize, h: usize, light: bool) -> Image {
+    let st = reborn_core::wire::WireStyle {
+        paper: true,
+        paper_bg: Some(std::sync::Arc::new(vec![[202, 202, 202, 255]; w * h])),
+        // As the document while a tool drags (0x502b4f: 0x5d3620 told so).
+        dragging: true,
+        depth_cue: false,
+        near: 0.5,
+        shadow_alpha: 0.1,
+        no_handles: true,
+        sel_light: light.then_some(0),
+        ..Default::default()
+    };
+    // The stage's things are bare new ones, black, and its floor a plane at twice its size
+    // (0x4ff620; real/mu2 s8).
+    let mut sc = sc.clone();
+    for o in &mut sc.objects {
+        o.wire = Some([0; 3]);
+        if matches!(o.shape, reborn_core::scene::Shape::Plane { .. }) {
+            o.xform = reborn_core::scene::Xform::from_world(Mat3::from_diagonal(Vec3::splat(2.0)), Vec3::ZERO);
         }
     }
-
-    fn row_rect(&self, i: usize) -> (i32, i32, i32, i32) {
-        let y = self.rows().into_iter().find(|r| r.0 == i).map_or(0, |r| r.1);
-        (SLIDERS.0, SLIDERS.1 + y, SLIDERS.0 + 95, SLIDERS.1 + y + 18)
-    }
-
-    fn picker_rect(&self) -> Option<(i32, i32, i32, i32, &Image)> {
-        let (_, x, y) = self.picking?;
-        let img = img_of(&self.picker, "color picker image")?;
-        let x0 = (x - img.w as i32 / 2).clamp(0, LAB_W - img.w as i32);
-        let y0 = (y + 10).min(LAB_H - img.h as i32);
-        Some((x0, y0, x0 + img.w as i32, y0 + img.h as i32, img))
-    }
-
-    /// Draw the lab into a w×h buffer at (ox, oy).
-    /// A text element's font, size, colour and layout flags from materialcomposer.dat (txel +
-    /// fost); text elements without a style of their own use helvetica 12, grey 164 (the tray name and
-    /// mapping mode in the real oldcanyon capture).
-    fn text_style(&self, elem: &str) -> (String, f32, u32, u32) {
-        let Some((_, style, flags)) = self.ui.texts.get(elem) else { return ("helvetica".into(), 12.0, 0xffa4a4a4, 0) };
-        match self.ui.styles.get(style) {
-            Some(st) => (st.font.clone(), st.size, st.argb, *flags),
-            None => ("helvetica".into(), 12.0, 0xffa4a4a4, *flags),
-        }
-    }
-
-    /// `ftext(px, [left, top, right, bottom], text, font, size, argb, flags)` draws with Bryce's
-    /// outline fonts (false when the font is missing; the bitmap `text` is used then).
-    pub fn draw(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, text: &dyn Fn(&mut [[u8; 4]], i32, i32, &str, [u8; 4]), ftext: &dyn Fn(&mut [[u8; 4]], [i32; 4], &str, &str, f32, u32, u32) -> bool) {
-        let styled = |px: &mut [[u8; 4]], elem: &str, r: [i32; 4], s: &str| {
-            let (font, size, argb, flags) = self.text_style(elem);
-            !reborn_core::envflag::flag("REBORN_LAB_BITMAPTEXT") && ftext(px, r, s, &font, size, argb, flags)
-        };
-        reborn_core::ui::blit_k(px, w, h, &self.background, ox, oy, reborn_core::ui::OPAQUE, false);
-        // The preview shows the render's own bytes: our render of the cube preview gives 50 and 151
-        // on its two faces, as real's capture (real/labcube2) does, but blending it at alpha 255
-        // moved each a level toward the art below (49, 150). REBORN_LAB_BLENDPREVIEW blends again.
-        if let Some(p) = &self.preview {
-            if reborn_core::envflag::flag("REBORN_LAB_BLENDPREVIEW") {
-                blit(px, w, h, p, ox + PREVIEW.0, oy + PREVIEW.1);
-            } else {
-                reborn_core::ui::blit_k(px, w, h, p, ox + PREVIEW.0, oy + PREVIEW.1, reborn_core::ui::OPAQUE, false);
-            }
-        }
-        // Scale sliders over the slot columns ("scale slider1..4", the 20×59 "blue scale bar" at
-        // x 325 + 19k): in the real oldcanyon capture slot A's bar shows with its top at lab
-        // y 82, cut off at row 113 by the grid art (an exact fit). Its position did not change
-        // with WAVE60's scale patched to 0.1, 0.75 and 1.0 (real captures), so what drives it is
-        // not known; it is drawn there for every slot that holds a texture.
-        // REBORN_LAB_NOSCALEBARS leaves them out.
-        if let Some(bar) = img_of(&self.ui, "blue scale bar").filter(|_| !reborn_core::envflag::flag("REBORN_LAB_NOSCALEBARS")) {
-            let rows = (113 - 82).min(bar.h as i32).max(0) as usize;
-            let cut = Image { w: bar.w, h: rows, px: bar.px[..rows * bar.w].to_vec() };
-            for k in 0..self.slots.len().min(4) {
-                reborn_core::ui::blit_k(px, w, h, &cut, ox + 325 + 19 * k as i32, oy + 82, 256, true);
-            }
-        }
-        fn put(px: &mut [[u8; 4]], w: usize, h: usize, x: i32, y: i32, c: [u8; 4]) {
-            if x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h {
-                px[y as usize * w + x as usize] = c;
-            }
-        }
-        // Colour dots: the channel colour through the lab's "color dot" mask (16×12, its alpha
-        // the shape and its grey the shading); a texture-driven channel shows black (real Bryce,
-        // oldcanyon: diffuse and ambient from slot A). REBORN_LAB_FLATDOT draws flat ellipses.
-        let mask = img_of(&self.ui, "color dot").filter(|_| !reborn_core::envflag::flag("REBORN_LAB_FLATDOT"));
-        for (i, c) in self.colors.iter().enumerate() {
-            let (x, y) = Self::color_dot(i);
-            let c = if self.color_src[i].is_some() && mask.is_some() { Vec3::ZERO } else { *c };
-            let rgb = [(c.x.clamp(0.0, 1.0) * 255.0) as u8, (c.y.clamp(0.0, 1.0) * 255.0) as u8, (c.z.clamp(0.0, 1.0) * 255.0) as u8, 255];
-            if let Some(m) = mask {
-                let dot = Image { w: m.w, h: m.h, px: m.px.iter().map(|p| [(rgb[0] as u32 * p[0] as u32 / 255) as u8, (rgb[1] as u32 * p[1] as u32 / 255) as u8, (rgb[2] as u32 * p[2] as u32 / 255) as u8, p[3]]).collect() };
-                blit(px, w, h, &dot, ox + x, oy + y);
-                continue;
-            }
-            for dy in 0..12 {
-                for dx in 0..16 {
-                    let (u, v) = ((dx as f32 - 7.5) / 8.0, (dy as f32 - 5.5) / 6.0);
-                    if u * u + v * v <= 1.0 {
-                        put(px, w, h, ox + x + dx, oy + y + dy, rgb);
-                    }
-                }
-            }
-        }
-        // Value bars: the visible right-hand part of the side bar grows with the value.
-        if self.volume {
-            // Volume mode: the surface knob shows the volume picture and the optics rows go dark.
-            if let Some(i) = img_of(&self.ui, "volume pre") {
-                blit(px, w, h, i, ox + VOLUME_KNOB.0, oy + VOLUME_KNOB.1);
-            }
-            for y in (oy + SLIDERS.1 + 66)..(oy + SLIDERS.1 + 160).min(h as i32) {
-                for x in (ox + SLIDERS.0)..(ox + SLIDERS.0 + 195).min(w as i32) {
-                    let p = &mut px[y as usize * w + x as usize];
-                    *p = [p[0] / 3, p[1] / 3, p[2] / 3, 255];
-                }
-            }
-        }
-        for (i, ry, label) in self.rows() {
-            let (x0, y0) = (SLIDERS.0, SLIDERS.1 + ry);
-            if let Some(l) = label {
-                text(px, ox + x0 + 100, oy + y0 + 6, l, [230, 230, 230, 255]);
-            }
-            let bar = img_of(&self.ui, if i >= 5 { "green side bar" } else if self.values[i] < 0.0 { "neg orange side bar" } else { "orange side bar" });
-            if let Some(b) = bar {
-                // Refraction runs 0..300 (its 100 shows about a third of the bar in real Bryce).
-                let full = if i == 7 && !reborn_core::envflag::flag("REBORN_LAB_REFR100") { 300.0 } else { 100.0 };
-                let frac = (self.values[i].abs() / full).clamp(0.0, 1.0);
-                let vis = (12.0 + (b.w as f32 - 12.0) * frac) as i32;
-                let skip = b.w as i32 - vis;
-                // The bar slides out from under the value box: its first `vis` columns (the
-                // rounded cap first) show, ending at the box (real Bryce, oldcanyon Materials Lab:
-                // 0 shows just the cap, 100 the whole bar). REBORN_LAB_OLDBAR shows the last columns.
-                let from = if reborn_core::envflag::flag("REBORN_LAB_OLDBAR") { skip.max(0) as usize } else { 0 };
-                let part = Image { w: vis.max(0) as usize, h: b.h, px: (0..b.h).flat_map(|y| (from..from + vis.max(0) as usize).map(move |x| (y, x))).map(|(y, x)| b.px[y * b.w + x]).collect() };
-                blit(px, w, h, &part, ox + x0 + skip.max(0), oy + y0);
-            }
-            let v = self.values[i];
-            // Shown from the stored fraction widened to double, then × 100: a new sphere's ambience
-            // 0.1965 (f32 0.19650000334) shows 19.7 on real Bryce (real/matgrid), where the f32
-            // product 19.6499996 rounded down to 19.6. REBORN_LAB_F32TEXT: the f32 product, as before.
-            let v = if reborn_core::envflag::flag("REBORN_LAB_F32TEXT") { v as f64 } else { (v / 100.0) as f64 * 100.0 };
-            let s = if (v - v.round()).abs() < 0.05 { format!("{}", v.round() as i32) } else { format!("{v:.1}") };
-            // "slider text" (60, 3, 92, 18) in the row: helvetica 12, white, centred.
-            let (l, t, r, b) = self.lab_el("slider text");
-            if !styled(px, "slider text", [ox + x0 + l, oy + y0 + t, ox + x0 + r, oy + y0 + b], &s) {
-                let tx = ox + x0 + 92 - s.len() as i32 * 7;
-                text(px, tx, oy + y0 + 6, &s, [255, 255, 255, 255]);
-            }
-        }
-        // Value rows driven by their own value show the blue dot in the first column.
-        if let Some(d) = img_of(&self.ui, "grid dot 1") {
-            for (i, ry) in VALUE_ROW_Y.into_iter().enumerate() {
-                if self.value_src[i].is_some() {
-                    continue;
-                }
-                blit(px, w, h, d, ox + GRID_BOTTOM.0 + 148, oy + GRID_BOTTOM.1 + ry + 2);
-            }
-        }
-        // Texture trays: tray art, then colour / alpha / bump thumbnails and the slot letter.
-        if let Some(tray) = img_of(&self.ui, "tray") {
-            for (k, th) in self.thumbs.iter().enumerate() {
-                // One px in from TRAYS (as tray_el): the capture's tray art and thumbnails sit at 457 + 1.
-                let (tx, ty) = (ox + TRAYS.0 + 1, oy + TRAYS.1 + TRAY_STEP * k as i32);
-                blit(px, w, h, tray, tx, ty);
-                for (j, im) in th.iter().enumerate() {
-                    blit(px, w, h, im, tx + THUMBS[j], ty + THUMB_Y);
-                }
-                let name = match &self.slots[k] {
-                    Slot::Proc((t, _, _)) if !t.name.is_empty() => t.name.clone(),
-                    Slot::Proc(_) => "Texture".into(),
-                    Slot::Pict(..) => "Picture".into(),
-                };
-                let (l, t, r, b) = self.tray_el(k, "tray name");
-                if !styled(px, "tray name", [ox + l, oy + t, ox + r, oy + b], &name) {
-                    text(px, tx + 48, ty + 9, &name, [230, 230, 230, 255]);
-                }
-                // The slot's kind lights its button: "tray texture sel" on T for a procedural
-                // texture, "tray pict sel" on P for a picture (the real oldcanyon capture shows
-                // WAVE60's T lit). REBORN_LAB_NOKINDSEL leaves both unlit.
-                if !reborn_core::envflag::flag("REBORN_LAB_NOKINDSEL") {
-                    let el = if matches!(self.slots[k], Slot::Pict(..)) { "tray pict sel" } else { "tray texture sel" };
-                    if let Some(i) = img_of(&self.ui, el) {
-                        let (l, t, _, _) = self.tray_el(k, el);
-                        blit(px, w, h, i, ox + l, oy + t);
-                    }
-                }
-                // The mapping mode, named from the lab's ixtx list ("Object Space", "World Space", ...).
-                if let Slot::Proc((t, _, _)) = &self.slots[k] {
-                    let names = self.ui.help.values().find(|v| v.iter().any(|l| l == "World Space"));
-                    if let Some(m) = names.and_then(|v| v.get(t.mapping.mode.max(0) as usize)) {
-                        let (l, t, r, b) = self.tray_el(k, "tray mapping mode");
-                        styled(px, "tray mapping mode", [ox + l, oy + t, ox + r, oy + b], m);
-                    }
-                }
-            }
-        }
-        // The tray well's shadow: "tray area mask" over the area and the trays in it, each pixel
-        // moved toward the mask's colour by its alpha (0 inside the rounded well, the rim and
-        // outside it up to 255). Drawn after the trays: on the real oldcanyon capture the tray
-        // tops darken by exactly (1 - a/255), e.g. 126 -> 79 at a = 94.
-        // REBORN_LAB_FLATTRAYAREA leaves it out.
-        if let Some(m) = img_of(&self.ui, "tray area mask").filter(|_| !reborn_core::envflag::flag("REBORN_LAB_FLATTRAYAREA")) {
-            let (mx, my) = (ox + 447, oy + 39);
-            for yy in 0..m.h as i32 {
-                for xx in 0..m.w as i32 {
-                    let q = m.px[yy as usize * m.w + xx as usize];
-                    let (sx, sy) = (mx + xx, my + yy);
-                    if q[3] == 0 || sx < 0 || sy < 0 || sx as usize >= w || sy as usize >= h {
-                        continue;
-                    }
-                    let a = q[3] as u32;
-                    let d = &mut px[sy as usize * w + sx as usize];
-                    for c in 0..3 {
-                        d[c] = ((d[c] as u32 * (255 - a) + q[c] as u32 * a + 127) / 255) as u8;
-                    }
-                }
-            }
-        }
-        // Grid dots for texture-driven channels (column of the slot letter).
-        // Slot A's dots are the blue "grid dot 1" in the real lab (oldcanyon); REBORN_LAB_DOT6
-        // restores the green one.
-        if let Some(d) = img_of(&self.ui, if reborn_core::envflag::flag("REBORN_LAB_DOT6") { "grid dot 6" } else { "grid dot 1" }) {
-            for (i, src) in self.color_src.iter().enumerate() {
-                if let Some(k) = src {
-                    blit(px, w, h, d, ox + GRID_TOP.0 + GRID_COL_X[*k], oy + GRID_TOP.1 + COLOR_ROW_Y[i] + 3);
-                }
-            }
-            for (i, src) in self.value_src.iter().enumerate().take(7) {
-                if let Some(k) = src {
-                    blit(px, w, h, d, ox + GRID_BOTTOM.0 + 144 + GRID_COL_X[*k] - 30 + 30, oy + GRID_BOTTOM.1 + VALUE_ROW_Y[i] + 2);
-                }
-            }
-        }
-        // Time guide, scrubber, key and clock (TimeControls) at TC_Y. The key icon is shown as
-        // in the real lab capture; what hides it is not known. REBORN_LAB_NOGUIDE leaves the
-        // guide, scrubber and key out; REBORN_LAB_OLDCLOCK keeps the earlier clock fit (centred,
-        // TIME_Y).
-        if let Some(tc) = &self.time {
-            if !reborn_core::envflag::flag("REBORN_LAB_NOGUIDE") {
-                tc.draw_guide(px, w, h, ox, oy + TC_Y, self.guide, true);
-            }
-            let old = reborn_core::envflag::flag("REBORN_LAB_OLDCLOCK");
-            if reborn_core::envflag::flag("REBORN_LAB_BITMAPTEXT") || !tc.draw_clock(px, ox, oy + if old { TIME_Y } else { TC_Y }, "00:00:00.00", old, ftext) {
-                text(px, ox + 498, oy + 452, "00:00:00.00", [230, 230, 230, 255]);
-            }
-        }
-        // Refraction text: the medium Bryce names for the index.
-        let medium = match self.values[7].round() as i32 {
-            100 => "Air",
-            133 => "Water",
-            150..=152 => "Glass",
-            242 => "Diamond",
-            _ => "",
-        };
-        // "refraction text" (168, 153, 250, 168) from the value grid's corner.
-        let (l, t, r, b) = self.lab_el("refraction text");
-        let (gx, gy) = (ox + GRID_BOTTOM.0, oy + GRID_BOTTOM.1);
-        if !styled(px, "refraction text", [gx + l, gy + t, gx + r, gy + b], medium) {
-            text(px, ox + 359 - medium.len() as i32 * 7 / 2, oy + 392, medium, [200, 200, 200, 255]);
-        }
-        if let Some((x0, y0, _, _, img)) = self.picker_rect() {
-            blit(px, w, h, img, ox + x0, oy + y0);
-        }
-        if let Some((i, t)) = &self.typing {
-            // Typed value field ("text edit popup") over the slider.
-            let r = self.row_rect(*i);
-            let (x0, y0) = (ox + r.0, oy + r.1);
-            for y in y0.max(0)..(y0 + 18).min(h as i32) {
-                for x in x0.max(0)..(x0 + 64).min(w as i32) {
-                    px[y as usize * w + x as usize] = if y == y0 || y == y0 + 17 || x == x0 || x == x0 + 63 { [0, 0, 0, 255] } else { [255, 255, 255, 255] };
-                }
-            }
-            text(px, x0 + 3, y0 + 5, &format!("{t}_"), [0, 0, 0, 255]);
-        }
-        if let Some((_, _, items, x, y)) = &self.menu {
-            let mw = items.iter().map(|s| s.len()).max().unwrap_or(4) as i32 * 8 + 12;
-            let mh = items.len() as i32 * 12 + 6;
-            for yy in (oy + y).max(0)..(oy + y + mh).min(h as i32) {
-                for xx in (ox + x).max(0)..(ox + x + mw).min(w as i32) {
-                    let edge = yy == oy + y || xx == ox + x || yy == oy + y + mh - 1 || xx == ox + x + mw - 1;
-                    px[yy as usize * w + xx as usize] = if edge { [0, 0, 0, 255] } else { [236, 233, 226, 255] };
-                }
-            }
-            for (k, it) in items.iter().enumerate() {
-                text(px, ox + x + 5, oy + y + 4 + k as i32 * 12, it, [0, 0, 0, 255]);
-            }
-        }
-        if let Some((_, d)) = &self.colordlg {
-            d.draw(px, w, h, ox + (LAB_W - d.w) / 2, oy + (LAB_H - d.h) / 2, text);
-        }
-    }
-
-    /// Open a lab popup.
-    fn open_menu(&mut self, kind: &str, k: usize, items: Vec<String>, x: i32, y: i32) {
-        let mw = items.iter().map(|s| s.len()).max().unwrap_or(4) as i32 * 8 + 12;
-        let mh = items.len() as i32 * 12 + 6;
-        self.menu = Some((kind.to_string(), k, items, x.min(LAB_W - mw).max(0), y.min(LAB_H - mh).max(0)));
-    }
-
-    /// Scripts: choose item `item` of the popup `kind` on slot k.
-    pub fn choose(&mut self, kind: &str, k: usize, item: usize) {
-        self.menu = None;
-        self.menu_choose(kind, k, item);
-    }
-
-    /// A tray element (relative to tray k in materialcomposer.dat) in lab coordinates.
-    fn tray_el(&self, k: usize, name: &str) -> (i32, i32, i32, i32) {
-        let Some(e) = self.ui.elements.iter().find(|e| e.name == name) else { return (0, 0, 0, 0) };
-        let (x, y) = (TRAYS.0 + 1, TRAYS.1 + TRAY_STEP * k as i32);
-        (x + e.rect.left, y + e.rect.top, x + e.rect.right, y + e.rect.bottom)
-    }
-
-    fn lab_el(&self, name: &str) -> (i32, i32, i32, i32) {
-        self.ui.elements.iter().find(|e| e.name == name).map_or((0, 0, 0, 0), |e| (e.rect.left, e.rect.top, e.rect.right, e.rect.bottom))
-    }
-
-    /// Slot k's procedural texture, if it has one.
-    pub fn slot_tex(&self, k: usize) -> Option<reborn_core::material::TexRef> {
-        self.slots.get(k).and_then(|s| s.proc())
-    }
-
-    /// Put a texture into slot k (a new slot when k is past the end, up to four).
-    /// Grid columns that take a click: the filled slots, and the next empty one.
-    fn grid_cols(&self) -> usize {
-        let extra = self.slots.len() < 4 && !reborn_core::envflag::flag("REBORN_LAB_NOAUTOTEX");
-        self.slots.len() + extra as usize
-    }
-
-    /// A new texture in the next slot, for a grid click on an empty column. Real Bryce on a
-    /// fresh sphere (real/matgrid: Ctrl+M, then Diffuse / A) fills slot A with "CheckBlue", the
-    /// blue and white checker of Presets/Basic.brt, in World Space, and the preview shows it.
-    /// Taken from the user's Basic.brt by name; why real picks CheckBlue has not been read.
-    /// REBORN_LAB_NOAUTOTEX: empty columns ignore clicks, as before.
-    fn add_default_slot(&mut self) -> bool {
-        let Some(t) = default_texture(&self.bryce) else { return false };
-        let k = self.slots.len();
-        self.set_slot_tex(k, t);
-        self.slots.len() > k
-    }
-
-    pub fn set_slot_tex(&mut self, k: usize, t: reborn_core::material::TexRef) {
-        if k < self.slots.len() {
-            self.slots[k] = Slot::Proc(t);
-            self.thumbs[k] = thumbnails(&self.slots[k]);
-        } else if self.slots.len() < 4 {
-            self.slots.push(Slot::Proc(t));
-            self.thumbs.push(thumbnails(self.slots.last().unwrap()));
-        }
-        self.update_preview();
-    }
-
-    fn set_mapping(&mut self, k: usize, mode: i32) {
-        let Some(Slot::Proc((tex, perm, space))) = self.slots.get(k).cloned() else { return };
-        let mut t = (*tex).clone();
-        t.mapping.mode = mode;
-        self.set_slot_tex(k, (std::sync::Arc::new(t), perm, space));
-    }
-
-    fn menu_choose(&mut self, kind: &str, k: usize, item: usize) {
-        match kind {
-            "map" => self.set_mapping(k, [0, 1, 2, 4][item.min(3)]),
-            "name" => {
-                if let Some((_, t)) = self.library.get(item).cloned() {
-                    self.set_slot_tex(k, t);
-                }
-            }
-            "preview" => {
-                self.preview_shape = item.min(2);
-                self.update_preview();
-            }
-            "material" => match item {
-                // Reset: back to the material the lab opened with; Plain: drop every texture.
-                0 => {
-                    let b = self.base.clone();
-                    if let Some(l) = MatLab::open(&self.bryce, &b) {
-                        let lib = std::mem::take(&mut self.library);
-                        *self = l;
-                        self.library = lib;
-                    }
-                }
-                _ => {
-                    self.color_src = [None; 6];
-                    self.value_src = [None; 8];
-                    self.update_preview();
-                }
-            },
-            _ => {}
-        }
-    }
-
-    fn dlg_origin(&self) -> (i32, i32) {
-        self.colordlg.as_ref().map_or((0, 0), |(_, d)| ((LAB_W - d.w) / 2, (LAB_H - d.h) / 2))
-    }
-
-    /// Open the numeric colour dialog on colour channel i.
-    pub fn open_color_dialog(&mut self, i: usize) {
-        self.picking = None;
-        self.colordlg = crate::colordlg::ColorDialog::open(&self.bryce, self.colors[i]).map(|d| (i, d));
-    }
-
-    fn dlg_result(&mut self, r: crate::colordlg::ColorResult) -> LabResult {
-        use crate::colordlg::ColorResult;
-        match r {
-            ColorResult::None => LabResult::None,
-            ColorResult::Redraw => LabResult::Redraw,
-            ColorResult::Ok(c) => {
-                if let Some((i, _)) = self.colordlg.take() {
-                    self.colors[i] = c;
-                    self.update_preview();
-                }
-                LabResult::Redraw
-            }
-            ColorResult::Cancel => {
-                self.colordlg = None;
-                LabResult::Redraw
-            }
-        }
-    }
-
-    /// Typing into the colour dialog.
-    fn commit_typing(&mut self) {
-        if let Some((i, t)) = self.typing.take() {
-            if let Ok(v) = t.trim().parse::<f32>() {
-                let (lo, hi) = match i {
-                    4 => (-100.0, 100.0),
-                    7 => (0.0, 300.0),
-                    _ => (0.0, 100.0),
-                };
-                self.values[i] = v.clamp(lo, hi);
-                self.update_preview();
-            }
-        }
-    }
-
-    /// Scripts: type a value into slider i.
-    pub fn type_value(&mut self, i: usize, t: &str) {
-        self.typing = Some((i, t.to_string()));
-        self.commit_typing();
-    }
-
-    pub fn key(&mut self, s: &str, enter: bool, backspace: bool) -> LabResult {
-        if let Some((_, t)) = &mut self.typing {
-            if enter {
-                self.commit_typing();
-            } else if backspace {
-                t.pop();
-            } else {
-                t.push_str(s);
-            }
-            return LabResult::Redraw;
-        }
-        let Some((_, d)) = &mut self.colordlg else { return LabResult::None };
-        let r = d.key(s, enter, backspace);
-        self.dlg_result(r)
-    }
-
-    pub fn press(&mut self, x: i32, y: i32) -> LabResult {
-        if self.colordlg.is_some() {
-            let (dx, dy) = self.dlg_origin();
-            let r = self.colordlg.as_mut().unwrap().1.press(x - dx, y - dy);
-            return self.dlg_result(r);
-        }
-        let inside = |r: (i32, i32, i32, i32)| x >= r.0 && x < r.2 && y >= r.1 && y < r.3;
-        if let Some((kind, k, items, mx, my)) = self.menu.take() {
-            let mw = items.iter().map(|s| s.len()).max().unwrap_or(4) as i32 * 8 + 12;
-            let item = (y - my - 3) / 12;
-            if x >= mx && x < mx + mw && item >= 0 && (item as usize) < items.len() {
-                self.menu_choose(&kind, k, item as usize);
-            }
-            return LabResult::Redraw;
-        }
-        if self.typing.is_some() {
-            self.commit_typing();
-        }
-        if inside(OK) {
-            return LabResult::Ok;
-        }
-        for k in 0..self.slots.len() {
-            if inside(self.tray_el(k, "tray edit button")) {
-                self.request = Some((k, false));
-                return LabResult::Redraw;
-            }
-            if inside(self.tray_el(k, "tray deep edit")) {
-                self.request = Some((k, true));
-                return LabResult::Redraw;
-            }
-            if inside(self.tray_el(k, "tray name popup")) {
-                let items: Vec<String> = self.library.iter().map(|(n, _)| n.clone()).collect();
-                if !items.is_empty() {
-                    self.open_menu("name", k, items, x, y);
-                }
-                return LabResult::Redraw;
-            }
-            if inside(self.tray_el(k, "tray map popup")) {
-                self.open_menu("map", k, ["Object Space", "World Space", "Parametric", "World Top"].iter().map(|s| s.to_string()).collect(), x, y);
-                return LabResult::Redraw;
-            }
-        }
-        // Clicking a tray's thumbnail area opens the deep editor on it ("proc edit").
-        if inside(self.lab_el("proc edit")) {
-            let k = ((y - TRAYS.1) / TRAY_STEP).max(0) as usize;
-            if k < self.slots.len() {
-                self.request = Some((k, true));
-                return LabResult::Redraw;
-            }
-        }
-        if inside(self.lab_el("down arrow")) {
-            self.open_menu("preview", 0, ["Sphere", "Cube", "Flat"].iter().map(|s| s.to_string()).collect(), x, y);
-            return LabResult::Redraw;
-        }
-        if inside(self.lab_el("right arrow")) {
-            self.open_menu("material", 0, ["Reset Material", "Remove Textures"].iter().map(|s| s.to_string()).collect(), x, y);
-            return LabResult::Redraw;
-        }
-        if inside(CANCEL) {
-            return LabResult::Cancel;
-        }
-        if inside((VOLUME_KNOB.0, VOLUME_KNOB.1, VOLUME_KNOB.0 + 37, VOLUME_KNOB.1 + 37)) {
-            self.volume = !self.volume;
-            self.update_preview();
-            return LabResult::Redraw;
-        }
-        for (i, _, _) in self.rows() {
-            if inside(self.row_rect(i)) {
-                // Double-click: type the value.
-                if self.last_slider.is_some_and(|(k, t)| k == i && t.elapsed().as_millis() < 450) {
-                    self.last_slider = None;
-                    self.typing = Some((i, String::new()));
-                    return LabResult::Redraw;
-                }
-                self.last_slider = Some((i, std::time::Instant::now()));
-                self.drag = Some((i, x, self.values[i]));
-                return LabResult::None;
-            }
-        }
-        // Grid columns A–D: assign a slot; clicking the driving column again clears it. The
-        // first empty column also takes a click: it gets a new texture (add_default_slot).
-        let cols = self.grid_cols();
-        for i in 0..6 {
-            for k in 0..cols {
-                let (x0, y0) = (GRID_TOP.0 + GRID_COL_X[k], GRID_TOP.1 + COLOR_ROW_Y[i] + 3);
-                if inside((x0, y0, x0 + 14, y0 + 14)) && matches!(i, 0 | 1 | 5) {
-                    if k == self.slots.len() && !self.add_default_slot() {
-                        return LabResult::None;
-                    }
-                    self.color_src[i] = if self.color_src[i] == Some(k) { None } else { Some(k) };
-                    self.update_preview();
-                    return LabResult::Redraw;
-                }
-            }
-        }
-        for i in 0..7 {
-            for k in 0..cols {
-                let (x0, y0) = (GRID_BOTTOM.0 + 144 + GRID_COL_X[k], GRID_BOTTOM.1 + VALUE_ROW_Y[i] + 2);
-                if inside((x0, y0, x0 + 14, y0 + 14)) && i != 3 {
-                    if k == self.slots.len() && !self.add_default_slot() {
-                        return LabResult::None;
-                    }
-                    self.value_src[i] = if self.value_src[i] == Some(k) { None } else { Some(k) };
-                    self.update_preview();
-                    return LabResult::Redraw;
-                }
-            }
-            let (x0, y0) = (GRID_BOTTOM.0 + 148, GRID_BOTTOM.1 + VALUE_ROW_Y[i] + 2);
-            if inside((x0, y0, x0 + 14, y0 + 14)) && self.value_src[i].is_some() {
-                self.value_src[i] = None;
-                self.update_preview();
-                return LabResult::Redraw;
-            }
-        }
-        for i in 0..6 {
-            let (dx, dy) = Self::color_dot(i);
-            if inside((dx - 2, dy - 2, dx + 18, dy + 14)) {
-                // Double-click: the numeric colour dialog; single click: the swatch picker.
-                if self.last_dot.is_some_and(|(k, t)| k == i && t.elapsed().as_millis() < 450) {
-                    self.last_dot = None;
-                    self.open_color_dialog(i);
-                    return LabResult::Redraw;
-                }
-                self.last_dot = Some((i, std::time::Instant::now()));
-                self.picking = Some((i, x, y));
-                return LabResult::Redraw;
-            }
-        }
-        LabResult::None
-    }
-
-    pub fn motion(&mut self, x: i32, y: i32) -> LabResult {
-        if self.colordlg.is_some() {
-            let (dx, _) = self.dlg_origin();
-            let r = self.colordlg.as_mut().unwrap().1.motion(x - dx);
-            return self.dlg_result(r);
-        }
-        if let Some((i, x0, v0)) = self.drag {
-            // Bryce's value sliders: one unit per pixel of horizontal drag.
-            let (lo, hi) = match i {
-                4 => (-100.0, 100.0),
-                7 => (0.0, 300.0),
-                _ => (0.0, 100.0),
-            };
-            let v = (v0 + (x - x0) as f32).clamp(lo, hi);
-            if v != self.values[i] {
-                self.values[i] = v;
-                return LabResult::Redraw;
-            }
-        }
-        if let Some((i, _, _)) = self.picking {
-            if let Some(c) = self.sample_picker(x, y) {
-                self.colors[i] = c;
-                return LabResult::Redraw;
-            }
-        }
-        let _ = y;
-        LabResult::None
-    }
-
-    pub fn release(&mut self, x: i32, y: i32) -> LabResult {
-        if let Some((_, d)) = &mut self.colordlg {
-            d.release();
-            return LabResult::None;
-        }
-        let mut changed = self.drag.take().is_some();
-        if let Some((i, _, _)) = self.picking {
-            if let Some(c) = self.sample_picker(x, y) {
-                self.colors[i] = c;
-            }
-            self.picking = None;
-            changed = true;
-        }
-        if changed {
-            self.update_preview();
-            LabResult::Redraw
-        } else {
-            LabResult::None
-        }
-    }
-
-    fn sample_picker(&self, x: i32, y: i32) -> Option<Vec3> {
-        let (x0, y0, x1, y1, img) = self.picker_rect()?;
-        if x < x0 || x >= x1 || y < y0 || y >= y1 {
-            return None;
-        }
-        let p = img.px[(y - y0) as usize * img.w + (x - x0) as usize];
-        Some(Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32) / 255.0)
-    }
-
-    /// Script / test hook: route channel `row` (0–5 colour, 6–12 value) to slot `k` (None = own value).
-    pub fn set_source(&mut self, row: usize, k: Option<usize>) {
-        if row < 6 {
-            self.color_src[row] = k;
-        } else if row - 6 < 8 {
-            self.value_src[row - 6] = k;
-        }
-        self.update_preview();
-    }
-
-    pub fn set_volume(&mut self, on: bool) {
-        self.volume = on;
-        self.update_preview();
-    }
-
-    pub fn set_value(&mut self, i: usize, v: f32) {
-        self.values[i] = v;
-        self.update_preview();
-    }
-
-    pub fn set_color(&mut self, i: usize, c: Vec3) {
-        self.colors[i] = c;
-        self.update_preview();
-    }
+    Image { w, h, px: reborn_core::wire::draw_with(&sc, w, h, &st, &[], &[], &[]) }
 }
 
 /// Colour, alpha and bump thumbnails (44×44) of a slot, sampled over one unit of texture space.
-fn thumbnails(sl: &Slot) -> [Image; 3] {
+fn thumbnails(sl: &Tex) -> [Image; 3] {
     let n = 44usize;
     // Bryce's own tray thumbnails (reborn_core::labthumbs, 0x5b0b30): oldcanyon's WAVE60 matches
     // the capture (value and bump exactly). REBORN_OLDTHUMBS keeps the sampling below.
-    if let Slot::Proc((tex, perm, _)) = sl {
+    let perm = reborn_core::bnoise::Perm::shared();
+    // A picture's: the picture stretched over the square, its alpha the other way round, and that
+    // again for the bump (0x4b349b, 0x4b3660; real/pa3 s4). REBORN_OLDTHUMBS keeps the sampling below.
+    if let (Tex::Pict(p), true) = (sl, reborn_core::labthumbs::enabled()) {
+        let c = crate::pictedit::resample(&p.image, reborn_core::labthumbs::SIZE, reborn_core::labthumbs::SIZE);
+        let of = |f: &dyn Fn(&[u8; 4]) -> [u8; 4]| Image { w: c.w, h: c.h, px: c.px.iter().map(f).collect() };
+        let clear = of(&|p| [255 - p[3], 255 - p[3], 255 - p[3], 255]);
+        return [of(&|p| [p[0], p[1], p[2], 255]), clear.clone(), clear];
+    }
+    if let (Tex::Proc(tex), Some(perm)) = (sl, perm) {
         if reborn_core::labthumbs::enabled() {
             return reborn_core::labthumbs::tray_thumbnails(tex, perm).map(|px| Image { w: reborn_core::labthumbs::SIZE, h: reborn_core::labthumbs::SIZE, px });
         }
@@ -1322,11 +2444,12 @@ fn thumbnails(sl: &Slot) -> [Image; 3] {
         for x in 0..n {
             let (u, v) = (x as f64 / n as f64, y as f64 / n as f64);
             let (val, rgb) = match sl {
-                Slot::Proc((tex, perm, _)) => {
+                Tex::Proc(tex) => {
+                    let Some(perm) = perm else { continue };
                     let f = tex.mapping.freq();
                     tex.eval(perm, [u * f[0], v * f[1], 0.5 * f[2]], &g)
                 }
-                Slot::Pict(p, _) => {
+                Tex::Pict(p) => {
                     let c = p.image.sample(u, v);
                     let l = (c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11) as f64;
                     (l, [(c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8])
@@ -1348,15 +2471,4 @@ fn thumbnails(sl: &Slot) -> [Image; 3] {
         }
     }
     out
-}
-
-/// "CheckBlue" from the user's Presets/Basic.brt, as a lab texture (see MatLab::add_default_slot).
-fn default_texture(bryce: &std::path::Path) -> Option<reborn_core::material::TexRef> {
-    let data = std::fs::read(bryce.join("Presets").join("Basic.brt")).ok()?;
-    let c = reborn_core::br3::Composite::parse(data).ok()?;
-    let o = c.objects().into_iter().find(|o| o.class == "C3dTexture" && o.name == "CheckBlue" && o.data.len() >= 4)?;
-    let mut t = reborn_core::btexture::Texture::parse(&o.data, o.data[0] == 1)?;
-    t.name = o.name.clone();
-    let perm = reborn_core::bnoise::Perm::locate()?;
-    Some((std::sync::Arc::new(t), std::sync::Arc::new(perm), reborn_core::material::TexSpace::identity()))
 }

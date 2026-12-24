@@ -73,6 +73,47 @@ pub fn decode_rle2(d: &[u8], w: usize, h: usize) -> Option<Image> {
     Some(Image { w, h, px })
 }
 
+/// The same picture as the original stores it: every one of the 17 different pictures of the sample
+/// scenes comes out byte for byte. Runs of 3 to 126 equal bytes, literal stretches up to 125.
+pub fn encode_rle2(i: &Image) -> Vec<u8> {
+    let mut d = vec![0u8; 0x40];
+    d[..4].copy_from_slice(b"rle2");
+    // Planes: alpha, red, green less red, blue less red.
+    let planes: [fn(&[u8; 4]) -> u8; 4] = [|p| p[3], |p| p[0], |p| p[1].wrapping_sub(p[0]), |p| p[2].wrapping_sub(p[0])];
+    for f in planes {
+        let b: Vec<u8> = i.px.iter().map(f).collect();
+        let (mut at, mut from) = (0, 0);
+        let flush = |d: &mut Vec<u8>, from: usize, to: usize| {
+            for c in b[from..to].chunks(125) {
+                d.push(0x80 | c.len() as u8);
+                d.extend_from_slice(c);
+            }
+        };
+        while at < b.len() {
+            let n = b[at..].iter().take(126).take_while(|v| **v == b[at]).count();
+            if n >= 3 {
+                flush(&mut d, from, at);
+                d.extend([n as u8, b[at]]);
+                at += n;
+                from = at;
+            } else {
+                at += 1;
+            }
+        }
+        flush(&mut d, from, at);
+    }
+    d
+}
+
+/// The block after a picture's: its size.
+pub fn size_block(w: usize, h: usize) -> Vec<u8> {
+    let mut d = b"imgeiv32".to_vec();
+    for v in [4, w, 4 * w, h, 0, 0, 0, 0, w, h, 0, 0, 0, 0, 0, 0, 0, 0] {
+        d.extend((v as u32).to_be_bytes());
+    }
+    d
+}
+
 /// Image headers ("imge" "iv32", channels, width, row bytes, height) found anywhere in the file.
 pub fn image_headers(file: &[u8]) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
@@ -216,7 +257,12 @@ impl Image {
 }
 
 /// CPictTexture: placement (same layout as procedural textures) plus the image pointer at 0x1f8.
+#[derive(Clone, Debug)]
 pub struct PictTexture {
     pub mapping: crate::btexture::Mapping,
     pub image: Arc<Image>,
+    /// The record's name (the picture's), and the record itself; empty when made here.
+    pub name: String,
+    pub raw: Vec<u8>,
+    pub home: crate::btexture::Home,
 }

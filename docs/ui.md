@@ -2878,44 +2878,32 @@ REBORN_SKYEDIT_OLD: the menu item only logs. REBORN_SKYEDIT_NOACTIVE: no "cloud 
 
 ## Pictures window (picttextures.dat)
 
-Code: crates/reborn-app/src/pictedit.rs. Captured from a new document (real/prims1 s7,
-real/pict_ok, real/pict_cancel, real/pict_c_ok), 640 x 480 centred on a black screen.
+Code: pictedit.rs (the window) and pictui.rs (what opens it, what its OK does). Read from the program
+(0x4cbe10 opening, 0x4cdc00 clicks, 0x50eaa0 / 0x50e880 / 0x4d0f60 buttons) and compared with
+captures pa1 to pad, ph5, ph6, pha: pixel for pixel, but for the file chooser's look and the
+renaming dialog's box font (Windows' own, substituted under Wine).
 
-- **The 2D Picture icon opens it.** A click on the Create palette's gold figure makes the
-  upright face and opens this window; ours opened a file list. OK leaves the object, named
-  "2D Face 1" (ours: "2d pict 1"), as one undo step: Ctrl+Z takes it away and Ctrl+Z again
-  brings it back. Cancel leaves no object ("2 objects / 1 polygons", Ctrl+Z changes nothing)
-  and the next one made is still "2D Face 1". REBORN_2DPICT_FILE: the file list;
-  REBORN_2DPICT_OLDNAME; REBORN_2DPICT_KEEP: the object stays on Cancel.
-- **The default picture.** The list starts with the file's own picture, "four legged dude"
-  (238 x 238): in the first cell with a red line round the cell's edge, and in the three
-  previews: its colour, its alpha (white round the figure, black on it) and the result, the
-  figure over a checkerboard of 8 px squares (192 and 255, dark first). So white alpha is
-  where the picture is left out; ours had it the other way round (REBORN_PE_ALPHA_OLD).
-  Ours started with an empty list and empty previews (REBORN_PE_NODEFAULT). The list is
-  otherwise still the pictures of Bryce Reborn's own folder; the original's belongs to the
-  document. Not captured: the default picture's name.
-- **How pictures are laid in.** Previews (128 px) and cells (48 px) are the picture sampled
-  at floor(i * size / n), laid in as d + ((s - d) * 255 >> 8), except the last four columns,
-  which carry the picture's own values: the alpha preview's white reads 254 and, in columns
-  124 to 127, 255. With this the colour and alpha previews and the cell match exactly. The
-  result is (p * (255 - a) + c * a + 255) >> 8 over the checkerboard: 123 of 16,384 pixels
-  one level off along the figure's soft edge (rule fitted, not read from the exe).
-- **Buttons.** The resting pictures are drawn: "load / copy / paste normal" (plain, "a", "c"
-  for the three columns), the black and white dots and the alpha's invert. Ours drew none.
-  Their solid pixels are the pictures' own values (an exact copy, as the chiclets), not the
-  255 / 256 blend, which left the ink a level dim. REBORN_PE_BTNBLEND: blended.
-- **Count line.** Bottom left, in the file's "status text" style: empty the first time the
-  window opens, "1 Image" the second time. The word for other counts was not seen ("Images"
-  assumed). The original's line has a darker surround ours lacks (212 pixels over 16 levels).
-  REBORN_PE_NOCOUNT, REBORN_PE_OLDTEXT.
-- Whole screen against the original, first opening: 308,178 -> 0 pixels more than 3 levels
-  off; 123 differ by one level, all on the result's edge. After Cancel and
-  after each Ctrl+Z: 0 over 16 levels. After OK: 121, all in the small preview at the top
-  left, where the original shows the figure alone and ours a dark square. Open: the new
-  object's material (the picture's alpha as transparency) and its render.
-  REBORN_PE_OLDDRAW: the window as drawn before; REBORN_PE_OVERWS: the workspace kept
-  around it.
+- **The 2D Picture icon opens it** and the face is made at its OK, upright, as wide as the picture's
+  proportions; Cancel makes nothing. OK in the main window puts the picture on every selected object
+  and into the default material: diffuse, ambient and, by its alpha, transparency (0x4cff30).
+- **The list is the document's**: the file's pictures, else "leo", the gold figure (0x4211a0). A scene
+  is saved with the pictures in use only. What is done to the list stays after Cancel too.
+- **Previews and cells** keep the picture's proportions (0x4d0780), sampled at floor(i * size / n).
+  The result is shown over a checkerboard of 8 px squares.
+- Load (picture, alpha, both), copy and paste, black and white, invert, rename, delete, save list and
+  open list (added to what there is) work as the original's; delete, paste, black and white ask
+  first. The Windows clipboard takes part (clipboard.rs). Files are BMP and PNG; the original's are
+  BMP, PSD and TIFF.
+- A **list file** (.lst) is a preset file of CPictTexture records with their C3dCImage pictures.
+- The status line has the original's soft shadow, the only text that has one (its style's words
+  0xd8 to 0x108; Axiom 0x100747f0).
+- The Terrain Editor's Picture button and its Pictures tab's Load open it with Ctrl held (0x4e2347);
+  otherwise a file is chosen. With Ctrl and Alt the original draws a texture for it in the Deep
+  Texture Editor: not done. REBORN_TPIC_FILE.
+- **Picture gels** (Edit Lights): how the picture lies depends on the light. Radial: as on a sphere
+  (0x59cf60). Spotlight: angle and distance from the axis on the bottom of its cone (0x539d8d). Square
+  spotlight and parallel light: straight across their bottom (0x58a7c5, 0x54359a). REBORN_LIGHTGEL_SPHERE.
+  Previews and scene exact in pa4, ph7, ph8, ph9.
 
 ## Asset test (REBORN_ASSET_TEST)
 
@@ -3535,3 +3523,140 @@ and were exact already. REBORN_FORM_OKBLEND: blended always.
 - **A new terrain or lattice saved from a scene without a plain one** took its template's shear key
   along and came back slanted, in the original too; the key is now zero. 31 kinds and 6 edits:
   wireframe and render the same after opening again. REBORN_NEWREC_SHEAR.
+
+## Links, groups and the camera in the file (2026-12-22)
+
+- **The Linking and Animation tabs work on the file's own links**: parent, tracked object, Propagate,
+  trajectory options and align are read, shown, acted on and saved (`links.rs`, `follow.rs`,
+  `br3write::relink`). Linking, tracking, unlinking and grouping in ours and in the original give the
+  same records and keys (real/oa5, oa6, ul1, gn1). The original opens our files, and its renders of
+  them are 0 to 1 pixels off ours. REBORN_LINKS_OLD.
+- **A new group** stands level at the centre of its members' boxes with their keys in its frame
+  (real/gn1). REBORN_GROUP_TEMPLATEPOSE, REBORN_GROUP_TOPONLY.
+- **Tangents, the ribbon and the path's shadow** are drawn as the original's (real/oa2).
+  REBORN_MOTION_SHADOWRED, REBORN_MOTION_SELONLY.
+- **The play mode** (Make Repeat, Pendulum, Circular) is saved in the object's position track alone,
+  as 3, 2 and 1 at +0x14 (real/pm1, pm2, pm3), and plays that way (0x51d0e0): the turn and the size
+  stop at their last key. REBORN_NOPLAYMODE.
+- **A moved camera was never saved.** The camera's and the director's place, turn, bank, field of
+  view, pan and zoom now go into their records and tracks (`camsave.rs`), the same numbers as the
+  original's own saves (real/cmtb, cmxz, cmbk, cmfv). REBORN_NOCAMSAVE.
+- **The banking button** tilted the wrong way (real/cmbk: 53,171 -> 0 pixels in the document); Alt
+  puts the camera level. The field of view goes in steps of 5 % (real/cmfv), Alt gives 60 degrees
+  (real/cmfva), and a click on the fly through control is Fly Around. REBORN_CAMCTL_FOVOLD.
+- **The trackball's pivot is saved and read**: a camera turned about a point keeps it as its record's
+  second translation, its own offset from it as the first. The point is the middle of the box round
+  every object, light and group, the sun counting as -1..1 at the origin (gdb at 0x416d90, real/pv3,
+  pv4; saved the same in real/cmt, cmd1). The camera and the director each have their own trackball
+  mode. REBORN_CAMCTL_ONEMODE.
+- **The crosses move the camera along its own banked axes** (real/cmbx). REBORN_CAMCTL_NOBANK.
+- **A camera moved at a later time** gets a key there on every track it has (real/cmt4, cmt5).
+  REBORN_CAMKEYS_CHANGED.
+- **The view the file was saved in** is kept, the orthographic ones too, and opens again (real/cmdv,
+  cmtv, cotv: 7 pixels of the whole screen). REBORN_NOSIDEVIEW.
+- **The view control** goes to the view before on its left half and after on its right half, and a
+  drag steps one view for every 4 pixels (0x407310; real/dc1). REBORN_VIEW_CLICKON.
+- **The camera dialog** reads and writes the original's numbers: places times 10.24, pitch, yaw and
+  the bank turned round, the pan in the document's pixels, the scale as 100 over the zoom, held to
+  1..1000, the field of view to 1..180 (0x4863d0). Position moves the pivot too, Rotate turns about
+  it, Origin cannot be typed (real/ce3, ce5, ce6, ce7: our saves are equal). The four ticks are saved
+  and an Invisible camera is not drawn (real/ce1). The camera's trackball modes are greyed with Free
+  on; the director's can be picked, its ticks not, and it has the General tab alone (real/ce2). A
+  double click on the trackball, a cross, banking or field of view opens it (real/dc1).
+  REBORN_CAMDLG_OLD, REBORN_CAMCTL_NODBL.
+- **Fly Around** is the original's (0x42e3e0, `fly.rs`): its own camera from the box round the scene,
+  -0.075 a frame, the pointer tilts, Up and Down change the speed, Space holds, A stops the time,
+  Return keeps the place, a click or Escape ends it (real/cd2).
+- **Textures of animated objects** were placed for the saved record and not for the pose the render
+  shows (real/oa5's ball: 2181 -> 0 pixels). REBORN_POSE_TEXREC.
+- **After the Object Attributes dialog's OK the status text is empty** (real/oa2, oa5, oa6).
+  REBORN_ATTRS_INFO.
+
+## The labs, the light editor and the libraries rebuilt (2026-12-23)
+
+Read from the program's own code and checked against captures of it (named in the comments of
+matlab.rs, matui.rs, lightlab.rs, lightui.rs, lab.rs, objlib.rs, skylib.rs).
+
+### Materials Lab
+
+- Opening shows the material of the first selected object (0x4b8640), else the document's
+  **default material**. A group has none.
+- OK always writes, with nothing changed too: the whole material, with all 18 of its tracks, onto
+  every selected object (members of groups, not cameras), and into the default material (0x4b89a0).
+  The textures stay the same records, shared. New objects wear the default; lights and pictures
+  don't. A pick from the library in the main window sets it too. It is not in the file.
+  REBORN_LAB_OKBARE, REBORN_DEFMAT_FIXED, REBORN_MATCOPY_BARE.
+- With Auto Key on, a change makes a key in that property's track only; the add-key button makes one
+  in all 18 material tracks and none in textures. A key past the end lengthens the animation at once.
+- An empty tray gets a random texture of the library's first group: the generator's next value over
+  the number of them, what is left (0x4cb0d6). Where it takes the place of another texture in that
+  channel it lies as that one did (0x4b8c70). REBORN_LAB_PICKSCALED, REBORN_LAB_NEWOWNMAP.
+- Shift and a tray's name opens the **Textures library** (0x4b8221): its preview shows the colours
+  the texture gives, OK puts it in the tray. REBORN_LAB_NOTEXLIB.
+- The preview's wireframe while it is dragged is the document's own fast one: 8 steps a shape, no
+  fading, black lines, the light in the selection's red (0x502940).
+- Neutral Sky off: the document's sky and sun light the preview, a sun linked to the view relative to
+  the lab's camera (0x501c33). Neutral Ground off: the floor wears the material (0x501bca).
+- Only the deep edit button opens the Deep Texture Editor. Alt and a colour dot opens the numeric
+  colour dialog, on the colour on the screen (0x4039ca).
+
+### Edit Lights
+
+- Opens on the first selected light, and every change applies all of its fields to all the selected
+  lights at once (0x48e690); Cancel puts them back. Ctrl+E with things that are no lights selected
+  too opens nothing.
+- A step of the two knobs is 2 pixels; the preview follows when the button is let go (0x48f810).
+- OK without a change writes nothing. The menu's arrow stays grey, the status text empty.
+
+### Libraries
+
+- Thumbnails of 42 pixels take the nearest pixel; the sky library's of 63 x 42 the mean of 2 x 2.
+- A picked material is shown on the library's own ball as it renders now, not by its small picture;
+  the library keeps the last one from one opening to the next (0x4c26c0).
+
+### Timeline
+
+- A click beside the scrubber moves the nearer end of the working range, not the time. The clock
+  shows that end while the button is held and the time again after it (REBORN_GUIDE_KEEPCLOCK).
+
+### Deliberate differences
+
+Where the original has a fault, ours keeps the sensible behaviour:
+
+- an object with only position keys keeps its size and rotation at the first click after reopening;
+- a group's handles follow its members after a change of time;
+- the moon's angles don't drift while the sky is edited;
+- Escape closes an open popup menu;
+- a stretched animation keeps its stretch when saved;
+- the Motion Lab's key marks stand in the right place on new rows, its curve stays visible after a
+  rubber band, and a velocity preset can be undone;
+- the chiclets go on working after Escape;
+- undo keeps an object's place in the list, undoes sky changes, and recalled view memories have the
+  right names;
+- the maximised window's layout; the marker pen's see-through line; image mode without trails;
+- "." or "-" first in a number box is accepted instead of turning into 999, and Ctrl+C and Ctrl+V
+  work there;
+- duplicating a path does not copy the camera that rides it, nor its lights;
+- unsaved scenes are kept for the next start after a crash (crash.rs);
+- a material with one key follows an edit made with Auto Key off.
+
+### Preset files
+
+- A category shows its presets in the order of the file's list of what they are: C3dBaseMaterial,
+  C3dRootObjList or C3dTexture (0x4c2075). Tutorial.obp starts with the terrain, then the blanket.
+  REBORN_PRESET_DESCORDER.
+- An object preset is its own root list and what hangs on it, wherever that stands in the file: the
+  Umbrella's outer groups are among the terrain's blocks, and the ranges hold leftover copies that
+  belong to nothing (real/ph1 to ph4, pa7: exact). REBORN_PRESET_LOOSE.
+- With things selected, the Objects library's preview shows the first of them as it stands in the
+  scene (0x4c0e0d). A description breaks into lines as Axiom breaks text (0x1008a26a) in the width
+  its style gives: 265 for objects and materials, 250 for skies.
+- While a library is open that its triangle opened, the status area is empty (real/pa7, olib, mlib).
+  REBORN_HELP_STAYS.
+- **Several presets at once** (0x4c7370): Shift and a click frames all from the first framed one shown
+  down to the one hit; Delete and Export take all of them. A plain click takes every frame away first,
+  also in the gap between two thumbnails (real/pi3 s7). REBORN_LIB_ONEPICK. Not done: Ctrl and a click
+  puts the picture, name and description shown in place of the preset's own, without asking (0x4c78bc).
+- Object presets can be exported (`presetfile::extract_objects`); the asset test exports and reads back
+  each of the shipped ones. One added in Bryce Reborn cannot be yet, and a message says so.
+- With a library closed the counts are back in the status area (real/pi2, pi3).

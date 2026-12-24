@@ -50,6 +50,9 @@ pub struct RayCounts {
     pub misses: u64,
 }
 
+/// How many rows of the picture being rendered are begun, for a film's progress.
+pub static ROWS_DONE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// Set to have the next `render` keep its counts in `LAST_COUNTS`.
 pub static WANT_COUNTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The counts of the last render made with `WANT_COUNTS` set.
@@ -113,6 +116,16 @@ pub struct RenderSettings {
     /// Antialiasing samples per side (n×n per pixel). 1 = Bryce's normal render, 3+ = "Fine Art".
     pub aa: usize,
     pub max_depth: u32,
+}
+
+thread_local! {
+    static CROP: std::cell::Cell<Option<[usize; 4]>> = const { std::cell::Cell::new(None) };
+}
+
+/// The next `Scene::render` on this thread makes only these pixels (left, top, right, bottom);
+/// the others are black.
+pub fn crop(r: Option<[usize; 4]>) {
+    CROP.with(|c| c.set(r));
 }
 
 fn reflect(d: Vec3, n: Vec3) -> Vec3 {
@@ -310,6 +323,18 @@ fn glow4(m: &Material) -> bool {
         return true;
     }
     m.bflags & 4 != 0 && !crate::envflag::flag("REBORN_NOGLOW4")
+}
+
+/// Shapes whose volume is as deep everywhere (vtable +0x164 gives 1): cylinders, cones, cubes and
+/// what a square spotlight lights. REBORN_CUBEVOL_FITTED: cubes and those by the fitted march, as before.
+fn plain_volume(o: &crate::scene::Object) -> bool {
+    use crate::scene::Shape;
+    match &o.shape {
+        Shape::Cylinder | Shape::Cone => true,
+        Shape::Cube { .. } => !crate::envflag::flag("REBORN_CUBEVOL_FITTED"),
+        Shape::Mesh(m) => m.primitive == Some("C3dPyramid") && !crate::envflag::flag("REBORN_CUBEVOL_FITTED"),
+        _ => false,
+    }
 }
 
 impl Scene {
@@ -1428,8 +1453,9 @@ impl Scene {
         let lk = envk("REBORN_LIGHTK", if crate::envflag::flag("REBORN_OLDFALL") { 0.6 } else { 1.0 });
         for l in self.lights.iter().filter(|l| !l.dark()) {
             let to = l.position - p;
-            // Parallel lights: a fixed direction, no distance falloff (lit as if at unit distance).
-            let (d2, ld, far) = match l.parallel {
+            // Only the sun shines from a direction; a parallel light's rays come from its centre like
+            // any light's, its column says where they go (0x5e29c8, 0x5e70f5; real/na7 s3).
+            let (d2, ld, far) = match l.far_dir() {
                 Some(dir) => (1.0, -dir, true),
                 None => {
                     let d2 = to.length_squared().max(1e-4);
@@ -1453,7 +1479,7 @@ impl Scene {
             SHADOW_IN.with(|c| c.set(starts_in(back_l)));
             SHADOW_IN_MESH.with(|c| c.set(medium_from_mesh));
             let old_shadow = crate::envflag::flag("REBORN_OLDSHADOW");
-            let reach = if l.kind == crate::scene::LightKind::Parallel && crate::scene::parallel_columns() { l.column_reach(p, ld) } else if far { f32::INFINITY } else { d2.sqrt() };
+            let reach = if far && l.kind == crate::scene::LightKind::Parallel && crate::scene::parallel_columns() { l.column_reach(p, ld) } else if far { f32::INFINITY } else { d2.sqrt() };
             let (tr, tcol) = if l.no_shadow || crate::envflag::flag("REBORN_NOLIGHTSHADOW") {
                 (1.0, Vec3::ONE)
             } else if old_shadow {
@@ -2119,7 +2145,7 @@ impl Scene {
         // Other primitives march the same way with the base class's depth w = 1 (object vfunc
         // 0x164 = 0x5496d0, `fld 1.0`; gdb in pendulum: the cylinder volume's call returns 1.0 at every
         // sample). Their memory-local frame is twice our local one (Bryce's [-1, 1] primitives).
-        if let (Some(ex), crate::scene::Shape::Cylinder | crate::scene::Shape::Cone) = (v.exact, &o.shape) {
+        if let (Some(ex), true) = (v.exact, plain_volume(o)) {
             if !crate::envflag::flag("REBORN_SPHEREVOLONLY") {
                 VOL_HAZE.with(|h| h.set(vol_haze));
                 return self.trace_volume_exact(ray, o, entry, exit_t, v, &ex, None, depth, max_depth);
@@ -2143,7 +2169,7 @@ impl Scene {
         }
         for i in 0..steps {
             let p = entry + ray.d * (dt * (i as f32 + 0.5));
-            let tv = crate::material::Material::value_at(&v.density_tex, p, Vec3::Y).unwrap_or(1.0);
+            let tv = v.density_at(p);
             let dens = v.base * kd * tv.powf(gamma);
             if dens <= 0.0 {
                 continue;
@@ -2203,7 +2229,7 @@ impl Scene {
             let Some(ex) = v.exact else { continue };
             let sphere = match &o.shape {
                 crate::scene::Shape::Sphere { center, radius } => Some((*center, *radius)),
-                crate::scene::Shape::Cylinder | crate::scene::Shape::Cone => None,
+                _ if plain_volume(o) => None,
                 _ => continue,
             };
             if !o.contains(ray.o) {
@@ -2240,6 +2266,8 @@ impl Scene {
         // fell to 99.42 %.
         let from_camera = entry == ray.o && ray.o == self.camera.eye();
         let entry = if exit_t * ray.d.length() > 1e-4 && !from_camera && !crate::envflag::flag("REBORN_VOLSTART0") { entry + ray.d.normalize() * 1e-4 } else { entry };
+        // A cube's own frame is ours, and a pyramid's (0x541740, 0x58d970).
+        let frame = if matches!(o.shape, crate::scene::Shape::Cylinder | crate::scene::Shape::Cone) { 2.0 } else { 1.0 };
         let to_unit = |p: Vec3| {
             let l = match &o.xform {
                 Some(x) => x.to_local * (p - x.origin),
@@ -2247,7 +2275,7 @@ impl Scene {
             };
             match sphere {
                 Some((center, radius)) => (l - center) / radius,
-                None => l * 2.0 * ex.unit,
+                None => l * frame * ex.unit,
             }
         };
         let (l0, l1) = (to_unit(entry), to_unit(exit));
@@ -2266,7 +2294,7 @@ impl Scene {
             let f = if dist > 0.0 { (t / dist) as f32 } else { 0.0 };
             let p = entry.lerp(exit, f);
             let lp = l0.lerp(l1, f);
-            let tv = crate::material::Material::value_at(&v.density_tex, p, Vec3::Y).unwrap_or(1.0) as f64;
+            let tv = v.density_at(p) as f64;
             if crate::envflag::flag("REBORN_VOLTDEBUG") { eprintln!("T {tv:.3}"); }
             // Bryce does not clamp d to 1 (0x5e7ce0); REBORN_OLDVOLEXP keeps the old clamp and e^{6d}.
             let old = crate::envflag::flag("REBORN_OLDVOLEXP");
@@ -2289,7 +2317,11 @@ impl Scene {
                 Some((tex, perm, space)) => {
                     let (_, c) = { let tp = space.apply(p); tex.eval(perm, tp, &vol_globals(tp)) };
                     let t = glam::DVec3::new(c[2] as f64, c[1] as f64, c[0] as f64) / 255.0;
-                    v.color.as_dvec3().lerp(t, v.color_fade as f64)
+                    let c0 = v.color_before.as_ref().map_or(v.color.as_dvec3(), |(tex, perm, space)| {
+                        let (_, c) = { let tp = space.apply(p); tex.eval(perm, tp, &vol_globals(tp)) };
+                        glam::DVec3::new(c[2] as f64, c[1] as f64, c[0] as f64) / 255.0
+                    });
+                    c0.lerp(t, v.color_fade as f64)
                 }
                 None => v.color.as_dvec3(),
             };
@@ -2303,7 +2335,7 @@ impl Scene {
                 let mut ls = 0.0f64;
                 if alpha > 0.0 {
                     for l in self.lights.iter().filter(|l| !l.dark()) {
-                        let (ld, d2, far) = match l.parallel {
+                        let (ld, d2, far) = match l.far_dir() {
                             Some(dir) => (-dir, 1.0, true),
                             None => {
                                 let to = l.position - p;
@@ -2596,7 +2628,7 @@ impl Scene {
     /// Bryce's adaptive on-screen renderer (0x5d6f10 / 0x5d7980 / 0x5d7790 / 0x5d76f0, see stale_seed):
     /// the picture's bytes and the shifted-point state its last writing sample left.
     fn adaptive_walk(&self, s: &RenderSettings, centre: bool) -> (Vec<u8>, Option<[[f64; 3]; 3]>) {
-        self.adaptive_walk_aspect(s, centre, s.width as f64 / s.height as f64)
+        self.adaptive_walk_aspect(s, centre, s.width as f64 / s.height as f64, false)
     }
 
     /// The control palette's nano preview: 80 x 60 pixels over the whole view of a document of
@@ -2604,7 +2636,10 @@ impl Scene {
     /// Capture of the original with calypsospacebase (an 800 x 460 document): the preview box is
     /// filled, top to bottom, with the whole view squeezed into 80 x 60.
     pub fn nano_preview(&self, aspect: f64) -> Vec<u8> {
-        self.adaptive_walk_aspect(&RenderSettings { width: 80, height: 60, aa: 1, max_depth: 3 }, true, aspect).0
+        if let Some(sc) = self.without_unrendered() {
+            return sc.nano_preview(aspect);
+        }
+        self.adaptive_walk_aspect(&RenderSettings { width: 80, height: 60, aa: 1, max_depth: 3 }, true, aspect, false).0
     }
 
     /// A picture as Bryce's adaptive renderer draws it (0x5d6f10, docs/re-notes/adaptive-renderer.md):
@@ -2614,9 +2649,27 @@ impl Scene {
     /// (labprobe9.sh, lighttut's lighthouse terrain in the lab) meets the terrain at pixel corners on a
     /// four-pixel lattice first, cells split where they differ, and quarter-pixel samples last.
     pub fn adaptive_render(&self, s: &RenderSettings) -> Vec<u8> {
+        self.adaptive_aa(s, true)
+    }
+
+    /// The same without the sweep.
+    pub fn adaptive_plain(&self, s: &RenderSettings) -> Vec<u8> {
+        self.adaptive_aa(s, false)
+    }
+
+    /// The document's own render with Fast Preview on (render flag 0x4000, 0x42e174): the same,
+    /// swept only when the document has its antialiasing (flag 0x2000).
+    pub fn fast_preview(&self, s: &RenderSettings) -> Vec<u8> {
+        self.adaptive_aa(s, self.screen_render.map_or(true, |r| r.2 & 0x2000 != 0))
+    }
+
+    fn adaptive_aa(&self, s: &RenderSettings, sweep: bool) -> Vec<u8> {
+        if let Some(sc) = self.without_unrendered() {
+            return sc.adaptive_aa(s, sweep);
+        }
         let (w, h) = (s.width, s.height);
-        let (mut pix, _) = self.adaptive_walk(s, false);
-        if w >= 2 && h >= 2 && !crate::envflag::flag("REBORN_ADAPTNOAA") {
+        let (mut pix, _) = self.adaptive_walk_aspect(s, false, w as f64 / h as f64, true);
+        if sweep && w >= 2 && h >= 2 && !crate::envflag::flag("REBORN_ADAPTNOAA") {
             let fixed: Vec<(usize, usize, [u8; 3])> = (0..h - 1)
                 .into_par_iter()
                 .flat_map_iter(|y| Self::aa_flagged(&pix, w, y, 20).into_iter().map(move |(x, old)| (x, y, old)).collect::<Vec<_>>())
@@ -2629,7 +2682,9 @@ impl Scene {
         pix
     }
 
-    fn adaptive_walk_aspect(&self, s: &RenderSettings, centre: bool, aspect: f64) -> (Vec<u8>, Option<[[f64; 3]; 3]>) {
+    /// `many`: every cell is first walked by itself on all threads, its samples kept, and the walk
+    /// proper then takes them from there (the state left by the last sample is not kept).
+    fn adaptive_walk_aspect(&self, s: &RenderSettings, centre: bool, aspect: f64, many: bool) -> (Vec<u8>, Option<[[f64; 3]; 3]>) {
         use crate::btexture::STALE;
         struct A<'a> {
             sc: &'a Scene,
@@ -2640,6 +2695,8 @@ impl Scene {
             h: usize,
             pix: Vec<[u8; 4]>,
             last: Option<[[f64; 3]; 3]>,
+            /// Samples taken already, (w + 4) x (h + 4), 0 none.
+            kept: &'a [std::sync::atomic::AtomicU32],
         }
         fn differs(p: &[[u8; 4]; 4]) -> bool {
             let d = |a: [u8; 4], b: [u8; 4]| (0..3).any(|k| (a[k] as i32 - b[k] as i32).abs() > 20);
@@ -2688,8 +2745,12 @@ impl Scene {
                         }
                         continue;
                     }
+                    let kept = self.kept.get(py * (w + 4) + px);
+                    let had = kept.map_or(0, |k| k.load(std::sync::atomic::Ordering::Relaxed));
                     STALE.with(|st| st.set(None));
-                    let rgb = if self.centre {
+                    let rgb = if had != 0 {
+                        [(had >> 16) as u8, (had >> 8) as u8, had as u8]
+                    } else if self.centre {
                         // The nano preview's sample: always the pixel centre (0x5ed110, offset 0.5).
                         let (u, v) = ((px as f64 + 0.5) / w as f64 * 2.0 - 1.0, 1.0 - (py as f64 + 0.5) / h as f64 * 2.0);
                         let c = self.sc.trace(&self.sc.camera.ray64(u, v, self.aspect), 0, self.s.max_depth);
@@ -2699,6 +2760,9 @@ impl Scene {
                     };
                     if let Some(st) = STALE.with(|st| st.get()) {
                         self.last = Some(st);
+                    }
+                    if let (0, Some(k)) = (had, kept) {
+                        k.store(0x8000_0000 | (rgb[0] as u32) << 16 | (rgb[1] as u32) << 8 | rgb[2] as u32, std::sync::atomic::Ordering::Relaxed);
                     }
                     let p = [rgb[0], rgb[1], rgb[2], 0x80];
                     if inside {
@@ -2729,7 +2793,22 @@ impl Scene {
             }
         }
         let (w, h) = (s.width, s.height);
-        let mut a = A { sc: self, s, centre, aspect, w, h, pix: vec![[0; 4]; w * h], last: None };
+        let kept: Vec<std::sync::atomic::AtomicU32> = if many { (0..(w + 4) * (h + 4)).map(|_| Default::default()).collect() } else { Vec::new() };
+        if many {
+            // A strip four rows high at a time, on a picture of its own: a cell's corners below and
+            // to the right are samples like any other, so what a cell needs does not depend on the
+            // cells before it.
+            (0..h.div_ceil(4)).into_par_iter().for_each_init(
+                || A { sc: self, s, centre, aspect, w, h, pix: vec![[0; 4]; w * h], last: None, kept: &kept },
+                |a, j| {
+                    a.pix.fill([0; 4]);
+                    for x in (0..w).step_by(4) {
+                        a.cell(x, j * 4, 4);
+                    }
+                },
+            );
+        }
+        let mut a = A { sc: self, s, centre, aspect, w, h, pix: vec![[0; 4]; w * h], last: None, kept: &kept };
         for y in (0..h).step_by(4) {
             for x in (0..w).step_by(4) {
                 a.cell(x, y, 4);
@@ -2815,10 +2894,12 @@ impl Scene {
             return last.unwrap_or(zero);
         }
         let mut buf = vec![0u8; w * h * 3];
+        ROWS_DONE.store(0, std::sync::atomic::Ordering::Relaxed);
         let wrote: Vec<Vec<(usize, [[f64; 3]; 3])>> = buf
             .par_chunks_mut(w * 3)
             .enumerate()
             .map(|(y, row)| {
+                ROWS_DONE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let mut v = Vec::new();
                 for x in 0..w {
                     STALE.with(|c| c.set(None));
@@ -2904,9 +2985,13 @@ impl Scene {
     /// that order hands them. `aa` 1 is Bryce's normal antialiasing (REBORN_NOBRYCEAA: none), 0 none,
     /// larger values a plain aa x aa supersampling instead.
     pub fn render(&self, s: &RenderSettings) -> Vec<u8> {
+        if let Some(sc) = self.without_unrendered() {
+            return sc.render(s);
+        }
         use crate::btexture::{STALE, STALE_NEED};
         type St = [[f64; 3]; 3];
         let (w, h) = (s.width, s.height);
+        let crop = CROP.with(|c| c.take()).unwrap_or([0, 0, w, h]);
         let mut out = vec![0u8; w * h * 3];
         // REBORN_PIXPROBE=x,y prints that pixel's colour and hit point.
         let probe: Option<Vec<usize>> = std::env::var("REBORN_PIXPROBE").ok().map(|pp| pp.split(',').filter_map(|t| t.parse().ok()).collect());
@@ -2919,13 +3004,17 @@ impl Scene {
     crate::scene::COUNT_TESTS.store(want_tests, std::sync::atomic::Ordering::Relaxed);
     let want = WANT_COUNTS.swap(false, std::sync::atomic::Ordering::Relaxed);
         let mut pix_counts: Vec<[u32; 4]> = Vec::new();
+        ROWS_DONE.store(0, std::sync::atomic::Ordering::Relaxed);
         let (notes, rowc): (Vec<Vec<(usize, bool, Option<St>)>>, Vec<Vec<[u32; 4]>>) = out
             .par_chunks_mut(w * 3)
             .enumerate()
             .map(|(y, row)| {
+                ROWS_DONE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let mut notes = Vec::new();
                 let mut rc = Vec::new();
-                for x in 0..w {
+                // Antialiasing looks at the next pixel and row too.
+                let cols = if (crop[1]..=crop[3]).contains(&y) { crop[0]..(crop[2] + 1).min(w) } else { 0..0 };
+                for x in cols {
                     STALE.with(|c| c.set(None));
                     STALE_NEED.with(|c| c.set(false));
                     let (px, k) = counted(|| self.render_pixel(s, x, y, &None));
@@ -2950,7 +3039,11 @@ impl Scene {
         let doc_aa = self.screen_render.map_or(true, |r| r.2 & 0x2000 != 0) || crate::envflag::flag("REBORN_AAALWAYS");
         let bryce_aa = s.aa == 1 && doc_aa && w >= 2 && h >= 2 && !crate::envflag::flag("REBORN_NOBRYCEAA");
         let thr: i32 = std::env::var("REBORN_AATHRESH").ok().and_then(|v| v.parse().ok()).unwrap_or(20);
-        let flagged = |buf: &[u8], y: usize| Self::aa_flagged(buf, w, y, thr);
+        let flagged = |buf: &[u8], y: usize| {
+            let mut v = if (crop[1]..crop[3]).contains(&y) { Self::aa_flagged(buf, w, y, thr) } else { Vec::new() };
+            v.retain(|p| (crop[0]..crop[2]).contains(&p.0));
+            v
+        };
         // First antialiasing pass on the bytes as they are; every pixel on its own again.
         type Aa = (usize, [u8; 3], [u8; 3], bool, Option<St>, [u32; 4]);
         let aa0: Vec<Vec<Aa>> = if bryce_aa {

@@ -83,6 +83,8 @@ impl Element {
 
 /// A decoded resource file.
 pub struct UiFile {
+    /// The element drawn at full weight whatever its own: the button held down.
+    pub lit: Option<usize>,
     /// Canvas size (from the "canv" record: height at 0x20, width at 0x24).
     pub canvas: (i32, i32),
     pub elements: Vec<Element>,
@@ -118,6 +120,8 @@ pub struct FontStyle {
     pub size: f32,
     pub argb: u32,
     pub justify: [f32; 2],
+    /// The width lines are broken at (record word 0x60, 0x1008b750), 0 for none.
+    pub wrap: u32,
 }
 
 fn be32(d: &[u8], o: usize) -> u32 {
@@ -167,7 +171,7 @@ fn strings(d: &[u8]) -> Vec<String> {
 impl UiFile {
     /// A file with nothing in it (placeholder while swapping palettes).
     pub fn empty() -> UiFile {
-        UiFile { canvas: (0, 0), elements: Vec::new(), images: HashMap::new(), images_by_id: HashMap::new(), esets: HashMap::new(), colors: HashMap::new(), overrides: HashMap::new(), texts: HashMap::new(), styles: HashMap::new(), help: HashMap::new() }
+        UiFile { lit: None, canvas: (0, 0), elements: Vec::new(), images: HashMap::new(), images_by_id: HashMap::new(), esets: HashMap::new(), colors: HashMap::new(), overrides: HashMap::new(), texts: HashMap::new(), styles: HashMap::new(), help: HashMap::new() }
     }
 
     pub fn load(path: &std::path::Path) -> Result<UiFile, String> {
@@ -322,7 +326,7 @@ impl UiFile {
             .filter(|(_, _, _, d)| d.len() >= 0x58)
             .map(|(_, name, _, d)| {
                 let f = |o| f32::from_bits(be32(d, o));
-                (name, FontStyle { font: cstr(&d[0x1c..0x3c]), size: f(0x3c), argb: be32(d, 0x4c), justify: [f(0x50), f(0x54)] })
+                (name, FontStyle { font: cstr(&d[0x1c..0x3c]), size: f(0x3c), argb: be32(d, 0x4c), justify: [f(0x50), f(0x54)], wrap: d.get(0x60..0x64).map_or(0, |_| be32(d, 0x60)) })
             })
             .collect();
         let colors = records(&c, "coel")
@@ -330,7 +334,7 @@ impl UiFile {
             .filter(|(_, _, _, d)| d.len() >= 0x1c)
             .map(|(_, name, _, d)| (name, [d[0x19], d[0x1a], d[0x1b], d[0x18]]))
             .collect();
-        Ok(UiFile { canvas, elements, images, images_by_id, esets, colors, overrides: HashMap::new(), texts, styles, help })
+        Ok(UiFile { lit: None, canvas, elements, images, images_by_id, esets, colors, overrides: HashMap::new(), texts, styles, help })
     }
 
     /// The image an element shows in state `state` (0 = normal): its ixim state image, else an
@@ -527,6 +531,7 @@ impl UiFile {
                 }
                 let Some(img) = self.element_image(e, 0) else { continue };
                 let (k, use_alpha) = e.blend();
+                let k = if self.lit == Some(p.elem) { 256 } else { k };
                 if k == 0 {
                     continue;
                 }
@@ -777,6 +782,18 @@ pub struct Menu {
     pub id: u32,
     pub title: String,
     pub items: Vec<MenuItem>,
+}
+
+/// The raw "elem" records of a .dat file by name (for the examples).
+pub fn element_records(path: &std::path::Path) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let c = Composite::parse(std::fs::read(path).map_err(|e| e.to_string())?)?;
+    Ok(records(&c, "elem").into_iter().map(|(_, n, _, d)| (n, d.to_vec())).collect())
+}
+
+/// A UI file's records of one class ("fost", "txel", "ixtx", ...) as stored, by name.
+pub fn raw_records(path: &std::path::Path, class: &str) -> Vec<(String, Vec<u8>)> {
+    let c = std::fs::read(path).ok().and_then(|b| Composite::parse(b).ok());
+    c.map_or(Vec::new(), |c| records(&c, class).into_iter().map(|(_, n, _, d)| (n, d.to_vec())).collect())
 }
 
 /// Read the menu bar from Data/menus.dat (ids below 100; the 1xx copies are the Mac variants).

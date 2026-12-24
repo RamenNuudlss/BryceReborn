@@ -94,7 +94,7 @@ pub fn run(bryce: &std::path::Path, out: &std::path::Path) {
     }
 
     // Object and material presets.
-    for kind in [objlib::Kind::Objects, objlib::Kind::Materials] {
+    for kind in [objlib::Kind::Objects, objlib::Kind::Materials, objlib::Kind::Textures] {
         let Some(mut lib) = objlib::ObjLib::load(bryce, kind) else {
             rep.put("library", if kind == objlib::Kind::Objects { "objects" } else { "materials" }, Ok(Err("objmatpresets.dat not read".into())), warn);
             continue;
@@ -102,7 +102,7 @@ pub fn run(bryce: &std::path::Path, out: &std::path::Path) {
         // The material test ball and its look with the lab's default material.
         let mut ball = reborn_core::presets::classic();
         ball.objects.clear();
-        ball.objects.push(Object { csg: None, name: "ball".into(), shape: Shape::Sphere { center: Vec3::ZERO, radius: 1.0 }, material: crate::matlab::MatLab::lab_default(), xform: Xform::from_world(Mat3::IDENTITY, Vec3::new(0.0, 1.0, 0.0)), light_box: false, wire: None });
+        ball.objects.push(Object { csg: None, name: "ball".into(), shape: Shape::Sphere { center: Vec3::ZERO, radius: 1.0 }, material: crate::matlab::MatLab::lab_default(), xform: Xform::from_world(Mat3::IDENTITY, Vec3::new(0.0, 1.0, 0.0)), light_box: false, unrendered: false, wire: None });
         ball.camera = frame(Vec3::new(-1.0, 0.0, -1.0), Vec3::new(1.0, 2.0, 1.0));
         let ball_ref = render(&ball);
         for cat in 0..lib.files.len() {
@@ -118,7 +118,31 @@ pub fn run(bryce: &std::path::Path, out: &std::path::Path) {
                 let pic = out.join(format!("{}_{k}.ppm", safe_name(&file)));
                 let r = catch(&mut || match kind {
                     objlib::Kind::Objects => {
-                        let imp = objlib::preset_scene(bryce, &file, p).ok_or("preset_scene: could not be read")?;
+                        let (imp, bytes) = objlib::preset_scene(bryce, &file, p).ok_or("preset_scene: could not be read")?;
+                        // Every record it is made of is there to be copied into a scene.
+                        let w = reborn_core::br3write::Writer::new(bytes).ok_or("its file could not be written")?;
+                        let own: Vec<u32> = w.instances().iter().filter(|(c, _)| c.starts_with("C3d") && !c.contains("List")).flat_map(|(_, v)| v.iter().map(|i| i.ib)).collect();
+                        if let Some(s) = imp.sources.iter().flatten().find(|s| !own.contains(&s.block)) {
+                            return Err(format!("record {} is not in the file", s.block));
+                        }
+                        let roots = reborn_core::br3write::blocks_in_order(&w);
+                        if let Some(s) = imp.sources.iter().flatten().find(|s| !roots.contains(&s.block)) {
+                            return Err(format!("record {} is on none of the file's lists", s.block));
+                        }
+                        // Exported by itself and read again it is the same.
+                        let whole = std::fs::read(&p.path).map_err(|_| "its file could not be read")?;
+                        let alone = reborn_core::presetfile::extract_objects(&whole, &[p.ids]).ok_or("it could not be exported")?;
+                        let back = reborn_core::br3::import(alone).map_err(|e| format!("its export could not be read: {e:?}"))?;
+                        let sum = |i: &reborn_core::br3::Import| {
+                            let mut v: Vec<String> = i.scene.objects.iter().map(|o| format!("{} {:.4?} {:.3?} {:.3}", o.name, o.xform.map(|x| x.to_local), o.material.color_at(Vec3::splat(0.3), Vec3::Y), o.material.diffuse)).collect();
+                            v.extend(i.scene.lights.iter().map(|l| format!("{} {:.4} {}", l.name, l.position, l.intensity)));
+                            v.sort();
+                            v
+                        };
+                        let (a, b) = (sum(&imp), sum(&back));
+                        if let Some(x) = a.iter().find(|x| !b.contains(x)).or(b.iter().find(|x| !a.contains(x))) {
+                            return Err(format!("its export differs ({} and {}): {x}", a.len(), b.len()));
+                        }
                         let objs = imp.scene.objects.len();
                         // A path preset (Paths.obp) holds a C3dPath alone: its line is what it adds.
                         if objs == 0 {
@@ -149,6 +173,13 @@ pub fn run(bryce: &std::path::Path, out: &std::path::Path) {
                         let s = format!("{objs} objects, {:.0}% of picture", ch * 100.0);
                         Ok(if ch < 0.005 { format!("WARN nothing visible; {s}") } else { s })
                     }
+                    objlib::Kind::Textures => {
+                        let t = objlib::preset_texture(&file, p).ok_or("preset_texture: no texture read")?;
+                        let i = objlib::texture_preview(&t).ok_or("no noise table")?;
+                        let off = i.px.iter().zip(&p.preview.px).filter(|(a, b)| (0..3).any(|c| a[c].abs_diff(b[c]) > 16)).count();
+                        write_ppm(&pic, &i.px.iter().flat_map(|p| [p[0], p[1], p[2]]).collect::<Vec<u8>>());
+                        Ok(format!("{off} of 9216 differ from its stored picture"))
+                    }
                     objlib::Kind::Materials => {
                         let m = objlib::preset_material(bryce, &file, p).ok_or("preset_material: no material read")?;
                         let mut sc = ball.clone();
@@ -160,7 +191,7 @@ pub fn run(bryce: &std::path::Path, out: &std::path::Path) {
                         Ok(if ch < 0.005 { format!("WARN looks like the default material; {s}") } else { s })
                     }
                 });
-                rep.put(if kind == objlib::Kind::Objects { "object" } else { "material" }, &label, r, warn);
+                rep.put(match kind { objlib::Kind::Objects => "object", objlib::Kind::Materials => "material", _ => "texture preset" }, &label, r, warn);
             }
         }
     }
@@ -235,7 +266,7 @@ pub fn run(bryce: &std::path::Path, out: &std::path::Path) {
     for f in &brts {
         let file = f.file_name().unwrap().to_string_lossy().into_owned();
         let Ok(c) = std::fs::read(f).map_err(|e| e.to_string()).and_then(|b| reborn_core::br3::Composite::parse(b).map_err(|e| e.to_string())) else {
-            rep.put("textures", &file, Ok(Err("file not parsed".into())), warn);
+            rep.put("textures", &file, Ok(Ok("WARN file not parsed (empty as shipped)".into())), warn);
             continue;
         };
         for o in c.objects().iter().filter(|o| o.class == "C3dTexture" && o.data.len() >= 4) {

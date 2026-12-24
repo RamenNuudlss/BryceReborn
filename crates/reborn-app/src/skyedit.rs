@@ -28,6 +28,7 @@
 
 use crate::form::Form;
 use reborn_core::sky::Sky;
+use reborn_core::skyrec::Pal;
 
 /// Element-name prefixes of each tab's own parts; a tab skips the others' art.
 const TAB1_PARTS: [&str; 15] = ["illusion", "ring", "moon", "disable", "link to view", "stars", "comets", "phase", "position", "shadow", "rings", "secondary rings", "softness", "earthshine", "tab 1 back"];
@@ -93,6 +94,66 @@ fn trunc_k(x: f64, k: f64) -> i64 {
     }) as i64
 }
 
+/// The fields that are the palette's integers, where each lives and its limits, as the handler
+/// holds them (0x49fb3c..0x4a2210).
+type Slot = fn(&mut Pal) -> &mut i64;
+const PAL_FIELDS: [(&str, Slot, (i64, i64)); 20] = [
+    ("illusion a text", |p| &mut p.ill, (1, 100)),
+    ("ring a text", |p| &mut p.ring[0], (0, 100)),
+    ("ring r text", |p| &mut p.ring[1], (1, 100)),
+    ("phase e text", |p| &mut p.earth, (0, 100)),
+    ("phase s text", |p| &mut p.soft, (1, 100)),
+    ("shadow text", |p| &mut p.env[0], (0, 100)),
+    ("cloud text speed", |p| &mut p.wind[1], (0, 100)),
+    ("cloud text turbulence", |p| &mut p.wind[2], (0, 100)),
+    ("cloud text density", |p| &mut p.env[1], (0, 100)),
+    ("cloud text height", |p| &mut p.env[2], (0, 100)),
+    ("cloud text scale", |p| &mut p.freq, (0, 200)),
+    ("cloud text amp", |p| &mut p.amp, (-500, 500)),
+    ("atmos text radius", |p| &mut p.bow[0], (0, 100)),
+    ("atmos text opacity", |p| &mut p.bow[1], (0, 100)),
+    ("atmos text density", |p| &mut p.vol, (1, 100)),
+    ("atmos text color", |p| &mut p.blend[0], (0, 100)),
+    ("atmos text luminance", |p| &mut p.blend[1], (0, 100)),
+    ("atmos text fog", |p| &mut p.env[3], (0, 100)),
+    ("atmos text height", |p| &mut p.env[4], (0, 100)),
+    ("atmos text haze", |p| &mut p.env[5], (0, 100)),
+];
+/// Flag bits behind the checks, as the apply routine sets them (0x44a078..0x44a1e0).
+const PAL_CHECKS: [(u32, &str); 17] = [
+    (0x200, "link to view check"),
+    (0x20, "cloud check stratus"),
+    (0x40, "cloud check cumulus"),
+    (0x1000, "cloud check shadows"),
+    (0x80000, "cloud check link"),
+    (0x400000, "cloud check fixed"),
+    (0x10000, "rings check"),
+    (0x2000000, "secondary rings check"),
+    (0x20000, "moon image check"),
+    (0x40000, "phase check"),
+    (0x100000, "illusion check"),
+    (0x4000, "atmos check rainbows"),
+    (0x8000000, "atmos check secondary"),
+    (0x800000, "atmos check vol rough"),
+    (0x1000000, "atmos check vol fine"),
+    (0x2000, "atmos check haze"),
+    (0x200000, "atmos check fog"),
+];
+
+/// A check as the dialog opens with it: the second ring and rainbow show only with the first on.
+fn pal_check(p: &Pal, n: &str) -> bool {
+    match n {
+        "stars check" => p.stars,
+        "comets check" => p.comets,
+        "disable check" => p.no_sun,
+        "atmos check vol" => p.flags & 0x180_0000 != 0,
+        "atmos check blend" => p.flags & 0x20_2000 != 0,
+        "secondary rings check" => p.flags & 0x201_0000 == 0x201_0000,
+        "atmos check secondary" => p.flags & 0x800_4000 == 0x800_4000,
+        _ => PAL_CHECKS.iter().any(|(bit, c)| *c == n && p.flags & bit != 0),
+    }
+}
+
 pub struct SkyEdit {
     /// 0..=2.
     pub tab: usize,
@@ -102,6 +163,9 @@ pub struct SkyEdit {
     previews: Vec<(String, reborn_core::picture::Image)>,
     /// The moon phase light's angles in whole degrees (Sky::moon_angles; dialog +0x180, +0x184).
     moon_ang: [i32; 2],
+    /// The palette it was opened on, with the fields and checks shown then: only what was changed
+    /// goes back. None with REBORN_SKYPAL_OLD.
+    from: Option<(Pal, Vec<(String, f32)>, Vec<(String, bool)>)>,
 }
 
 /// floor(sqrt(v)), as CMath::isqrt.
@@ -209,7 +273,7 @@ pub fn enabled() -> bool {
 }
 
 impl SkyEdit {
-    pub fn from_sky(sky: &Sky, scene: Option<&std::path::Path>) -> SkyEdit {
+    pub fn from_sky(sky: &Sky, pal: Option<&Pal>, scene: Option<&std::path::Path>) -> SkyEdit {
         let e = sky.env_values();
         let sun = sky.sun_record.unwrap_or(sky.sun_dir) * 100.0;
         let m = sky.cloud_motion.unwrap_or([1.0, 0.25, 0.0, 0.0]);
@@ -238,13 +302,23 @@ impl SkyEdit {
                 set(n, (s[k] * mul).round() as f32);
             }
         }
+        for (n, v) in pal.iter().flat_map(|p| PAL_FIELDS.iter().map(|(n, get, _)| (*n, *get(&mut (*p).clone())))) {
+            set(n, v as f32);
+        }
         let flag = |n: &str| match FLAG_CHECKS.iter().find(|(_, c)| *c == n) {
             Some((bit, _)) => sky.flags & bit != 0 && (n != "secondary rings check" || sky.flags & 0x10000 != 0),
             None => SUN_CHECKS.iter().any(|(bit, c)| *c == n && sky.sun_word.is_some_and(|w| w & bit != 0)),
         };
         let checks = TAB_CHECKS.iter().flat_map(|t| t.iter()).map(|n| (n.to_string(), flag(n))).collect();
+        let mut checks: Vec<(String, bool)> = checks;
+        if let Some(p) = pal {
+            for (n, on) in checks.iter_mut() {
+                *on = pal_check(p, n);
+            }
+        }
+        let from = pal.map(|p| (p.clone(), fields.clone(), checks.clone()));
         let moon_ang = sky.moon_angles.map_or([220, -30], |m| [m[0] as i32, m[1] as i32]);
-        SkyEdit { tab: 0, fields, checks, previews: cloud_previews(scene), moon_ang }
+        SkyEdit { tab: 0, fields, checks, previews: cloud_previews(scene), moon_ang, from }
     }
 
     /// The form for the current tab.
@@ -334,6 +408,44 @@ impl SkyEdit {
                 x.1 = *v;
             }
         }
+    }
+
+    /// OK: the palette with what was changed here.
+    pub fn pal(&self) -> Option<Pal> {
+        let (p, fields, checks) = self.from.as_ref()?;
+        let mut p = p.clone();
+        let new = |n: &str| self.fields.iter().zip(fields).find(|(a, b)| a.0 == n && a.1 != b.1).map(|(a, _)| a.1);
+        for (n, get, (lo, hi)) in PAL_FIELDS {
+            if let Some(v) = new(n) {
+                *get(&mut p) = (v as i64).clamp(lo, hi);
+            }
+        }
+        let pos = ["position x text", "position y text", "position z text"];
+        if pos.iter().any(|n| new(n).is_some()) {
+            let at = |n: &str| self.fields.iter().find(|f| f.0 == n).map_or(0.0, |f| (f.1 as f64).clamp(-99.0, 99.0) * 0.01);
+            let v = pos.map(at);
+            if v.iter().any(|v| *v != 0.0) {
+                p.sun = v;
+            }
+        }
+        let on = |n: &str| self.checks.iter().any(|c| c.0 == n && c.1);
+        let was = |n: &str| checks.iter().any(|c| c.0 == n && c.1);
+        // OK writes the secondary ring as its box shows it, so off while the rings are (real/uc8's
+        // file: 0x3e000283 became 0x3c000283).
+        for (bit, n) in PAL_CHECKS.iter().filter(|(_, n)| on(n) != was(n) || *n == "secondary rings check") {
+            p.flags = (p.flags & !bit) | if on(n) { *bit } else { 0 };
+        }
+        // Volumetric World with neither kind chosen is the rough one, Blend with neither fog alone
+        // (0x4a27db, 0x4a2b25); off, neither is on.
+        for (n, both, first) in [("atmos check vol", 0x180_0000, 0x80_0000), ("atmos check blend", 0x20_2000, 0x20_0000)] {
+            if !on(n) {
+                p.flags &= !both;
+            } else if p.flags & both == 0 {
+                p.flags |= first;
+            }
+        }
+        (p.stars, p.comets, p.no_sun) = (on("stars check"), on("comets check"), on("disable check"));
+        Some(p)
     }
 
     /// OK: the values with a known home go back into the sky.

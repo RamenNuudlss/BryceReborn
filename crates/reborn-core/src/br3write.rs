@@ -9,7 +9,8 @@
 //! The scene's object list (C3dRootObjList) holds 16-byte entries (class tag, family tag, pointer, 0)
 //! after a 12-byte header whose third word is the entry count.
 
-use std::collections::HashMap;
+use glam::{DMat3, DVec3};
+use std::collections::{HashMap, HashSet};
 
 const FIRST_TABLE: usize = 0x290;
 const REGISTRY_BLOCK: u32 = 17;
@@ -63,17 +64,26 @@ impl Writer {
         }
         let mut tables = Vec::new();
         let mut t = FIRST_TABLE;
-        while t != 0 && t + 12 + 1536 <= data.len() && tables.len() < 4096 {
-            tables.push(t);
+        // A table has 128 entries, or a multiple of it: Boolean Objects.obp's second has 256,
+        // Tutorial.obp one of 768. Read as 128 each, everything behind such a table had another
+        // block's data (real/pa7: "Boolean Lesson #4" came in without its group). They are written
+        // back as tables of 128. REBORN_WRITER_TABLE128: 128 each, as before.
+        let old = crate::envflag::flag("REBORN_WRITER_TABLE128");
+        while t != 0 && t + 12 <= data.len() && tables.len() < 4096 {
+            let n = if old { 128 } else { be32(&data, t + 4) as usize / 12 };
+            if t + 12 + 12 * n > data.len() {
+                break;
+            }
+            // (file offset of the table, of its entries from the k-th on)
+            tables.extend((0..n.div_ceil(128).max(1)).map(|k| (t, t + 12 + 1536 * k, n.saturating_sub(128 * k).min(128))));
             t = be32(&data, t + 8) as usize;
         }
         let mut blocks = HashMap::new();
         let mut used = std::collections::HashSet::new();
-        let mut chunks: Vec<(usize, Result<usize, u32>)> = tables.iter().enumerate().map(|(i, &t)| (t, Ok(i))).collect();
-        for (ti, &t) in tables.iter().enumerate() {
-            let n = be32(&data, t + 4) as usize / 12;
+        let mut chunks: Vec<(usize, Result<usize, u32>)> = tables.iter().enumerate().map(|(i, t)| (t.0, Ok(i))).collect();
+        for (ti, &(_, from, n)) in tables.iter().enumerate() {
             for j in 0..n {
-                let e = t + 12 + 12 * j;
+                let e = from + 12 * j;
                 let id = (ti * 128 + j + 1) as u32;
                 let (flag, sz, off) = (be32(&data, e), be32(&data, e + 4) as usize, be32(&data, e + 8) as usize);
                 if flag != 0 || sz != 0 {
@@ -87,6 +97,11 @@ impl Writer {
         }
         chunks.sort_by_key(|c| c.0);
         Some(Writer { header: data[..FIRST_TABLE].to_vec(), blocks, used, order: chunks.into_iter().map(|c| c.1).collect(), ntables: tables.len(), allocated: 0, anchor: None })
+    }
+
+    /// The ids of the blocks there are.
+    pub fn ids(&self) -> Vec<u32> {
+        self.blocks.keys().copied().collect()
     }
 
     pub fn block(&self, id: u32) -> &[u8] {
@@ -254,6 +269,17 @@ impl Writer {
         self.put_block(template.list, &lb);
     }
 
+    /// Lay block `ib` out just before `at`, with its instance's empty header block.
+    fn move_before(&mut self, ib: u32, at: u32) {
+        for id in [ib - 1, ib] {
+            if let Some(k) = self.order.iter().position(|o| *o == Err(id)) {
+                let o = self.order.remove(k);
+                let to = self.order.iter().position(|o| *o == Err(at)).unwrap_or(self.order.len());
+                self.order.insert(to, o);
+            }
+        }
+    }
+
     /// Object lists keep their entry count in their class-list entry (byte 24, little-endian) as
     /// well as in the list block; Bryce rejects a file where the list holds more than the count.
     pub fn set_list_count(&mut self, list: &Inst, n: u32) {
@@ -322,6 +348,8 @@ pub fn class_for(shape: &crate::scene::Shape) -> Option<&'static str> {
         // normals and faces written in afterwards (`br3::stone_record`).
         // REBORN_NOSTONESAVE: not saved, as before.
         Shape::Mesh(m) if m.primitive == Some("stone") && !m.normals.is_empty() && m.tris.iter().all(|t| t.n.iter().all(|&n| (n as usize) < m.normals.len())) && !crate::envflag::flag("REBORN_NOSTONESAVE") => "C3dTriMeshType2",
+        // An imported model likewise (`br3::mesh_record`). REBORN_NOMESHSAVE: not saved, as before.
+        Shape::Mesh(m) if m.primitive.is_none() && !m.tris.is_empty() && !crate::envflag::flag("REBORN_NOMESHSAVE") => "C3dTriMeshType2",
         _ => return None,
     })
 }
@@ -429,19 +457,41 @@ pub fn add_object_from(w: &mut Writer, library: Option<&[Writer]>, class: &str, 
 /// 'sqre', 'circ'). Before, a new pyramid was left out of the file ("can't save Pyramid 1
 /// yet") and a 2D disk went in as a flattened cylinder. REBORN_NOPRIMFROM: as before.
 pub fn add_primitive(w: &mut Writer, library: Option<&[Writer]>, class: &str, name: &str) -> Option<u32> {
-    const KINDS: [(&str, [u8; 4]); 9] = [
+    const KINDS: [(&str, [u8; 4]); 10] = [
         ("C3dSphere", *b"sphr"), ("C3dCube", *b"cube"), ("C3dCone", *b"cone"), ("C3dCylinder", *b"cylr"), ("C3dPlane", *b"plne"),
         ("C3dSlab", *b"slab"), ("C3dPyramid", *b"pyra"), ("C3dSquare", *b"sqre"), ("C3dCircle", *b"circ"),
+        // A mesh record is the same 640 bytes and its own part after them (`br3::mesh_record`).
+        ("C3dTriMeshType2", *b"tmsh"),
     ];
-    if let Some(ib) = add_object_from(w, library, class, name) {
-        return Some(ib);
+    // A template of the file's byte order or none: with one of the other order in it the original
+    // opens the file as an empty document (real/fo_tor). No scene of Windows make has a mesh, so
+    // a stone or a model saved in one took a Mac record, and the second one there was lost.
+    // REBORN_ANYORDER_TEMPLATE: the first scene with the class, as before.
+    let kind = KINDS.iter().find(|(c, _)| *c == class);
+    let want = record_order(w, None);
+    let fits = crate::envflag::flag("REBORN_ANYORDER_TEMPLATE") || crate::envflag::flag("REBORN_NOPRIMFROM") || want.is_none() || kind.is_none()
+        || record_order(w, Some(class)) == want || library.is_some_and(|l| l.iter().any(|x| record_order(x, Some(class)) == want));
+    if fits {
+        if let Some(ib) = add_object_from(w, library, class, name) {
+            return Some(ib);
+        }
     }
-    let tag = KINDS.iter().find(|(c, _)| *c == class)?.1;
+    let tag = kind?.1;
     if crate::envflag::flag("REBORN_NOPRIMFROM") {
         return None;
     }
-    let from = KINDS.iter().map(|(c, _)| *c).find(|c| *c != class && w.instances().get(*c).is_some_and(|v| v.iter().any(|i| w.block(i.ib).len() == 640)))?;
+    let from = KINDS.iter().map(|(c, _)| *c).find(|c| *c != class && w.instances().get(*c).is_some_and(|v| v.iter().any(|i| w.block(i.ib).len() == 640)));
+    let Some(from) = from else { return if fits { None } else { add_object_from(w, library, class, name) } };
     add_object_as(w, library, from, name, Some((class, tag)))
+}
+
+/// The byte order of the object records of a file, or of those of one class (`Some(false)`: Mac).
+fn record_order(w: &Writer, only: Option<&str>) -> Option<bool> {
+    let inst = w.instances();
+    inst.iter()
+        .filter(|(c, _)| only.map_or(c.starts_with("C3d") && !c.contains("List"), |o| c.as_str() == o))
+        .flat_map(|(_, v)| v.iter())
+        .find_map(|i| w.block(i.ib).get(0x114..0x118).and_then(|t| if t == b"base" { Some(false) } else if t == b"esab" { Some(true) } else { None }))
 }
 
 /// A new slab, written from a plane's record: the original's own new slab and new plane from
@@ -603,14 +653,16 @@ fn add_object_inner(w: &mut Writer, library: Option<&[Writer]>, class: &str, nam
             .or_else(|| lib.iter().find(|l| l.instances().contains_key(class)))?
     };
     let sinst = src.instances();
-    let mut by_ptr: HashMap<u32, (String, Inst)> = sinst.iter().flat_map(|(c, v)| v.iter().map(move |i| (i.ptr, (c.clone(), *i)))).collect();
-    if let Some((lo, hi)) = PREFER_RANGE.with(|r| r.get()) {
-        for (c, v) in sinst.iter() {
-            for i in v.iter().filter(|i| (lo..=hi).contains(&i.ib)) {
-                by_ptr.insert(i.ptr, (c.clone(), *i));
-            }
+    let mut by_ptr: HashMap<u32, Vec<(String, Inst)>> = HashMap::new();
+    for (c, v) in sinst.iter() {
+        for i in v {
+            by_ptr.entry(i.ptr).or_default().push((c.clone(), *i));
         }
     }
+    if let Some((lo, hi)) = PREFER_RANGE.with(|r| r.get()) {
+        by_ptr.values_mut().for_each(|v| v.sort_by_key(|(_, i)| (lo..=hi).contains(&i.ib)));
+    }
+    let named = |of: &str, at: usize, p: u32| by_ptr.get(&p).and_then(|v| v.iter().rev().find(|(c, _)| crate::br3::belongs(of, at, c)));
     let entry_of = |i: &Inst| src.block(i.list)[i.at..i.at + 60].to_vec();
     // Prefer a template whose material has no texture slots (a plain material carries over cleanly).
     let tagged = |m: &[u8]| [b"brtx", b"xtrb", b"pctx", b"xtcp"].iter().any(|t| m.windows(4).any(|x| x == *t));
@@ -619,7 +671,7 @@ fn add_object_inner(w: &mut Writer, library: Option<&[Writer]>, class: &str, nam
         .iter()
         .min_by_key(|i| {
             let r = src.block(i.ib);
-            let m = (r.len() >= OBJ_MATERIAL + 4).then(|| if crate::br3::record_endian(r) == Some(false) { be32(r, OBJ_MATERIAL) } else { le32(r, OBJ_MATERIAL) }).and_then(|p| by_ptr.get(&p)).map(|(_, mi)| src.block(mi.ib)).unwrap_or(&[]);
+            let m = (r.len() >= OBJ_MATERIAL + 4).then(|| if crate::br3::record_endian(r) == Some(false) { be32(r, OBJ_MATERIAL) } else { le32(r, OBJ_MATERIAL) }).and_then(|p| named(class, OBJ_MATERIAL, p)).map(|(_, mi)| src.block(mi.ib)).unwrap_or(&[]);
             (tagged(m) as u32, src.block(i.ia).len())
         })?;
     let winst = w.instances();
@@ -645,11 +697,11 @@ fn add_object_inner(w: &mut Writer, library: Option<&[Writer]>, class: &str, nam
         next_ptr
     };
     let mut new_rec = rec.clone();
-    if let Some((c, mt)) = by_ptr.get(&r32(&rec, OBJ_MATERIAL)).filter(|(c, _)| c == "C3dBaseMaterial") {
+    if let Some((c, mt)) = named(class, OBJ_MATERIAL, r32(&rec, OBJ_MATERIAL)).filter(|(c, _)| c == "C3dBaseMaterial") {
         let mut mrec = src.block(mt.ib).to_vec();
         // The copy is static and untextured unless it came from this same file.
         for o in (0x380..mrec.len().min(0x3d0)).step_by(4) {
-            if by_ptr.get(&r32(&mrec, o)).is_some_and(|(c, _)| c.starts_with("Mat_e")) {
+            if named("C3dBaseMaterial", o, r32(&mrec, o)).is_some_and(|(c, _)| c.starts_with("Mat_e")) {
                 mrec[o..o + 4].fill(0);
             }
         }
@@ -670,7 +722,7 @@ fn add_object_inner(w: &mut Writer, library: Option<&[Writer]>, class: &str, nam
     }
     for k in 0..5 {
         let o = OBJ_TRACKS + 4 * k;
-        if let Some((c, tt)) = by_ptr.get(&r32(&rec, o)) {
+        if let Some((c, tt)) = named(class, o, r32(&rec, o)) {
             // The copy is not animated: each of its five tracks is taken from a track of the
             // same class in the source that has one key (for shear and origin, one holding
             // zeros) when the template's own has more. Real duck saved by the original with a
@@ -697,8 +749,31 @@ fn add_object_inner(w: &mut Writer, library: Option<&[Writer]>, class: &str, nam
                     }
                 }
             }
+            // Word 4 is 1 in every track the original writes for a new thing (real/famsave, na1 to na7);
+            // old files' own have 0. REBORN_NEWREC_TRACKWORD: the template's, as before.
+            if let Some((_, _, le)) = crate::br3::track_key_offsets(&data).filter(|_| !crate::envflag::flag("REBORN_NEWREC_TRACKWORD")) {
+                data[4..8].copy_from_slice(&if le { 1u32.to_le_bytes() } else { 1u32.to_be_bytes() });
+                // And a new Orient track has a word 0 after its quaternion, which old files' lack.
+                if data.len() == 224 && c == "Obj_eOrient" {
+                    data.extend([0; 4]);
+                }
+            }
             let p = fresh();
             add_instance_like(w, c, &entry_of(tt), p, data, None)?;
+            w32(&mut new_rec, o, p);
+        } else if !crate::envflag::flag("REBORN_NEWREC_NOTRACKS") {
+            // The template has none (the libraries' square and parallel lights): every new thing of
+            // the original's has its five, one key each (real/na6, na7).
+            let one = 1f64.to_be_bytes();
+            let v = match k {
+                1 => [&[0; 24][..], &one, &[0; 4]].concat(),
+                2 => [one; 3].concat(),
+                3 => vec![0; 24],
+                _ => vec![0; 48],
+            };
+            let p = fresh();
+            let class = ["Obj_ePosition", "Obj_eOrient", "Obj_eScale", "Obj_eShear", "Obj_eOrigin"][k];
+            add_instance_like(w, class, &entry_of(&template), p, crate::tracks::Track::single(0.0, v, false).bytes(), None)?;
             w32(&mut new_rec, o, p);
         }
     }
@@ -952,11 +1027,52 @@ fn new_material(w: &mut Writer, light: u32, is_light: bool) -> bool {
     true
 }
 
+/// An object list's entries as numbers: the object's tag in two words, its pointer, and its pointer
+/// again when it has a list of its own. A list is in the byte order of the computer that saved the
+/// file; Mac files such as the samples' duck are big-endian, which delete, group and ungroup read
+/// as little-endian, so a deleted object was back when the file was opened again.
+/// REBORN_LISTS_LE: always little-endian, as before.
+fn list_entries(d: &[u8]) -> Vec<[u32; 4]> {
+    let be = list_be(d);
+    d.get(12..).unwrap_or(&[]).chunks_exact(16).map(|e| std::array::from_fn(|k| if be { be32(e, 4 * k) } else { le32(e, 4 * k) })).collect()
+}
+
+/// Whether a list's words are big-endian (its first word is 1).
+fn list_be(d: &[u8]) -> bool {
+    d.len() >= 4 && d[..4] == [0, 0, 0, 1] && !crate::envflag::flag("REBORN_LISTS_LE")
+}
+
+/// Write `entries` as the list `l` (`head`: the list block to take the header and byte order from).
+fn put_list(w: &mut Writer, l: &Inst, head: &[u8], entries: &[[u32; 4]]) {
+    w.put_block(l.ib, &list_block(head, entries));
+    w.set_list_count(l, entries.len() as u32);
+}
+
+fn list_block(head: &[u8], entries: &[[u32; 4]]) -> Vec<u8> {
+    let be = list_be(head);
+    let bytes = |v: u32| if be { v.to_be_bytes() } else { v.to_le_bytes() };
+    let mut out = head[..12].to_vec();
+    out[8..12].copy_from_slice(&bytes(entries.len() as u32));
+    out.extend(entries.iter().flatten().flat_map(|v| bytes(*v)));
+    out
+}
+
+/// Every object list of the file, the root list first.
+fn object_lists(w: &Writer) -> Vec<Inst> {
+    let inst = w.instances();
+    ["C3dRootObjList", "C3dObjList"].iter().filter_map(|c| inst.get(*c)).flatten().copied().filter(|l| w.block(l.ib).len() >= 12).collect()
+}
+
 /// Group the top-level objects whose records are blocks `members` under a new C3dGroupType named
 /// `name` (copied from this file or the library, keeping that group's placement): the group joins
 /// the root list, the members leave it for the group's own C3dObjList. Members keep their records;
 /// the caller re-expresses their placements relative to the group (a re-import shows them grouped).
-pub fn make_group(w: &mut Writer, library: Option<&[Writer]>, name: &str, members: &[u32]) -> Option<u32> {
+///
+/// The group's own pose is the original's: not turned or scaled, at `centre`, the middle of its
+/// members' box in the world; every member's record and keys are put into it (real/gn1: Group 1 at
+/// (9.1852, 4.1694, -0.2589), all of Mesh 1's position keys less by that much). None: the pose of
+/// the group that was copied, the keys left, as before.
+pub fn make_group(w: &mut Writer, library: Option<&[Writer]>, name: &str, members: &[u32], centre: Option<[f64; 3]>) -> Option<u32> {
     let inst = w.instances();
     let ptrs: Vec<u32> = members.iter().filter_map(|ib| inst.values().flatten().find(|i| i.ib == *ib).map(|i| i.ptr)).collect();
     if ptrs.len() < 2 {
@@ -967,35 +1083,691 @@ pub fn make_group(w: &mut Writer, library: Option<&[Writer]>, name: &str, member
     let (header, entry) = src_list(w).or_else(|| library?.iter().find_map(src_list))?;
     let gib = add_object_from(w, library, "C3dGroupType", name)?;
     let gptr = w.instances().values().flatten().find(|i| i.ib == gib)?.ptr;
+    // Members that hang on another object come out of its list into the root list first: real
+    // duck's Select All and Group (real/gn1) saves Sphere 1, which was linked to Mesh 1, as the
+    // group's own second member, bit 4 of its word 0x110 clear.
+    let frames: Vec<Frame> = ptrs.iter().map(|p| frame_of(w, *p)).collect();
+    for p in &ptrs {
+        relink(w, library, *p, None, &ptrs);
+    }
     // Move the members' entries from the root list into the group's list.
     let root = w.instances().get("C3dRootObjList")?.first().copied()?;
     let rl = w.block(root.ib).to_vec();
-    let mut keep = rl[..12].to_vec();
-    let mut moved = Vec::new();
-    for e in rl[12..].chunks(16) {
-        if e.len() == 16 && ptrs.contains(&le32(e, 8)) {
-            moved.extend_from_slice(e);
-        } else {
-            keep.extend_from_slice(e);
-        }
-    }
-    let nm = (moved.len() / 16) as u32;
-    if nm < 2 {
+    let (mut moved, keep): (Vec<_>, Vec<_>) = list_entries(&rl).into_iter().partition(|e| ptrs.contains(&e[2]));
+    if moved.len() < 2 {
         return None;
     }
-    let nk = ((keep.len() - 12) / 16) as u32;
-    keep[8..12].copy_from_slice(&nk.to_le_bytes());
-    w.put_block(root.ib, &keep);
-    w.set_list_count(&root, nk);
-    let mut list = header;
-    list[8..12].copy_from_slice(&nm.to_le_bytes());
-    list.extend_from_slice(&moved);
+    moved.sort_by_key(|e| ptrs.iter().position(|p| *p == e[2]));
+    // The group has a list of its own: its pointer again in the last word.
+    let keep: Vec<_> = keep.into_iter().map(|e| if e[2] == gptr { [e[0], e[1], e[2], gptr] } else { e }).collect();
+    put_list(w, &root, &rl, &keep);
+    let nm = moved.len() as u32;
+    let list = list_block(if list_be(&rl) == list_be(&header) { &header } else { &rl }, &moved);
     // The list must follow its members and the group record: lay it out just before the root list.
     w.anchor = Some(root.ib);
     let lib = add_instance_like(w, "C3dObjList", &entry, gptr, list, None)?;
     let li = w.instances().get("C3dObjList")?.iter().find(|i| i.ib == lib).copied()?;
     w.set_list_count(&li, nm);
+    if let Some(c) = centre {
+        let mut rec = w.block(gib).to_vec();
+        // A group copied from one without a byte order tag (arrangingobjectscompleted's) by its
+        // matrix: without it only the group's track had its place, and all in it moved by that
+        // much when the file was opened and rendered.
+        if let Some(le) = endian_at(w, gib) {
+            for (m, t) in [(0x11c, [0.0; 3]), (0x17c, c)] {
+                put_pose(&mut rec, m, le, &(DMat3::IDENTITY, DVec3::from(t)));
+            }
+            // In the default family whatever its members' (0x410b1f, 0x410b2a; real/lf7, whose only
+            // other groups are green). REBORN_GROUP_TEMPLATEFAMILY: the copied group's, as before.
+            if rec.len() >= 0x1e4 && !crate::envflag::flag("REBORN_GROUP_TEMPLATEFAMILY") {
+                let grey = 0x0055_5555u32;
+                rec[0x1dc..0x1e0].fill(0);
+                rec[0x1e0..0x1e4].copy_from_slice(&if le { grey.to_le_bytes() } else { grey.to_be_bytes() });
+            }
+            w.put_block(gib, &rec);
+        }
+        // Neutral, with none of the copied group's ticks (real/gn1, mk6: 0x08000040, 0x50000000).
+        // REBORN_GROUP_TEMPLATEFLAGS: the template's words, as before.
+        if !crate::envflag::flag("REBORN_GROUP_TEMPLATEFLAGS") {
+            put_name_words(w, gib, name, [0x0800_0040, 0x5000_0000]);
+        }
+        for (k, v) in [vec![c[0], c[1], c[2]], vec![0.0, 0.0, 0.0, 1.0], vec![1.0; 3], vec![0.0; 3], vec![0.0; 3]].into_iter().enumerate() {
+            let Some(b) = crate::objkeys::track_blocks(w, gib).and_then(|t| t[k]) else { continue };
+            let mut d = w.block(b).to_vec();
+            if let Some((offs, _, le)) = crate::br3::track_key_offsets(&d) {
+                offs.iter().for_each(|&o| v.iter().enumerate().for_each(|(j, x)| put64(&mut d, o + 8 * j, *x, le)));
+                w.put_block(b, &d);
+            }
+        }
+        for (p, old) in ptrs.iter().zip(frames) {
+            rebase(w, *p, old);
+        }
+    }
     Some(gib)
+}
+
+/// Copy the object, light or group in block `ib` whole, as the original's Duplicate does (real/du1,
+/// duck's skull; real/du2, a group of groups): its record, its material ("Material", whatever the
+/// source's was called) with the material's textures, and every track with all of its keys. A
+/// group's list and everything in it are copied too, those inside keeping their names, and so is
+/// what hangs on an object (real/du4: the duck's Mesh 1 copied brings its Sphere 1 along). Pictures
+/// (C3dCImage) are shared. The copy goes to the end of the list the object is in: real/du4's copy
+/// of Sphere 1 by itself hangs on Mesh 1 too. Returns (block copied, its copy) for each record.
+pub fn copy_object(w: &mut Writer, ib: u32, name: &str) -> Option<Vec<(u32, u32)>> {
+    copy_from(w, None, ib, Some(name), None)
+}
+
+/// `copy_object` out of another file (`from`; None: `w` itself), with its pictures and what hangs
+/// on it, names as they are unless one is given. `range`: the blocks of one preset in a preset file, whose pointers count
+/// only among themselves (`add_object_from_library`).
+pub fn copy_from(w: &mut Writer, from: Option<&Writer>, ib: u32, name: Option<&str>, range: Option<(u32, u32)>) -> Option<Vec<(u32, u32)>> {
+    let own;
+    let src = match from {
+        Some(f) => f,
+        None => {
+            own = Writer { header: w.header.clone(), blocks: w.blocks.clone(), used: w.used.clone(), order: w.order.clone(), ntables: w.ntables, allocated: 0, anchor: None };
+            &own
+        }
+    };
+    let root = w.instances().get("C3dRootObjList")?.first().copied()?;
+    w.anchor = Some(root.ib);
+    let mut by: HashMap<u32, Vec<(String, Inst)>> = HashMap::new();
+    let mut lists: HashMap<u32, Inst> = HashMap::new();
+    let inside = |i: &Inst| range.is_none_or(|(lo, hi)| (lo..=hi).contains(&i.ib));
+    let mut all: Vec<(String, Inst)> = src.instances().into_iter().flat_map(|(c, v)| v.into_iter().map(move |i| (c.clone(), i))).collect();
+    // A pointer names the record inside the range first.
+    all.sort_by_key(|(_, i)| (inside(i), i.ib));
+    let mut entries: Vec<[u32; 4]> = Vec::new();
+    for (c, i) in &all {
+        if c == "C3dObjList" || c == "C3dRootObjList" {
+            if c == "C3dObjList" {
+                lists.insert(i.ptr, *i);
+            }
+            entries.extend(list_entries(src.block(i.ib)));
+        } else if !c.contains("List") {
+            by.entry(i.ptr).or_default().push((c.clone(), *i));
+        }
+    }
+    let (class, i) = all.iter().find(|(_, i)| i.ib == ib)?.clone();
+    let old = frame_of(src, i.ptr);
+    let mut c = Copier { src, by, lists, same: from.is_none(), done: Vec::new(), pictures: HashMap::new() };
+    let entry = entries.iter().rev().find(|e| e[2] == i.ptr)?;
+    let own = c.lists.contains_key(&i.ptr) && (entry[3] != 0 || c.same);
+    let ptr = c.tree(w, &class, i, name, own, 0)?;
+    let done = c.done;
+    let into = parent_of(w, i.ptr).filter(|_| from.is_none()).and_then(|p| w.instances().get("C3dObjList")?.iter().find(|l| l.ptr == p).copied());
+    let list = into.unwrap_or(root);
+    let rl = w.block(list.ib).to_vec();
+    let mut to = list_entries(&rl);
+    to.push([entry[0], entry[1], ptr, if own { ptr } else { 0 }]);
+    put_list(w, &list, &rl, &to);
+    if into.is_some() {
+        // A list stands after the records it names.
+        w.move_before(list.ib, root.ib);
+    } else {
+        rebase(w, ptr, old);
+    }
+    Some(done)
+}
+
+/// What `copy_from` copies out of.
+struct Copier<'a> {
+    src: &'a Writer,
+    /// By address; the last of a class counts.
+    by: HashMap<u32, Vec<(String, Inst)>>,
+    lists: HashMap<u32, Inst>,
+    /// Within one file: pictures are shared.
+    same: bool,
+    done: Vec<(u32, u32)>,
+    /// Pictures brought over, by their old pointer.
+    pictures: HashMap<u32, u32>,
+}
+
+impl Copier<'_> {
+    fn entry(&self, i: &Inst) -> (Vec<u8>, String) {
+        let e = self.src.block(i.list)[i.at..i.at + 60].to_vec();
+        let n = String::from_utf8_lossy(&e[12..40]).split('\0').next().unwrap_or("").to_string();
+        (e, n)
+    }
+
+    /// `own`: things hang on it (its list entry says so: addresses repeat in preset files).
+    fn tree(&mut self, w: &mut Writer, class: &str, i: Inst, name: Option<&str>, own: bool, depth: usize) -> Option<u32> {
+        let mut rec = self.src.block(i.ib).to_vec();
+        self.parts(w, class, &mut rec, 0x118, &mut HashMap::new())?;
+        if let Some(n) = name {
+            rec.get_mut(8..40)?.fill(0);
+            let b = n.as_bytes();
+            rec[8..8 + b.len().min(31)].copy_from_slice(&b[..b.len().min(31)]);
+        }
+        let (entry, kept) = self.entry(&i);
+        let ptr = new_ptr(w);
+        let ib = add_instance_like(w, class, &entry, ptr, rec, Some(name.unwrap_or(&kept)))?;
+        self.done.push((i.ib, ib));
+        if let Some(l) = self.lists.get(&i.ptr).copied().filter(|_| own && depth < 64) {
+            let d = self.src.block(l.ib).to_vec();
+            let mut to = Vec::new();
+            for e in list_entries(&d) {
+                let thing = |c: &str| c.starts_with("C3d") && !matches!(c, "C3dBaseMaterial" | "C3dTexture" | "C3dCImage");
+                let Some((c, m)) = self.by.get(&e[2]).and_then(|v| v.iter().rev().find(|(c, _)| thing(c))).cloned() else { continue };
+                let own = self.lists.contains_key(&m.ptr) && (e[3] != 0 || self.same);
+                let p = self.tree(w, &c, m, None, own, depth + 1)?;
+                to.push([e[0], e[1], p, if own { p } else { 0 }]);
+            }
+            // The list in the byte order of the file it goes to.
+            let head = w.instances().get("C3dRootObjList").and_then(|v| v.first().copied()).map(|r| w.block(r.ib).to_vec()).unwrap_or(d);
+            let nb = add_instance_like(w, "C3dObjList", &self.entry(&l).0, ptr, list_block(&head, &to), None)?;
+            let li = w.instances().get("C3dObjList")?.iter().find(|i| i.ib == nb).copied()?;
+            w.set_list_count(&li, to.len() as u32);
+        }
+        Some(ptr)
+    }
+
+    /// Copy what `rec` alone points at from byte `at` on, and point it at the copies.
+    fn parts(&mut self, w: &mut Writer, of: &str, rec: &mut [u8], at: usize, map: &mut HashMap<(u32, String), u32>) -> Option<()> {
+        // The pointers stand in the records' heads; a mesh's points follow from 0x35c on.
+        let end = if at == 192 { rec.len() } else { rec.len().min(0x640) };
+        for o in (at..end.saturating_sub(3)).step_by(4) {
+            for be in [false, true] {
+                let p = if be { be32(rec, o) } else { le32(rec, o) };
+                let picture = |c: &str| c == "C3dCImage";
+                let own = |c: &str| matches!(c, "C3dBaseMaterial" | "C3dTexture" | "CPictTexture") || (!c.starts_with("C3d") && c.contains("_e")) || (picture(c) && !self.same);
+                let Some((class, i)) = self.by.get(&p).and_then(|v| v.iter().rev().find(|(c, _)| p >= 0x10000 && own(c) && crate::br3::belongs(of, o, c))).cloned() else { continue };
+                let had = if picture(&class) { self.pictures.get(&p) } else { map.get(&(p, class.clone())) }.copied();
+                let q = match had {
+                    Some(q) => q,
+                    None => {
+                        let mut r = self.src.block(i.ib).to_vec();
+                        if class == "C3dBaseMaterial" {
+                            r.get_mut(8..40)?.fill(0);
+                            r[8..16].copy_from_slice(b"Material");
+                        }
+                        if !class.contains("_e") && !picture(&class) {
+                            self.parts(w, &class, &mut r, 0x108, map)?;
+                        } else if class.starts_with("Mat_e") && !crate::envflag::flag("REBORN_COPY_KEYTEX") {
+                            // The keys of a channel name its textures: the copy's own. REBORN_COPY_KEYTEX:
+                            // those of what was copied, as before.
+                            self.parts(w, &class, &mut r, 192, map)?;
+                        }
+                        let (entry, kept) = self.entry(&i);
+                        let q = new_ptr(w);
+                        let ib = add_instance_like(w, &class, &entry, q, r, Some(if class == "C3dBaseMaterial" { "Material" } else { &kept }))?;
+                        if picture(&class) {
+                            // Its size, in the block after it.
+                            let size = self.src.block(i.ib + 1).to_vec();
+                            w.put_block(ib + 1, &size);
+                        }
+                        if picture(&class) {
+                            self.pictures.insert(p, q);
+                        } else {
+                            map.insert((p, class.clone()), q);
+                        }
+                        q
+                    }
+                };
+                rec[o..o + 4].copy_from_slice(&if be { q.to_be_bytes() } else { q.to_le_bytes() });
+                break;
+            }
+        }
+        Some(())
+    }
+}
+
+/// Add a track of `class` (its list entry like `like`'s), laid out before the record at block
+/// `before`; its pointer.
+pub fn add_track(w: &mut Writer, class: &str, like: &Inst, data: Vec<u8>, before: u32) -> Option<u32> {
+    let entry = w.block(like.list)[like.at..like.at + 60].to_vec();
+    let ptr = new_ptr(w);
+    let ib = add_instance_like(w, class, &entry, ptr, data, None)?;
+    w.move_before(ib, before - 1);
+    Some(ptr)
+}
+
+/// Add a record of `class`, laid out before the record at block `before`; its pointer. Its list entry
+/// has the name; what else the original has in one is left over from before (it differs from file
+/// to file).
+pub fn add_part(w: &mut Writer, class: &str, name: &str, data: Vec<u8>, before: u32) -> Option<u32> {
+    let ptr = new_ptr(w);
+    let ib = add_instance_like(w, class, &[0; 60], ptr, data, Some(name))?;
+    w.move_before(ib, before - 1);
+    Some(ptr)
+}
+
+/// A picture's own record, laid out before the record at block `before`; its pointer. One already
+/// there with the very same picture is used again.
+pub fn add_picture(w: &mut Writer, name: &str, img: &crate::picture::Image, before: u32) -> Option<u32> {
+    let (data, size) = (crate::picture::encode_rle2(img), crate::picture::size_block(img.w, img.h));
+    if let Some(i) = w.instances().get("C3dCImage").and_then(|v| v.iter().find(|i| w.block(i.ib) == &data[..] && w.block(i.ib + 1) == &size[..])) {
+        return Some(i.ptr);
+    }
+    let ptr = new_picture(w, name, img)?;
+    let ib = block_of(w, ptr)?;
+    w.move_before(ib, before - 1);
+    Some(ptr)
+}
+
+/// Picture `img` as a record of its own at the end of the file; its pointer.
+pub fn new_picture(w: &mut Writer, name: &str, img: &crate::picture::Image) -> Option<u32> {
+    let ptr = new_ptr(w);
+    let ib = add_instance_like(w, "C3dCImage", &[0; 60], ptr, crate::picture::encode_rle2(img), Some(name))?;
+    w.put_block(ib + 1, &crate::picture::size_block(img.w, img.h));
+    Some(ptr)
+}
+
+/// Picture `old` of the file becomes `new`, wherever it is used.
+pub fn change_picture(w: &mut Writer, old: &crate::picture::Image, new: &crate::picture::Image) -> bool {
+    let size = crate::picture::size_block(old.w, old.h);
+    let same = |w: &Writer, ib: u32| {
+        let s = w.block(ib + 1);
+        s.len() >= 24 && s[..24] == size[..24] && crate::picture::decode_rle2(w.block(ib), old.w, old.h).is_some_and(|i| i.px == old.px)
+    };
+    let Some(ib) = w.instances().get("C3dCImage").and_then(|v| v.iter().find(|i| same(w, i.ib)).map(|i| i.ib)) else { return false };
+    w.put_block(ib, &crate::picture::encode_rle2(new));
+    w.put_block(ib + 1, &crate::picture::size_block(new.w, new.h));
+    true
+}
+
+/// Whether the object, light or group at `ptr` is inside the group (or on the object) at `g`.
+pub fn is_inside(w: &Writer, ptr: u32, g: u32) -> bool {
+    let (mut p, mut n) = (ptr, 0);
+    while let (Some(q), true) = (parent_of(w, p), n < 64) {
+        if q == g {
+            return true;
+        }
+        (p, n) = (q, n + 1);
+    }
+    false
+}
+
+fn new_ptr(w: &Writer) -> u32 {
+    w.instances().values().flatten().map(|i| i.ptr).max().unwrap_or(0x100000).max(0x100000) + 0x100
+}
+
+/// A turn, scale and place: the columns are a record's rows.
+pub type Frame = (DMat3, DVec3);
+
+fn get64(d: &[u8], o: usize, le: bool) -> f64 {
+    d.get(o..o + 8).map_or(0.0, |b| {
+        let b: [u8; 8] = b.try_into().unwrap();
+        if le { f64::from_le_bytes(b) } else { f64::from_be_bytes(b) }
+    })
+}
+
+fn put64(d: &mut [u8], o: usize, v: f64, le: bool) {
+    if let Some(b) = d.get_mut(o..o + 8) {
+        b.copy_from_slice(&if le { v.to_le_bytes() } else { v.to_be_bytes() });
+    }
+}
+
+fn get_pose(d: &[u8], o: usize, le: bool) -> Frame {
+    let v: Vec<f64> = (0..12).map(|k| get64(d, o + 8 * k, le)).collect();
+    (DMat3::from_cols_slice(&v[..9]), DVec3::from_slice(&v[9..]))
+}
+
+fn put_pose(d: &mut [u8], o: usize, le: bool, p: &Frame) {
+    p.0.to_cols_array().iter().chain(p.1.to_array().iter()).enumerate().for_each(|(k, v)| put64(d, o + 8 * k, *v, le));
+}
+
+/// The byte order of record `ib`, a camera's too (its tag is not where the objects have theirs),
+/// and a group's without one (booleanwaist's, a Mac file: moved, it was not written, and what is in
+/// it was not taken for being in it).
+pub fn endian_at(w: &Writer, ib: u32) -> Option<bool> {
+    let d = w.block(ib);
+    let group = || (d.len() >= 0x1dc && w.instances().get("C3dGroupType")?.iter().any(|i| i.ib == ib)).then(|| crate::br3::record_le("C3dGroupType", d));
+    crate::br3::record_endian(d).or_else(group).or_else(|| w.instances().get("C3dBaseCamera")?.iter().any(|i| i.ib == ib).then(|| crate::br3::record_le("C3dBaseCamera", d)))
+}
+
+/// The second matrix and offset of record `ib`: a group's whole place.
+pub fn place_of(w: &Writer, ib: u32) -> Option<(DMat3, DVec3)> {
+    let le = endian_at(w, ib)?;
+    (w.block(ib).len() >= 0x1dc).then(|| get_pose(w.block(ib), 0x17c, le))
+}
+
+/// Words 0x10c and 0x110 of record `ib`: selection, display ticks, boolean role.
+pub fn words_of(w: &Writer, ib: u32) -> Option<[u32; 2]> {
+    let (le, d) = (endian_at(w, ib)?, w.block(ib));
+    let at = |o: usize| d.get(o..o + 4).map(|b| { let b: [u8; 4] = b.try_into().unwrap(); if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) } });
+    Some([at(0x10c)?, at(0x110)?])
+}
+
+/// Give record `ib` this name (32 bytes at 8, ended by a nought) and these words.
+pub fn put_name_words(w: &mut Writer, ib: u32, name: &str, words: [u32; 2]) -> bool {
+    let Some(le) = endian_at(w, ib) else { return false };
+    let mut d = w.block(ib).to_vec();
+    if d.len() < 0x114 {
+        return false;
+    }
+    let b: Vec<u8> = name.chars().map(|c| if (c as u32) < 256 { c as u32 as u8 } else { b'?' }).take(31).collect();
+    d[8..40].fill(0);
+    d[8..8 + b.len()].copy_from_slice(&b);
+    for (o, v) in [(0x10c, words[0]), (0x110, words[1])] {
+        d[o..o + 4].copy_from_slice(&if le { v.to_le_bytes() } else { v.to_be_bytes() });
+    }
+    w.put_block(ib, &d);
+    true
+}
+
+fn record_at(w: &Writer, ptr: u32) -> Option<u32> {
+    w.instances().iter().filter(|(c, _)| c.starts_with("C3d") && !c.contains("List")).flat_map(|(_, v)| v).find(|i| i.ptr == ptr).map(|i| i.ib)
+}
+
+/// What the record of the object at `child` is relative to: the poses of all it hangs on or is
+/// grouped in, of which each takes what its options say (`links::passed_on`).
+pub fn frame_of(w: &Writer, child: u32) -> Frame {
+    let (mut f, mut at, mut n) = ((DMat3::IDENTITY, DVec3::ZERO), child, 0);
+    while let (Some(p), true) = (parent_of(w, at), n < 64) {
+        let word = record_at(w, at).and_then(|b| crate::links::word(w.block(b), 0, endian_at(w, b)?)).unwrap_or(0);
+        if let Some((d, le)) = record_at(w, p).and_then(|b| Some((w.block(b), endian_at(w, b)?))) {
+            let mut g = get_pose(d, 0x17c, le);
+            if word & (crate::links::NO_DISTANCE | crate::links::NO_SIZE | crate::links::NO_ROTATION | crate::links::NO_OFFSET) != 0 {
+                let (m, t) = crate::links::passed_on(word, g.0.as_mat3(), g.1.as_vec3());
+                g = (m.as_dmat3(), t.as_dvec3());
+            }
+            f = (g.0 * f.0, g.0 * f.1 + g.1);
+        }
+        (at, n) = (p, n + 1);
+    }
+    f
+}
+
+/// The object at `child` was inside `old` and hangs elsewhere now: its record and every key of its
+/// tracks are put into the new frame, so that it stays where it was in the world at all times.
+pub fn rebase(w: &mut Writer, child: u32, old: Frame) {
+    let new = frame_of(w, child);
+    let Some(ib) = record_at(w, child).filter(|_| new.0.determinant().abs() > 1e-12) else { return };
+    let (d, v) = (new.0.inverse() * old.0, new.0.inverse() * (old.1 - new.1));
+    let turned = !d.abs_diff_eq(DMat3::IDENTITY, 1e-12);
+    if !turned && v.length() < 1e-12 {
+        return;
+    }
+    let mut rec = w.block(ib).to_vec();
+    let Some(le) = endian_at(w, ib).filter(|_| rec.len() >= 0x1dc) else { return };
+    let (m, t) = get_pose(&rec, 0x17c, le);
+    put_pose(&mut rec, 0x17c, le, &(if turned { d * m } else { m }, d * t + v));
+    w.put_block(ib, &rec);
+    let camera = w.instances().get("C3dBaseCamera").is_some_and(|v| v.iter().any(|i| i.ib == ib));
+    // A camera turns by its own angles' track, which stays as it is; its place moves (real/sv3).
+    let ids = if camera { Some([tracks_of(w, ib).get("Obj_ePosition").copied(), None, None, None, None]) } else { crate::objkeys::track_blocks(w, ib) };
+    let Some(ids) = ids else { return };
+    let mut tr: Vec<Option<(u32, Vec<u8>, Vec<usize>, bool)>> = ids.iter().map(|b| b.and_then(|b| {
+        let t = w.block(b).to_vec();
+        let (offs, _, le) = crate::br3::track_key_offsets(&t)?;
+        Some((b, t, offs, le))
+    })).collect();
+    if let Some((_, t, offs, le)) = &mut tr[0] {
+        for &o in offs.iter() {
+            let p = d * DVec3::new(get64(t, o, *le), get64(t, o + 8, *le), get64(t, o + 16, *le)) + v;
+            p.to_array().iter().enumerate().for_each(|(j, x)| put64(t, o + 8 * j, *x, *le));
+        }
+    }
+    if turned {
+        // Rows = scale x [1 0 0; s0 1 0; s1 s2 1] x turn (`br3`), each key of the longest track with
+        // the others' of the same number, their last when they have fewer.
+        let read = |k: usize, i: usize, n: usize, none: f64| -> Vec<f64> {
+            tr[k].as_ref().map_or(vec![none; n], |(_, t, offs, le)| (0..n).map(|j| get64(t, offs[i.min(offs.len() - 1)] + 8 * j, *le)).collect())
+        };
+        let count = (1..4).filter_map(|k| tr[k].as_ref()).map(|t| t.2.len()).max().unwrap_or(0);
+        let new: Vec<([f64; 4], [f64; 4])> = (0..count)
+            .map(|i| {
+                let (q, s, sh) = (read(1, i, 4, 0.0), read(2, i, 3, 1.0), read(3, i, 3, 0.0));
+                let q = if tr[1].is_some() { [q[0] as f32, q[1] as f32, q[2] as f32, q[3] as f32] } else { [0.0, 0.0, 0.0, 1.0] };
+                let r = crate::br3::quat_rows(q).as_dmat3();
+                let (x, y, z) = (r.x_axis, r.y_axis + r.x_axis * sh[0], r.z_axis + r.x_axis * sh[1] + r.y_axis * sh[2]);
+                let (x, y, z) = (d * x * s[0], d * y * s[1], d * z * s[2]);
+                let (q, s) = crate::objkeys::split(DMat3::from_cols(x, y, z).as_mat3());
+                (q, s)
+            })
+            .collect();
+        // The original leaves no shear in the keys (`objkeys::split`).
+        for (k, t) in tr.iter_mut().enumerate().take(4).skip(1) {
+            let Some((_, t, offs, le)) = t else { continue };
+            for (i, &o) in offs.iter().enumerate() {
+                let v: &[f64] = match k { 1 => &new[i].0, 2 => &new[i].1[..3], _ => &[0.0; 3] };
+                v.iter().enumerate().for_each(|(j, x)| put64(t, o + 8 * j, *x, *le));
+            }
+        }
+    }
+    for (b, t, _, _) in tr.into_iter().flatten() {
+        w.put_block(b, &t);
+    }
+}
+
+/// The record of `child` placed so that it stands at `at` in the world, its keys left alone.
+pub fn stand(w: &mut Writer, child: u32, at: Frame) {
+    let f = frame_of(w, child);
+    let Some(ib) = record_at(w, child).filter(|_| f.0.determinant().abs() > 1e-12) else { return };
+    let mut rec = w.block(ib).to_vec();
+    let Some(le) = endian_at(w, ib).filter(|_| rec.len() >= 0x1dc) else { return };
+    // The record's place is that of its frame's origin: the offset (0x164) goes on top of it.
+    let m = f.0.inverse() * at.0;
+    let off = DVec3::new(get64(&rec, 0x164, le), get64(&rec, 0x16c, le), get64(&rec, 0x174, le));
+    put_pose(&mut rec, 0x17c, le, &(m, f.0.inverse() * (at.1 - f.1) - m * off));
+    w.put_block(ib, &rec);
+}
+
+/// The pointer of what the object at `child` hangs on; None at the top.
+pub fn parent_of(w: &Writer, child: u32) -> Option<u32> {
+    let inst = w.instances();
+    inst.get("C3dObjList")?.iter().find(|l| list_entries(w.block(l.ib)).iter().any(|e| e[2] == child)).map(|l| l.ptr)
+}
+
+/// The records the document's lists hold, each followed by what hangs on it: the order the original
+/// goes through them in.
+pub fn blocks_in_order(w: &Writer) -> Vec<u32> {
+    let inst = w.instances();
+    let at: HashMap<u32, u32> = inst.iter().filter(|(c, _)| c.starts_with("C3d") && !c.contains("List")).flat_map(|(_, v)| v).map(|i| (i.ptr, i.ib)).collect();
+    let on: HashMap<u32, u32> = inst.get("C3dObjList").into_iter().flatten().map(|l| (l.ptr, l.ib)).collect();
+    let Some(root) = inst.get("C3dRootObjList").and_then(|v| v.first()) else { return Vec::new() };
+    let mut out = Vec::new();
+    let mut todo: Vec<u32> = list_entries(w.block(root.ib)).iter().rev().map(|e| e[2]).collect();
+    while let (Some(p), true) = (todo.pop(), out.len() < 100_000) {
+        out.extend(at.get(&p));
+        if let Some(l) = on.get(&p) {
+            todo.extend(list_entries(w.block(*l)).iter().rev().map(|e| e[2]));
+        }
+    }
+    out
+}
+
+/// The root list among the blocks lo..=hi with all that hangs on it, lists and records; a pointer
+/// names the record in there first, else the last one before.
+pub fn blocks_of_list(w: &Writer, lo: u32, hi: u32) -> HashSet<u32> {
+    let inst = w.instances();
+    let near = |v: &mut dyn Iterator<Item = &Inst>, p: u32| v.filter(|i| i.ptr == p).max_by_key(|i| ((lo..=hi).contains(&i.ib), i.ib < lo, i.ib)).map(|i| i.ib);
+    let Some(root) = inst.get("C3dRootObjList").and_then(|v| v.iter().filter(|i| (lo..=hi).contains(&i.ib)).max_by_key(|i| i.ib)) else { return HashSet::new() };
+    let mut out = HashSet::from([root.ib]);
+    let mut todo = vec![root.ib];
+    while let (Some(l), true) = (todo.pop(), out.len() < 100_000) {
+        for e in list_entries(w.block(l)) {
+            if let Some(b) = near(&mut inst.iter().filter(|(c, _)| c.starts_with("C3d") && !c.contains("List")).flat_map(|(_, v)| v), e[2]) {
+                out.insert(b);
+            }
+            // An entry's last word names the list of what hangs on it, or is 0: Boolean Lesson #3's
+            // sphere has the address a group of another preset had.
+            if let Some(b) = near(&mut inst.get("C3dObjList").into_iter().flatten(), e[3]).filter(|_| e[3] != 0) {
+                if out.insert(b) {
+                    todo.push(b);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The record of the instance at `ptr`.
+pub fn block_of(w: &Writer, ptr: u32) -> Option<u32> {
+    w.instances().iter().filter(|(c, _)| c.starts_with("C3d") && !c.contains("List")).flat_map(|(_, v)| v).find(|i| i.ptr == ptr).map(|i| i.ib)
+}
+
+/// The track records (Obj_e, Cam_e) of record `ib`, by class: a record's tracks stand just before it.
+pub fn tracks_of(w: &Writer, ib: u32) -> HashMap<String, u32> {
+    let mut all: Vec<(u32, String)> = w.instances().into_iter().flat_map(|(c, v)| v.into_iter().map(move |i| (i.ib, c.clone()))).filter(|i| i.0 < ib).collect();
+    all.sort_by(|a, b| b.0.cmp(&a.0));
+    all.into_iter().take_while(|(_, c)| !c.starts_with("C3d")).filter(|(_, c)| c.starts_with("Obj_e") || c.starts_with("Cam_e")).map(|(i, c)| (c, i)).collect()
+}
+
+/// Multiply the times of every track's keys by `r`. Returns how many tracks with several keys were
+/// not understood.
+pub fn stretch_times(w: &mut Writer, r: f64) -> usize {
+    let ids: Vec<u32> = w.instances().into_iter().filter(|(c, _)| c.contains("_e")).flat_map(|(_, v)| v.into_iter().map(|i| i.ib)).collect();
+    let mut left = 0;
+    for id in ids {
+        let mut d = w.block(id).to_vec();
+        let Some((offs, _, le)) = crate::br3::track_key_offsets(&d) else {
+            left += (d.len() > 200) as usize;
+            continue;
+        };
+        let get = |d: &[u8], o: usize| {
+            let b: [u8; 8] = d[o..o + 8].try_into().unwrap();
+            if le { f64::from_le_bytes(b) } else { f64::from_be_bytes(b) }
+        };
+        let first = crate::br3::first_key_time(&d, offs.get(1).map(|o| get(&d, o - 44)), le);
+        for (k, o) in offs.iter().enumerate() {
+            let t = r * if k == 0 { first } else { get(&d, o - 44) };
+            d[o - 44..o - 36].copy_from_slice(&if le { t.to_le_bytes() } else { t.to_be_bytes() });
+        }
+        w.put_block(id, &d);
+    }
+    left
+}
+
+/// Set what record `ib`'s position track does past its last key (`br3::PLAY_MODE`).
+pub fn set_play(w: &mut Writer, ib: u32, mode: u32) {
+    let id = crate::objkeys::track_blocks(w, ib).and_then(|t| t[0]).or_else(|| tracks_of(w, ib).get("Obj_ePosition").copied());
+    if let Some(id) = id {
+        let mut d = w.block(id).to_vec();
+        if let (Some((_, _, le)), true) = (crate::br3::track_key_offsets(&d), d.len() >= 192) {
+            let at = crate::br3::PLAY_MODE;
+            d[at..at + 4].copy_from_slice(&if le { mode.to_le_bytes() } else { mode.to_be_bytes() });
+            w.put_block(id, &d);
+        }
+    }
+}
+
+pub fn ptr_of(w: &Writer, ib: u32) -> Option<u32> {
+    w.instances().iter().filter(|(c, _)| !c.contains("List")).flat_map(|(_, v)| v).find(|i| i.ib == ib).map(|i| i.ptr)
+}
+
+/// Link the object at `child` to the one at `parent`, or unlink it: its entry moves to the
+/// parent's object list or back to the root list, among the objects of `order` (the scene's order,
+/// as pointers) where it belongs, and bit 4 of record word 0x110 is set while it hangs on an object
+/// or a camera. A parent's own entry holds its pointer twice (real/oa5: Beach Ball linked to Cone 1;
+/// real/ul1: duck's Sphere 1 unlinked). Placements are the caller's to write.
+pub fn relink(w: &mut Writer, library: Option<&[Writer]>, child: u32, parent: Option<u32>, order: &[u32]) -> bool {
+    let from = parent_of(w, child);
+    if from == parent {
+        return true;
+    }
+    // Nothing hangs on itself or on what hangs on it.
+    let (mut up, mut n) = (parent, 0);
+    while let (Some(p), true) = (up, n < 64) {
+        if p == child {
+            return false;
+        }
+        (up, n) = (parent_of(w, p), n + 1);
+    }
+    let mut entry = None;
+    for l in object_lists(w) {
+        let d = w.block(l.ib).to_vec();
+        let (out, all): (Vec<_>, Vec<_>) = list_entries(&d).into_iter().partition(|e| e[2] == child);
+        if let Some(e) = out.first() {
+            entry = Some(*e);
+            put_list(w, &l, &d, &all);
+            if let Some(f) = from.filter(|_| all.is_empty()) {
+                set_owner(w, f, false);
+            }
+        }
+    }
+    let Some(entry) = entry else { return false };
+    let rank = |p: u32| order.iter().position(|q| *q == p);
+    let root = w.instances().get("C3dRootObjList").and_then(|v| v.first().copied());
+    let list = match parent {
+        None => root,
+        Some(p) => w.instances().get("C3dObjList").and_then(|v| v.iter().find(|l| l.ptr == p).copied()),
+    };
+    let Some(root) = root else { return false };
+    if let Some(l) = list {
+        let d = w.block(l.ib).to_vec();
+        let mut all = list_entries(&d);
+        let at = rank(child).and_then(|r| all.iter().position(|e| rank(e[2]).is_some_and(|q| q > r))).unwrap_or(all.len());
+        all.insert(at, entry);
+        put_list(w, &l, &d, &all);
+        // A list stands after the records it names.
+        if parent.is_some() {
+            w.move_before(l.ib, root.ib);
+        }
+    } else if let Some(p) = parent {
+        let src_list = |src: &Writer| src.instances().get("C3dObjList").and_then(|v| v.first().copied()).map(|i| src.block(i.list)[i.at..i.at + 60].to_vec());
+        let Some(like) = src_list(w).or_else(|| library?.iter().find_map(src_list)) else { return false };
+        let rl = w.block(root.ib).to_vec();
+        w.anchor = Some(root.ib);
+        let made = add_instance_like(w, "C3dObjList", &like, p, list_block(&rl, &[entry]), None);
+        w.anchor = None;
+        let Some(li) = made.and_then(|ib| w.instances().get("C3dObjList")?.iter().find(|i| i.ib == ib).copied()) else { return false };
+        w.set_list_count(&li, 1);
+    }
+    let inst = w.instances();
+    let hangs = parent.is_some_and(|p| !inst.get("C3dGroupType").into_iter().flatten().any(|g| g.ptr == p));
+    if let Some(p) = parent {
+        set_owner(w, p, true);
+    }
+    let rec = inst.iter().filter(|(c, _)| c.starts_with("C3d") && !c.contains("List")).flat_map(|(_, v)| v).find(|i| i.ptr == child).copied();
+    if let Some(i) = rec {
+        let mut d = w.block(i.ib).to_vec();
+        if let (Some(le), true) = (endian_at(w, i.ib), d.len() >= 0x114) {
+            let v = if le { le32(&d, 0x110) } else { be32(&d, 0x110) };
+            let v = if hangs { v | 4 } else { v & !4 };
+            d[0x110..0x114].copy_from_slice(&if le { v.to_le_bytes() } else { v.to_be_bytes() });
+            w.put_block(i.ib, &d);
+        }
+    }
+    true
+}
+
+/// The last word of the entry of `ptr`: its pointer while it has a list of its own, else 0.
+fn set_owner(w: &mut Writer, ptr: u32, on: bool) {
+    for l in object_lists(w) {
+        let d = w.block(l.ib).to_vec();
+        let mut all = list_entries(&d);
+        let Some(e) = all.iter_mut().find(|e| e[2] == ptr) else { continue };
+        e[3] = if on { ptr } else { 0 };
+        put_list(w, &l, &d, &all);
+    }
+}
+
+/// Make the file's track links these (tracker, target) pointers, in their list C3dObjTrackList:
+/// each entry the two objects' tags and pointers (real/oa6: Beach Ball to Cone 1).
+pub fn set_tracks(w: &mut Writer, links: &[(u32, u32)]) -> bool {
+    let tag: HashMap<u32, [u32; 2]> = object_lists(w).iter().flat_map(|l| list_entries(w.block(l.ib))).map(|e| (e[2], [e[0], e[1]])).collect();
+    let words: Vec<u32> = links.iter().filter_map(|(a, b)| Some((*tag.get(a)?, *a, *tag.get(b)?, *b))).flat_map(|(ta, a, tb, b)| [ta[0], ta[1], a, tb[0], tb[1], b]).collect();
+    let Some(root) = w.instances().get("C3dRootObjList").and_then(|v| v.first().copied()) else { return false };
+    let old = w.instances().get("C3dObjTrackList").and_then(|v| v.first().copied());
+    let head = w.block(old.unwrap_or(root).ib)[..12].to_vec();
+    let be = list_be(&head);
+    let bytes = |v: u32| if be { v.to_be_bytes() } else { v.to_le_bytes() };
+    let mut d = head;
+    let n = words.len() as u32 / 6;
+    d[8..12].copy_from_slice(&bytes(n));
+    d.extend(words.iter().flat_map(|v| bytes(*v)));
+    match old {
+        Some(l) => {
+            if w.block(l.ib) != d {
+                w.put_block(l.ib, &d);
+                w.set_list_count(&l, n);
+            }
+            true
+        }
+        None if n == 0 => true,
+        None => {
+            let like = w.block(root.list)[root.at..root.at + 60].to_vec();
+            let made = add_instance_like(w, "C3dObjTrackList", &like, 1, d, None);
+            made.and_then(|ib| w.instances().get("C3dObjTrackList")?.iter().find(|i| i.ib == ib).copied()).map(|l| w.set_list_count(&l, n)).is_some()
+        }
+    }
+}
+
+/// The file's track links as pointers, tracker first.
+pub fn tracks(w: &Writer) -> Vec<(u32, u32)> {
+    w.instances().get("C3dObjTrackList").into_iter().flatten().flat_map(|l| crate::br3::track_list(w.block(l.ib))).collect()
 }
 
 /// Ungroup a group from the file (real/ugrp2, arrangingobjectscompleted's Group 4): the group's
@@ -1011,41 +1783,12 @@ pub fn ungroup(w: &mut Writer, gptr: u32) -> bool {
     if ol.len() < 12 {
         return false;
     }
-    let members: Vec<u8> = ol[12..].chunks(16).filter(|e| e.len() == 16).flatten().copied().collect();
-    let ptrs: Vec<u32> = members.chunks(16).map(|e| le32(e, 8)).collect();
-    let mut done = false;
-    for lists in ["C3dRootObjList", "C3dObjList"] {
-        for l in inst.get(lists).cloned().into_iter().flatten() {
-            if done || l.ib == own.ib {
-                continue;
-            }
-            let d = w.block(l.ib).to_vec();
-            if d.len() < 12 || !d[12..].chunks(16).any(|e| e.len() == 16 && le32(e, 8) == gptr) {
-                continue;
-            }
-            let (mut out, mut n) = (d[..12].to_vec(), 0u32);
-            for e in d[12..].chunks(16) {
-                if e.len() == 16 && le32(e, 8) == gptr {
-                    out.extend_from_slice(&members);
-                    n += ptrs.len() as u32;
-                } else {
-                    n += (e.len() == 16) as u32;
-                    out.extend_from_slice(e);
-                }
-            }
-            out[8..12].copy_from_slice(&n.to_le_bytes());
-            w.put_block(l.ib, &out);
-            w.set_list_count(&l, n);
-            done = true;
-        }
-    }
-    if !done {
-        return false;
-    }
-    let mut empty = ol[..12].to_vec();
-    empty[8..12].copy_from_slice(&0u32.to_le_bytes());
-    w.put_block(own.ib, &empty);
-    w.set_list_count(&own, 0);
+    let members = list_entries(&ol);
+    let ptrs: Vec<u32> = members.iter().map(|e| e[2]).collect();
+    let Some((l, d)) = object_lists(w).into_iter().filter(|l| l.ib != own.ib).map(|l| (l, w.block(l.ib).to_vec())).find(|(_, d)| list_entries(d).iter().any(|e| e[2] == gptr)) else { return false };
+    let out: Vec<_> = list_entries(&d).into_iter().flat_map(|e| if e[2] == gptr { members.clone() } else { vec![e] }).collect();
+    put_list(w, &l, &d, &out);
+    put_list(w, &own, &ol, &[]);
     let parent = w.block(grec.ib).to_vec();
     for c in inst.get("C3dGroupType").into_iter().flatten().filter(|i| ptrs.contains(&i.ptr)) {
         let mut d = w.block(c.ib).to_vec();
@@ -1054,6 +1797,84 @@ pub fn ungroup(w: &mut Writer, gptr: u32) -> bool {
         }
     }
     true
+}
+
+/// `ungroup`, the members that are not groups put where they stood, keys and all.
+pub fn ungroup_in_place(w: &mut Writer, gptr: u32) -> bool {
+    let inst = w.instances();
+    let Some(own) = inst.get("C3dObjList").and_then(|v| v.iter().find(|i| i.ptr == gptr)).copied() else { return false };
+    let groups: Vec<u32> = inst.get("C3dGroupType").into_iter().flatten().map(|i| i.ptr).collect();
+    let was: Vec<(u32, Frame)> = list_entries(w.block(own.ib)).iter().map(|e| e[2]).filter(|p| !groups.contains(p)).map(|p| (p, frame_of(w, p))).collect();
+    if !ungroup(w, gptr) {
+        return false;
+    }
+    for (p, f) in was {
+        rebase(w, p, f);
+    }
+    true
+}
+
+/// Put the first offset and the position into the record at block `ib`.
+pub fn put_offsets(w: &mut Writer, ib: u32, t1: glam::Vec3, t2: glam::Vec3) -> bool {
+    let Some(le) = endian_at(w, ib) else { return false };
+    let mut d = w.block(ib).to_vec();
+    if d.len() < 0x1dc {
+        return false;
+    }
+    for (o, v) in [(0x164, t1), (0x1c4, t2)] {
+        v.to_array().iter().enumerate().for_each(|(j, x)| put64(&mut d, o + 8 * j, *x as f64, le));
+    }
+    w.put_block(ib, &d);
+    true
+}
+
+/// A new path called `name` through `nodes` (in the world), as Create Path makes it: real duck's
+/// skull, with position keys at 0, 7.85 and 20.05 s (real/mk8), gives a C3dPath record of
+/// 0x2bc + 100 bytes a node: not turned, in the middle of the curve's box (which reaches past its
+/// lowest nodes there), which is at 0x28c and 0x2a4; 1, the last node's number and the count at 0x280; words 0x08000040 and 0x00400000 (not
+/// rendered); each node's place from that middle, its tension, continuity and bias nought.
+pub fn new_path(w: &mut Writer, library: Option<&[Writer]>, name: &str, nodes: &[DVec3]) -> Option<u32> {
+    if nodes.len() < 2 {
+        return None;
+    }
+    let ib = add_object_from(w, library, "C3dPath", name)?;
+    let mut d = w.block(ib).to_vec();
+    let le = endian_at(w, ib)?;
+    let u32_at = |d: &[u8], o: usize| { let b: [u8; 4] = d[o..o + 4].try_into().unwrap(); if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) } };
+    let was = u32_at(&d, 0x288) as usize;
+    let one = d.get(0x2bc..0x2bc + 100)?.to_vec();
+    let tail = d.get(0x2bc + 100 * was..).unwrap_or(&[]).to_vec();
+    let curve = crate::br3::path_points(&nodes.iter().map(|p| p.as_vec3()).collect::<Vec<_>>(), &vec![[0.0; 3]; nodes.len()]);
+    let (lo, hi) = nodes.iter().copied().chain(curve.iter().map(|p| p.as_dvec3())).fold((DVec3::MAX, DVec3::MIN), |a, p| (a.0.min(p), a.1.max(p)));
+    let mid = (lo + hi) * 0.5;
+    d.truncate(0x2bc);
+    put_pose(&mut d, 0x11c, le, &(DMat3::IDENTITY, DVec3::ZERO));
+    put_pose(&mut d, 0x17c, le, &(DMat3::IDENTITY, mid));
+    for (o, v) in [(0x280, 1), (0x284, nodes.len() as u32 - 1), (0x288, nodes.len() as u32)] {
+        d[o..o + 4].copy_from_slice(&if le { v.to_le_bytes() } else { v.to_be_bytes() });
+    }
+    for (o, v) in [(0x28c, lo - mid), (0x2a4, hi - mid)] {
+        v.to_array().iter().enumerate().for_each(|(j, x)| put64(&mut d, o + 8 * j, *x, le));
+    }
+    for p in nodes {
+        let mut n = one.clone();
+        n[..36].fill(0);
+        (*p - mid).to_array().iter().enumerate().for_each(|(j, x)| put64(&mut n, 8 * j, *x, le));
+        d.extend(n);
+    }
+    d.extend(tail);
+    w.put_block(ib, &d);
+    put_name_words(w, ib, name, [0x0800_0040, 0x0040_0000]);
+    new_object_material(w, ib);
+    for (k, v) in [mid.to_array().to_vec(), vec![0.0, 0.0, 0.0, 1.0], vec![1.0; 3], vec![0.0; 3], vec![0.0; 3]].into_iter().enumerate() {
+        let Some(b) = crate::objkeys::track_blocks(w, ib).and_then(|t| t[k]) else { continue };
+        let mut d = w.block(b).to_vec();
+        if let Some((offs, _, le)) = crate::br3::track_key_offsets(&d) {
+            offs.iter().for_each(|&o| v.iter().enumerate().for_each(|(j, x)| put64(&mut d, o + 8 * j, *x, le)));
+            w.put_block(b, &d);
+        }
+    }
+    Some(ib)
 }
 
 /// Set the saved-selection bit of every group record: on for the groups in `sel`, off for the
@@ -1076,29 +1897,21 @@ pub fn set_groups_selected(w: &mut Writer, sel: &[u32]) {
 pub fn remove_object(w: &mut Writer, ib: u32) {
     let inst = w.instances();
     let Some(ptr) = inst.values().flatten().find(|i| i.ib == ib).map(|i| i.ptr) else { return };
-    for lists in ["C3dRootObjList", "C3dObjList"] {
-        for l in inst.get(lists).cloned().into_iter().flatten() {
-            let d = w.block(l.ib).to_vec();
-            if d.len() < 12 {
-                continue;
-            }
-            let mut out = d[..12].to_vec();
-            let mut n = 0u32;
-            for e in d[12..].chunks(16) {
-                if e.len() == 16 && le32(e, 8) == ptr {
-                    continue;
-                }
-                if e.len() == 16 {
-                    n += 1;
-                }
-                out.extend_from_slice(e);
-            }
-            if out.len() != d.len() {
-                out[8..12].copy_from_slice(&n.to_le_bytes());
-                w.put_block(l.ib, &out);
-                w.set_list_count(&l, n);
+    let from = parent_of(w, ptr);
+    for l in object_lists(w) {
+        let d = w.block(l.ib).to_vec();
+        let all = list_entries(&d);
+        let out: Vec<_> = all.iter().copied().filter(|e| e[2] != ptr).collect();
+        if out.len() != all.len() {
+            put_list(w, &l, &d, &out);
+            if let Some(f) = from.filter(|_| out.is_empty()) {
+                set_owner(w, f, false);
             }
         }
+    }
+    let left: Vec<_> = tracks(w).into_iter().filter(|(a, b)| *a != ptr && *b != ptr).collect();
+    if left.len() != tracks(w).len() {
+        set_tracks(w, &left);
     }
     // Free the class-list slot (only on request: freeing it shifts how later entries are read,
     // which moved grouped objects; Bryce's own deletes leave the slot and record in place).
@@ -1140,23 +1953,15 @@ mod tests {
 pub fn strip_scene(w: &mut Writer) {
     const GONE: &[&str] = &[
         "C3dTorusType", "C3dSphere", "C3dCube", "C3dSlab", "C3dCylinder", "C3dCone", "C3dPlane", "C3dHeightField", "C3dTriMeshType2",
-        "C3dSphereLight", "C3dConeLight", "C3dCubeLight", "C3dParallelLight", "C3dGroupType", "C3dObjList", "C3dPyramid", "C3dDisk", "C3dCircle", "C3dSquare",
+        "C3dSphereLight", "C3dConeLight", "C3dCubeLight", "C3dParallelLight", "C3dPyrLightType", "C3dGroupType", "C3dObjList", "C3dPyramid", "C3dDisk", "C3dCircle", "C3dSquare",
     ];
     let inst = w.instances();
     // Root list keeps only the cameras.
     if let Some(root) = inst.get("C3dRootObjList").and_then(|v| v.first().copied()) {
         let d = w.block(root.ib).to_vec();
-        let mut out = d[..12].to_vec();
-        let mut n = 0u32;
-        for e in d[12..].chunks(16) {
-            if e.len() == 16 && (&e[..4] == b"rmac" || &e[..4] == b"camr") {
-                out.extend_from_slice(e);
-                n += 1;
-            }
-        }
-        out[8..12].copy_from_slice(&n.to_le_bytes());
-        w.put_block(root.ib, &out);
-        w.set_list_count(&root, n);
+        let camr = u32::from_be_bytes(*b"camr");
+        let out: Vec<_> = list_entries(&d).into_iter().filter(|e| e[0] == camr).collect();
+        put_list(w, &root, &d, &out);
     }
     // Every shape, light and group instance leaves its class list (records stay as orphans).
     for (class, list) in w.classes() {

@@ -19,7 +19,7 @@ use glam::{Mat3, Vec3};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct RawObject {
     pub class: String,
     pub name: String,
@@ -124,6 +124,24 @@ impl Composite {
     /// ending at its descriptor (Boolean Objects.obp: 161..213 for "Boolean Lesson #1"); the
     /// tracks, textures and materials they use may sit earlier and are kept.
     pub fn keep_objects(&self, lo: u32, hi: u32) -> Vec<u8> {
+        let out = self.only_objects(&|_, ib| (lo..=hi).contains(&ib));
+        // The original reads the preset's own list and what hangs on it (0x4c2310), wherever that
+        // stands. Not all in the range belongs: "Tutorial Terrain 1" has the parts of an umbrella
+        // among its blocks, Boolean Objects' Picture Frame, Column Base and Surfboard a whole second
+        // copy; and the umbrella's two outermost groups are among the terrain's blocks: without
+        // them it stood upright in the middle (real/ph1, ph2). REBORN_PRESET_LOOSE: the range, as before.
+        if crate::envflag::flag("REBORN_PRESET_LOOSE") {
+            return out;
+        }
+        let Some(w) = crate::br3write::Writer::new(self.data.clone()) else { return out };
+        let on = crate::br3write::blocks_of_list(&w, lo, hi);
+        if on.is_empty() {
+            return out;
+        }
+        self.only_objects(&|class, ib| on.contains(&ib) || class == "C3dBaseCamera" && (lo..=hi).contains(&ib))
+    }
+
+    fn only_objects(&self, wanted: &dyn Fn(&str, u32) -> bool) -> Vec<u8> {
         let mut out = self.data.clone();
         // Pictures (C3dCImage) are shared the same way: in Rocks&Trees.obp the tree "Square 1"
         // (blocks 4600..4623) shows an image saved with an earlier preset, and dropping it left
@@ -158,7 +176,7 @@ impl Composite {
             let block = self.block(list);
             for k in 0..size / 60 {
                 let ib = be32(block, 60 * k + 8);
-                if ib != 0 && !(lo..=hi).contains(&ib) {
+                if ib != 0 && !wanted(&class, ib) {
                     for j in 0..4 {
                         out[at[60 * k + j]] = 0;
                     }
@@ -200,33 +218,6 @@ impl Composite {
         Some(std::array::from_fn(|i| f32::from_bits(w(0x3c + 4 * i))))
     }
 
-    /// Which of the control palette's eight view memories hold a stored view ("view k dot" lit).
-    /// The root object list points at the cameras, 16 bytes apart from 0x14: slot 0 the current
-    /// view, 1..6 the orthographic views, 7 "director", 8..15 the memories. A slot's record keeps
-    /// the name of the camera it was copied from, so position decides, not the name (thelight:
-    /// slot 0 is named "dot3" after a recall, slot 11 "perspective"). A memory holds a view when its
-    /// record's flag word (0x10c) has 0x10000 without 0x2000_0000, the live camera's bit (slot 0's
-    /// in other files; thelight keeps its live camera in slot 11, flagged 0x28010044, and real
-    /// leaves dot 3 unlit). thelight's slot 12 qualifies and real lights dot 4 (real/wf_thelight,
-    /// tlfov, tlzoom); no other wf_ scene lights a dot beyond the first, and none qualifies.
-    /// Other layouts (calypso, statue: no "director" in slot 7; kairock) give none.
-    pub fn memory_views(&self) -> [bool; 8] {
-        let mut out = [false; 8];
-        let objs = self.objects();
-        let Some(root) = objs.iter().find(|o| o.class == "C3dRootObjList") else { return out };
-        let slot = |k: usize| {
-            let o = 0x14 + 16 * k;
-            root.data.get(o..o + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]])).and_then(|p| objs.iter().find(|c| c.class == "C3dBaseCamera" && c.ptr == p))
-        };
-        if slot(7).map(|c| c.name.as_str()) != Some("director") {
-            return out;
-        }
-        for (k, v) in out.iter_mut().enumerate() {
-            *v = slot(8 + k).and_then(|c| c.data.get(0x10c..0x110)).is_some_and(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) & 0x2001_0000 == 0x10000);
-        }
-        out
-    }
-
     /// The document settings block (416 bytes) and whether it is little-endian. It starts with
     /// the document resolution (width, height) and has 0x23bf at word 14.
     pub fn doc_block(&self) -> Option<(&[u8], bool)> {
@@ -244,7 +235,7 @@ impl Composite {
                 // Word 14 is the render flag word: 0x3bf plus 0x2000 (antialiasing) and / or 0x4000 (adaptive
                 // on-screen renderer). Files with 0x63bf were not recognised before, which lost their saved
                 // current time (animatematcompleted: 2.04 s).
-                if w(56) & !0x6000 == 0x3bf && (16..=8192).contains(&w(0)) && (16..=8192).contains(&w(4)) {
+                if w(56) & !0x6200 == 0x1bf && (16..=8192).contains(&w(0)) && (16..=8192).contains(&w(4)) {
                     return Some((d, le));
                 }
             }
@@ -278,7 +269,7 @@ impl Composite {
                     let b = [d[o], d[o + 1], d[o + 2], d[o + 3]];
                     if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
                 };
-                if w(56) & !0x6000 == 0x3bf && (16..=8192).contains(&w(0)) && (16..=8192).contains(&w(4)) && (1..=8192).contains(&w(8)) && (1..=8192).contains(&w(12)) {
+                if w(56) & !0x6200 == 0x1bf && (16..=8192).contains(&w(0)) && (16..=8192).contains(&w(4)) && (1..=8192).contains(&w(8)) && (1..=8192).contains(&w(12)) {
                     return Some((w(8) as usize, w(12) as usize, w(56)));
                 }
             }
@@ -682,6 +673,20 @@ pub fn put_locked_bits(out: &mut [u8], r: usize, le: bool, on: bool) {
     }
 }
 
+/// Put the ticks Hidden, Show As Box and Show Origin Handle of Object Attributes into the record at
+/// `r` as real Bryce saves them: bit 0 of word 0x110, bits 3 and 12 of word 0x10c (duck's Mesh 2
+/// from 0x08000040 / 0: real/au1 0x41 / 1, au2 0x49 / 0, au3 0x1041 / 0, au4, all with Locked and
+/// selected, 0x104b / 3).
+pub fn put_display_bits(out: &mut [u8], r: usize, le: bool, hidden: bool, boxed: bool, origin: bool) {
+    for (o, bits) in [(r + 0x10c, &[(8u32, boxed), (0x1000, origin)][..]), (r + 0x110, &[(1, hidden)][..])] {
+        let Some(b) = out.get(o..o + 4) else { return };
+        let b: [u8; 4] = b.try_into().unwrap();
+        let v = if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) };
+        let v = bits.iter().fold(v, |v, (b, on)| if *on { v | b } else { v & !b });
+        out[o..o + 4].copy_from_slice(&if le { v.to_le_bytes() } else { v.to_be_bytes() });
+    }
+}
+
 /// Byte order of a record, from the "base" family tag.
 pub fn record_endian(d: &[u8]) -> Option<bool> {
     if d.len() < 0x118 {
@@ -695,6 +700,8 @@ pub fn record_endian(d: &[u8]) -> Option<bool> {
 }
 
 pub struct Import {
+    /// The file's pictures in its own order, by name: the document's list of them.
+    pub pictures: Vec<(String, Arc<crate::picture::Image>)>,
     pub scene: Scene,
     pub notes: Vec<String>,
     /// Where each scene object came from in the file, for saving edits back (same order as
@@ -705,8 +712,20 @@ pub struct Import {
     /// The rendered camera is not the director and tracks an object (Linking > Track): Bryce
     /// greys its camera controls (Bryce 3D.exe 0x409410).
     pub camera_tracks: bool,
+    /// The camera's field of view (degrees) by its track at the time the file opens at. The view
+    /// opens with the record's; the track's comes when the camera is next put anywhere (statue, 59.94
+    /// in the record and 60 by the track: real/rd4 s2, saved as 60).
+    pub camera_fov: Option<f32>,
     /// The document was opened in Director's view (the director record renders).
     pub in_director: bool,
+    /// Saved in an orthographic view: 0 top, 1 right, 2 front, 3 left, 4 back, 5 bottom.
+    pub saved_side: Option<usize>,
+    /// The camera is saved selected.
+    pub camera_selected: bool,
+    /// The dialog ticks of the camera and the director.
+    pub camera_checks: [crate::camsave::Checks; 2],
+    /// Those six cameras' pointers.
+    pub side_ptrs: [Option<u32>; 6],
     /// The camera object is hidden: its flag word (record 0x10c, the object's +0x878 in memory)
     /// has bit 0x4 or 0x10, which Bryce 3D.exe 0x575e70 (each object's vtable +0xb0, the draw
     /// loop's first test at 0x5d3cba) reads as "not drawn". gdb, real duck: the camera's word
@@ -717,6 +736,8 @@ pub struct Import {
     /// Bryce 3D.exe 0x418160: 0x2000 Trackball, 0x4000 Center to Selection, 0x8000 Tripod,
     /// 0x10000 Free.
     pub camera_flags: Option<u32>,
+    /// The director's word, with a trackball mode of its own.
+    pub director_flags: Option<u32>,
     /// The perspective camera's family number (record word 0x1dc, as an object's): real duck's
     /// Families menu lists "Family 17" beside the families of its four objects (real/sp3 s6),
     /// and the camera's word is 16.
@@ -732,6 +753,8 @@ pub struct Import {
     /// back, bottom (the records of those names; duck's sit 500 units out along their axis with a
     /// 10 degree field of view and their own pan and zoom). None where the file has no usable record.
     pub view_cameras: Vec<Option<Camera>>,
+    /// The control palette's eight camera memories.
+    pub view_dots: Vec<Option<ViewDot>>,
     /// Sky & Fog palette colour chips: picker element name -> colours (0..1) filling it in equal
     /// parts. Mapped by matching a real-Bryce capture of oldcanyon (every colour distinct) and
     /// earth's st-tab-sky.png: shadow = ambient (424), fog (464), haze (444), cloud height (392),
@@ -748,6 +771,8 @@ pub struct Import {
     /// Inputs of the Sky & Fog palette's cloud graph and sun ball (crate::skywidgets); None
     /// without a sky record or with REBORN_NOSKYWIDGETS.
     pub sky_widgets: Option<crate::skywidgets::SkyWidgetInputs>,
+    /// The Sky & Fog palette's numbers, from the records as the tracks leave them at this time.
+    pub sky_pal: Option<crate::skyrec::Pal>,
     /// Each scene object's outermost group in the file (same order as scene.objects; 0 = none):
     /// clicking a member selects the whole group in Bryce.
     pub object_groups: Vec<u32>,
@@ -756,10 +781,22 @@ pub struct Import {
     /// Per object: the runtime pointers of the groups holding it, outermost first (ungrouping a
     /// file group removes one level, real/ugrp2).
     pub object_chains: Vec<Vec<u32>>,
+    /// The same for each path, by its pointer.
+    pub path_chains: HashMap<u32, Vec<u32>>,
+    /// The same for each light, by its record's number (light_blocks).
+    pub light_chains: HashMap<u32, Vec<u32>>,
     /// Per group box: the same chain ending with the box's own group.
     pub box_chains: Vec<Vec<u32>>,
     /// Group records' names by runtime pointer ("Group 4": the status line of a selected group).
     pub group_names: HashMap<u32, String>,
+    /// The groups that hang on an object (linked to it), not in another group.
+    pub group_hung: std::collections::HashSet<u32>,
+    /// Those that hang on an object: its record's block and the group's options word (0x10c).
+    pub group_on: HashMap<u32, (u32, u32)>,
+    /// The record block of every group.
+    pub group_blocks: HashMap<u32, u32>,
+    /// The words 0x10c and 0x110 of every group record (its ticks).
+    pub group_words: HashMap<u32, [u32; 2]>,
     /// Objects saved selected (record word 0x10c bit 0, `selected_bit`): real Bryce 3D opens
     /// animatetutorcompleted with Beach Ball selected, torusballet with Torus 2.
     pub selected: Vec<usize>,
@@ -770,11 +807,16 @@ pub struct Import {
     /// the objects in the file's order, where Tab finds it), and its record's block.
     pub light_order: Vec<usize>,
     pub light_blocks: Vec<u32>,
+    /// Each light's own material, as its record.
+    pub light_mats: Vec<Option<crate::matrec::MatRec>>,
     /// Each light's position, orientation and scale tracks' key offsets, where every key holds
     /// the same value (as `SaveInfo` has them for objects).
     pub light_tracks: Vec<[Option<(Vec<usize>, bool)>; 3]>,
     /// Objects saved Locked (`locked_bit`).
     pub locked: Vec<usize>,
+    /// Objects saved with Show As Box and Show Origin Handle ticked (`display_bits`).
+    pub boxed: Vec<usize>,
+    pub origin_shown: Vec<usize>,
     /// Key times of each object's placement tracks by block id (SaveInfo::block); the animated
     /// camera's under u32::MAX.
     pub key_times: HashMap<u32, Vec<f64>>,
@@ -783,8 +825,20 @@ pub struct Import {
     /// The scene object each object is linked to (its member list is owned by that object, as
     /// duck's Sphere 1 under Mesh 1), by scene index; None at the top level or under a group.
     pub link_parent: Vec<Option<usize>>,
+    /// Each object's Linking and Animation options (`links`), the lights' and the camera's, and
+    /// the names of what `Link::File` stands for.
+    pub links: Vec<crate::links::ObjLink>,
+    pub light_links: Vec<crate::links::ObjLink>,
+    pub camera_link: crate::links::ObjLink,
+    /// The camera record's pointer in the file.
+    pub camera_ptr: Option<u32>,
+    /// The records of the camera and of the director's, whichever of them is shown.
+    pub view_ptrs: [Option<u32>; 2],
+    pub link_names: HashMap<u32, String>,
     /// Lights linked to a camera (indices into scene.lights), carried with it at the last frame.
     pub camera_lights: Vec<usize>,
+    /// The objects that ride a path.
+    pub on_path: Vec<usize>,
 }
 
 /// File locations of one object's placement: record M1/t1 (kept), M2 at 0x17c and t2 at 0x1c4,
@@ -927,6 +981,8 @@ struct BrMaterial {
     diffuse_tex: Option<u32>,
     /// Key fraction with which a diffuse texture set by a later track key has faded in (see Volume::color_fade).
     diffuse_fade: Option<f32>,
+    /// The channels' next keys and their weights (material::Later).
+    later: Option<(Box<BrMaterial>, [f32; 13])>,
     /// Diffuse channel: its three texture slots and selector word.
     diffuse_slots: ([Option<u32>; 3], u32),
     ambient_slots: ([Option<u32>; 3], u32),
@@ -983,9 +1039,24 @@ struct BrMaterial {
     bump: f32,
     metallicity: f32,
     refraction: f32,
+    /// The record as it stands, for the Materials Lab and the saver (matrec::MatRec).
+    whole: WholeMat,
+}
+
+/// The thirteen channels of a material record: per slot whether it is a picture and its runtime
+/// pointer, the selector, and the colour or value.
+#[derive(Clone)]
+struct WholeMat {
+    ch: [([Option<(bool, u32)>; 3], u32, Vec3, f32); 13],
 }
 
 fn read_material(d: &[u8]) -> Option<BrMaterial> {
+    read_material_at(d, false)
+}
+
+fn read_material_at(d: &[u8], in_next: bool) -> Option<BrMaterial> {
+    let next = if in_next { None } else { NEXT_KEYS.with(|m| m.borrow().get(d).cloned()) };
+    let next = next.and_then(|(b, w)| Some((Box::new(read_material_at(&b, true)?), w)));
     if d.len() < 900 {
         return None;
     }
@@ -1059,10 +1130,12 @@ fn read_material(d: &[u8]) -> Option<BrMaterial> {
         Some(rd(blk + 4, tag == b"xtcp"))
     };
     Some(BrMaterial {
+        // A material between two keys with different textures has its texture bit on (0x567eb5).
         flags: {
             let v = [d[268], d[269], d[270], d[271]];
             if le { u32::from_le_bytes(v) } else { u32::from_be_bytes(v) }
-        },
+        } | if next.is_some() || in_next { 0x40 } else { 0 },
+        later: next,
         density_tex: tex_ptr(832),
         base_density: r.f32(860),
         vol_fuzz: r.f32(892),
@@ -1112,11 +1185,71 @@ fn read_material(d: &[u8]) -> Option<BrMaterial> {
         bump: if std::env::var("REBORN_BUMPNEG").is_ok_and(|v| v == "0") { v(5) } else { r.f32(MAT_VALUES + 40 * 5).clamp(-4.0, 4.0) },
         metallicity: v(6),
         refraction: r.f32(MAT_REFRACT),
+        whole: WholeMat {
+            ch: std::array::from_fn(|c| {
+                let (blk, at) = crate::matrec::block_of(c);
+                let rd = |o: usize, le: bool| {
+                    let v = [d[o], d[o + 1], d[o + 2], d[o + 3]];
+                    if le { u32::from_le_bytes(v) } else { u32::from_be_bytes(v) }
+                };
+                let slots: [Option<(bool, u32, bool)>; 3] = std::array::from_fn(|k| {
+                    let o = blk + 8 * k;
+                    match &d[o..o + 4] {
+                        b"xtrb" => Some((false, rd(o + 4, true), true)),
+                        b"brtx" => Some((false, rd(o + 4, false), false)),
+                        b"xtcp" => Some((true, rd(o + 4, true), true)),
+                        b"pctx" => Some((true, rd(o + 4, false), false)),
+                        _ => None,
+                    }
+                });
+                let sle = slots.iter().flatten().next().map_or(le, |s| s.2);
+                (slots.map(|s| s.map(|s| (s.0, s.1))), rd(blk + 24, sle), if c < 5 { r.col(at) } else { Vec3::ONE }, if c < 5 { 0.0 } else { r.f32(at) })
+            }),
+        },
     })
 }
 
 impl BrMaterial {
     fn to_material(&self, textures: &HashMap<u32, Arc<crate::btexture::Texture>>, perm: Option<&Arc<crate::bnoise::Perm>>, picts: &HashMap<u32, Arc<crate::picture::PictTexture>>) -> Material {
+        let mut m = self.to_material_one(textures, perm, picts);
+        if let Some((b, w)) = &self.later {
+            let mut n = b.to_material_one(textures, perm, picts);
+            if let (Some(v), Some(nv)) = (&mut m.volume, n.volume.take()) {
+                if w[0] > 0.0 {
+                    match (v.color_tex.take(), nv.color_tex) {
+                        (None, Some(t)) => (v.color_tex, v.color_fade) = (Some(t), w[0]),
+                        (Some(a), Some(t)) => (v.color_before, v.color_tex, v.color_fade) = (Some(a), Some(t), w[0]),
+                        (Some(a), None) => (v.color, v.color_tex, v.color_fade) = (nv.color, Some(a), 1.0 - w[0]),
+                        _ => {}
+                    }
+                }
+                if w[12] > 0.0 {
+                    v.density_later = nv.density_tex.map(|t| (t, w[12]));
+                }
+            }
+            m.later = Some(Box::new(crate::material::Later { m: n, w: *w }));
+        }
+        m.rec = Some(Arc::new(self.matrec(textures, picts)));
+        m
+    }
+
+    fn matrec(&self, textures: &HashMap<u32, Arc<crate::btexture::Texture>>, picts: &HashMap<u32, Arc<crate::picture::PictTexture>>) -> crate::matrec::MatRec {
+        use crate::matrec::{Channel, Tex};
+        crate::matrec::MatRec {
+            flags: self.flags,
+            ch: std::array::from_fn(|c| {
+                let (slots, sel, colour, value) = self.whole.ch[c];
+                Channel { tex: slots.map(|s| s.and_then(|(pict, p)| if pict { picts.get(&p).cloned().map(Tex::Pict) } else { textures.get(&p).cloned().map(Tex::Proc) })), sel, colour, value }
+            }),
+            volume_colour: self.vol_c,
+            refraction: self.refraction,
+            edge: self.vol_edge,
+            fuzz: self.vol_fuzz,
+            quality: self.vol_quality,
+        }
+    }
+
+    fn to_material_one(&self, textures: &HashMap<u32, Arc<crate::btexture::Texture>>, perm: Option<&Arc<crate::bnoise::Perm>>, picts: &HashMap<u32, Arc<crate::picture::PictTexture>>) -> Material {
         // Bryce evaluates a material's texture channels (0x561a30) only when its flag word has 0x40
         // (tracer 0x5e4958); otherwise every channel keeps its constant, whatever slots it holds
         // (thelight's beam cones carry a jupiter4 transparency slot with flags 0x1000b).
@@ -1128,6 +1261,7 @@ impl BrMaterial {
             (textures, picts)
         };
         let mut m = Material::matte(self.diffuse_c);
+        m.base_color = Some(self.diffuse_c);
         if let Some(pict) = self.diffuse_pict.and_then(|p| picts.get(&p)) {
             if !crate::envflag::flag("REBORN_NOPICT") {
                 m.texture = crate::material::Texture::Picture { pict: pict.clone(), space: Default::default() };
@@ -1359,6 +1493,8 @@ impl BrMaterial {
                 color: if crate::envflag::flag("REBORN_VOLCOL872") && self.vol_c.length() > 0.01 { self.vol_c } else { self.diffuse_c },
                 density_tex: bind(self.density_tex),
                 color_tex: bind(self.diffuse_tex).filter(|t: &crate::material::TexRef| t.0.colour_known()),
+                color_before: None,
+                density_later: None,
                 color_fade: self.diffuse_fade.filter(|_| !crate::envflag::flag("REBORN_KEYTEXFULL")).unwrap_or(1.0),
                 exact: (self.base_density.is_finite() && self.vol_fuzz.is_finite() && self.vol_quality.is_finite() && !crate::envflag::flag("REBORN_OLDVOL")).then(|| crate::material::VolExact {
                     threshold: self.base_density,
@@ -1439,6 +1575,18 @@ impl BrMaterial {
     }
 }
 
+/// A camera memory: the camera as it stood, and the view it was seen in (0 the camera's, 1 to 6
+/// the side ones in the view control's order, 7 the director's). The file does not keep the view:
+/// a memory read from it goes to the camera (the C3dBaseCamera's word 0xb88 is not in the record).
+#[derive(Clone)]
+pub struct ViewDot {
+    pub kind: usize,
+    pub cam: Camera,
+    /// Record word 0x10c: the trackball's mode is in it.
+    pub flags: u32,
+    pub checks: crate::camsave::Checks,
+}
+
 struct BrCamera {
     /// Runtime pointer of the camera record (tracking links name it).
     ptr: u32,
@@ -1452,6 +1600,35 @@ struct BrCamera {
     pan: (f32, f32),
     /// The same in the record's doubles (see scene::CameraHi).
     hi: Option<crate::scene::CameraHi>,
+    /// From the camera's place to its pivot (record t2, when t1 is not zero).
+    to_pivot: Option<Vec3>,
+}
+
+/// A camera record's pose.
+fn br_camera(ptr: u32, r: &Rec) -> BrCamera {
+    let (m, t) = r.placement();
+    // The camera's orientation is M2 (0x17c) alone, with the Cam_eBank track entering as
+    // Rz(−bank): gdb, Bryce's first 20 camera rays in oldcanyon (bank track −0.02, M1 =
+    // Rz(+0.02)) fit a pinhole (residual 7e-7) that lands on an axis-aligned 640/15-pixel
+    // grid of ours only with M2 alone and the bank negated; M2·M1 left a 1.146° roll.
+    // REBORN_CAMM1 keeps M2·M1, REBORN_BANKSIGN=1 the old bank sign.
+    let m = if crate::envflag::flag("REBORN_CAMM1") { m } else { r.mat3(0x17c) };
+    BrCamera {
+        ptr,
+        rec: (m, t),
+        pos: t,
+        fwd: m.z_axis.normalize(),
+        up: m.y_axis.normalize(),
+        fov: r.f64(0x2d4) as f32,
+        zoom: (r.f64(0x2fc) as f32, r.f64(0x304) as f32),
+        pan: (r.f64(0x2ec) as f32, r.f64(0x2f4) as f32),
+        hi: (!crate::envflag::flag("REBORN_CAMM1")).then(|| {
+            let (m1, t1, m2, t2) = (r.dmat3(0x11c), r.dvec3(0x164), r.dmat3(0x17c), r.dvec3(0x1c4));
+            let _ = m1;
+            crate::scene::CameraHi { pos: m2 * t1 + t2, fwd: m2.z_axis.normalize(), up: m2.y_axis.normalize(), fov: r.f64(0x2d4), zoom: (r.f64(0x2fc), r.f64(0x304)), pan: (r.f64(0x2ec), r.f64(0x2f4)) }
+        }),
+        to_pivot: Some((r.dmat3(0x17c) * -r.dvec3(0x164)).as_vec3()).filter(|p| p.is_finite() && p.length() > 1e-6),
+    }
 }
 
 /// Rotation matrix (row-vector convention rows) from a quaternion (x, y, z, w).
@@ -1527,6 +1704,33 @@ fn is_track(class: &str) -> bool {
     class.contains("_e") || class.starts_with("Light_")
 }
 
+/// Whether a record of class `owner` can name one of class `part` by its address at byte `at`. An
+/// address alone does not tell: preset files are put together from many runs of the program, and in
+/// Rocks&Trees.obp the texture of "Rock" has the address of another preset's diffuse colour track,
+/// which gave the rock that one's picture; the track of one property can have the address another
+/// preset's material has for another property. (Within one class every address is its own.)
+/// REBORN_ADDRESS_ALONE: true for everything, as before.
+pub fn belongs(owner: &str, at: usize, part: &str) -> bool {
+    if crate::envflag::flag("REBORN_ADDRESS_ALONE") {
+        return true;
+    }
+    let texture = matches!(part, "C3dTexture" | "CPictTexture");
+    match owner {
+        "C3dBaseMaterial" => texture && at < 900 || crate::matsave::PROPS.iter().any(|p| p.0 == at && p.1 == part),
+        "C3dTexture" | "CPictTexture" if part.starts_with("Btx_") => crate::matsave::TEXTURE_PROPS.iter().any(|p| p.0 == at && p.1 == part),
+        "C3dTexture" => false,
+        "CPictTexture" => part == "C3dCImage" && at == 0x1f8,
+        "C3dBaseSky" => part.starts_with("Sky_") || texture || part.starts_with("Obj_"),
+        "C3dCImage" => false,
+        o if o.starts_with("Mat_") => texture,
+        o if is_track(o) => false,
+        _ => match at {
+            488 | 492 | 496 | 500 | 504 | 508 if is_track(part) => part == ["Obj_ePathT", "Obj_ePosition", "Obj_eOrient", "Obj_eScale", "Obj_eShear", "Obj_eOrigin"][(at - 488) / 4],
+            _ => part == "C3dBaseMaterial" && at == 0x118 || is_track(part) && !["Obj_", "Mat_", "Btx_", "Sky_"].iter().any(|p| part.starts_with(p)),
+        },
+    }
+}
+
 /// Scene time the tracks are evaluated at on load (the document's saved current time).
 static EVAL_TIME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// Set when the import was asked for an explicit time (not the document's saved current time).
@@ -1548,6 +1752,43 @@ enum Lerp {
 /// The keys of a track around the evaluation time: every key's (value, le), the key at or before
 /// the time, and the fraction (0..1) towards the next key.
 /// A keyed track at the evaluation time: its keys, the bracketing key and fraction (see track_bracket_fle).
+/// A track record's play mode (the Animation tab's): 0 one-shot, 3 repeat, 2 pendulum, 1 circular
+/// (real/pm1, pm2, pm3: the dialog writes it to the object's Obj_ePosition track alone).
+/// Of the sample scenes only pendulum has another than 0, 2 in 11 tracks.
+pub const PLAY_MODE: usize = 0x14;
+
+/// A track record's play mode.
+pub fn track_play(d: &[u8]) -> Option<u32> {
+    let (_, _, le) = track_key_offsets(d)?;
+    let b: [u8; 4] = d[PLAY_MODE..PLAY_MODE + 4].try_into().ok()?;
+    Some(if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) })
+}
+
+/// The time in a track with keys from `a` to `b` that is played at `t` past them (0x51d0e0, the
+/// mode at the track's +0x28): repeat and circular start again at `a`, pendulum goes back and
+/// forth, anything else stands still at the last key.
+pub fn play_time(mode: u32, t: f64, a: f64, b: f64) -> f64 {
+    let len = b - a;
+    if t <= b || len <= 1e-9 || !(1..=3).contains(&mode) {
+        return t;
+    }
+    let u = (t - b) / len;
+    let (k, f) = (u.trunc(), u.fract() * len);
+    if mode == 2 && k as i64 % 2 == 0 { b - f } else { a + f }
+}
+
+/// When a track's first key is: at 148, where every later key has its time 44 bytes before the value
+/// too. It is not always 0: pendulum's Radial Light 1 has one key, at 1.53 s, and real Bryce 3D
+/// nudging it at 1.4 s puts a key before that one (real/hg4); etw's rings start at 0.11 s.
+/// `second`: the next key's time, which bounds it. REBORN_FIRSTKEY0: always 0, as before.
+pub(crate) fn first_key_time(d: &[u8], second: Option<f64>, le: bool) -> f64 {
+    if d.len() < 156 || crate::envflag::flag("REBORN_FIRSTKEY0") {
+        return 0.0;
+    }
+    let t = get_f64(d, 148, le);
+    if t.is_finite() && (0.0..1e6).contains(&t) && second.is_none_or(|s| t <= s) { t } else { 0.0 }
+}
+
 fn track_bracket_tcb(d: &[u8]) -> Option<(Vec<(&[u8], bool)>, usize, f64, Vec<[f64; 3]>)> {
     match track_bracket_fle(d, false)? {
         Some(r) => Some(r),
@@ -1615,6 +1856,14 @@ fn track_bracket_fle(d: &[u8], fle_flip: bool) -> Option<Option<(Vec<(&[u8], boo
         tcb.push([0.0; 3]);
         times.push(if k == 0 { 0.0 } else { f64at(at - 44) });
     }
+    if times.len() > 1 {
+        times[0] = first_key_time(d, Some(times[1]), fle);
+    }
+    // Past its last key a track goes on as its play mode says (REBORN_NOPLAYMODE: it stays there).
+    let t = match (times.first(), times.last()) {
+        (Some(&a), Some(&b)) if times.len() == n && !crate::envflag::flag("REBORN_NOPLAYMODE") => play_time(u32at(PLAY_MODE), t, a, b),
+        _ => t,
+    };
     // After the last key's value comes the track's time map (the same block as an Obj_ePathT track's, read
     // by 0x5cefc0: count at +8, 28-byte (x, y, word) points from +44): t' = map((t - t0) / length) x length
     // + t0, and the keys are bracketed at t'. gdb, syncrovelo (workdata/diskmat.sh syncrovelo 300 30: the
@@ -1647,7 +1896,12 @@ fn track_bracket_fle(d: &[u8], fle_flip: bool) -> Option<Option<(Vec<(&[u8], boo
         (t1 > t0 && t > t0 && t < t1).then(|| time_map(&pts, (t - t0) / (t1 - t0)) * (t1 - t0) + t0)
     })()
     .unwrap_or(t);
-    let k = times.iter().rposition(|&kt| kt <= t + 1e-6).unwrap_or(0);
+    // A key a hair after `t` is not there yet: real duck's skull moved on the last frame has a key
+    // at 20.049999237 (the document's time, a float) beside its old one at 20.049999552, and stands
+    // at the new one (real/kk4). The search is 0x51ce60, with 1e-10 (0x6270b0).
+    // REBORN_KEY_SLACK: within a millionth of a second, as before.
+    let slack = if crate::envflag::flag("REBORN_KEY_SLACK") { 1e-6 } else { 1e-10 };
+    let k = times.iter().rposition(|&kt| kt <= t + slack).unwrap_or(0);
     // Several blocks that all sit at time 0 are not a time sequence: the first one holds the value. gdb at
     // the bump step 0x5617e2 on channelmarker's water (Mat_eBump with four 40-byte blocks, all at time 0:
     // 0.2712, 0.3729, 0.1356, 0.3729): amount 5.423728 = 20 × 0.27119, the first block; taking the last
@@ -1661,7 +1915,19 @@ fn track_bracket_fle(d: &[u8], fle_flip: bool) -> Option<Option<(Vec<(&[u8], boo
         Some(&t1) if t1 > times[k] + 1e-9 && t > times[k] => ((t - times[k]) / (t1 - times[k])).clamp(0.0, 1.0),
         _ => 0.0,
     };
+    NEAR_KEY.with(|c| {
+        c.set(match times.get(k + 1) {
+            Some(_) if (t - times[k]).abs() < 1e-4 => Some(k),
+            Some(&t1) if (t - t1).abs() < 1e-4 => Some(k + 1),
+            _ => None,
+        })
+    });
     Some(Some((keys, k, f, tcb)))
+}
+
+thread_local! {
+    /// The key less than a ten-thousandth of a second from the time the last bracket was made for.
+    static NEAR_KEY: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
 /// The first `n` doubles of a track's value at `t`: an orientation track's by its own slerp.
@@ -1692,6 +1958,15 @@ fn track_value_mode<'a>(d: &'a [u8], kind: Lerp, force: Option<&str>) -> Option<
     let mode = match force {
         Some(m) if env_mode.is_empty() && !crate::envflag::flag("REBORN_SUNVKB") => m.to_string(),
         _ => env_mode,
+    };
+    // Only the keys of a position and an origin carry handles, and only their class goes along the
+    // curve (0x5171e0 has no other caller among the tracks' evaluators, 0x5191e0); scale, shear, the
+    // camera's turn, bank and the rest run evenly. Real watertest scrubbed to 1.8 s of 5.4667
+    // (real/wt1, saved): pitch 0.13683 and yaw 2.32278 between (0.15, 2.31619) and (0.11, 2.33619),
+    // 0.329 of the way at 0.329 of the time. REBORN_PLAINEASE: the curve for all, as before.
+    let mode = match kind {
+        Lerp::F64(n) if mode.is_empty() && v1.len() < 8 * n + 12 && !crate::envflag::flag("REBORN_PLAINEASE") => "linear".to_string(),
+        _ => mode,
     };
     let n_keys = keys.len();
     // Tension / continuity / bias: three f32s right after the key's doubles, when present.
@@ -1737,6 +2012,14 @@ fn track_value_mode<'a>(d: &'a [u8], kind: Lerp, force: Option<&str>) -> Option<
         let v = 1.0 - u;
         v * v * v * p1 + 3.0 * u * v * v * h1 + 3.0 * u * u * v * h2 + u * u * u * p2
     };
+    // A material channel within 0.0001 s of a key is that key's, its textures too (0x56a530, 0x56cc..,
+    // constant 0x6296e0): watertest is saved at 3.2633330822 s with its last key at 3.2633331958, and
+    // renders with the last key's textures. REBORN_CHANNEL_NOSNAP: between the keys all the same.
+    if matches!(kind, Lerp::F32(28, _)) && !crate::envflag::flag("REBORN_CHANNEL_NOSNAP") {
+        if let Some(&(v, l)) = NEAR_KEY.with(|c| c.get()).and_then(|i| keys.get(i)) {
+            return Some((std::borrow::Cow::Borrowed(v), l));
+        }
+    }
     if f <= 0.0 || k + 1 >= keys.len() || mode == "step" {
         return Some((std::borrow::Cow::Borrowed(v1), le));
     }
@@ -1796,7 +2079,15 @@ fn track_value_mode<'a>(d: &'a [u8], kind: Lerp, force: Option<&str>) -> Option<
             // plain (0.596, 0, 0.596) and key 1 at 1.53 s with `brtx` -> Starflowers; at 1.4 s Bryce
             // draws the bob banded grey-blue, not flat. REBORN_KEYTEXHOLD keeps key k's slot.
             let tagged = |v: &[u8]| v.len() >= 28 && (&v[..4] == b"brtx" || &v[..4] == b"xtrb");
-            if at == 28 && !tagged(v1) && tagged(v2) && out.len() >= 28 && !crate::envflag::flag("REBORN_KEYTEXHOLD") {
+            // Otherwise two keys with different slots are both worked out and mixed (material::Later).
+            // REBORN_CHANNEL_NOBLEND: only the texture that arrives is carried over, as before.
+            let blend = at == 28 && !crate::envflag::flag("REBORN_CHANNEL_NOBLEND");
+            if blend && v1.len() >= 28 && v2.len() >= 28 && v1[..28] != v2[..28] && !crate::envflag::flag("REBORN_KEYTEXHOLD") {
+                let tag = |v: &[u8]| [0, 8, 16].iter().any(|&o| matches!(&v[o..o + 4], b"brtx" | b"xtrb" | b"pctx" | b"xtcp"));
+                if tag(v1) || tag(v2) {
+                    NEXT_BLOCK.with(|c| c.set(Some((v2.to_vec(), f as f32))));
+                }
+            } else if at == 28 && !blend && !tagged(v1) && tagged(v2) && out.len() >= 28 && !crate::envflag::flag("REBORN_KEYTEXHOLD") {
                 out[..28].copy_from_slice(&v2[..28]);
                 KEYTEX_F.with(|c| c.set(Some(f as f32)));
             }
@@ -1806,6 +2097,11 @@ fn track_value_mode<'a>(d: &'a [u8], kind: Lerp, force: Option<&str>) -> Option<
 }
 
 thread_local! {
+    /// The next key's channel block and the way there, when track_value_mode met different textures.
+    static NEXT_BLOCK: std::cell::Cell<Option<(Vec<u8>, f32)>> = const { std::cell::Cell::new(None) };
+    /// Material records on the way between such keys: the record with the next keys' blocks and the
+    /// channels' weights.
+    static NEXT_KEYS: std::cell::RefCell<HashMap<Vec<u8>, (Vec<u8>, [f32; 13])>> = std::cell::RefCell::new(HashMap::new());
     /// Set by track_value_mode when it carried a later key's texture slot over: the key fraction.
     static KEYTEX_F: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
     /// Channel blocks (56 bytes, as written into a material record) whose texture slot came from a later
@@ -1813,6 +2109,9 @@ thread_local! {
     static KEYTEX_FADE: std::cell::RefCell<HashMap<Vec<u8>, f32>> = std::cell::RefCell::new(HashMap::new());
     /// Key times of each object's Obj_e / Cam_e tracks, by the object's block id (the camera that
     /// owns Cam_e tracks also under u32::MAX), collected by `materialize` for Import::key_times.
+    static PLAY_MODES: std::cell::RefCell<HashMap<u32, u32>> = std::cell::RefCell::new(HashMap::new());
+    /// The live camera's field of view by its track, when its record's own was kept (`cam_saved`).
+    static CAM_FOV: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
     static KEY_TIMES: std::cell::RefCell<HashMap<u32, Vec<f64>>> = std::cell::RefCell::new(HashMap::new());
     /// The same per track: (track class, key times), in file order.
     static TRACK_TIMES: std::cell::RefCell<HashMap<u32, Vec<(String, Vec<f64>)>>> = std::cell::RefCell::new(HashMap::new());
@@ -1831,7 +2130,15 @@ pub(crate) fn track_nkeys(d: &[u8]) -> usize {
 
 /// Offsets of every key's value in a track record (key 0 at 192, then value + 44 apart), with the
 /// value length, or None when the layout is not recognised.
-pub(crate) fn track_key_offsets(d: &[u8]) -> Option<(Vec<usize>, usize, bool)> {
+pub fn track_key_offsets(d: &[u8]) -> Option<(Vec<usize>, usize, bool)> {
+    // The record says how long the curve at its end is, and a value's length follows from that
+    // (`tracks::layout`): materials' and the sky's tracks have a 2 among their values, which was
+    // taken for a key's. REBORN_TRACKLEN_SCAN: looked for, as before.
+    if !crate::envflag::flag("REBORN_TRACKLEN_SCAN") {
+        if let Some((n, v, _, le)) = crate::tracks::layout(d) {
+            return Some(((0..n).map(|k| 192 + k * (v + 44)).collect(), v, le));
+        }
+    }
     let (first, le) = track_key0(d)?;
     let n = track_nkeys(d);
     if n <= 1 {
@@ -1971,6 +2278,10 @@ fn track_target(owner: &str, track: &str) -> Option<(usize, Kind)> {
         ("C3dSphereLight" | "C3dConeLight" | "C3dCubeLight" | "C3dPyramidLight" | "C3dParallelLight", t) => match t {
             "Light_C" => (644, C3),
             "Light_Int" => (656, D),
+            // The softness (memory 0xb60 and on). REBORN_NOSOFTTRACK: as the record has it.
+            "ConL_eFallOff" if !crate::envflag::flag("REBORN_NOSOFTTRACK") => (836, D),
+            "CubeL_eFalloffX" | "PyrL_eFallOffX" if !crate::envflag::flag("REBORN_NOSOFTTRACK") => (836, Kind::F),
+            "CubeL_eFalloffY" | "PyrL_eFallOffY" if !crate::envflag::flag("REBORN_NOSOFTTRACK") => (840, Kind::F),
             _ => return None,
         },
         ("C3dBaseCamera", t) => match t {
@@ -2077,12 +2388,44 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
     let mut out = Vec::new();
     let mut pending: Vec<RawObject> = Vec::new();
     let mut applied = 0;
+    // A track belongs to the record that points at it, wherever it stands: in the 87 example scenes
+    // each of the 11401 has exactly one such record, and for 65 (lights' colours and intensities, a
+    // camera's and a sun's) it is not the one that follows, which got them before; and a file saved
+    // here has new ones at its end. REBORN_TRACKS_BYPLACE: the record that follows, as before.
+    let by_ptr = !crate::envflag::flag("REBORN_TRACKS_BYPLACE");
+    let mut owned: HashMap<u32, Vec<RawObject>> = HashMap::new();
+    let raw: Vec<RawObject> = if by_ptr {
+        let (tracks, rest): (Vec<_>, Vec<_>) = raw.into_iter().partition(|o| is_track(&o.class));
+        let mut ptrs: HashMap<u32, Vec<&str>> = HashMap::new();
+        for t in &tracks {
+            ptrs.entry(t.ptr).or_default().push(&t.class);
+        }
+        let mut owner: HashMap<(u32, String), u32> = HashMap::new();
+        for o in &rest {
+            for p in (356..o.data.len().min(1100).saturating_sub(3)).step_by(4) {
+                let b: [u8; 4] = o.data[p..p + 4].try_into().unwrap();
+                for v in [u32::from_le_bytes(b), u32::from_be_bytes(b)] {
+                    for c in ptrs.get(&v).into_iter().flatten().filter(|c| belongs(&o.class, p, c)) {
+                        owner.entry((v, c.to_string())).or_insert(o.id);
+                    }
+                }
+            }
+        }
+        for t in tracks {
+            if let Some(o) = owner.get(&(t.ptr, t.class.clone())) {
+                owned.entry(*o).or_default().push(t);
+            }
+        }
+        rest
+    } else {
+        raw
+    };
     for mut o in raw {
         if is_track(&o.class) {
             pending.push(o);
             continue;
         }
-        let mut tracks = std::mem::take(&mut pending);
+        let mut tracks = if by_ptr { owned.remove(&o.id).unwrap_or_default() } else { std::mem::take(&mut pending) };
         // Key times for the Advanced Motion Lab: every key of the object's placement tracks (each
         // track has at least one key, at 0; later keys carry their time 44 bytes before the value).
         {
@@ -2090,7 +2433,7 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
             let mut per: Vec<(String, Vec<f64>)> = Vec::new();
             for t in tracks.iter().filter(|t| t.class.starts_with("Obj_e") || t.class.starts_with("Cam_e")) {
                 if let Some((offs, _, le)) = track_key_offsets(&t.data) {
-                    let ts: Vec<f64> = offs.iter().enumerate().map(|(k, &o)| if k == 0 { 0.0 } else { get_f64(&t.data, o - 44, le) }).filter(|t| t.is_finite() && *t >= 0.0).collect();
+                    let ts: Vec<f64> = offs.iter().enumerate().map(|(k, &o)| if k == 0 { first_key_time(&t.data, offs.get(1).map(|o| get_f64(&t.data, o - 44, le)), le) } else { get_f64(&t.data, o - 44, le) }).filter(|t| t.is_finite() && *t >= 0.0).collect();
                     times.extend(ts.iter().copied());
                     per.push((t.class.clone(), ts));
                 }
@@ -2102,7 +2445,7 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
                 let mut st: Vec<f64> = Vec::new();
                 for t in tracks.iter().filter(|t| t.class.starts_with("Sky_e") || t.class.starts_with("SunL_e")) {
                     if let Some((offs, _, le)) = track_key_offsets(&t.data) {
-                        st.extend(offs.iter().enumerate().map(|(k, &o)| if k == 0 { 0.0 } else { get_f64(&t.data, o - 44, le) }).filter(|t| t.is_finite() && *t >= 0.0));
+                        st.extend(offs.iter().enumerate().map(|(k, &o)| if k == 0 { first_key_time(&t.data, offs.get(1).map(|o| get_f64(&t.data, o - 44, le)), le) } else { get_f64(&t.data, o - 44, le) }).filter(|t| t.is_finite() && *t >= 0.0));
                     }
                 }
                 if !st.is_empty() {
@@ -2110,6 +2453,11 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
                     st.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
                     let k = if o.class == "C3dBaseSky" { u32::MAX - 1 } else { u32::MAX - 2 };
                     KEY_TIMES.with(|m| m.borrow_mut().insert(k, st));
+                }
+            }
+            if !crate::envflag::flag("REBORN_NOPLAYMODE") {
+                if let Some(mode) = tracks.iter().filter(|t| t.class == "Obj_ePosition").filter_map(|t| track_play(&t.data)).max().filter(|m| (1..=3).contains(m)) {
+                    PLAY_MODES.with(|m| m.borrow_mut().insert(o.id, mode));
                 }
             }
             if !times.is_empty() {
@@ -2149,6 +2497,23 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
         }
         if o.class == "C3dBaseCamera" && !has_bank && std::env::var("REBORN_CAMRULE").map_or(true, |v| v != "all") {
             tracks.retain(|t| track_nkeys(&t.data) >= 2);
+        }
+        // A bank with no track of its own (a file older than those, saved here) is in the record.
+        if o.class == "C3dBaseCamera" && !has_bank && o.data.len() >= 0x30c && !crate::envflag::flag("REBORN_NOCAMSAVE") {
+            let le = record_le(&o.class, &o.data);
+            let bank = get_f64(&o.data, 0x2cc, le);
+            if bank.is_finite() && bank.abs() > 1e-7 && bank.abs() < 1e3 {
+                let rz = camera_rows(0.0, 0.0, -bank);
+                let m: [[f64; 3]; 3] = std::array::from_fn(|i| std::array::from_fn(|j| get_f64(&o.data, 0x17c + 24 * i + 8 * j, le)));
+                for i in 0..3 {
+                    for j in 0..3 {
+                        put_f64(&mut o.data, 0x17c + 24 * i + 8 * j, (0..3).map(|k| rz[i][k] * m[k][j]).sum(), le);
+                    }
+                }
+                if crate::envflag::flag("REBORN_CAMDEBUG") {
+                    eprintln!("record bank {} {bank}", o.name);
+                }
+            }
         }
         if tracks.is_empty() {
             out.push(o);
@@ -2211,6 +2576,7 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
             }
         }
         let d = &mut o.data;
+        let mut next: Vec<(usize, Vec<u8>, f32)> = Vec::new();
         for t in &tracks {
             // At the saved time the camera record's own field of view, pan and zoom are the live ones too.
             // gdb on statue (workdata fprobe.sh / camfprobe.sh: the view's focal field +0x1e4 is written
@@ -2219,6 +2585,10 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
             // 10 s) gives 60 at the saved 10 s. Statue's grid lines sat up to 0.6 px off at the top right.
             // REBORN_CAMSCALARTRACK evaluates these tracks as before.
             if cam_saved && t.class.starts_with("Cam_e") && !crate::envflag::flag("REBORN_CAMSCALARTRACK") {
+                if t.class == "Cam_eFOV" {
+                    let v = track_value_mode(&t.data, Lerp::F64(1), Some("linear")).filter(|(v, _)| v.len() >= 8).map(|(v, l)| get_f64(&v, 0, l));
+                    CAM_FOV.with(|c| c.set(v.or(c.get())));
+                }
                 continue;
             }
             let Some((off, kind)) = track_target(&o.class, &t.class) else { continue };
@@ -2237,15 +2607,26 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
             let scalar = !matches!(kind, Kind::V3) && !crate::envflag::flag("REBORN_SCALAREASE");
             let force = (t.class == "SunL_eSunVctr" || scalar).then_some("linear");
             KEYTEX_F.with(|c| c.set(None));
+            NEXT_BLOCK.with(|c| c.set(None));
             let Some((v, tle)) = track_value_mode(&t.data, lerp, force) else { continue };
             let v: &[u8] = &v;
             let keytex = KEYTEX_F.with(|c| c.take());
             match kind {
                 Kind::D if v.len() >= 8 => put_f64(d, off, get_f64(v, 0, tle), le),
-                Kind::V3 if v.len() >= 24 => (0..3).for_each(|i| put_f64(d, off + 8 * i, get_f64(v, 8 * i, tle), le)),
+                Kind::V3 if v.len() >= 24 => {
+                    // The sun's direction is made a unit again (real/wt1 saved: 0.9704403 where the
+                    // straight blend has 0.9698933). REBORN_SUNNOUNIT: left as blended.
+                    let p = [0, 1, 2].map(|i| get_f64(v, 8 * i, tle));
+                    let n = p.iter().map(|x| x * x).sum::<f64>().sqrt();
+                    let k = if t.class == "SunL_eSunVctr" && n > 1e-9 && !crate::envflag::flag("REBORN_SUNNOUNIT") { 1.0 / n } else { 1.0 };
+                    (0..3).for_each(|i| put_f64(d, off + 8 * i, p[i] * k, le))
+                }
                 Kind::C3 if v.len() >= 12 => (0..3).for_each(|i| put_f32(d, off + 4 * i, get_f32(v, 4 * i, tle), le)),
                 Kind::F if v.len() >= 4 => put_f32(d, off, get_f32(v, 0, tle), le),
                 Kind::Blk(len, n) if v.len() >= len => {
+                    if let Some((b, f)) = NEXT_BLOCK.with(|c| c.take()).filter(|b| tle == le && b.0.len() >= len) {
+                        next.push((off, b[..len].to_vec(), f));
+                    }
                     if tle == le && off + len <= d.len() {
                         d[off..off + len].copy_from_slice(&v[..len]);
                         if let (Some(f), 56) = (keytex, len) {
@@ -2258,6 +2639,31 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
                 _ => continue,
             }
             applied += 1;
+        }
+        if !next.is_empty() {
+            let (mut b, mut w) = (d.clone(), [0.0; 13]);
+            for (off, v, f) in next {
+                b[off..off + v.len()].copy_from_slice(&v);
+                w[if off < 552 { (off - 272) / 56 } else { 5 + (off - 552) / 40 }] = f;
+            }
+            NEXT_KEYS.with(|m| m.borrow_mut().insert(d.clone(), (b, w)));
+        }
+        // A texture's placement (record 0x114 scale, 0x12c offset, 0x144 turn) by its Btx_eTrnScale,
+        // Btx_eTrnOffset and Btx_eTrnRot tracks (names 0x62c354..0x62c35c, read back at 0x5c50c1):
+        // real kairock scrubbed to 2.2 s (real/an8 s5), whose textures shrink from 0.51 to 0.44 and
+        // drift until 10 s. REBORN_NOBTXTRACKS: they stand as the file has them, as before.
+        if matches!(o.class.as_str(), "C3dTexture" | "CPictTexture") && d.len() >= 0x164 && !crate::envflag::flag("REBORN_NOBTXTRACKS") {
+            let le = d[0] == 1;
+            for (name, at) in [("Btx_eTrnScale", 0x114), ("Btx_eTrnOffset", 0x12c)] {
+                if let Some((v, l)) = get(name, 3).filter(|(v, _)| v.len() >= 24) {
+                    (0..3).for_each(|i| put_f64(d, at + 8 * i, get_f64(&v, 8 * i, l), le));
+                    applied += 1;
+                }
+            }
+            if let Some(q) = tracks.iter().rev().find(|t| t.class == "Btx_eTrnRot").and_then(|t| orient_slerp(&t.data)) {
+                (0..4).for_each(|i| put_f64(d, 0x144 + 8 * i, q[i], le));
+                applied += 1;
+            }
         }
         // Transforms: object pose and camera orientation from Obj_e / Cam_e tracks.
         if d.len() >= 0x1dc {
@@ -2326,7 +2732,17 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
                         None => (q, qle),
                     }
                 }),
-                get("Obj_eScale", 3),
+                // An orientation track alone turns the record's own size (the same switch).
+                get("Obj_eScale", 3).or_else(|| {
+                    if o.class == "C3dBaseCamera" || crate::envflag::flag("REBORN_SCALE_UPRIGHT") || !tracks.iter().any(|t| t.class == "Obj_eOrient") {
+                        return None;
+                    }
+                    let rec: [[f32; 3]; 3] = std::array::from_fn(|i| std::array::from_fn(|j| get_f64(d, 0x17c + 24 * i + 8 * j, le) as f32));
+                    let s = crate::objkeys::split(glam::Mat3::from_cols_array_2d(&rec)).1;
+                    let mut b = vec![0u8; 24];
+                    (0..3).for_each(|i| put_f64(&mut b, 8 * i, s[i], le));
+                    Some((b, le))
+                }),
             ) {
                 if crate::envflag::flag("REBORN_OBJTRACKDEBUG") && q.len() >= 32 && sc.len() >= 24 {
                     if let Some(t) = tracks.iter().rev().find(|t| t.class == "Obj_eOrient") {
@@ -2376,7 +2792,18 @@ fn materialize(raw: Vec<RawObject>) -> (Vec<RawObject>, usize) {
                     }
                 }
             } else if let Some((sc, sle)) = get("Obj_eScale", 3) {
-                if sc.len() >= 24 {
+                // Without an orientation track the record's own turn and shear stay, and only its rows'
+                // lengths follow the track: a tilted group resized here (real/gr3) stood upright when
+                // the file was read again. REBORN_SCALE_UPRIGHT: the turn dropped, as before.
+                let rec: [[f64; 3]; 3] = std::array::from_fn(|i| std::array::from_fn(|j| get_f64(d, 0x17c + 24 * i + 8 * j, le)));
+                let rows = glam::Mat3::from_cols_array_2d(&rec.map(|r| r.map(|v| v as f32)));
+                let (q, was) = crate::objkeys::split(rows);
+                if sc.len() >= 24 && o.class != "C3dBaseCamera" && was[..3].iter().all(|v| v.abs() > 1e-9) && q.iter().all(|v| v.is_finite()) && !crate::envflag::flag("REBORN_SCALE_UPRIGHT") {
+                    for i in 0..3 {
+                        let k = get_f64(&sc, 8 * i, sle) / was[i];
+                        (0..3).for_each(|j| put_f64(d, 0x17c + 24 * i + 8 * j, rec[i][j] * k, le));
+                    }
+                } else if sc.len() >= 24 {
                     let s = [0, 1, 2].map(|i| get_f64(&sc, 8 * i, sle));
                     for i in 0..3 {
                         for j in 0..3 {
@@ -2460,6 +2887,28 @@ pub(crate) fn primitive_box_points(shape: &Shape) -> Option<Vec<Vec3>> {
             v.push(Vec3::new(0.0, 0.5, 0.0));
             Some(v)
         }
+        // A cylinder's (0x549800): the rings (sin a, +-1, cos a) for the same angles. Real
+        // pendulum's tilted Cylinder 1 picked at (723, 593) (real/pn5 s1): the frame closes on the
+        // ring, where the cube's corners put it 7 pixels above and below. REBORN_GROUPBOX_CYLCUBE:
+        // the unit cube, as before.
+        Shape::Cylinder if !crate::envflag::flag("REBORN_GROUPBOX_CYLCUBE") => {
+            Some((0..24).map(|k| (k as f32 * 15.0).to_radians()).flat_map(|a| [1.0, -1.0].map(|y| Vec3::new(a.sin(), y, a.cos()) * 0.5)).collect())
+        }
+        // A 2D disk's (0x536080): its ring, the same angles. Real duck's skull made a disk, turned
+        // 68 degrees (real/cs3 s11): the handles are those of the ring's box.
+        // REBORN_GROUPBOX_DISKCUBE: its square, as before.
+        Shape::Disk if !crate::envflag::flag("REBORN_GROUPBOX_DISKCUBE") => Some((0..24).map(|k| (k as f32 * 15.0).to_radians()).map(|a| Vec3::new(a.sin(), 0.0, a.cos()) * 0.5).collect()),
+        // A pyramid's (0x589470): its four base corners and its tip (0x637120 .. 0x63714c, set at
+        // 0x585a90). REBORN_GROUPBOX_PYRCUBE: the unit cube, as before.
+        Shape::Mesh(m) if m.primitive == Some("C3dPyramid") && m.verts.len() == 5 && !crate::envflag::flag("REBORN_GROUPBOX_PYRCUBE") => Some(m.verts.clone()),
+        // A torus's (0x5b8560): the points round the tube and the ring, 15 degrees apart (0x62be20)
+        // from 0 to 360, r = tube sin a + ring (0xb30, 0xb38). Real booleanwaist's box round a
+        // sphere and a torus is the torus's width (real/tm3 s0). REBORN_GROUPBOX_TORUSCUBE: the
+        // unit cube, as before.
+        Shape::Torus { ring, tube } if !crate::envflag::flag("REBORN_GROUPBOX_TORUSCUBE") => {
+            let at = |k: i32| (k as f32 * 15.0).to_radians().sin_cos();
+            Some((0..24).flat_map(|i| (0..24).map(move |j| (at(i), at(j)))).map(|((s, c), (sa, ca))| Vec3::new((tube * sa + ring) * s, tube * ca, (tube * sa + ring) * c)).collect())
+        }
         _ => None,
     }
 }
@@ -2482,7 +2931,7 @@ fn mesh_record_box(o: &RawObject) -> Option<(Vec3, Vec3)> {
     (a.is_finite() && b.is_finite() && a.cmplt(b).all() && (b - a).max_element() < 1e6).then_some((a, b))
 }
 
-fn nested_box(lights: &[(u32, Vec<Vec3>)], mesh_boxes: &HashMap<u32, (Vec3, Vec3)>, g: u32, frames: &HashMap<u32, (Mat3, Vec3)>, objects: &[Object], ptrs: &[u32], parent: &HashMap<u32, u32>, depth: usize) -> Option<(Vec3, Vec3)> {
+fn nested_box(origins: &std::collections::HashSet<u32>, lights: &[(u32, Vec<Vec3>)], mesh_boxes: &HashMap<u32, (Vec3, Vec3)>, g: u32, frames: &HashMap<u32, (Mat3, Vec3)>, objects: &[Object], ptrs: &[u32], parent: &HashMap<u32, u32>, depth: usize) -> Option<(Vec3, Vec3)> {
     let &(gm, gt) = frames.get(&g)?;
     if depth > 32 {
         return None;
@@ -2502,6 +2951,16 @@ fn nested_box(lights: &[(u32, Vec<Vec3>)], mesh_boxes: &HashMap<u32, (Vec3, Vec3
         // cone lights in real calypso (gdb, 0x5500d0): Group 7 y -10.523 .. 11.585, the lights' ring
         // and points padded by 1%. REBORN_GROUPBOX_LIGHTVOL: the volume's cube, as before.
         if parent.get(&ptr) != Some(&g) || lights.iter().any(|(p, _)| *p == ptr) {
+            continue;
+        }
+        // A plane counts by the four corners it is drawn with (0x585890, 0x584000: 10 each way; real/lf7 s3, whose ground is
+        // the lowest thing in the group; mk6). REBORN_GROUPBOX_NOPLANES: not at all, as before.
+        let plane = match &ob.shape {
+            Shape::Plane { y } if !crate::envflag::flag("REBORN_GROUPBOX_NOPLANES") => Some((Vec3::new(-5.0, *y, -5.0), Vec3::new(5.0, *y, 5.0))),
+            _ => None,
+        };
+        if let (Some(x), Some((a, b))) = (&ob.xform, plane) {
+            add(x.to_local.inverse(), x.origin, a, b);
             continue;
         }
         let (Some(x), Some((mut a, mut b))) = (&ob.xform, crate::wire::local_bounds(&ob.shape)) else { continue };
@@ -2530,9 +2989,13 @@ fn nested_box(lights: &[(u32, Vec<Vec3>)], mesh_boxes: &HashMap<u32, (Vec3, Vec3
     let mut kids: Vec<u32> = frames.keys().copied().filter(|c| parent.get(c) == Some(&g)).collect();
     kids.sort_unstable();
     for c in kids {
-        if let (Some((a, b)), Some(&(cm, ct))) = (nested_box(lights, mesh_boxes, c, frames, objects, ptrs, parent, depth + 1), frames.get(&c)) {
+        if let (Some((a, b)), Some(&(cm, ct))) = (nested_box(origins, lights, mesh_boxes, c, frames, objects, ptrs, parent, depth + 1), frames.get(&c)) {
             add(cm, ct, a, b);
         }
+    }
+    // One that shows its origin handle has that in its box too (0x54fdf2..0x54fe2d).
+    if origins.contains(&g) && lo.x <= hi.x {
+        (lo, hi) = (lo.min(Vec3::ZERO), hi.max(Vec3::ZERO));
     }
     if lo.x > hi.x {
         return None;
@@ -2582,10 +3045,14 @@ fn picture_textures(comp: &Composite, raw: &[RawObject]) -> (HashMap<u32, Arc<cr
     let mut images: HashMap<u32, Arc<crate::picture::Image>> = HashMap::new();
     for o in raw.iter().filter(|o| o.class == "C3dCImage") {
         let Some(n) = crate::picture::rle2_pixels(&o.data) else { continue };
-        let pick = headers.iter().enumerate().find(|(i, (w, h))| !used[*i] && w * h == n).map(|(i, &wh)| (i, wh));
+        // Its size stands in the block after its own. REBORN_PICT_BYCOUNT: by its number of pixels alone.
+        let own = (!crate::envflag::flag("REBORN_PICT_BYCOUNT")).then(|| crate::picture::image_headers(comp.block(o.id + 1)).first().copied()).flatten().filter(|(w, h)| w * h == n);
+        let pick = own.map(|wh| (usize::MAX, wh)).or_else(|| headers.iter().enumerate().find(|(i, (w, h))| !used[*i] && w * h == n).map(|(i, &wh)| (i, wh)));
         let (w, h) = match pick {
             Some((i, wh)) => {
-                used[i] = true;
+                if let Some(u) = used.get_mut(i) {
+                    *u = true;
+                }
                 wh
             }
             None => {
@@ -2627,10 +3094,56 @@ fn picture_textures(comp: &Composite, raw: &[RawObject]) -> (HashMap<u32, Arc<cr
                 eprintln!("   mapping {mapping:?} freq {:?}", mapping.freq());
             }
             if crate::envflag::flag("REBORN_SLOTDEBUG") { eprintln!("pict {:#x} {:?}", o.ptr, mapping); }
-            picts.insert(o.ptr, Arc::new(crate::picture::PictTexture { mapping, image: img.clone() }));
+            picts.insert(o.ptr, Arc::new(crate::picture::PictTexture { mapping, image: img.clone(), name: o.name.clone(), raw: o.data.clone(), home: crate::btexture::Home(o.ptr) }));
         }
     }
     (images, picts)
+}
+
+fn named_pictures(raw: &[RawObject], images: &HashMap<u32, Arc<crate::picture::Image>>) -> Vec<(String, Arc<crate::picture::Image>)> {
+    let mut seen = std::collections::HashSet::new();
+    raw.iter().filter(|o| o.class == "C3dCImage" && seen.insert(o.ptr)).filter_map(|o| Some((o.name.clone(), images.get(&o.ptr)?.clone()))).collect()
+}
+
+/// The pictures of a picture list file (Pictures window, Save List: a "Bry3" composite of C3dCImage
+/// records, Bryce 3D.exe 0x4cf2e0) or of a scene.
+pub fn pictures_in(bytes: &[u8]) -> Option<Vec<(String, Arc<crate::picture::Image>)>> {
+    let comp = Composite::parse(bytes.to_vec()).ok()?;
+    let raw = comp.objects();
+    let images = picture_textures(&comp, &raw).0;
+    Some(named_pictures(&raw, &images))
+}
+
+/// The renderer's material of a record edited in the Materials Lab: the record is written out as a
+/// file has it and read as an imported one, so its selectors, blends, flags and volume settings
+/// mean what they mean in a file.
+pub fn material_of(rec: &crate::matrec::MatRec) -> Material {
+    use crate::matrec::Tex;
+    static PERM: std::sync::OnceLock<Option<Arc<crate::bnoise::Perm>>> = std::sync::OnceLock::new();
+    let perm = PERM.get_or_init(|| crate::bnoise::Perm::locate().map(Arc::new));
+    let at = |t: &Tex| match t {
+        Tex::Proc(t) => Arc::as_ptr(t) as usize,
+        Tex::Pict(p) => Arc::as_ptr(p) as usize,
+    };
+    let list = rec.textures();
+    let ptr = |t: &Tex| 0x1000 + list.iter().position(|x| at(x) == at(t)).unwrap_or(0xffff) as u32;
+    let (mut textures, mut picts) = (HashMap::new(), HashMap::new());
+    for t in &list {
+        match t {
+            Tex::Proc(x) => drop(textures.insert(ptr(t), x.clone())),
+            Tex::Pict(x) => drop(picts.insert(ptr(t), x.clone())),
+        }
+    }
+    let mut m = match read_material_at(&rec.record(&ptr), true) {
+        Some(b) => {
+            // `true` only keeps it from looking for next keys; the texture bit is the record's own.
+            let b = BrMaterial { flags: rec.flags, ..b };
+            b.to_material(&textures, perm.as_ref(), &picts)
+        }
+        None => Material::matte(rec.ch[0].colour),
+    };
+    m.rec = Some(Arc::new(rec.clone()));
+    m
 }
 
 /// The material of a preset file's C3dBaseMaterial record `id` (a .mat preset: the Materials
@@ -2667,13 +3180,47 @@ pub fn import_at(bytes: Vec<u8>, at: Option<f64>) -> Result<Import, String> {
                 .filter(|(_, (a, b))| !crate::scene::xform_eq(&a.xform, &b.xform))
                 .map(|(i, (a, b))| (i, a.xform, b.xform))
                 .collect();
+            if r.scene.wire_only.len() == imp.scene.wire_only.len() {
+                let first = imp.scene.wire_only.len().saturating_sub(imp.scene.group_boxes);
+                imp.scene.box_poses = imp.scene.wire_only[first..].iter().zip(&r.scene.wire_only[first..]).filter(|(a, b)| !crate::scene::xform_eq(&a.xform, &b.xform)).map(|(a, b)| (a.xform, b.xform)).collect();
+            }
         }
     }
     Ok(imp)
 }
 
+/// The file with its records as its tracks have them at `at` seconds, for the classes `take` says.
+pub fn pose_records(bytes: Vec<u8>, at: f64, take: impl Fn(&RawObject) -> bool) -> Vec<u8> {
+    let Ok(comp) = Composite::parse(bytes.clone()) else { return bytes };
+    EVAL_TIME.store(at.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    EXPLICIT_TIME.store(true, std::sync::atomic::Ordering::Relaxed);
+    let was = comp.objects();
+    let now = materialize(was.clone()).0;
+    let mut out = bytes;
+    let old: HashMap<u32, &RawObject> = was.iter().map(|o| (o.id, o)).collect();
+    for o in now.iter().filter(|o| o.class.starts_with("C3d") && old.get(&o.id).is_some_and(|w| take(w))) {
+        let (Some(w), Some((off, len))) = (old.get(&o.id), comp.block_range(o.id)) else { continue };
+        if w.data != o.data && w.data.len() == o.data.len() && len >= o.data.len() && out.get(off..off + w.data.len()) == Some(&w.data[..]) {
+            out[off..off + o.data.len()].copy_from_slice(&o.data);
+        }
+    }
+    out
+}
+
 /// Set while `import_at` evaluates the objects' tracks for renders.
 static OBJ_TRACKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+thread_local! {
+    static ONLY_LIGHT: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+/// A file as if the light at record block `block` were all there is in it.
+pub fn import_light(bytes: Vec<u8>, block: u32, at: Option<f64>) -> Option<Import> {
+    ONLY_LIGHT.with(|c| c.set(Some(block)));
+    let r = import_at_inner(bytes, at, false);
+    ONLY_LIGHT.with(|c| c.set(None));
+    r.ok()
+}
 
 fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<Import, String> {
     let keep = if allow_last && at.is_none() { Some(bytes.clone()) } else { None };
@@ -2699,9 +3246,22 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
     // (real Spotlight 1 at (6.6136, 6.8898, -2.2003), tlstatue3; with the last frame's camera they
     // moved into view).
     if let (Some(t), Some(b)) = (last_frame, keep) {
-        let cam = import_at_inner(b.clone(), Some(t), false).ok().map(|i| i.scene.camera);
+        let last = import_at_inner(b.clone(), Some(t), false).ok().map(|i| i.scene);
+        let cam = last.as_ref().map(|s| s.camera.clone());
         let at_saved = import_at_inner(b.clone(), Some(now), false).ok().map(|i| i.scene);
         let mut imp = import_at_inner(b, None, false)?;
+        // An object riding a path opens on the last frame too: real bouncingbal, saved at its end
+        // (5 s, 15 fps), draws its ball at 74/15 s along the path, 5 px above where 5 s has it
+        // (real/ot2, sc1 s0). REBORN_LASTFRAME_OBJSTAY: at the saved time, as before.
+        if let Some(l) = last.filter(|l| l.objects.len() == imp.scene.objects.len() && !crate::envflag::flag("REBORN_LASTFRAME_OBJSTAY")) {
+            for &i in &imp.on_path {
+                imp.scene.objects[i].xform = l.objects[i].xform;
+                imp.scene.objects[i].place_textures();
+                if let (Some(Some(s)), Some(x)) = (imp.sources.get_mut(i), l.objects[i].xform) {
+                    s.loaded = Some((x.to_local, x.origin));
+                }
+            }
+        }
         if let Some(c) = cam {
             // Lights linked to the camera keep their saved place but their frame moves with the
             // camera's step to the last frame, translation only: real statue's Spotlight 1 matrix
@@ -2717,6 +3277,18 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                         }
                     }
                 }
+            }
+            // One that tracks something looks at it where it opens, not where its tracks have it on the
+            // last frame: real statue, everything moved at 10 s, saved and opened again, shows its
+            // sphere on the same spot as before the save (real/ro1 s0), although the sphere's track
+            // is at the old place until 10 s. REBORN_LASTFRAME_AIM: at the last frame's, as before.
+            let aim = match imp.camera_link.track {
+                crate::links::Link::Obj(i) if !imp.in_director && !crate::envflag::flag("REBORN_LASTFRAME_AIM") => imp.scene.objects.get(i).and_then(|o| o.xform).map(|x| x.origin),
+                _ => None,
+            };
+            let mut c = c;
+            if let Some(f) = aim.and_then(|t| (t - c.position).try_normalize()).filter(|f| !f.abs_diff_eq((c.target - c.position).normalize_or_zero(), 1e-6)) {
+                (c.target, c.hi) = (c.position + f, None);
             }
             imp.scene.camera = c;
         }
@@ -2793,8 +3365,19 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
     }
     let mut sources: Vec<Option<SaveInfo>> = Vec::new();
     KEY_TIMES.with(|m| m.borrow_mut().clear());
+    CAM_FOV.with(|c| c.set(None));
+    PLAY_MODES.with(|m| m.borrow_mut().clear());
     TRACK_TIMES.with(|m| m.borrow_mut().clear());
     let (mut raw, applied) = materialize(comp.objects());
+    // One light alone, with its material (`import_light`).
+    if let Some(only) = ONLY_LIGHT.with(|c| c.get()) {
+        let mat = raw.iter().find(|o| o.id == only).and_then(|o| record_endian(&o.data).map(|le| Rec { d: &o.data, le }.u32(0x118)));
+        raw.retain(|o| match o.class.as_str() {
+            "C3dBaseMaterial" => Some(o.ptr) == mat,
+            "C3dGroupType" | "C3dTexture" | "CPictTexture" | "C3dCImage" => true,
+            _ => o.id == only,
+        });
+    }
     // A square light that is a member of a boolean group and switched off (word 0x110: 0x10000000 set, the
     // "on" bit 0x100 clear) is a solid in the scene: citydesertdusklanding's Square Light 4 / 5 (0x10000048,
     // rows 12.74 × 0.27 × 12.74) are the flat pads under its domes. gdb ray tree at pixel (20, 200): the ray
@@ -2823,12 +3406,15 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
         // centre (workdata/raytree2.sh), the radius of a C3dSphere with those rows. The body is a second
         // record of the matching primitive class; which classes get one is REBORN_LIGHTBODIES (default
         // "cone"; "cone,sphere" adds sphere lights, "none" drops them).
-        let which = std::env::var("REBORN_LIGHTBODIES").unwrap_or_else(|_| "cone,sphere".to_string());
+        let which = std::env::var("REBORN_LIGHTBODIES").unwrap_or_else(|_| "cone,sphere,cube,pyramid".to_string());
         let mut bodies = Vec::new();
         for o in raw.iter().filter(|o| o.data.len() >= 0x1dc) {
             let class = match o.class.as_str() {
                 "C3dConeLight" if which.contains("cone") => "C3dCone",
                 "C3dSphereLight" if which.contains("sphere") => "C3dSphere",
+                // Real na6 and na7: square spotlights and parallel lights show like the others.
+                "C3dCubeLight" if which.contains("cube") => "C3dCube",
+                "C3dPyramidLight" if which.contains("pyramid") => "C3dPyramid",
                 _ => continue,
             };
             if let Some(le) = record_endian(&o.data) {
@@ -2863,6 +3449,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
     let mut selected_lights: Vec<usize> = Vec::new();
     let mut light_order: Vec<usize> = Vec::new();
     let mut light_blocks: Vec<u32> = Vec::new();
+    let mut light_mats: Vec<Option<crate::matrec::MatRec>> = Vec::new();
     let mut light_tracks: Vec<[Option<(Vec<usize>, bool)>; 3]> = Vec::new();
     let mut cams: Vec<BrCamera> = Vec::new();
     // World centre of every placed object, by runtime pointer (targets of tracking links).
@@ -2918,6 +3505,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
             let le = o.data[0] == 1;
             if let Some(mut t) = crate::btexture::Texture::parse(&o.data, le) {
                 t.name = o.name.clone();
+                t.home = crate::btexture::Home(o.ptr);
                 t.raw = o.data.clone();
                 if crate::envflag::flag("REBORN_SLOTDEBUG") {
                     eprintln!("texture {:#x} {} mapping {:?}", o.ptr, o.name, t.mapping);
@@ -2928,6 +3516,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
     }
     // Picture textures: rle2 images (sized by the file's "imge" headers) and their placements.
     let (images, picts) = picture_textures(&comp, &raw);
+    let pictures = named_pictures(&raw, &images);
     if !images.is_empty() {
         notes.push(format!("{} images, {} picture textures", images.len(), picts.len()));
     }
@@ -2956,10 +3545,26 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
     let materials: Vec<(u32, &RawObject)> =
         raw.iter().filter(|o| o.class == "C3dBaseMaterial").map(|o| (o.id, o)).collect();
     let placed_ids: Vec<u32> = raw.iter().filter(|o| PLACED.contains(&o.class.as_str()) || o.class.starts_with("C3d") && o.class.ends_with("Type")).map(|o| o.id).collect();
-    // An object's material is written just before it (after the previous object).
+    // An object names its material by its address, at 0x118. It is mostly written just before it
+    // too (2268 of 2268 in the sample scenes), but not in preset files: Boolean Lesson #1 has a
+    // leftover material there, and an exported file has all its materials first.
+    // REBORN_MAT_BYPLACE: the one just before it, after the previous object, as before.
+    let material_id = |id: u32| -> Option<u32> {
+        let named = || {
+            let o = raw.iter().find(|o| o.id == id)?;
+            let b: [u8; 4] = o.data.get(0x118..0x11c)?.try_into().ok()?;
+            let at = |p: u32| materials.iter().filter(|(_, m)| p != 0 && m.ptr == p).max_by_key(|(mid, _)| (*mid < id, *mid)).map(|m| m.0);
+            at(u32::from_le_bytes(b)).or_else(|| at(u32::from_be_bytes(b)))
+        };
+        let placed = || {
+            let prev_obj = placed_ids.iter().copied().filter(|&p| p < id).max().unwrap_or(0);
+            materials.iter().rev().find(|(mid, _)| *mid < id && *mid > prev_obj).map(|m| m.0)
+        };
+        if crate::envflag::flag("REBORN_MAT_BYPLACE") { placed() } else { named().or_else(placed) }
+    };
     let material_for = |id: u32| -> Option<BrMaterial> {
-        let prev_obj = placed_ids.iter().copied().filter(|&p| p < id).max().unwrap_or(0);
-        materials.iter().rev().find(|(mid, _)| *mid < id && *mid > prev_obj).and_then(|(_, o)| read_material(&o.data))
+        let m = material_id(id)?;
+        materials.iter().find(|(mid, _)| *mid == m).and_then(|(_, o)| read_material(&o.data))
     };
     let mut matched = 0;
 
@@ -2967,33 +3572,13 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
     let animated = 0;
     let mut directors: Vec<BrCamera> = Vec::new();
     let mut persp_flags: Option<u32> = None;
+    let mut director_flags: Option<u32> = None;
     let mut persp_family: Option<u32> = None;
     for o in &raw {
         match o.class.as_str() {
             "C3dBaseCamera" if o.data.len() >= 0x30c && std::env::var("REBORN_CAMNAME").map_or(o.name.starts_with('*') || o.name == "perspective" || o.name == "director", |n| n == "*" || o.name == n) => {
                 let r = Rec { d: &o.data, le: best_endian(&o.data, camera_score) };
-                let (m, t) = r.placement();
-                // The camera's orientation is M2 (0x17c) alone, with the Cam_eBank track entering as
-                // Rz(−bank): gdb, Bryce's first 20 camera rays in oldcanyon (bank track −0.02, M1 =
-                // Rz(+0.02)) fit a pinhole (residual 7e-7) that lands on an axis-aligned 640/15-pixel
-                // grid of ours only with M2 alone and the bank negated; M2·M1 left a 1.146° roll.
-                // REBORN_CAMM1 keeps M2·M1, REBORN_BANKSIGN=1 the old bank sign.
-                let m = if crate::envflag::flag("REBORN_CAMM1") { m } else { r.mat3(0x17c) };
-                let cam = BrCamera {
-                    ptr: o.ptr,
-                    rec: (m, t),
-                    pos: t,
-                    fwd: m.z_axis.normalize(),
-                    up: m.y_axis.normalize(),
-                    fov: r.f64(0x2d4) as f32,
-                    zoom: (r.f64(0x2fc) as f32, r.f64(0x304) as f32),
-                    pan: (r.f64(0x2ec) as f32, r.f64(0x2f4) as f32),
-                    hi: (!crate::envflag::flag("REBORN_CAMM1")).then(|| {
-                        let (m1, t1, m2, t2) = (r.dmat3(0x11c), r.dvec3(0x164), r.dmat3(0x17c), r.dvec3(0x1c4));
-                        let _ = m1;
-                        crate::scene::CameraHi { pos: m2 * t1 + t2, fwd: m2.z_axis.normalize(), up: m2.y_axis.normalize(), fov: r.f64(0x2d4), zoom: (r.f64(0x2fc), r.f64(0x304)), pan: (r.f64(0x2ec), r.f64(0x2f4)) }
-                    }),
-                };
+                let cam = br_camera(o.ptr, &r);
                 // The live perspective camera's flag word (0x10c) bit 29 is set when the document
                 // was saved in camera view and clear in Director's view (decoded against the view
                 // icon Bryce shows on opening each sample scene).
@@ -3011,6 +3596,8 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                     }
                 }
                 if o.name == "director" {
+                    let b = [o.data[0x10c], o.data[0x10d], o.data[0x10e], o.data[0x10f]];
+                    director_flags.get_or_insert(if r.le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) });
                     directors.push(cam);
                 } else if o.name.starts_with('*') {
                     cams.insert(0, cam);
@@ -3109,6 +3696,14 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                     // 392 itself (eteggs: zeroing that colour in Bryce removes the term). Otherwise it is
                     // ((2·c + B + D + A)·0.2 + colour)·0.5 with runtime colours not decoded yet, so it is
                     // left out unless REBORN_FILLNON8 is set.
+                    let c = r.col(SKY_COLOR);
+                    if c.is_finite() {
+                        sky.cloud_c280 = c;
+                    }
+                    let c = r.col(SKY_DEFAULT_COLOR);
+                    if c.is_finite() {
+                        sky.plain = c;
+                    }
                     if flags & 0x100 != 0 && !crate::envflag::flag("REBORN_NOFILL") {
                         let c = r.col(392);
                         if c.is_finite() {
@@ -3361,10 +3956,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                     };
                     {
                         let [p, q, sc] = tr;
-                        let material = {
-                            let prev_obj = placed_ids.iter().copied().filter(|&pp| pp < o.id).max().unwrap_or(0);
-                            materials.iter().rev().find(|(mid, _)| *mid < o.id && *mid > prev_obj).and_then(|(mid, _)| mat_saves.get(mid).cloned())
-                        };
+                        let material = material_id(o.id).and_then(|mid| mat_saves.get(&mid).cloned());
                         SaveInfo { record: comp.block_range(o.id).map_or(0, |r| r.0), block: o.id, le, m1, t1, k, position: p, orient: q, scale: sc, material, group, loaded: None }
                     }
                 });
@@ -3557,21 +4149,24 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                 };
                 centres.insert(o.ptr, x.origin);
                 centres64.insert(o.ptr, x.hi.map_or(x.origin.as_dvec3(), |h| h.1));
-                let ob = Object { csg, name: o.name.clone(), shape, material, xform: Some(x), light_box: square_solids.contains(&o.ptr), wire: family_colour(&o.data, le) };
+                let mut ob = Object { csg, name: o.name.clone(), shape, material, xform: Some(x), light_box: square_solids.contains(&o.ptr), unrendered: false, wire: family_colour(&o.data, le) };
                 // Hidden (the rule above): kept for the wireframe only, which still draws it.
                 // REBORN_WIRE_NOHIDDEN drops it altogether, as before.
                 let hidden = {
                     let r = Rec { d: &o.data, le };
-                    r.u32(0x110) & 0x19 == 0x01 && r.u32(0x10c) & 0x20 != 0 && r.u32(0x10c) & 0xf7ff_ff00 == 0
+                    // The tick sets that bit alone: real duck's Mesh 2 saved Hidden has 0x10c = 0x41 and
+                    // 0x110 = 1, 3 with Locked (real/au1, au4). REBORN_HIDDEN_BIT20: with 0x20, as before.
+                    r.u32(0x110) & 0x19 == 0x01 && (!crate::envflag::flag("REBORN_HIDDEN_BIT20") || (r.u32(0x10c) & 0x20 != 0 && r.u32(0x10c) & 0xf7ff_ff00 == 0))
                 } && !crate::envflag::flag("REBORN_SHOWHIDDEN");
-                if hidden {
+                ob.unrendered = hidden;
+                if hidden && crate::envflag::flag("REBORN_HIDDEN_WIREONLY") {
                     *skipped.entry(format!("{c} (hidden)")).or_default() += 1;
                     wire_only_ptrs.push(o.ptr);
                     wire_only.push(ob);
                     continue;
                 }
                 // A light's body (see the 0x200 rule above) renders, but the wireframe shows the light.
-                if body_ptrs.contains(&o.ptr) && (o.class == "C3dCone" || o.class == "C3dSphere") {
+                if body_ptrs.contains(&o.ptr) && matches!(o.class.as_str(), "C3dCone" | "C3dSphere" | "C3dCube" | "C3dPyramid") {
                     body_item.insert(o.ptr, objects.len());
                     light_volumes.push(objects.len());
                 }
@@ -3646,7 +4241,12 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                             let textured = m.flags & 0x40 != 0 && (!matches!(mat.texture, crate::material::Texture::Solid(_)) || mat.colour_mix.is_some());
                             if textured && !crate::envflag::flag("REBORN_NOLIGHTTEX") {
                                 let mwk = mw * 2.0;
-                                mat.place_textures(mwk, centre, Vec3::splat(-0.5), Vec3::splat(0.5), crate::material::ParamShape::Sphere);
+                                let kind = match o.class.as_str() {
+                                    "C3dSphereLight" => crate::scene::LightKind::Radial,
+                                    "C3dConeLight" => crate::scene::LightKind::Spot,
+                                    _ => crate::scene::LightKind::Parallel,
+                                };
+                                mat.place_textures(mwk, centre, Vec3::splat(-0.5), Vec3::splat(0.5), kind.param_shape());
                                 light_mat = Some(std::sync::Arc::new(mat));
                             } else {
                                 color *= m.diffuse_c;
@@ -3698,17 +4298,30 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                         // marches (0x5e9f20, >2000 calls in movingsmoker and pendulum). movingsmoker shows no
                         // beam because its sun (flag 0x100, colour black) zeroes the colour product (gdb,
                         // workdata/beamlight.sh). REBORN_NOLIGHTBEAMS skips them.
-                        let beam_obj = (o.class == "C3dSphereLight" || o.class == "C3dConeLight")
+                        // Square ones too (real/na6 s13, na7 s13). REBORN_NOSQUAREBEAM: none, as before.
+                        let square_beam = (o.class == "C3dPyramidLight" || o.class == "C3dCubeLight") && !crate::envflag::flag("REBORN_NOSQUAREBEAM");
+                        let beam_obj = (o.class == "C3dSphereLight" || o.class == "C3dConeLight" || square_beam)
                             .then(|| material_for(o.id)).flatten()
                             .filter(|bm| bm.flags & 0x400 != 0 && bm.flags & 0x100 == 0 && !crate::envflag::flag("REBORN_NOLIGHTBEAMS"))
+                            // Only while the light shows itself: its material keeps the flags when the look
+                            // is switched off again (real/nb6 s17, na3's save). REBORN_BEAMS_UNSHOWN: always, as before.
+                            .filter(|_| flags & 0x200 != 0 || crate::envflag::flag("REBORN_BEAMS_UNSHOWN"))
                             .and_then(|bm| {
-                                let mwk = mw * 2.0;
+                                // A square light's record is its whole cube, a round one's half its size.
+                                let mwk = if square_beam { mw } else { mw * 2.0 };
                                 if crate::envflag::flag("REBORN_LIGHTDEBUG") {
                                     eprintln!("beam volume {} centre {centre:.3} axes {:.3} {:.3} {:.3}", o.name, (mwk * Vec3::X).length(), (mwk * Vec3::Y).length(), (mwk * Vec3::Z).length());
                                 }
                                 let x = crate::scene::Xform::from_world(mwk, centre)?;
+                                // It ends with the light's own shape unless that is Infinite (0x53bc62,
+                                // 0x546450, 0x58d9f8; real/na5 to na7 s13). REBORN_BEAMS_ENDLESS: never, as before.
+                                let endless = flags & 0x2000 != 0 || crate::envflag::flag("REBORN_BEAMS_ENDLESS");
                                 let mut mat = bm.to_material(&textures, perm.as_ref(), &picts);
-                                let (shape, ps) = if o.class == "C3dSphereLight" {
+                                let (shape, ps) = if o.class == "C3dCubeLight" {
+                                    (Shape::Cube { min: Vec3::new(-0.5, if endless { -200.0 } else { -0.5 }, -0.5), max: Vec3::splat(0.5) }, crate::material::ParamShape::Cube)
+                                } else if o.class == "C3dPyramidLight" {
+                                    (Shape::Mesh(std::sync::Arc::new(crate::mesh::pyramid(0.25))), crate::material::ParamShape::Other)
+                                } else if o.class == "C3dSphereLight" {
                                     (Shape::Sphere { center: Vec3::ZERO, radius: 0.5 }, crate::material::ParamShape::Sphere)
                                 } else {
                                     (Shape::Cone, crate::material::ParamShape::Cone)
@@ -3719,7 +4332,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                                 // light-local (2.08, −3.53, 0.90), radius 2.27 = (1 − y)/2. Built as the same cone
                                 // scaled 64× about its apex; `unit` keeps the march in Bryce's local units.
                                 // REBORN_SHORTBEAM keeps the object's own cone.
-                                let x = if o.class == "C3dConeLight" && !crate::envflag::flag("REBORN_SHORTBEAM") {
+                                let x = if (o.class == "C3dConeLight" || o.class == "C3dPyramidLight") && endless && !crate::envflag::flag("REBORN_SHORTBEAM") {
                                     // Long enough for the march's own limit of 200 local units from the ray's
                                     // start (0x62ca88; opacity fades from 100 on): gdb, lightcompleted pixel
                                     // (549, 134) (workdata/diskvol.sh, vsamples.sh): the ray reflected off the
@@ -3736,7 +4349,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                                 } else {
                                     x
                                 };
-                                Some(Object { csg: None, name: o.name.clone(), shape, material: mat, xform: Some(x), light_box: false, wire: None })
+                                Some(Object { csg: None, name: o.name.clone(), shape, material: mat, xform: Some(x), light_box: false, unrendered: false, wire: None })
                             });
                         let visible = if beam_obj.is_some() { None } else { visible };
                         let beam_item = beam_obj.is_some().then_some(objects.len());
@@ -3766,6 +4379,9 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                         if selected_bit(&o.data) == Some(true) {
                             selected_lights.push(lights.len());
                         }
+                        // At 836 and 840 (memory 0xb64, 0xb68; real/na7's save). REBORN_EDGE840: four
+                        // bytes on, as before.
+                        let edge_at = if crate::envflag::flag("REBORN_EDGE840") { [840, 844] } else { [836, 840] };
                         let no_shadow = flags & 0x800 != 0 && !crate::envflag::flag("REBORN_LIGHT800SHADOW");
                         if let Some(v) = beam_item {
                             light_slots.push((lights.len(), v));
@@ -3773,6 +4389,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                         light_ptrs.push(o.ptr);
                         light_order.push(objects.len());
                         light_blocks.push(o.id);
+                        light_mats.push(material_for(o.id).and_then(|bm| bm.to_material(&textures, perm.as_ref(), &picts).rec.map(|r| (*r).clone())));
                         light_tracks.push(obj_tracks.get(&o.id).cloned().unwrap_or([None, None, None]));
                         lights.push(crate::scene::Light { moved: None, relit: false, name: o.name.clone(), off, no_shadow, position, color, intensity, cone, parallel, softness, falloff, gel: None, visible, apex: apex_w, mat: light_mat, mat_frame: (mw, centre), wire: family_colour(&o.data, le),
                             // Every light is drawn: gdb at 0x5d322b on real statue (segprobe.sh) has both of
@@ -3782,7 +4399,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                             // hides lights with bit 4 of word 0x110, the old rule.
                             wire_hidden: r.u32(0x110) & 0x4 != 0 && crate::envflag::flag("REBORN_WIRE_LIGHTHIDE4"),
                             kind: match o.class.as_str() { "C3dSphereLight" => crate::scene::LightKind::Radial, "C3dCubeLight" => crate::scene::LightKind::Parallel, "C3dPyramidLight" => crate::scene::LightKind::SquareSpot, _ => crate::scene::LightKind::Spot },
-                            edge: if o.class == "C3dCubeLight" && o.data.len() >= 848 { [r.f32(840), r.f32(844)].map(|v| if v.is_finite() && (0.0..100.0).contains(&v) { v } else { 0.0 }) } else { [0.0; 2] } });
+                            edge: if (o.class == "C3dCubeLight" || o.class == "C3dPyramidLight" && !crate::envflag::flag("REBORN_SQBEAM_HARD")) && o.data.len() >= 848 { edge_at.map(|o| r.f32(o)).map(|v| if v.is_finite() && (0.0..100.0).contains(&v) { v } else { 0.0 }) } else { [0.0; 2] } });
                     } else {
                         // A light without a usable intensity is still a light object to Fit in View
                         // (citydesertdusklanding's Square Light 6, intensity 0; real fitprobe7.sh counts its box).
@@ -3817,7 +4434,15 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
     // Heuristic (the stored view mode is not decoded yet): a live camera below the ground plane
     // means the document was saved in Director's view (camerascenecompleted).
     let factory = |c: &BrCamera| (c.pos - Vec3::new(-10.0, 3.0, 10.0)).length() < 1e-3 || c.pos.y < 0.0;
-    let director_view = persp_flags.is_some_and(|f| f & 0x2000_0000 == 0) && !crate::envflag::flag("REBORN_NOVIEWFLAG");
+    // The same bit is on the "top" camera of a file saved in the Top view (real/cmtv, cmtp), with
+    // the camera's off. REBORN_NOSIDEVIEW: that opens as Director's View, as before.
+    let side_ptrs: [Option<u32>; 6] = ["top", "right", "front", "left", "back", "bottom"].map(|n| raw.iter().find(|o| o.class == "C3dBaseCamera" && o.data.len() >= 0x30c && o.name == n).map(|o| o.ptr));
+    let saved_side = side_ptrs.iter().position(|p| {
+        let Some(o) = p.and_then(|p| raw.iter().find(|o| o.ptr == p && o.class == "C3dBaseCamera")) else { return false };
+        let b: [u8; 4] = o.data[0x10c..0x110].try_into().unwrap();
+        (if best_endian(&o.data, camera_score) { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }) & 0x2000_0000 != 0
+    }).filter(|_| persp_flags.is_some_and(|f| f & 0x2000_0000 == 0) && !crate::envflag::flag("REBORN_NOSIDEVIEW"));
+    let director_view = saved_side.is_none() && persp_flags.is_some_and(|f| f & 0x2000_0000 == 0) && !crate::envflag::flag("REBORN_NOVIEWFLAG");
     if director_view && !directors.is_empty() {
         notes.push("document saved in Director's view".into());
     }
@@ -4096,6 +4721,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                 zoom,
                 pan,
                 ortho: None,
+                pivot: c.to_pivot.map(|p| c.pos + p),
                 // Only where the pose above is just the rounding of the record's doubles (no link, path
                 // or tracking moved the camera) and none of the framing overrides is in force.
                 hi: c.hi.map(|mut h| {
@@ -4126,11 +4752,20 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
         let r = Rec { d: &o.data, le: best_endian(&o.data, camera_score) };
         let (_, t) = r.placement();
         let m = r.mat3(0x17c);
-        let c = BrCamera { ptr: o.ptr, rec: (m, t), pos: t, fwd: m.z_axis.normalize(), up: m.y_axis.normalize(), fov: r.f64(0x2d4) as f32, zoom: (r.f64(0x2fc) as f32, r.f64(0x304) as f32), pan: (r.f64(0x2ec) as f32, r.f64(0x2f4) as f32), hi: None };
+        let c = BrCamera { ptr: o.ptr, rec: (m, t), pos: t, fwd: m.z_axis.normalize(), up: m.y_axis.normalize(), fov: r.f64(0x2d4) as f32, zoom: (r.f64(0x2fc) as f32, r.f64(0x304) as f32), pan: (r.f64(0x2ec) as f32, r.f64(0x2f4) as f32), hi: None, to_pivot: None };
         if crate::envflag::flag("REBORN_CAMDEBUG") {
             eprintln!("viewcam {n} at {:?} fwd {:?} up {:?} fov {} zoom {:?} pan {:?}", c.pos, c.fwd, c.up, c.fov, c.zoom, c.pan);
         }
         (c.pos.is_finite() && c.fwd.is_finite() && c.fov.is_finite() && c.fov > 1e-4).then(|| build(&c))
+    }).collect();
+    // The control palette's camera memories: the first camera of each name, held when its word
+    // 0x110 has 0x80000 (0x424aa6..0x424b1e).
+    let view_dots: Vec<Option<ViewDot>> = (0..8).map(|k| {
+        let n = format!("dot{k}");
+        let o = raw.iter().find(|o| o.class == "C3dBaseCamera" && o.data.len() >= 0x30c && o.name == n)?;
+        let r = Rec { d: &o.data, le: best_endian(&o.data, camera_score) };
+        let c = br_camera(o.ptr, &r);
+        (r.u32(0x110) & 0x80000 != 0 && usable(&&c)).then(|| ViewDot { kind: 0, cam: build(&c), flags: r.u32(0x10c), checks: crate::camsave::checks_of(&o.data) })
     }).collect();
     let camera = match cams.get(pick).or(cams.first()) {
         Some(c) if usable(&c) => {
@@ -4334,6 +4969,10 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
             }
         }
     }
+    let sky_pal = {
+        let rec = |c: &str| raw.iter().find(|o| o.class == c);
+        rec("C3dBaseSky").zip(rec("C3dSunLight")).and_then(|(s, u)| crate::skyrec::Pal::of(&s.data, &u.data))
+    };
     let sky_widgets = widget_sky.filter(|_| crate::skywidgets::enabled()).map(|(level, amp, freq)| {
         let (sun_vector, sun_color) = widget_sun.unwrap_or(([0.0, 1.0, 0.0], [1.0; 3]));
         crate::skywidgets::SkyWidgetInputs {
@@ -4353,6 +4992,10 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
     // lighttut: 0.918 of our box pixels lie within a pixel of a real-only line, 0.694 with every
     // member's tight outline bounds, REBORN_GROUPBOX_TIGHT). REBORN_WIRE_NOGROUPBOX: none.
     let mut group_boxes = 0;
+    // Only group records group: an object linked to another is picked by itself.
+    // REBORN_CHAIN_LINKS: whatever something hangs on counted as its group, as before.
+    let group_ptrs: std::collections::HashSet<u32> = raw.iter().filter(|o| o.class == "C3dGroupType").map(|o| o.ptr).collect();
+    let in_chain = |g: u32| group_ptrs.contains(&g) || crate::envflag::flag("REBORN_CHAIN_LINKS");
     let mut group_ticks: Vec<bool> = Vec::new();
     let mut box_tops: Vec<u32> = Vec::new();
     let mut box_chains: Vec<Vec<u32>> = Vec::new();
@@ -4366,6 +5009,25 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
         // 3's grown by 1.020 on each axis, Group 1's the cones' by 1.019-1.020.
         // REBORN_GROUPBOX_FLAT: every member at once, unpadded, as before.
         let nested = !crate::envflag::flag("REBORN_GROUPBOX_FLAT");
+        // A path in a group counts by the box its record keeps (+0x28c, +0x2a4), as when it is
+        // selected; one without such a box by the points of its curve (real/rd4 s2).
+        // REBORN_GROUPBOX_NOPATHS: not at all, as before.
+        let mut cone_pts = cone_pts.clone();
+        if !crate::envflag::flag("REBORN_GROUPBOX_NOPATHS") {
+            cone_pts.extend(path_nodes.iter().filter(|(_, n)| !n.is_empty()).map(|(p, nodes)| {
+                if let Some(o) = raw.iter().find(|o| o.ptr == *p) {
+                    let r = Rec { d: &o.data, le: record_le(&o.class, &o.data) };
+                    let (pm, pt) = r.placement();
+                    let (m, t) = groups.to_world(o.ptr, pm, pt);
+                    let (lo, hi) = (r.vec3(0x28c), r.vec3(0x2a4));
+                    if lo.x <= hi.x && lo.is_finite() && hi.is_finite() {
+                        return (*p, (0..8).map(|c| m * Vec3::new(if c & 1 == 0 { lo.x } else { hi.x }, if c & 2 == 0 { lo.y } else { hi.y }, if c & 4 == 0 { lo.z } else { hi.z }) + t).collect());
+                    }
+                }
+                let steps = path_steps(nodes.len());
+                (*p, (0..=steps).map(|k| path_eval(nodes, (nodes.len() - 1) as f64 * k as f64 / steps as f64)).collect())
+            }));
+        }
         let mesh_boxes: HashMap<u32, (Vec3, Vec3)> = if crate::envflag::flag("REBORN_GROUPBOX_MESHVERTS") { HashMap::new() } else { raw.iter().filter_map(|o| Some((o.ptr, mesh_record_box(o)?))).collect() };
         let gframes: HashMap<u32, (Mat3, Vec3)> = raw
             .iter()
@@ -4375,6 +5037,16 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                 (o.ptr, groups.to_world(o.ptr, m, t))
             })
             .filter(|(_, (m, t))| m.is_finite() && t.is_finite() && m.determinant().abs() >= 1e-12)
+            .collect();
+        // REBORN_GROUPBOX_NOORIGIN: the origin handle shown makes no difference, as before.
+        let origin_groups: std::collections::HashSet<u32> = raw
+            .iter()
+            .filter(|o| o.class == "C3dGroupType" && o.data.len() >= 0x1e4 && !crate::envflag::flag("REBORN_GROUPBOX_NOORIGIN"))
+            .filter(|o| {
+                let b: [u8; 4] = o.data[0x10c..0x110].try_into().unwrap();
+                (if record_le(&o.class, &o.data) { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }) & 0x1000 != 0
+            })
+            .map(|o| o.ptr)
             .collect();
         for o in raw.iter().filter(|o| o.class == "C3dGroupType" && o.data.len() >= 0x1e4 && !unlisted(o)) {
             let le = record_le(&o.class, &o.data);
@@ -4386,7 +5058,7 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
             let inv = gm.inverse();
             let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
             if nested {
-                match nested_box(if crate::envflag::flag("REBORN_GROUPBOX_LIGHTVOL") { &[] } else { &cone_pts }, &mesh_boxes, o.ptr, &gframes, &objects, &object_ptrs, &groups.parent, 0) {
+                match nested_box(&origin_groups, if crate::envflag::flag("REBORN_GROUPBOX_LIGHTVOL") { &[] } else { &cone_pts }, &mesh_boxes, o.ptr, &gframes, &objects, &object_ptrs, &groups.parent, 0) {
                     Some((a, b)) => (lo, hi) = (a, b),
                     None => continue,
                 }
@@ -4420,24 +5092,29 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
             }
             let size = (hi - lo).max(Vec3::splat(1e-6));
             if let Some(x) = Xform::from_world(gm * Mat3::from_diagonal(size), gt + gm * ((lo + hi) * 0.5)) {
-                let mut top = o.ptr;
+                let (mut top, mut q) = (o.ptr, o.ptr);
                 for _ in 0..64 {
-                    let Some(&g) = groups.parent.get(&top) else { break };
-                    top = g;
+                    let Some(&g) = groups.parent.get(&q) else { break };
+                    if in_chain(g) {
+                        top = g;
+                    }
+                    q = g;
                 }
                 box_tops.push(top);
                 let mut chain = vec![o.ptr];
                 let mut p = o.ptr;
                 for _ in 0..64 {
                     let Some(&g) = groups.parent.get(&p) else { break };
-                    chain.push(g);
+                    if in_chain(g) {
+                        chain.push(g);
+                    }
                     p = g;
                 }
                 chain.reverse();
                 box_chains.push(chain);
                 group_ticks.push(group_has_ticks(o.ptr, &raw, &groups.parent, 0));
                 box_ptrs.push(o.ptr);
-                boxes.push(Object { csg: None, name: o.name.clone(), shape: Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) }, material: crate::material::Material::matte(Vec3::splat(0.5)), xform: Some(x), light_box: false, wire: family_colour(&o.data, le) });
+                boxes.push(Object { csg: None, name: o.name.clone(), shape: Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) }, material: crate::material::Material::matte(Vec3::splat(0.5)), xform: Some(x), light_box: false, unrendered: false, wire: family_colour(&o.data, le) });
             }
         }
         group_boxes = boxes.len();
@@ -4520,7 +5197,9 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
                 let (mut p, mut top) = (ptr, None);
                 for _ in 0..64 {
                     let Some(&g) = groups.parent.get(&p) else { break };
-                    top = Some(g);
+                    if in_chain(g) {
+                        top = Some(g);
+                    }
                     p = g;
                 }
                 match top {
@@ -4532,6 +5211,36 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
     };
     let camera_lights: Vec<usize> = light_ptrs.iter().enumerate().filter(|(_, p)| groups.parent.get(p).is_some_and(|q| cams.iter().any(|c| c.ptr == *q))).map(|(k, _)| k).collect();
     let link_parent: Vec<Option<usize>> = object_ptrs.iter().map(|ptr| groups.parent.get(ptr).and_then(|p| object_ptrs.iter().position(|q| q == p))).collect();
+    let camera_ptr = (!in_director).then(|| cams.get(pick).or(cams.first()).map(|c| c.ptr)).flatten();
+    let view_ptrs = {
+        let (shown, other) = (cams.get(pick).or(cams.first()).map(|c| c.ptr), other_idx.and_then(|k| cams.get(k)).map(|c| c.ptr));
+        if in_director { [other, shown] } else { [shown, other] }
+    };
+    let camera_checks = view_ptrs.map(|p| p.and_then(|p| raw.iter().find(|o| o.ptr == p && o.class == "C3dBaseCamera")).map_or_else(Default::default, |o| crate::camsave::checks_of(&o.data)));
+    let camera_selected = view_ptrs[0].and_then(|p| raw.iter().find(|o| o.ptr == p && o.class == "C3dBaseCamera")).is_some_and(|o| crate::camsave::selected(&o.data));
+    let link_names: HashMap<u32, String> = raw.iter().filter(|o| o.class.starts_with("C3d") && !o.class.contains("List") && (o.class == "C3dGroupType" || o.class == "C3dPath" || o.class == "C3dBaseCamera")).map(|o| (o.ptr, o.name.clone())).collect();
+    let link_of = |ptr: u32| {
+        use crate::links::Link;
+        let to = |p: Option<u32>| match p {
+            None => Link::None,
+            Some(p) if camera_ptr == Some(p) => Link::Camera,
+            Some(p) => match (object_ptrs.iter().position(|q| *q == p), light_ptrs.iter().position(|q| *q == p)) {
+                (_, Some(k)) => Link::Light(k),
+                (Some(i), _) => Link::Obj(i),
+                _ if link_names.contains_key(&p) => Link::File(p),
+                _ => Link::None,
+            },
+        };
+        crate::links::ObjLink {
+            word: raw.iter().find(|o| o.ptr == ptr && o.class.starts_with("C3d") && !o.class.contains("List")).and_then(|o| crate::links::word(&o.data, 0, record_endian(&o.data)?)).unwrap_or(crate::links::SHOW_SELECTED | crate::links::AXIS_Z),
+            parent: to(groups.parent.get(&ptr).copied()),
+            track: to(track_links.iter().find(|(a, _)| *a == ptr).map(|(_, b)| *b)),
+            play: raw.iter().find(|o| o.ptr == ptr && o.class.starts_with("C3d") && !o.class.contains("List")).and_then(|o| PLAY_MODES.with(|m| m.borrow().get(&o.id).copied())).unwrap_or(0),
+        }
+    };
+    let links: Vec<_> = object_ptrs.iter().map(|p| link_of(*p)).collect();
+    let light_links: Vec<_> = light_ptrs.iter().map(|p| link_of(*p)).collect();
+    let camera_link = camera_ptr.map(link_of).unwrap_or_default();
     // Groups saved selected: their members open selected (real/gsel).
     let sel_groups: Vec<u32> = if crate::envflag::flag("REBORN_NOGROUPSEL") { Vec::new() } else { raw.iter().filter(|o| o.class == "C3dGroupType" && group_selected_bit(&o.data) == Some(true)).map(|o| o.ptr).collect() };
     let chains_of = |ptr: u32| {
@@ -4545,21 +5254,33 @@ fn import_at_inner(bytes: Vec<u8>, at: Option<f64>, allow_last: bool) -> Result<
     };
     let selected: Vec<usize> = object_ptrs.iter().enumerate().filter(|(_, p)| raw.iter().find(|o| o.ptr == **p).and_then(|o| selected_bit(&o.data)) == Some(true) || chains_of(**p).iter().any(|g| sel_groups.contains(g))).map(|(k, _)| k).collect();
     let locked: Vec<usize> = object_ptrs.iter().enumerate().filter(|(_, p)| raw.iter().find(|o| o.ptr == **p).and_then(|o| locked_bit(&o.data)) == Some(true)).map(|(k, _)| k).collect();
-    let object_chains: Vec<Vec<u32>> = object_ptrs
-        .iter()
-        .map(|&ptr| {
+    let chain_of = |ptr: u32| {
             let (mut chain, mut p) = (Vec::new(), ptr);
             for _ in 0..64 {
                 let Some(&g) = groups.parent.get(&p) else { break };
-                chain.push(g);
+                if in_chain(g) {
+                    chain.push(g);
+                }
                 p = g;
             }
             chain.reverse();
             chain
-        })
-        .collect();
+        };
+    let object_chains: Vec<Vec<u32>> = object_ptrs.iter().map(|&p| chain_of(p)).collect();
+    let path_chains: HashMap<u32, Vec<u32>> = path_nodes.keys().map(|&p| (p, chain_of(p))).collect();
+    let light_chains: HashMap<u32, Vec<u32>> = raw.iter().filter(|o| light_blocks.contains(&o.id)).map(|o| (o.id, chain_of(o.ptr))).collect();
     let box_groups: Vec<u32> = box_tops.iter().map(|t| tops.iter().position(|x| x == t).map_or(0, |k| k as u32 + 1)).collect();
-    Ok(Import { scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, render_opts: comp.render_opts(), jitter_grid: comp.sample_word() == 2, csg_sub, wire_only, group_boxes, group_ticks, light_volumes, light_fit, wire_order, light_slots, light_made, saved_time: None, render_poses: Vec::new(), origin_lines }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, in_director, camera_flags: persp_flags, camera_family: persp_family, camera_hidden: persp_flags.is_some_and(|f| f & 0x14 != 0) && !crate::envflag::flag("REBORN_CAMSHOWN"), path_lines: { let mut seen = std::collections::HashSet::new(); raw.iter().filter(|o| seen.insert(o.ptr) || crate::envflag::flag("REBORN_PATHDUP")).filter(|o| !unlisted(o) || crate::envflag::flag("REBORN_PATHUNLISTED")).filter_map(|o| { let nodes = path_nodes.get(&o.ptr)?; let steps = path_steps(nodes.len()); Some(crate::wire::PathLine { node_pos: nodes.iter().map(|n| n.p).collect(), name: o.name.clone(), points: (0..=steps).map(|k| path_eval(nodes, (nodes.len() - 1) as f64 * k as f64 / steps as f64)).collect(), nodes: nodes.len(), colour: family_colour(&o.data, record_le(&o.class, &o.data)), material: crate::wire::PathMaterial(material_for(o.id).map(|bm| Arc::new(bm.to_material(&textures, perm.as_ref(), &picts)))), rendered: o.data.get(0x110..0x114).is_some_and(|b| { let b: [u8; 4] = b.try_into().unwrap(); let v = if record_le(&o.class, &o.data) { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }; v & 0x0040_0000 == 0 }), moved: glam::Vec3::ZERO, id: o.id, ptr: o.ptr, selected: selected_bit(&o.data) == Some(true), tcb: nodes.iter().map(|n| n.tcb).collect(), to_local: { let r = Rec { d: &o.data, le: record_le(&o.class, &o.data) }; let (pm, pt) = r.placement(); groups.to_world(o.ptr, pm, pt).0.inverse() }, node_moved: Vec::new(), node_local: { let r = Rec { d: &o.data, le: record_le(&o.class, &o.data) }; (0..nodes.len()).map(|k| r.vec3(0x2bc + 0x64 * k)).collect() }, stored_box: { let r = Rec { d: &o.data, le: record_le(&o.class, &o.data) }; let (pm, pt) = r.placement(); let (m, t) = groups.to_world(o.ptr, pm, pt); let (lo, hi) = (r.vec3(0x28c), r.vec3(0x2a4)); (lo.x <= hi.x && lo.is_finite() && hi.is_finite()).then(|| std::array::from_fn(|c| m * glam::Vec3::new(if c & 1 == 0 { lo.x } else { hi.x }, if c & 2 == 0 { lo.y } else { hi.y }, if c & 4 == 0 { lo.z } else { hi.z }) + t)) } }) }).collect() }, other_camera, view_cameras, sky_chips, info, sky_widgets, object_groups, box_groups, object_chains, box_chains, group_names: raw.iter().filter(|o| o.class == "C3dGroupType").map(|o| (o.ptr, o.name.clone())).collect(), selected, selected_lights, light_order, light_blocks, light_tracks, locked, link_parent, camera_lights, key_times: KEY_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())), track_times: TRACK_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())) })
+    for (k, p) in &mut origin_lines {
+        if let Some(x) = objects.get(*k).and_then(|o| o.xform) {
+            *p = x.to_local * (*p - x.origin);
+        }
+    }
+    let ticked = |bit: u32| -> Vec<usize> {
+        let of = |p: &u32| raw.iter().find(|o| o.ptr == *p).and_then(|o| Some(Rec { d: &o.data, le: record_endian(&o.data)? }.u32(0x10c)));
+        object_ptrs.iter().enumerate().filter(|(_, p)| of(p).is_some_and(|v| v & bit != 0)).map(|(k, _)| k).collect()
+    };
+    let (boxed, origin_shown) = (ticked(8), ticked(0x1000));
+    Ok(Import { pictures, view_dots, boxed, origin_shown, scene: Scene { objects, sky, camera, lights, screen_render: comp.screen_render(), sample_corner: comp.sample_word() == 1, render_opts: comp.render_opts(), jitter_grid: comp.sample_word() == 2, csg_sub, wire_only, group_boxes, group_ticks, light_volumes, light_fit, wire_order, light_slots, light_made, saved_time: None, render_poses: Vec::new(), box_poses: Vec::new(), origin_lines }, notes, sources, sky_save, anim, doc_size: comp.doc_size(), camera_tracks, camera_fov: CAM_FOV.with(|c| c.get()).filter(|v| *v > 1e-3 && *v < 3.2).map(|v| v.to_degrees() as f32), in_director, saved_side, side_ptrs, camera_checks, camera_selected, camera_flags: persp_flags, director_flags, camera_family: persp_family, camera_hidden: persp_flags.is_some_and(|f| f & 0x14 != 0) && !crate::envflag::flag("REBORN_CAMSHOWN"), path_lines: { let mut seen = std::collections::HashSet::new(); raw.iter().filter(|o| seen.insert(o.ptr) || crate::envflag::flag("REBORN_PATHDUP")).filter(|o| !unlisted(o) || crate::envflag::flag("REBORN_PATHUNLISTED")).filter_map(|o| { let nodes = path_nodes.get(&o.ptr)?; let steps = path_steps(nodes.len()); Some(crate::wire::PathLine { shift: Vec3::ZERO, node_pos: nodes.iter().map(|n| n.p).collect(), name: o.name.clone(), points: (0..=steps).map(|k| path_eval(nodes, (nodes.len() - 1) as f64 * k as f64 / steps as f64)).collect(), nodes: nodes.len(), colour: family_colour(&o.data, record_le(&o.class, &o.data)), material: crate::wire::PathMaterial(material_for(o.id).map(|bm| Arc::new(bm.to_material(&textures, perm.as_ref(), &picts)))), rendered: o.data.get(0x110..0x114).is_some_and(|b| { let b: [u8; 4] = b.try_into().unwrap(); let v = if record_le(&o.class, &o.data) { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }; v & 0x0040_0000 == 0 }), moved: glam::Vec3::ZERO, id: o.id, ptr: o.ptr, selected: selected_bit(&o.data) == Some(true), tcb: nodes.iter().map(|n| n.tcb).collect(), to_local: { let r = Rec { d: &o.data, le: record_le(&o.class, &o.data) }; let (pm, pt) = r.placement(); groups.to_world(o.ptr, pm, pt).0.inverse() }, node_moved: Vec::new(), node_local: { let r = Rec { d: &o.data, le: record_le(&o.class, &o.data) }; (0..nodes.len()).map(|k| r.vec3(0x2bc + 0x64 * k)).collect() }, stored_box: { let r = Rec { d: &o.data, le: record_le(&o.class, &o.data) }; let (pm, pt) = r.placement(); let (m, t) = groups.to_world(o.ptr, pm, pt); let (lo, hi) = (r.vec3(0x28c), r.vec3(0x2a4)); (lo.x <= hi.x && lo.is_finite() && hi.is_finite()).then(|| std::array::from_fn(|c| m * glam::Vec3::new(if c & 1 == 0 { lo.x } else { hi.x }, if c & 2 == 0 { lo.y } else { hi.y }, if c & 4 == 0 { lo.z } else { hi.z }) + t)) } }) }).collect() }, other_camera, view_cameras, sky_chips, info, sky_widgets, sky_pal, object_groups, box_groups, object_chains, path_chains, light_chains, box_chains, group_names: raw.iter().filter(|o| o.class == "C3dGroupType").map(|o| (o.ptr, o.name.clone())).collect(), group_hung: raw.iter().filter(|o| o.class == "C3dGroupType" && groups.parent.get(&o.ptr).is_some_and(|p| !raw.iter().any(|q| q.ptr == *p && q.class == "C3dGroupType"))).map(|o| o.ptr).collect(), group_on: raw.iter().filter(|o| o.class == "C3dGroupType").filter_map(|o| { let p = groups.parent.get(&o.ptr)?; let on = raw.iter().find(|q| q.ptr == *p && q.class != "C3dGroupType")?; Some((o.ptr, (on.id, crate::links::word(&o.data, 0, record_le(&o.class, &o.data))?))) }).collect(), group_blocks: raw.iter().filter(|o| o.class == "C3dGroupType").map(|o| (o.ptr, o.id)).collect(), group_words: raw.iter().filter(|o| o.class == "C3dGroupType").filter_map(|o| { let r = Rec { d: &o.data, le: record_le(&o.class, &o.data) }; (o.data.len() >= 0x114).then(|| (o.ptr, [r.u32(0x10c), r.u32(0x110)])) }).collect(), selected, selected_lights, light_order, light_blocks, light_mats, light_tracks, locked, link_parent, links, light_links, camera_link, view_ptrs, camera_ptr, link_names, camera_lights, on_path: object_ptrs.iter().enumerate().filter(|(_, p)| path_s.contains_key(p) && groups.parent.get(p).is_some_and(|q| path_nodes.contains_key(q))).map(|(i, _)| i).collect(), key_times: KEY_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())), track_times: TRACK_TIMES.with(|m| std::mem::take(&mut *m.borrow_mut())) })
 }
 
 /// Terrain record: 900-byte header then an N×N grid of 16-bit heights.
@@ -4716,6 +5437,9 @@ struct Groups {
     xform64: HashMap<u32, (glam::DMat3, glam::DVec3)>,
     /// Parents that ride a motion path: their world position there (see `import`).
     on_path: HashMap<u32, Vec3>,
+    /// Options words (0x10c) of the records that do not take everything from their parent
+    /// (`links::passed_on`). REBORN_NOPROPAGATE: everything is passed on, as before.
+    word: HashMap<u32, u32>,
 }
 
 impl Groups {
@@ -4724,6 +5448,7 @@ impl Groups {
         for _ in 0..64 {
             let Some(&g) = self.parent.get(&p) else { break };
             if let Some(&(gm, gt)) = self.xform.get(&g) {
+                let (gm, gt) = self.word.get(&p).map_or((gm, gt), |&w| crate::links::passed_on(w, gm, gt));
                 if let Some(&w) = self.on_path.get(&g) {
                     m = gm * m;
                     t = gm * t + w;
@@ -4741,6 +5466,10 @@ impl Groups {
         for _ in 0..64 {
             let Some(&g) = self.parent.get(&p) else { break };
             if let Some(&(gm, gt)) = self.xform64.get(&g) {
+                let (gm, gt) = self.word.get(&p).map_or((gm, gt), |&w| {
+                    let (a, b) = crate::links::passed_on(w, gm.as_mat3(), gt.as_vec3());
+                    (a.as_dmat3(), b.as_dvec3())
+                });
                 m = gm * m;
                 t = gm * t + gt;
             }
@@ -4876,7 +5605,72 @@ fn path_params(all: &[RawObject], now: f64) -> HashMap<u32, f64> {
     out
 }
 
+/// An object on its path: where it is along it (in nodes) and the block of the track that says so.
+pub struct Ride {
+    nodes: Vec<PathNode>,
+    pub s: f64,
+    pub track: u32,
+}
+
+impl Ride {
+    /// `s` kept to the path (0x57f8b0), and the place there.
+    pub fn at(&self, s: f64) -> (f64, Vec3) {
+        let s = s.clamp(0.0, (self.nodes.len() - 1) as f64);
+        (s, path_eval(&self.nodes, s))
+    }
+}
+
+/// The ride of the object with record block `block` at time `now`.
+pub fn ride_of(bytes: &[u8], block: u32, now: f64) -> Option<Ride> {
+    let all = Composite::parse(bytes.to_vec()).ok()?.objects();
+    let k = all.iter().position(|o| o.id == block)?;
+    let side = |c: &str| c.starts_with("Obj_e") || c.starts_with("Cam_e") || c.starts_with("Mat_e") || c.starts_with("Light_") || matches!(c, "C3dBaseMaterial" | "C3dTexture" | "CPictTexture");
+    let t = all[..k].iter().rev().take_while(|o| side(&o.class)).find(|o| o.class == "Obj_ePathT")?;
+    let s = path_track_value(&t.data, now)?;
+    let groups = group_parents(&all);
+    let nodes = path_nodes(&all, &groups).remove(groups.parent.get(&all[k].ptr)?)?;
+    (!nodes.is_empty()).then_some(Ride { nodes, s, track: t.id })
+}
+
+/// The path track `d` with a key of value `v` at time `now`: at the time its curve makes of `now`,
+/// a key there already changed. A further key is 48 bytes, put before the value it is followed by:
+/// its time, the word 2, zeros, its value (real/rp1, rp2: keys at 0 and 5.04, one added at the end,
+/// 5.0, at 4.997766886077102).
+pub fn key_path(d: &[u8], now: f64, v: f64) -> Option<Vec<u8>> {
+    let (keys, t, le) = path_track_time(d, now)?;
+    let mut d = d.to_vec();
+    let w32 = |x: u32| if le { x.to_le_bytes() } else { x.to_be_bytes() };
+    let v = w32((v as f32).to_bits());
+    if let Some(k) = keys.iter().position(|k| (k.0 - t).abs() < 1e-4) {
+        d[192 + 48 * k..196 + 48 * k].copy_from_slice(&v);
+        return Some(d);
+    }
+    let n = keys.iter().filter(|k| k.0 < t).count();
+    let mut key = [0u8; 48];
+    key[..8].copy_from_slice(&if le { t.to_le_bytes() } else { t.to_be_bytes() });
+    key[8..12].copy_from_slice(&w32(2));
+    key[44..].copy_from_slice(&v);
+    d.splice(148 + 48 * n..148 + 48 * n, key);
+    d[8..12].copy_from_slice(&w32(keys.len() as u32 + 1));
+    Some(d)
+}
+
 fn path_track_value(d: &[u8], now: f64) -> Option<f64> {
+    let (keys, t, _) = path_track_time(d, now)?;
+    let n = keys.len();
+    if n == 1 {
+        return Some(keys[0].1);
+    }
+    let k = (0..n - 1).find(|&k| t < keys[k + 1].0).unwrap_or(n - 2);
+    let (ta, va) = keys[k];
+    let (tb, vb) = keys[k + 1];
+    let f = if tb > ta { ((t - ta) / (tb - ta)).clamp(0.0, 1.0) } else { 1.0 };
+    Some(va + (vb - va) * f)
+}
+
+/// A path track's keys, the time in them its curve makes of `now`, and its byte order.
+#[allow(clippy::type_complexity)]
+fn path_track_time(d: &[u8], now: f64) -> Option<(Vec<(f64, f64)>, f64, bool)> {
     if d.len() < 196 {
         return None;
     }
@@ -4896,7 +5690,7 @@ fn path_track_value(d: &[u8], now: f64) -> Option<f64> {
     }
     let keys: Vec<(f64, f64)> = (0..n).map(|k| (if k == 0 { 0.0 } else { f64_at(148 + 48 * k) }, f32_at(192 + 48 * k))).collect();
     if n == 1 {
-        return Some(keys[0].1);
+        return Some((keys, now.max(0.0), le));
     }
     let (t0, t1) = (keys[0].0, keys[n - 1].0);
     let len = t1 - t0;
@@ -4915,11 +5709,59 @@ fn path_track_value(d: &[u8], now: f64) -> Option<f64> {
             t = time_map(&pts, x) * len + t0;
         }
     }
-    let k = (0..n - 1).find(|&k| t < keys[k + 1].0).unwrap_or(n - 2);
-    let (ta, va) = keys[k];
-    let (tb, vb) = keys[k + 1];
-    let f = if tb > ta { ((t - ta) / (tb - ta)).clamp(0.0, 1.0) } else { 1.0 };
-    Some(va + (vb - va) * f)
+    Some((keys, t, le))
+}
+
+/// Whether segment `j` of a time map is straight: its first point has no bit 2 (0x51c6a5), or it is
+/// the only one. REBORN_MAP_OLDHANDLES: neither of its points has, as before.
+fn map_straight(pts: &[(f64, f64, u32)], j: usize) -> bool {
+    pts[j].2 & 2 == 0 && (pts[j + 1].2 & 2 == 0 || !crate::envflag::flag("REBORN_MAP_OLDHANDLES"))
+}
+
+/// Segment `j` of a time map as a Bezier curve: its ends and its handles (0x51c660).
+pub(crate) fn map_segment(pts: &[(f64, f64, u32)], j: usize) -> [glam::DVec2; 4] {
+    let n = pts.len();
+    let p = |k: usize| glam::DVec2::new(pts[k].0, pts[k].1);
+    let (p0, p1) = (p(j), p(j + 1));
+    if map_straight(pts, j) {
+        return [p0, p0.lerp(p1, 1.0 / 3.0), p0.lerp(p1, 2.0 / 3.0), p1];
+    }
+    let dx = p1.x - p0.x;
+    let dir = |k: usize, d: f64| {
+        let v = if k > 0 && k + 1 < n {
+            (p(k) - p(k - 1)) * (p(k + 1).x - p(k).x) + (p(k + 1) - p(k)) * (p(k).x - p(k - 1).x)
+        } else if k + 1 < n {
+            p(k + 1) - p(k)
+        } else {
+            p(k) - p(k - 1)
+        };
+        v.normalize_or_zero() * 0.4 * d
+    };
+    if !crate::envflag::flag("REBORN_MAP_OLDHANDLES") {
+        // The whole of 0x51c660. A handle leans on its point's two neighbours, on the one before
+        // alone when that begins a straight piece, on the one after when its own point does; at an
+        // end it aims at the other handle. (Before, the first aimed at the next point: real/lc4
+        // s13's curve begins below the window.)
+        let away = |q: glam::DVec2| q.normalize_or_zero() * 0.4 * dx;
+        let round = |k: usize| pts[k].2 & 2 != 0;
+        let lean = |k: usize| (p(k) - p(k - 1)) * (p(k + 1).x - p(k).x) + (p(k + 1) - p(k)) * (p(k).x - p(k - 1).x);
+        return match (j > 0, j + 2 < n) {
+            (false, false) => [p0, p0 + away(p1 - p0), p1 - away(p1 - p0), p1],
+            (false, true) => {
+                let h1 = p1 - away(if round(1) { lean(1) } else { p(2) - p1 });
+                // Before a corner the whole length, not 0.4 of it (0x51cb5d reads the wrong number;
+                // real/lc5 s20).
+                [p0, p0 + away(h1 - p0) * if round(1) { 1.0 } else { 2.5 }, h1, p1]
+            }
+            (true, next) => {
+                let h0 = p0 + away(if round(j - 1) { lean(j) } else { p0 - p(j - 1) });
+                [p0, h0, if next { p1 - away(lean(j + 1)) } else { p1 + away(h0 - p1) }, p1]
+            }
+        };
+    }
+    let h0 = p0 + dir(j, dx);
+    let h1 = if j + 2 >= n { p1 + (h0 - p1).normalize_or_zero() * 0.4 * dx } else { p1 - dir(j + 1, dx) };
+    [p0, h0, h1, p1]
 }
 
 /// Bryce's time map (0x51bf70, handles 0x51c660): a piecewise curve through (x, y) points; a segment
@@ -4927,7 +5769,7 @@ fn path_track_value(d: &[u8], now: f64) -> Option<f64> {
 /// 0x5e1900), otherwise linear. Handles with 0.4 (0x6275d8), dx = x1 - x0:
 /// H0 = P0 + 0.4·dx·unit((P0 - Pprev)·dx + (P1 - P0)·(x0 - xprev)) (towards P1 at the first point);
 /// at the last segment H1 = P1 + 0.4·dx·unit(H0 - P1); inner H1 by symmetry (inferred).
-fn time_map(pts: &[(f64, f64, u32)], x: f64) -> f64 {
+pub(crate) fn time_map(pts: &[(f64, f64, u32)], x: f64) -> f64 {
     let n = pts.len();
     if x <= 1e-10 {
         return pts[0].1;
@@ -4942,21 +5784,10 @@ fn time_map(pts: &[(f64, f64, u32)], x: f64) -> f64 {
     if dx <= 0.0 {
         return p1.y;
     }
-    if pts[j].2 & 2 == 0 && pts[j + 1].2 & 2 == 0 {
+    if map_straight(pts, j) {
         return p0.y + (p1.y - p0.y) * (x - p0.x) / dx;
     }
-    let dir = |k: usize, d: f64| {
-        let v = if k > 0 && k + 1 < n {
-            (p(k) - p(k - 1)) * (p(k + 1).x - p(k).x) + (p(k + 1) - p(k)) * (p(k).x - p(k - 1).x)
-        } else if k + 1 < n {
-            p(k + 1) - p(k)
-        } else {
-            p(k) - p(k - 1)
-        };
-        v.normalize_or_zero() * 0.4 * d
-    };
-    let h0 = p0 + dir(j, dx);
-    let h1 = if j + 2 >= n { p1 + (h0 - p1).normalize_or_zero() * 0.4 * dx } else { p1 - dir(j + 1, dx) };
+    let [_, h0, h1, _] = map_segment(pts, j);
     let bez = |u: f64| {
         let g = 1.0 - u;
         p0 * (g * g * g) + h0 * (3.0 * g * g * u) + h1 * (3.0 * g * u * u) + p1 * (u * u * u)
@@ -4993,11 +5824,14 @@ fn path_point(nodes: &[Vec3], u: f32) -> Vec3 {
 
 /// Tracking links: count at +8, then 24-byte entries (tracker tag 8, tracker pointer, target tag 8,
 /// target pointer). Byte order from the tags, as for object lists.
-fn track_list(d: &[u8]) -> Vec<(u32, u32)> {
+pub(crate) fn track_list(d: &[u8]) -> Vec<(u32, u32)> {
     if d.len() < 12 {
         return Vec::new();
     }
-    let le = d.len() >= 16 && !d[12..16].iter().all(|c| c.is_ascii_alphanumeric());
+    // Told as the object lists' is: the tags of a file saved by real Bryce on a PC read "rmac"
+    // and "bod3", letters too, and statue saved there lost its camera's tracking (real/tq5).
+    // REBORN_TRACKLIST_BE: letters mean big-endian, as before.
+    let le = d.len() >= 16 && if crate::envflag::flag("REBORN_TRACKLIST_BE") { !d[12..16].iter().all(|c| c.is_ascii_alphanumeric()) } else { !(d[12..16].starts_with(b"3d") || &d[12..16] == b"lght" || &d[12..16] == b"camr") };
     let rd = |o: usize| {
         let b = [d[o], d[o + 1], d[o + 2], d[o + 3]];
         if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
@@ -5071,7 +5905,13 @@ fn group_parents(raw: &[RawObject]) -> Groups {
             _ => {}
         }
     }
-    Groups { parent, xform, xform64, on_path: HashMap::new() }
+    let some = crate::links::NO_DISTANCE | crate::links::NO_SIZE | crate::links::NO_ROTATION | crate::links::NO_OFFSET;
+    let word = if crate::envflag::flag("REBORN_NOPROPAGATE") {
+        HashMap::new()
+    } else {
+        raw.iter().filter(|o| PLACED.contains(&o.class.as_str()) || o.class == "C3dGroupType").filter_map(|o| Some((o.ptr, crate::links::word(&o.data, 0, record_endian(&o.data)?)?))).filter(|(_, w)| w & some != 0).collect()
+    };
+    Groups { parent, xform, xform64, on_path: HashMap::new(), word }
 }
 
 /// Inverse of `quat_rows`: the (x, y, z, w) whose rotation rows give `g`.
@@ -5093,6 +5933,9 @@ pub struct DocSave {
     /// Antialiasing: 0 none, 1 normal, 2 superfine.
     pub aa: Option<u32>,
     pub report: Option<bool>,
+    /// The palette's two balls: Fast Preview (bit 0x4000 of word 14) and Textures (0x200).
+    pub fast: Option<bool>,
+    pub textures: Option<bool>,
     /// Duration, frames per second, current time, range start, range end.
     pub anim: [Option<f32>; 5],
 }
@@ -5135,10 +5978,11 @@ pub fn save_doc(out: &mut [u8], s: &DocSave) -> bool {
     if let Some(r) = s.report {
         put(22, r as u32);
     }
-    if let Some(a) = s.aa {
+    for (bit, on) in [(0x2000, s.aa.map(|a| a == 1)), (0x4000, s.fast), (0x200, s.textures)] {
+        let Some(on) = on else { continue };
         let b: [u8; 4] = out[at + 56..at + 60].try_into().unwrap();
         let f = if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) };
-        let f = if a == 1 { f | 0x2000 } else { f & !0x2000 };
+        let f = if on { f | bit } else { f & !bit };
         out[at + 56..at + 60].copy_from_slice(&if le { f.to_le_bytes() } else { f.to_be_bytes() });
     }
     true
@@ -5151,17 +5995,41 @@ pub fn save_doc(out: &mut [u8], s: &DocSave) -> bool {
 /// not at 0. The original saves each record's matrix as the object stands at that time, keys left
 /// alone (real/tsv: duck saved at its last frame), and opens the file in that pose again
 /// (real/tso), so an object that was only carried along by the time has its matrix written too.
-pub fn save_edits(source: &[u8], sources: &[Option<SaveInfo>], objects: &[Object], posed: bool) -> Vec<u8> {
+/// `parents`: the object each object is linked to. A parent goes first, and its children are then
+/// written against the place it has now (`linked_frame`): with duck's Mesh 1 moved, Sphere 1, whose
+/// record holds its place on the mesh, was saved against the old one and jumped when the file was
+/// opened again.
+pub fn save_edits(source: &[u8], sources: &[Option<SaveInfo>], objects: &[Object], posed: bool, parents: &[Option<usize>]) -> Vec<u8> {
     let mut out = source.to_vec();
-    for (o, s) in objects.iter().zip(sources) {
+    let depth = |mut i: usize| {
+        let mut n = 0;
+        while let (Some(p), true) = (parents.get(i).copied().flatten(), n < 64) {
+            (i, n) = (p, n + 1);
+        }
+        n
+    };
+    let mut order: Vec<usize> = (0..objects.len().min(sources.len())).collect();
+    order.sort_by_key(|&i| depth(i));
+    let mut moved: HashMap<usize, (Mat3, Vec3)> = HashMap::new();
+    for i in order {
+        let (o, s) = (&objects[i], &sources[i]);
         let (Some(s), Some(x)) = (s, &o.xform) else { continue };
-        let still = s.loaded.is_some_and(|(l, t)| l.abs_diff_eq(x.to_local, 1e-6 * l.abs().to_cols_array().iter().fold(1.0f32, |a, &b| a.max(b))) && (t - x.origin).length() <= 1e-6 * t.length().max(1.0));
+        // The parent's frame, when the parent itself was written anew.
+        let frame = parents.get(i).copied().flatten().and_then(|p| {
+            let ps = sources.get(p)?.as_ref()?;
+            let same = !moved.contains_key(&p) && source.get(ps.record + 0x17c..ps.record + 0x1dc) == out.get(ps.record + 0x17c..ps.record + 0x1dc);
+            (!same).then(|| linked_frame(&out, s, ps, moved.get(&p).copied().or(ps.group)))
+        });
+        if let Some(f) = frame {
+            moved.insert(i, f);
+        }
+        let still = frame.is_none() && s.loaded.is_some_and(|(l, t)| l.abs_diff_eq(x.to_local, 1e-6 * l.abs().to_cols_array().iter().fold(1.0f32, |a, &b| a.max(b))) && (t - x.origin).length() <= 1e-6 * t.length().max(1.0));
         if still && !posed {
             continue;
         }
         let (m, t) = (x.to_local.inverse(), x.origin);
         // Grouped objects are stored relative to their groups.
-        let (m, t) = match s.group {
+        let (m, t) = match frame.or(s.group) {
             Some((g, gt)) => {
                 let gi = g.inverse();
                 (gi * m, gi * (t - gt))
@@ -5228,6 +6096,16 @@ pub fn save_edits(source: &[u8], sources: &[Option<SaveInfo>], objects: &[Object
         }
     }
     out
+}
+
+/// What `child`'s record is relative to, with its parent's record at `parent` in `out` as it is
+/// now: the parent's second matrix and position (`group_parents`), of which the child takes what
+/// its options say (`links::passed_on`), inside `outer`, the parent's own groups.
+pub fn linked_frame(out: &[u8], child: &SaveInfo, parent: &SaveInfo, outer: Option<(Mat3, Vec3)>) -> (Mat3, Vec3) {
+    let r = Rec { d: &out[parent.record..], le: parent.le };
+    let (m, t) = (r.mat3(0x17c), r.vec3(0x1c4));
+    let (m, t) = crate::links::word(out, child.record, child.le).map_or((m, t), |w| crate::links::passed_on(w, m, t));
+    outer.map_or((m, t), |(g, gt)| (g * m, g * t + gt))
 }
 
 /// A new object's record as the original writes one: every new object of the Create palette
@@ -5478,6 +6356,19 @@ pub fn heightfield_record(old: &[u8], le: bool, f: &HeightField) -> Vec<u8> {
     out
 }
 
+/// The first 0x35c bytes of a mesh record: `old`'s, or those of a plain object's 640-byte record
+/// `old`, which are laid out the same, with the mesh's own part empty (duck's and statue's meshes
+/// have a 2 at 0x280, their counts and box, and nothing else there).
+fn mesh_head(old: &[u8], le: bool) -> Option<Vec<u8>> {
+    if old.len() >= 0x35c {
+        return Some(old[..0x35c].to_vec());
+    }
+    let mut out = old.get(..0x280)?.to_vec();
+    out.resize(0x35c, 0);
+    out[0x280..0x284].copy_from_slice(&if le { 2u32.to_le_bytes() } else { 2u32.to_be_bytes() });
+    Some(out)
+}
+
 /// A new stone's mesh record, built round the first 0x35c bytes of another mesh's record `old`
 /// (byte order `le`). The original's own (real/ns_sto, st_1: C3dTriMeshType2 "Stone 1") has
 /// word 0x110 = 0x02040000, the first matrix 2 x identity with nothing at 0x164, the counts of
@@ -5487,10 +6378,7 @@ pub fn heightfield_record(old: &[u8], le: bool, f: &HeightField) -> Vec<u8> {
 /// three texture-coordinate indices (left as they were in memory there; 0 here), the face's
 /// unit normal (b - a) x (c - a) as doubles, the words 2, 2, 2 and 1.
 pub fn stone_record(old: &[u8], le: bool, m: &crate::mesh::MeshShape) -> Option<Vec<u8>> {
-    if old.len() < 0x35c {
-        return None;
-    }
-    let mut out = old[..0x35c].to_vec();
+    let mut out = mesh_head(old, le)?;
     let w32 = |o: &mut Vec<u8>, at: usize, v: u32| o[at..at + 4].copy_from_slice(&if le { v.to_le_bytes() } else { v.to_be_bytes() });
     let p32 = |o: &mut Vec<u8>, v: u32| o.extend_from_slice(&if le { v.to_le_bytes() } else { v.to_be_bytes() });
     let pd = |o: &mut Vec<u8>, v: f64| o.extend_from_slice(&if le { v.to_le_bytes() } else { v.to_be_bytes() });
@@ -5534,6 +6422,59 @@ pub fn stone_record(old: &[u8], le: bool, m: &crate::mesh::MeshShape) -> Option<
         for v in [2, 2, 2, 1] {
             p32(&mut out, v);
         }
+    }
+    Some(out)
+}
+
+/// An imported mesh's record, built as `stone_record` is. The originals' (duck, statue, thelight and
+/// dockworld4, whose meshes were imported): word 0x110 zero, the first matrix the identity, the
+/// number of texture coordinates at 0x290, those as pairs of floats after the normals, and a face's
+/// last words 0, 0, 0 and 1 for normals plus 2 for texture coordinates (statue 3, duck 1), or
+/// 3, 3, 3 and 0 for a face shaded flat (thelight, dockworld4).
+pub fn mesh_record(old: &[u8], le: bool, m: &crate::mesh::MeshShape) -> Option<Vec<u8>> {
+    if m.tris.iter().any(|t| t.v.iter().any(|&i| i as usize >= m.verts.len())) {
+        return None;
+    }
+    let mut out = mesh_head(old, le)?;
+    let w32 = |o: &mut Vec<u8>, at: usize, v: u32| o[at..at + 4].copy_from_slice(&if le { v.to_le_bytes() } else { v.to_be_bytes() });
+    let p32 = |o: &mut Vec<u8>, v: u32| o.extend_from_slice(&if le { v.to_le_bytes() } else { v.to_be_bytes() });
+    let pd = |o: &mut Vec<u8>, v: f64| o.extend_from_slice(&if le { v.to_le_bytes() } else { v.to_be_bytes() });
+    let verts: Vec<glam::DVec3> = if m.verts64.len() == m.verts.len() { m.verts64.clone() } else { m.verts.iter().map(|p| p.as_dvec3()).collect() };
+    w32(&mut out, 0x110, 0);
+    for k in 0..9 {
+        put_f64(&mut out, 0x11c + 8 * k, if k % 4 == 0 { 1.0 } else { 0.0 }, le);
+    }
+    for k in 0..3 {
+        put_f64(&mut out, 0x164 + 8 * k, 0.0, le);
+    }
+    for (at, n) in [(0x280, 2), (0x284, verts.len()), (0x288, m.normals.len()), (0x28c, m.tris.len()), (0x290, m.uvs.len())] {
+        w32(&mut out, at, n as u32);
+    }
+    let (lo, hi) = match m.rec_bounds {
+        Some((a, b)) => (a.as_dvec3(), b.as_dvec3()),
+        None => {
+            let (lo, hi) = verts.iter().fold((glam::DVec3::splat(f64::MAX), glam::DVec3::splat(f64::MIN)), |(a, b), p| (a.min(*p), b.max(*p)));
+            let pad = (hi - lo) * 0.01;
+            (lo - pad, hi + pad)
+        }
+    };
+    for (k, v) in lo.to_array().into_iter().chain(hi.to_array()).enumerate() {
+        put_f64(&mut out, 0x294 + 8 * k, v, le);
+    }
+    verts.iter().flat_map(|p| p.to_array()).for_each(|v| pd(&mut out, v));
+    m.normals.iter().flat_map(|p| p.to_array()).for_each(|v| pd(&mut out, v as f64));
+    m.uvs.iter().flat_map(|p| p.to_array()).for_each(|v| p32(&mut out, v.to_bits()));
+    for t in &m.tris {
+        let normals = t.n.iter().all(|&n| (n as usize) < m.normals.len());
+        let uv = t.uv.iter().all(|&k| k >= 0 && (k as usize) < m.uvs.len());
+        t.v.iter().for_each(|i| p32(&mut out, *i));
+        t.n.iter().for_each(|i| p32(&mut out, if normals { *i } else { 0 }));
+        t.uv.iter().for_each(|i| p32(&mut out, if uv { *i as u32 } else { 0 }));
+        let (a, b, c) = (verts[t.v[0] as usize], verts[t.v[1] as usize], verts[t.v[2] as usize]);
+        let f = t.fnorm.map_or_else(|| (b - a).cross(c - a).normalize_or_zero(), |f| f.as_dvec3());
+        f.to_array().into_iter().for_each(|v| pd(&mut out, v));
+        let tail = if t.flat || !normals { [3, 3, 3, if uv { 2 } else { 0 }] } else { [0, 0, 0, if uv { 3 } else { 1 }] };
+        tail.into_iter().for_each(|v| p32(&mut out, v));
     }
     Some(out)
 }

@@ -146,7 +146,8 @@ mod imp {
     /// Win32 menus: real/opt_view etc. under wine show the system menu look). `items`: "-" a
     /// separator, a leading "!" greyed; `ticks`: the checked rows; at (x, y) in the window's
     /// client pixels. Blocks until the menu closes; the chosen row, if any.
-    pub fn popup(items: &[String], ticks: &[usize], x: f64, y: f64) -> Option<usize> {
+    /// `subs`: the items of the rows ending in ">"; the second number is the row in there.
+    pub fn popup(items: &[String], ticks: &[usize], subs: &[(usize, Vec<String>, Option<usize>)], x: f64, y: f64) -> Option<(usize, Option<usize>)> {
         use muda::{CheckMenuItem, ContextMenu};
         let hwnd = NATIVE.with(|n| n.borrow().as_ref().map(|n| n.hwnd))?;
         let menu = muda::Menu::new();
@@ -161,6 +162,20 @@ mod imp {
             };
             // Ampersands would be taken as mnemonics.
             let name = name.replace('&', "&&");
+            if let Some((_, sub, tick)) = subs.iter().find(|s| s.0 == k) {
+                let m = Submenu::new(name.trim_end_matches('>'), enabled);
+                for (j, it) in sub.iter().enumerate() {
+                    if it == "-" {
+                        m.append(&PredefinedMenuItem::separator()).ok();
+                    } else if *tick == Some(j) {
+                        m.append(&CheckMenuItem::with_id(format!("pop:{k}:{j}"), it.replace('&', "&&"), true, true, None)).ok();
+                    } else {
+                        m.append(&MenuItem::with_id(format!("pop:{k}:{j}"), it.replace('&', "&&"), true, None)).ok();
+                    }
+                }
+                menu.append(&m).ok();
+                continue;
+            }
             if ticks.contains(&k) {
                 menu.append(&CheckMenuItem::with_id(format!("pop:{k}"), name, enabled, true, None)).ok();
             } else {
@@ -177,7 +192,8 @@ mod imp {
         let id = pick.map(|k| pending.remove(k));
         drop(pending);
         let id = id.or_else(|| std::iter::from_fn(|| muda::MenuEvent::receiver().try_recv().ok()).map(|e| e.id().0.clone()).find(|i| i.starts_with("pop:")))?;
-        id.strip_prefix("pop:")?.parse().ok()
+        let mut n = id.strip_prefix("pop:")?.split(':').map(|n| n.parse().ok());
+        Some((n.next()??, n.next().flatten()))
     }
 
     pub fn take_pending() -> Vec<String> {
@@ -202,7 +218,7 @@ mod imp {
     pub fn take_pending() -> Vec<String> {
         Vec::new()
     }
-    pub fn popup(_: &[String], _: &[usize], _: f64, _: f64) -> Option<usize> {
+    pub fn popup(_: &[String], _: &[usize], _: &[(usize, Vec<String>, Option<usize>)], _: f64, _: f64) -> Option<(usize, Option<usize>)> {
         None
     }
 }

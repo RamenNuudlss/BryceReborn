@@ -251,6 +251,11 @@ impl TerrainEd {
                 self.tab = if name == "pictures elevation tab" { 0 } else { 1 };
                 return true;
             }
+            // The picture becomes the terrain (0x4e5779, the same 0x4e2120 as the Pictures tab's).
+            "elev picture" => {
+                self.want_load = Some(2);
+                return true;
+            }
             "pictures load src0" | "pictures load src1" => {
                 self.undo = None;
                 self.want_load = Some(usize::from(name.ends_with('1')));
@@ -519,7 +524,7 @@ impl TerrainEd {
         // Time guide, scrubber and clock at TC_Y; the key stays the grey one in the background
         // art (unlike the lab's yellow key). REBORN_TEDIT_NOGUIDE leaves them out.
         if let Some(tc) = self.time.as_ref().filter(|_| !reborn_core::envflag::flag("REBORN_TEDIT_NOGUIDE")) {
-            tc.draw_guide(px, w, h, ox, oy + TC_Y, self.guide, false);
+            tc.draw_guide(px, w, h, ox, oy + TC_Y, self.guide, false, false);
             // The clock sits 2 px higher than the guide's origin: at 413 + 45, as in the lab
             // (fitted on the capture).
             tc.draw_clock(px, ox, oy + TC_Y - 2, "00:00:00.00", false, ftext);
@@ -731,7 +736,14 @@ impl TerrainEd {
         }
     }
 
+    /// 0 and 1: the Pictures tab's; 2: the terrain itself.
     pub fn set_source(&mut self, k: usize, f: HeightField) {
+        if k == 2 {
+            self.undo = Some(self.field.clone());
+            self.field = f;
+            self.refresh(true);
+            return;
+        }
         self.sources[k.min(1)] = Some(f);
     }
 
@@ -1076,7 +1088,7 @@ fn preview3d(f: &HeightField, w: usize, h: usize) -> Image {
         shape: Shape::Terrain(TerrainShape::new(f.clone(), Vec3::splat(-0.5), Vec3::ONE)),
         material: reborn_core::material::Material::matte(Vec3::new(0.75, 0.7, 0.62)),
         xform: Xform::from_world(Mat3::from_diagonal(Vec3::new(10.0, 3.0, 10.0)), Vec3::new(0.0, 1.5, 0.0)),
-        light_box: false, wire: None,
+        light_box: false, unrendered: false, wire: None,
     });
     sc.camera = Camera::look(Vec3::new(0.0, 9.0, 13.0), Vec3::new(0.0, 0.5, 0.0), 45.0);
     let rgb = sc.render(&RenderSettings { width: w, height: h, aa: 1, max_depth: 1 });

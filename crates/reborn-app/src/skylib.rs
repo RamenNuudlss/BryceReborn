@@ -23,6 +23,7 @@ use reborn_core::picture::Image;
 pub struct Preset {
     pub src: crate::objlib::Src,
     pub name: String,
+    pub desc: String,
     pub preview: Image,
     pub thumb: Image,
     pub sky: Option<Vec<u8>>,
@@ -42,6 +43,8 @@ pub struct SkyLib {
     pub current: Option<Image>,
     /// The picked cell is framed (not after Add, see objlib::ObjLib::framed).
     pub framed: bool,
+    /// The framed presets (Shift and a click: several).
+    pub marks: std::collections::BTreeSet<usize>,
 }
 
 /// The preset file the library shows.
@@ -51,6 +54,31 @@ pub const CELLS: usize = 29;
 
 pub fn enabled() -> bool {
     !reborn_core::envflag::flag("REBORN_SKYLIB_OFF")
+}
+
+/// A library's small picture: the stored one with whole columns and rows left out, nothing blended
+/// (every 96/42nd of the materials' previews, to the pixel: real/mlib s1, nb4 s7).
+/// REBORN_LIB_SMOOTHTHUMBS: blended, as before.
+pub fn thumb(src: &Image, w: usize, h: usize) -> Image {
+    if reborn_core::envflag::flag("REBORN_LIB_SMOOTHTHUMBS") {
+        return shrink(src, w, h);
+    }
+    Image { w, h, px: (0..w * h).map(|i| src.px[(i / w) * src.h / h * src.w + (i % w) * src.w / w]).collect() }
+}
+
+/// The sky library's: the mean of the four pixels from every 130/63rd column and 86/42nd row on
+/// (real/lib s1).
+fn thumb_mean(src: &Image, w: usize, h: usize) -> Image {
+    if reborn_core::envflag::flag("REBORN_LIB_SMOOTHTHUMBS") {
+        return shrink(src, w, h);
+    }
+    let at = |x: usize, y: usize| src.px[y.min(src.h - 1) * src.w + x.min(src.w - 1)];
+    let px = (0..w * h).map(|i| {
+        let (x, y) = ((i % w) * src.w / w, i / w * src.h / h);
+        let four = [at(x, y), at(x + 1, y), at(x, y + 1), at(x + 1, y + 1)];
+        [0, 1, 2, 3].map(|c| (four.iter().map(|p| p[c] as u32).sum::<u32>() / 4) as u8)
+    });
+    Image { w, h, px: px.collect() }
 }
 
 /// Shrink with a triangle filter whose support is the scale factor (separable).
@@ -126,9 +154,9 @@ pub fn sky_preview_sized(scene: &reborn_core::scene::Scene, w: usize, h: usize) 
         // The world's plane does not show: both real previews have sky and haze below the horizon
         // (with the lab floor, duck 0.00 -> 69.86). REBORN_SKYLIB_FLOOR adds it.
         if reborn_core::envflag::flag("REBORN_SKYLIB_FLOOR") {
-            sc.objects.push(Object { csg: None, name: "floor".into(), shape: Shape::Plane { y: 0.0 }, material: crate::matlab::MatLab::lab_floor(), xform: Xform::from_world(Mat3::IDENTITY, Vec3::ZERO), light_box: false, wire: None });
+            sc.objects.push(Object { csg: None, name: "floor".into(), shape: Shape::Plane { y: 0.0 }, material: crate::matlab::MatLab::lab_floor(), xform: Xform::from_world(Mat3::IDENTITY, Vec3::ZERO), light_box: false, unrendered: false, wire: None });
         }
-        sc.objects.push(Object { csg: None, name: "ball".into(), shape: Shape::Sphere { center: Vec3::ZERO, radius: 1.0 }, material: crate::matlab::MatLab::lab_default(), xform: Xform::from_world(Mat3::from_diagonal(Vec3::splat(0.2)), Vec3::new(0.0, 0.8, 0.0)), light_box: false, wire: None });
+        sc.objects.push(Object { csg: None, name: "ball".into(), shape: Shape::Sphere { center: Vec3::ZERO, radius: 1.0 }, material: crate::matlab::MatLab::lab_default(), xform: Xform::from_world(Mat3::from_diagonal(Vec3::splat(0.2)), Vec3::new(0.0, 0.8, 0.0)), light_box: false, unrendered: false, wire: None });
         let vfov = 2.0 * ((24.0f32).to_radians().tan() * h as f32 / w as f32).atan();
         sc.camera = Camera::look(Vec3::new(3.25, 1.25, -3.25), Vec3::new(0.0, 1.25, 0.0), vfov.to_degrees());
         // A sky with Link Sun to View (flag 0x200) keeps its sun in camera space, so here it follows
@@ -161,7 +189,7 @@ pub fn sky_preview_sized(scene: &reborn_core::scene::Scene, w: usize, h: usize) 
     let eye = Vec3::new(0.0, camh, 0.0);
     let yaw = g(6, 315.0).to_radians();
     let fwd = Vec3::new(-yaw.sin(), 0.0, -yaw.cos());
-    sc.objects.push(Object { csg: None, name: "ball".into(), shape: Shape::Sphere { center: Vec3::ZERO, radius: 1.0 }, material: reborn_core::material::Material::matte(Vec3::splat(grey)), xform: Xform::from_world(Mat3::from_diagonal(Vec3::splat(radius)), eye + fwd * dist + Vec3::new(0.0, -below, 0.0)), light_box: false, wire: None });
+    sc.objects.push(Object { csg: None, name: "ball".into(), shape: Shape::Sphere { center: Vec3::ZERO, radius: 1.0 }, material: reborn_core::material::Material::matte(Vec3::splat(grey)), xform: Xform::from_world(Mat3::from_diagonal(Vec3::splat(radius)), eye + fwd * dist + Vec3::new(0.0, -below, 0.0)), light_box: false, unrendered: false, wire: None });
     sc.camera = Camera::look(eye, eye + fwd, fov);
     let rgb = sc.render(&reborn_core::render::RenderSettings { width: w, height: h, aa: 1, max_depth: 2 });
     Image { w, h, px: rgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect() }
@@ -279,7 +307,7 @@ impl SkyLib {
             match e {
                 crate::userpresets::Entry::Add(a) => {
                     let Some(preview) = crate::userpresets::preview(FILE, a.id) else { continue };
-                    presets.push(Preset { src: crate::objlib::Src::User(a.id, a.objects), name: a.name, thumb: shrink(&preview, 63, 42), preview, sky: None, sun: None, clouds: [None, None] });
+                    presets.push(Preset { src: crate::objlib::Src::User(a.id, a.objects), name: a.name, desc: a.desc, thumb: thumb_mean(&preview, 63, 42), preview, sky: None, sun: None, clouds: [None, None] });
                 }
                 crate::userpresets::Entry::Imp(id, hidden) => {
                     let Some(more) = std::fs::read(crate::userpresets::import_path(FILE, id)).ok().and_then(|b| parse(b, |i| crate::objlib::Src::Imp(id, i))) else { continue };
@@ -287,7 +315,7 @@ impl SkyLib {
                 }
             }
         }
-        Some(SkyLib { presets, top: 0, sel: None, current: None, framed: true })
+        Some(SkyLib { presets, top: 0, sel: None, current: None, framed: true, marks: Default::default() })
     }
 }
 
@@ -301,15 +329,17 @@ fn parse(bytes: Vec<u8>, src: impl Fn(usize) -> crate::objlib::Src) -> Option<Ve
         for o in objs.iter().filter(|o| o.class == "skyprevcimage") {
             let Some(preview) = reborn_core::picture::decode_rle2(&o.data, 130, 86) else { continue };
             let same = |class: &str| objs.iter().find(|r| r.class == class && r.ptr == o.ptr);
-            let name = same("CPresetDescr").map(|d| {
-                let end = d.data.iter().position(|&b| b == 0).unwrap_or(0);
-                String::from_utf8_lossy(&d.data[..end]).trim_end().to_string()
-            });
+            // The name, and from byte 64 the description, both to their zero.
+            let text = |from: usize| {
+                let d = same("CPresetDescr").and_then(|d| d.data.get(from..)).unwrap_or(&[]);
+                d.iter().take_while(|&&b| b != 0).map(|&b| b as char).collect::<String>().trim_end().to_string()
+            };
             let preview = Image { w: preview.w, h: preview.h, px: preview.px.iter().map(|p| [p[0], p[1], p[2], 255]).collect() };
             presets.push(Preset {
                 src: src(presets.len()),
-                name: name.unwrap_or_default(),
-                thumb: shrink(&preview, 63, 42),
+                name: text(0),
+                desc: text(64),
+                thumb: thumb_mean(&preview, 63, 42),
                 preview,
                 sky: same("C3dBaseSky").map(|r| r.data.clone()),
                 sun: same("C3dSunLight").map(|r| r.data.clone()),
@@ -330,7 +360,7 @@ fn parse(bytes: Vec<u8>, src: impl Fn(usize) -> crate::objlib::Src) -> Option<Ve
 }
 
 impl SkyLib {
-    pub fn open(&self, bryce: &std::path::Path) -> Option<Form> {
+    pub fn open(&self, bryce: &std::path::Path, measure: &dyn Fn(&str, &str, f32) -> (f32, f32)) -> Option<Form> {
         let mut f = Form::open_on(bryce, "skyfogpresets.dat", &[], &[], &[], &[], [255, 255, 255, 255])?;
         f.nest("grid", "preset grid");
         f.overlay_own("preset title", "skyfog title");
@@ -341,7 +371,8 @@ impl SkyLib {
             }
         }
         // The picked cell: a 1 px pure red frame just outside it (real/lib3: duck, grid5).
-        if let Some(k) = self.sel.filter(|&s| self.framed && s >= self.top && s < self.top + CELLS).map(|s| s - self.top) {
+        f.actions.push("preset grid".into());
+        for k in self.marks.iter().filter(|&&s| self.framed && s >= self.top && s < self.top + CELLS).map(|s| s - self.top) {
             if let Some((l, t, r, b)) = f.elem_rect(&format!("grid{k}")) {
                 f.boxes.push(((l - 1, t - 1, r, b), [255, 0, 0, 255]));
             }
@@ -349,6 +380,10 @@ impl SkyLib {
         if let Some(p) = self.sel.and_then(|s| self.presets.get(s)) {
             f.pictures.push(("preview image".into(), p.preview.clone()));
             f.lines.push(("preset name".into(), vec![p.name.clone()], 0.0));
+            if let Some((font, size)) = f.own_style("preset description") {
+                let out = crate::objlib::broken(&p.desc, f.wrap("preset description"), &|s| measure(&font, s, size));
+                f.lines.push(("preset description".into(), out, size));
+            }
         } else if let Some(i) = &self.current {
             f.pictures.push(("preview image".into(), i.clone()));
         }
@@ -366,10 +401,15 @@ impl SkyLib {
     }
 
     /// A click on a cell or the scroll arrow; true when the window needs rebuilding.
-    pub fn fired(&mut self, a: &str, up: bool) -> bool {
+    pub fn fired(&mut self, a: &str, up: bool, shift: bool) -> bool {
         if let Some(k) = a.strip_prefix("grid").and_then(|k| k.parse::<usize>().ok()) {
             self.sel = Some(self.top + k);
             self.framed = true;
+            crate::objlib::mark(&mut self.marks, self.top, self.sel, shift);
+            return true;
+        }
+        if a == "preset grid" {
+            crate::objlib::mark(&mut self.marks, self.top, None, shift);
             return true;
         }
         if a == "scroll item" {

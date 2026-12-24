@@ -103,11 +103,14 @@ pub fn parse_dxf(text: &str) -> Result<MeshShape, String> {
     Ok(normalized(v, Vec::new(), Vec::new(), tris))
 }
 
-/// Centre on the origin and scale the largest side to 2 units (the size of a new Bryce object).
+/// Centre on the origin and scale so that the box its record keeps, 1 % wider each way than the
+/// vertices', is 4 units along its largest side: the meshes imported into duck, dockworld4, statue
+/// and thelight all have a largest side of 3.9215687 in a stored box of 4. REBORN_IMPORT_HALF: the
+/// largest side is 2 units, as before.
 fn normalized(mut v: Vec<Vec3>, n: Vec<Vec3>, t: Vec<Vec2>, tris: Vec<Tri>) -> MeshShape {
     let (lo, hi) = v.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(a, b), p| (a.min(*p), b.max(*p)));
     let c = (lo + hi) * 0.5;
-    let s = 2.0 / (hi - lo).max_element().max(1e-6);
+    let s = if crate::envflag::flag("REBORN_IMPORT_HALF") { 2.0 } else { 4.0 / 1.02 } / (hi - lo).max_element().max(1e-6);
     for p in &mut v {
         *p = (*p - c) * s;
     }
@@ -175,7 +178,8 @@ mod tests {
         let m = parse_obj("v 0 0 0\nv 4 0 0\nv 4 2 0\nv 0 2 0\nf 1 2 3 4\n").unwrap();
         assert_eq!(m.tris.len(), 2);
         let (lo, hi) = m.bounds();
-        assert!((hi.x - lo.x - 2.0).abs() < 1e-5 && (hi.y - lo.y - 1.0).abs() < 1e-5);
+        // 4 units with the 1 % of its stored box on each side (`normalized`).
+        assert!((hi.x - lo.x - 4.0 / 1.02).abs() < 1e-5 && (hi.y - lo.y - 2.0 / 1.02).abs() < 1e-5);
         let d = "0\nSECTION\n0\n3DFACE\n8\n0\n10\n0\n20\n0\n30\n0\n11\n1\n21\n0\n31\n0\n12\n1\n22\n1\n32\n0\n13\n1\n23\n1\n33\n0\n0\nEOF\n";
         assert_eq!(parse_dxf(d).unwrap().tris.len(), 1);
     }

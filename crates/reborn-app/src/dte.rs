@@ -5,6 +5,7 @@
 //! The texture model is `reborn_core::btexture`; art comes from the user's install at runtime.
 
 use crate::matlab::LabResult;
+use crate::numbox::{DlgKey, EditBox, Rule};
 use reborn_core::bnoise::Perm;
 use reborn_core::btexture::{Component, Filter, Texture};
 use reborn_core::picture::Image;
@@ -65,7 +66,7 @@ pub struct Dte {
     pub nedit: Option<(usize, bool, bool)>,
     previews: Vec<Image>,
     /// Field being typed into: (element, text).
-    editing: Option<(String, String)>,
+    editing: Option<(String, EditBox)>,
     /// Colour dialog for component k colour j.
     pub colordlg: Option<(usize, usize, crate::colordlg::ColorDialog)>,
     bryce: std::path::PathBuf,
@@ -104,6 +105,7 @@ pub fn default_component() -> Component {
 /// A new one-component texture placed in object space (for objects without a texture).
 pub fn new_texture() -> Texture {
     Texture {
+        home: Default::default(),
         raw: Vec::new(),
         ncomp: 1,
         outputs: 2,
@@ -472,7 +474,7 @@ impl Dte {
                 for (n, v) in [("filter A value", f.gain as f64), ("filter B value", f.bias as f64), ("filter C value", f.n as f64)] {
                     let r = self.el(n);
                     let s = match &self.editing {
-                        Some((e, t)) if e == n => format!("{t}_"),
+                        Some((e, t)) if e == n => format!("{}_", t.text()),
                         _ => format!("{v:.2}"),
                     };
                     text(px, ox + r.0 + 2, oy + r.1 + 4, &s, [20, 20, 20, 255]);
@@ -595,8 +597,9 @@ impl Dte {
         }
         if let Some((font, size, argb)) = style("status text") {
             let r = self.el("status text");
-            // 1 px up and left of the rect's corner (best of 35 shifts against real/dte2).
-            let d = if reborn_core::envflag::flag("REBORN_DTE_STATUS0") { 0 } else { 1 };
+            // At the rect's corner (real/dte2, dte3 and nc9 s6, exactly). REBORN_DTE_STATUS1: 1 px up
+            // and left, as before.
+            let d = if reborn_core::envflag::flag("REBORN_DTE_STATUS1") { 1 } else { 0 };
             // A help line sits 1 px up from the rect's corner, not also 1 px left as the title
             // does: best whole-pixel shift over five help lines of real/dteh (status mean error
             // 0.3 .. 7.9; no single shift fits all, the rest is sub-pixel glyph placement).
@@ -645,7 +648,7 @@ impl Dte {
             }
         };
         let shown = |n: &str, v: f64| match &self.editing {
-            Some((e, t)) if e == n => format!("{t}_"),
+            Some((e, t)) if e == n => format!("{}_", t.text()),
             _ => num4(v),
         };
         let bullet = if self.comp >= 3 { 4 } else { self.comp + 1 };
@@ -1147,7 +1150,7 @@ impl Dte {
                 }
                 for n in ["filter A value", "filter B value", "filter C value"] {
                     if inside(self.el(n)) {
-                        self.editing = Some((n.to_string(), String::new()));
+                        self.editing = Some((n.to_string(), EditBox::new("", Rule::Number)));
                         return LabResult::Redraw;
                     }
                 }
@@ -1218,7 +1221,7 @@ impl Dte {
                     return LabResult::Redraw;
                 }
                 if inside(self.el("noise value")) {
-                    self.editing = Some(("noise value".into(), String::new()));
+                    self.editing = Some(("noise value".into(), EditBox::new("", Rule::Number)));
                     return LabResult::Redraw;
                 }
                 for j in 1..=4 {
@@ -1263,7 +1266,10 @@ impl Dte {
 
     fn commit(&mut self) {
         let Some((n, t)) = self.editing.take() else { return };
-        let Ok(v) = t.trim().parse::<f64>() else { return };
+        if t.text().trim().is_empty() {
+            return;
+        }
+        let v = t.number();
         match n.as_str() {
             "filter A value" => self.filter_mut().gain = v as f32,
             "filter B value" => self.filter_mut().bias = v as f32,
@@ -1281,20 +1287,20 @@ impl Dte {
         self.update_previews();
     }
 
-    pub fn key(&mut self, s: &str, enter: bool, backspace: bool) -> LabResult {
+    pub fn key(&mut self, key: DlgKey) -> LabResult {
         if let Some((_, _, d)) = &mut self.colordlg {
-            let r = d.key(s, enter, backspace);
+            let r = d.key(key);
             return self.color_result(r);
         }
         let Some((_, t)) = &mut self.editing else {
-            return if enter { LabResult::Ok } else { LabResult::None };
+            return if key == DlgKey::Enter { LabResult::Ok } else { LabResult::None };
         };
-        if enter {
-            self.commit();
-        } else if backspace {
-            t.pop();
-        } else {
-            t.push_str(s);
+        match key {
+            DlgKey::Enter => self.commit(),
+            DlgKey::Tab => {}
+            DlgKey::Edit(k) => {
+                t.key(k);
+            }
         }
         LabResult::Redraw
     }

@@ -60,6 +60,11 @@ pub enum ParamShape {
     /// umbrella: Bryce's u is atan2(z, x)/2π wrapped, v the height (y + 1)/2, three hits exact).
     Cone,
     Plane,
+    /// The bottom of a cone light: the angle round its axis and the distance from it (0x539d8d..
+    /// 0x539e0f).
+    ConeLight,
+    /// That of a square light, x and z across it (0x54359a..0x5435c4, 0x58a7c5..0x58a7ea).
+    SquareLight,
     Other,
 }
 
@@ -84,6 +89,8 @@ impl ParamShape {
         use std::f64::consts::PI;
         let azim = || p.x.atan2(p.z) / (2.0 * PI) + 0.5;
         match self {
+            ParamShape::ConeLight => ((p.z.atan2(p.x) / (2.0 * PI)).rem_euclid(1.0), p.x.hypot(p.z)),
+            ParamShape::SquareLight => (p.x + 0.5, p.z + 0.5),
             // gdb, earth: u = atan2(z, x)/2π (wrapped), v = 1 − acos(y)/π on the unit local sphere.
             ParamShape::Sphere if !crate::envflag::flag("REBORN_OLDSPHEREUV") => {
                 ((p.z.atan2(p.x) / (2.0 * PI)).rem_euclid(1.0), 1.0 - (p.y / p.length().max(1e-12)).clamp(-1.0, 1.0).acos() / PI)
@@ -446,6 +453,25 @@ pub struct Material {
     /// selector 4 whose first is the diffuse channel's texture, and the light loop's highlight
     /// (workdata/disklight.sh, pixel (396, 189)) is 0.059732 = 0.1961 x 0.4 x 0.77713 x 0.98 red.
     pub spec_mix: Option<ChanMix>,
+    /// The record's own diffuse colour, under whatever texture the channel holds (memory 0x178).
+    pub base_color: Option<Vec3>,
+    /// The channels' next keys, while the time stands between two keys with different textures.
+    pub later: Option<Box<Later>>,
+    /// The original's own record of this material (what the Materials Lab shows and edits), when it
+    /// came from a file or the lab.
+    pub rec: Option<Arc<crate::matrec::MatRec>>,
+}
+
+/// A material on the way between two keys of its channel tracks. Where the keys hold different
+/// textures Bryce keeps the next key's channel beside the material (+0x374, filled by 0x5675e0 when
+/// the track's evaluator 0x56a530 says the textures differ), works out both at every hit and takes
+/// A + w (B - A) with w = (t - t0) / (t1 - t0) (0x561b54.., the bump 0x5618a0).
+#[derive(Clone)]
+pub struct Later {
+    pub m: Material,
+    /// Per channel in the record's order: diffuse, ambient, specular colour, exponent, transparent
+    /// colour; diffusion, ambience, specularity, transparency, reflection, bump, metallicity, density.
+    pub w: [f32; 13],
 }
 
 /// A colour channel built by Bryce's mixer (0x561110) from two or three slots.
@@ -591,8 +617,27 @@ pub struct Volume {
     /// (0.0506, 0.1184, 0.7899) + 0.915 x the texture's (66, 75, 71) / 255; three more samples agree to
     /// 0.001. REBORN_KEYTEXFULL keeps the texture alone.
     pub color_fade: f32,
+    /// The texture of the key before, faded out while `color_tex` fades in (see `Later`).
+    pub color_before: Option<TexRef>,
+    /// The next key's density texture and its weight.
+    pub density_later: Option<(TexRef, f32)>,
     /// Bryce's own volume march (0x5e7ce0), when the inputs are known.
     pub exact: Option<VolExact>,
+}
+
+impl Volume {
+    /// The density channel's value at `p` (1 without a texture).
+    pub fn density_at(&self, p: Vec3) -> f32 {
+        let a = Material::value_at(&self.density_tex, p, Vec3::Y).unwrap_or(1.0);
+        match &self.density_later {
+            Some((t, w)) => {
+                let tp = t.2.apply(p);
+                let b = (t.0.eval(&t.1, tp, &globals(Vec3::Y, tp)).0 as f32).clamp(0.0, 1.0);
+                a + (b - a) * w
+            }
+            None => a,
+        }
+    }
 }
 
 /// Inputs of Bryce's volume march (material record offsets in br3.rs).
@@ -635,8 +680,16 @@ pub fn globals(n: Vec3, tp: [f64; 3]) -> crate::btexture::Globals {
 }
 
 impl Material {
+    /// The next key's material and its weight for channel `ch`, when that one is on the way.
+    fn next(&self, ch: usize) -> Option<(&Material, f32)> {
+        self.later.as_deref().filter(|l| l.w[ch] > 0.0).map(|l| (&l.m, l.w[ch]))
+    }
+
     /// The selector-2 mixes divide the hit's height by the top of the scene's bounding box.
     pub fn set_scene_top(&mut self, top: f32) {
+        if let Some(l) = &mut self.later {
+            l.m.set_scene_top(top);
+        }
         if let Some((_, _, t)) = &mut self.alt_mix {
             *t = top;
         }
@@ -653,6 +706,9 @@ impl Material {
 
     /// Place this material's Bryce textures on an object (see `TexSpace::for_object`).
     pub fn place_textures(&mut self, m: glam::Mat3, t: Vec3, lo: Vec3, hi: Vec3, shape: ParamShape) {
+        if let Some(l) = &mut self.later {
+            l.m.place_textures(m, t, lo, hi, shape);
+        }
         if let Texture::Bryce { tex, space, .. } = &mut self.texture {
             *space = TexSpace::for_object(&tex.mapping, m, t, lo, hi, shape);
         }
@@ -669,7 +725,7 @@ impl Material {
             b.cube_local = (shape == ParamShape::Cube && !crate::envflag::flag("REBORN_CUBESIGNEDN")).then(|| m.inverse());
         }
         if let Some(v) = &mut self.volume {
-            for (tex, _, space) in v.density_tex.iter_mut().chain(v.color_tex.iter_mut()) {
+            for (tex, _, space) in v.density_tex.iter_mut().chain(v.color_tex.iter_mut()).chain(v.color_before.iter_mut()).chain(v.density_later.iter_mut().map(|d| &mut d.0)) {
                 *space = TexSpace::for_object(&tex.mapping, m, t, lo, hi, shape);
                 // Bryce's volume march (0x5e7ce0) samples in the object's local frame (its inverse
                 // matrix, 0x5c8a60) before the texture mapping: world-space modes see local points
@@ -745,8 +801,16 @@ impl Material {
         }
     }
 
-    /// Texture-driven ambient colour, when that channel has a texture.
+    /// The ambient colour at `p` when the channel has a texture, mixed with the next key's.
     pub fn ambient_at(&self, p: Vec3, n: Vec3) -> Option<Vec3> {
+        let a = self.ambient_at_own(p, n);
+        let Some((b, w)) = self.next(1) else { return a };
+        let c = |m: &Material, v: Option<Vec3>| v.or(m.ambient_color).unwrap_or_else(|| m.color_at(p, n));
+        Some(c(self, a).lerp(c(b, b.ambient_at_own(p, n)), w))
+    }
+
+    /// Texture-driven ambient colour, when that channel has a texture.
+    fn ambient_at_own(&self, p: Vec3, n: Vec3) -> Option<Vec3> {
         if let Some(mx) = &self.amb_mix {
             return Some(mx.eval(p, n));
         }
@@ -760,8 +824,14 @@ impl Material {
         Some(Vec3::new(c[2] as f32, c[1] as f32, c[0] as f32) / 255.0)
     }
 
-    /// Specular colour at p (S+0x30): the channel's texture or picture colour, else the constant.
+    /// The specular colour at `p`, mixed with the next key's.
     pub fn spec_color_at(&self, p: Vec3, n: Vec3) -> Vec3 {
+        let a = self.spec_color_at_own(p, n);
+        self.next(2).map_or(a, |(b, w)| a.lerp(b.spec_color_at_own(p, n), w))
+    }
+
+    /// Specular colour at p (S+0x30): the channel's texture or picture colour, else the constant.
+    fn spec_color_at_own(&self, p: Vec3, n: Vec3) -> Vec3 {
         if let Some(mx) = &self.spec_mix {
             return mx.eval(p, n);
         }
@@ -775,8 +845,14 @@ impl Material {
         Vec3::new(c[2] as f32, c[1] as f32, c[0] as f32) / 255.0
     }
 
-    /// Transparent colour at p: the channel's texture colour when it has one, else the constant.
+    /// The transparent colour at `p`, mixed with the next key's.
     pub fn trans_color_at(&self, p: Vec3, n: Vec3) -> Vec3 {
+        let a = self.trans_color_at_own(p, n);
+        self.next(4).map_or(a, |(b, w)| a.lerp(b.trans_color_at_own(p, n), w))
+    }
+
+    /// Transparent colour at p: the channel's texture colour when it has one, else the constant.
+    fn trans_color_at_own(&self, p: Vec3, n: Vec3) -> Vec3 {
         if let Some((pict, space)) = &self.trans_col_pict {
             let [u, v, _] = space.apply(p);
             let c = if crate::envflag::flag("REBORN_OLDPICTSAMPLE") { pict.image.sample(u, v) } else { pict.image.sample_bryce(u, v) };
@@ -794,9 +870,21 @@ impl Material {
         Some(pict.image.sample_bryce(u, v)[3].clamp(0.0, 1.0))
     }
 
+    /// Value of value channel `k` at `p`, mixed with the next key's.
+    pub fn value_ch(&self, k: usize, p: Vec3, n: Vec3) -> Option<f32> {
+        let Some((b, w)) = self.next([5, 6, 7, 9, 11][k]) else { return self.value_ch_own(k, p, n) };
+        let v = |m: &Material| {
+            m.value_ch_own(k, p, n)
+                .or_else(|| (k < 4).then(|| m.pict_value(k, p)).flatten())
+                .unwrap_or([m.diffuse, m.ambient, m.specular, m.reflection, m.metallic][k])
+        };
+        let a = v(self);
+        Some(a + (v(b) - a) * w)
+    }
+
     /// Value of value channel `k` (0 diffusion, 1 ambience, 2 specularity, 3 reflection, 4 metallicity) at p,
     /// when it has a texture: slot A's value, mixed toward slot B by slot C for selector-4 channels.
-    pub fn value_ch(&self, k: usize, p: Vec3, n: Vec3) -> Option<f32> {
+    fn value_ch_own(&self, k: usize, p: Vec3, n: Vec3) -> Option<f32> {
         let a = Self::value_at([&self.diff_val, &self.amb_val, &self.spec_val, &self.refl_val, &self.metal_val][k], p, n)?;
         match &self.val_mix[k] {
             Some((b, c)) => {
@@ -814,16 +902,30 @@ impl Material {
         Some((v as f32).clamp(0.0, 1.0))
     }
 
-    /// Texture-driven transparency, when that channel has a texture (texture value, 0..1).
-    pub fn trans_at(&self, p: Vec3, n: Vec3) -> Option<f32> {
-        let v = if let Some((tex, perm, space)) = self.trans_tex.as_ref() {
+    /// The transparency channel's own texture or picture value.
+    fn trans_raw(&self, p: Vec3, n: Vec3) -> Option<f32> {
+        Some(if let Some((tex, perm, space)) = self.trans_tex.as_ref() {
             let (v, _) = { let tp = space.apply(p); tex.eval(perm, tp, &globals(n, tp)) };
             (v as f32).clamp(0.0, 1.0)
         } else {
             let (pict, space) = self.trans_pict.as_ref()?;
             let [u, v, _] = space.apply(p);
             pict.image.sample_bryce(u, v)[3].clamp(0.0, 1.0)
-        };
+        })
+    }
+
+    /// Texture-driven transparency at `p`, mixed with the next key's: the channel's raw values are
+    /// mixed first (0x562678), a key without a texture there giving its constant.
+    pub fn trans_at(&self, p: Vec3, n: Vec3) -> Option<f32> {
+        let Some((b, w)) = self.next(8) else { return self.trans_at_own(p, n) };
+        let raw = |m: &Material| m.trans_raw(p, n).unwrap_or(m.transparency);
+        let a = raw(self);
+        Some((1.0 - (a + (raw(b) - a) * w) + self.transparency).min(1.0))
+    }
+
+    /// Texture-driven transparency, when that channel has a texture (texture value, 0..1).
+    fn trans_at_own(&self, p: Vec3, n: Vec3) -> Option<f32> {
+        let v = self.trans_raw(p, n)?;
         // The texture scales the material's transparency value (b3dboxanim's cloud spheres,
         // thelight's glass, discogateway); the plain texture value left them nearly opaque.
         Some(match std::env::var("REBORN_TRANSMODE").as_deref() {
@@ -856,6 +958,7 @@ impl Material {
             cut_owner_positive: false,
             min_reflect: 0.0,
             bump: None,
+            base_color: None,
             noise: Arc::new(Noise::new(7)),
             ambient_color: None,
             lab: None,
@@ -874,6 +977,8 @@ impl Material {
             alt_mix: None,
             amb_mix: None,
             spec_mix: None,
+            later: None,
+            rec: None,
             volume: None,
             trans_color: Vec3::ONE,
             ior_raw: 1.0,
@@ -886,6 +991,30 @@ impl Material {
             metal_val: None,
             metallic: 0.0,
         }
+    }
+
+    /// The material with Textures off: the document's render flag 0x200 clear, the tracer never
+    /// evaluates the channels (0x5e493a, 0x5e8a7a, 0x5ea389 before 0x561a30) and each keeps its
+    /// record's own value (copied by 0x5678a0). The bumps, being channels, go too.
+    pub fn untextured(&self) -> Self {
+        let mut m = self.clone();
+        let base = match &m.texture {
+            Texture::Bryce { fallback, .. } => m.base_color.unwrap_or(*fallback),
+            Texture::Picture { .. } => m.base_color.unwrap_or(Vec3::ONE),
+            _ => m.base_color.filter(|_| m.colour_mix.is_some() || m.alt_mix.is_some()).unwrap_or(Vec3::ONE),
+        };
+        if matches!(m.texture, Texture::Bryce { .. } | Texture::Picture { .. }) || m.colour_mix.is_some() || m.alt_mix.is_some() {
+            m.texture = Texture::Solid(base);
+        }
+        if let Some(v) = &mut m.volume {
+            (v.color_tex, v.color_before) = (None, None);
+        }
+        (m.colour_mix, m.alt_mix, m.amb_mix, m.spec_mix, m.later, m.bump) = (None, None, None, None, None, None);
+        (m.ambient_tex, m.ambient_pict, m.trans_tex, m.trans_pict, m.trans_col_tex, m.trans_col_pict) = (None, None, None, None, None, None);
+        (m.spec_col_tex, m.spec_col_pict, m.spec_col_is_diffuse, m.trans_col_is_diffuse) = (None, None, false, false);
+        (m.diff_val, m.amb_val, m.spec_val, m.refl_val, m.metal_val) = (None, None, None, None, None);
+        (m.val_mix, m.val_picts) = ([None, None, None, None, None], [None, None, None, None]);
+        m
     }
 
     pub fn matte(color: Vec3) -> Self {
@@ -958,7 +1087,13 @@ impl Material {
         }
     }
 
+    /// The diffuse colour at `p`, mixed with the next key's.
     pub fn color_at(&self, p: Vec3, n: Vec3) -> Vec3 {
+        let a = self.color_at_own(p, n);
+        self.next(0).map_or(a, |(b, w)| a.lerp(b.color_at_own(p, n), w))
+    }
+
+    fn color_at_own(&self, p: Vec3, n: Vec3) -> Vec3 {
         if let Some((a, b, w)) = &self.colour_mix {
             // Bryce's channel mixer (0x561110), selector 4: A + clamp(value of C)·(B − A).
             let (_, ca) = a.eval(p, n);
@@ -1028,8 +1163,22 @@ impl Material {
         }
     }
 
-    /// Perturb the shading normal with noise, like the Bump channel.
+    /// The bumped normal at `p`, mixed with the next key's (0x5618a0).
     pub fn bumped_normal(&self, p: Vec3, n: Vec3) -> Vec3 {
+        let a = self.bumped_normal_own(p, n);
+        let Some((b, w)) = self.next(10) else { return a };
+        let da = BUMP64.with(|c| c.take());
+        let nb = b.bumped_normal_own(p, n);
+        let db = BUMP64.with(|c| c.take());
+        if da.is_some() || db.is_some() {
+            let (da, db) = (da.unwrap_or_default(), db.unwrap_or_default());
+            BUMP64.with(|c| c.set(Some(da.lerp(db, w as f64))));
+        }
+        a.lerp(nb, w).normalize_or_zero()
+    }
+
+    /// Perturb the shading normal with noise, like the Bump channel.
+    fn bumped_normal_own(&self, p: Vec3, n: Vec3) -> Vec3 {
         let Some(b) = &self.bump else { return n };
         // Negative cube faces: Bryce bumps the +axis normal, i.e. the inward one.
         let sgn = match b.cube_local {

@@ -3594,3 +3594,79 @@ disklight.sh with ALL=1, shadowlist.sh); the pixel is (0.68050110, 0.16752766, 0
   primitive's children it made thelight 0.16 points worse, so meshes only).
 - thelight within 1 level 99.00 % -> 99.15 %, more than 16 off 0.030 % -> 0.025 % (passes); no other scene
   moves. 54/54 pass; mean identical 98.92 %, within 1 level 99.91 %, more than 16 off 0.006 %.
+
+## Tracks, materials, lights and pictures as written (2026-12-23)
+
+Checked by comparing files saved by the original with ours, record for record.
+
+### Who owns a track
+
+A record names each of its tracks by pointer; every one of the 11401 tracks of the 87 sample scenes
+is named by exactly one record. Where a track stands in the file says nothing.
+(REBORN_TRACKS_BYPLACE: by place, as before.)
+
+| Record | Byte: track |
+| --- | --- |
+| Objects, lights, groups, paths, camera | 488 PathT, 492 Position, 496 Orient, 500 Scale, 504 Shear, 508 Origin |
+| Camera | 780 CraOrient, 784 Bank, 788 FOV, 792 PanX, 796 PanY, 800 ZoomX, 804 ZoomY |
+| Lights | 688 Light_C, 692 Light_Int; cone 844 ConL_eFallOff; square 844 PyrL_eFallOffX, 848 ..Y; parallel 844 CubeL_eFalloffX, 848 ..Y |
+| Heightfield | 752 GradShift, 756 HFMem, 760 gradient, 764 ClipMin, 768 ClipMax |
+| Torus | 660 minor, 664 major |
+| Material | 900 + 4n, 18 of them |
+| Texture | 356 Mapping, 360 scale, 364 offset, 368 rotation |
+| Sky | 508 + 4n, 43 of them |
+| Sun | 884 DiscClr, 888 HaloClr, 892 SunVctr |
+
+A track: 192 bytes of head (word 8 the number of keys, word 16 the length of the time map at the end,
+word 20 the play mode: 0 once, 1 circular, 2 pendulum, 3 repeat; the first key's time an f64 at 148),
+then the first value, then for each further key 44 bytes (its time an f64) and its value. Position and
+Origin take 48 bytes, Orient 36, Scale and Shear 24. The time map: words 1, 0, the number of points at
+8, and from 44 on 28 bytes a point (x and y f32, a word, 2 = curved).
+
+### Lights
+
+Colour f32 x 3 at 644, intensity f64 at 656. Softness: cone f64 at 836; square and parallel f32 at 836
+and 840. The class C3dCubeLight is the **parallel** light and C3dPyrLightType the square spotlight.
+Word 0x110: 0x100 on, 0x200 body seen, 0x400 no falloff, 0x800 no shadows, 0x1000 volume seen, 0x2000
+infinite, 0x80000000 squared falloff. Word 0x10c of new ones: 0x08000040 radial, 0x14000040 the others.
+
+### Materials and textures
+
+Word 0x10c the flags. Six colour channels from 272, 56 bytes apart: three (tag, pointer) pairs, the
+selector at 24, the colour at 28. Seven value channels from 552, 40 bytes apart, the value at 28.
+Selector: 0 none, 0x10000000 to 0x80000000 one tray, 2 A and B, 4 A, B and C; with 0 and a texture in the
+first slot it is still used (0x562331). Then density 860, volume colour 872, refraction 884, quality 896.
+
+### Pictures
+
+CPictTexture is a texture record with words 1 at 0, 4, 0x108 and 0x1f4 and the picture's pointer at
+0x1f8. C3dCImage holds "rle2", 60 zero bytes and four planes: alpha, red, green less red, blue less
+red. In each a byte n under 0x80 repeats the next byte n times (3 to 126), 0x80 + n is followed by n
+bytes as they are (up to 125). The block after it is the size: "imgeiv32", then big-endian words 4,
+width, 4 x width, height, four zeros, width, height, eight zeros. Our writer gives the same bytes for
+every one of the 17 different pictures in the sample scenes.
+
+### Texture libraries
+
+A .brt file holds for each preset a C3dTexture, a txtprevcimage (its 96 x 96 picture) and a
+txtpresetdesc, all three under one pointer.
+
+### Block tables and preset files
+
+- A block table has 128 entries or a multiple of it (its size word over 12): Boolean Objects.obp's
+  second has 256, Paths.obp's third 640, Tutorial.obp's only one 768. br3write.rs read 128 of each and
+  lost its place after such a table. REBORN_WRITER_TABLE128.
+- An object list entry is four words: class, base class, the member's address, and the address of the
+  list of what hangs on it, or 0. The last one counts: addresses are used again by other presets.
+
+### Addresses are told apart by the field they stand in
+
+- Records name each other by the address they had in memory. Preset files are put together from many
+  runs of the program, so the same address stands for several things there: in Rocks&Trees.obp 485 of
+  the 2444 material tracks named by a material have an address that another material holds in
+  another field. A pointer means the record of the one class its field is for (`br3::belongs`): object
+  tracks at 488 to 508, material tracks at 900 to 972, texture tracks at 356 to 368, a picture's image at
+  0x1f8, an object's material at 0x118. Within one class every address is its own in all shipped
+  files. Before, the rock preset "Rock" wore another preset's picture. REBORN_ADDRESS_ALONE.
+- An object's material is the one at its 0x118. The one written just before it is the same for all 2268
+  objects of the sample scenes, but not in preset files (Boolean Lesson #1). REBORN_MAT_BYPLACE.

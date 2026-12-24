@@ -526,6 +526,40 @@ pub struct Object {
     /// A square light that the file makes a solid (see br3's `square_solids`): rendered as a box,
     /// drawn in the wireframe as the light it is.
     pub light_box: bool,
+    /// Left out of renders by the file (br3's hidden rule), an object like any other elsewhere:
+    /// calypso's Sphere 5 is drawn, selected by Select All and moved with the rest by the original
+    /// (real/hg5). REBORN_HIDDEN_WIREONLY: kept apart, for the wireframe only (`wire_only`), as before.
+    pub unrendered: bool,
+}
+
+impl Object {
+    /// Place the material's textures for where the object is now, as the importer does.
+    pub fn place_textures(&mut self) {
+        use crate::material::ParamShape as P;
+        let (m, t) = self.xform.map_or((Mat3::IDENTITY, Vec3::ZERO), |x| (x.to_local.inverse(), x.origin));
+        // A cone light's lit volume is its cone continued `unit` times past the base from the apex
+        // (br3); its textures lie on the light's own cone. REBORN_BEAMTEX_LONG: on the long one, as
+        // before (calypso's dish lights moved: their beams 691 pixels off the same file opened).
+        let unit = self.material.volume.as_ref().and_then(|v| v.exact.as_ref()).map_or(1.0, |v| v.unit);
+        if unit != 1.0 && matches!(self.shape, Shape::Cone) && !crate::envflag::flag("REBORN_BEAMTEX_LONG") {
+            let own = m * (1.0 / unit);
+            let c = t + (m - own) * Vec3::new(0.0, 0.5, 0.0);
+            self.material.place_textures(own, c, Vec3::splat(-0.5), Vec3::splat(0.5), P::Cone);
+            return;
+        }
+        let (lo, hi) = crate::br3::texture_box(&self.shape);
+        let ps = match self.shape {
+            Shape::Sphere { .. } => P::Sphere,
+            Shape::Cube { .. } => P::Cube,
+            Shape::Cylinder => P::Cylinder,
+            Shape::Cone => P::Cone,
+            Shape::Plane { .. } => P::Plane,
+            _ => P::Other,
+        };
+        crate::material::PLACE64.with(|c| c.set(self.xform.and_then(|x| x.hi)));
+        self.material.place_textures(m, t, lo, hi, ps);
+        crate::material::PLACE64.with(|c| c.set(None));
+    }
 }
 
 impl Object {
@@ -1121,6 +1155,9 @@ pub struct Camera {
     /// The camera in the record's doubles (position, forward, up, field of view in radians, zoom, pan),
     /// when the importer could keep them: see `ray64`.
     pub hi: Option<CameraHi>,
+    /// The point the trackball turns the camera about (the record's second translation when the
+    /// first is not zero); None: the camera's own place.
+    pub pivot: Option<Vec3>,
 }
 
 /// A camera's pose in doubles.
@@ -1136,7 +1173,7 @@ pub struct CameraHi {
 
 impl Camera {
     pub fn look(position: Vec3, target: Vec3, fov_deg: f32) -> Self {
-        Camera { position, target, fov_deg, fov_horizontal: false, up: None, zoom: (1.0, 1.0), pan: (0.0, 0.0), ortho: None, hi: None }
+        Camera { position, target, fov_deg, fov_horizontal: false, up: None, zoom: (1.0, 1.0), pan: (0.0, 0.0), ortho: None, hi: None, pivot: None }
     }
 
     /// The origin of this camera's rays: the double-precision position rounded once, else `position`.
@@ -1328,6 +1365,20 @@ pub enum LightKind {
     Parallel,
 }
 
+impl LightKind {
+    /// How a picture lies on the light (Parametric mapping). REBORN_LIGHTGEL_SPHERE: as on a sphere on
+    /// every kind, as before.
+    pub fn param_shape(self) -> crate::material::ParamShape {
+        use crate::material::ParamShape as P;
+        match self {
+            _ if crate::envflag::flag("REBORN_LIGHTGEL_SPHERE") => P::Sphere,
+            LightKind::Radial => P::Sphere,
+            LightKind::Spot => P::ConeLight,
+            LightKind::SquareSpot | LightKind::Parallel => P::SquareLight,
+        }
+    }
+}
+
 /// Whether parallel lights light a square column (`Light::column`). REBORN_OLDPARALLEL: an imported
 /// C3dCubeLight as a square spotlight and a new parallel light everywhere, as before.
 pub fn parallel_columns() -> bool {
@@ -1351,8 +1402,15 @@ impl Light {
         self.parallel = self.parallel.map(|p| (d * p).normalize_or(p));
         self.visible = self.visible.map(|r| r * d.determinant().abs().cbrt());
         self.mat_frame = (d * mw, to);
+        self.place_mat();
+    }
+
+    /// Its material's textures lie where its record is.
+    pub fn place_mat(&mut self) {
+        let (mw, c) = self.mat_frame;
+        let shape = self.kind.param_shape();
         if let Some(m) = &mut self.mat {
-            std::sync::Arc::make_mut(m).place_textures(d * mw * 2.0, to, Vec3::splat(-0.5), Vec3::splat(0.5), crate::material::ParamShape::Sphere);
+            std::sync::Arc::make_mut(m).place_textures(mw * 2.0, c, Vec3::splat(-0.5), Vec3::splat(0.5), shape);
         }
     }
 
@@ -1380,6 +1438,12 @@ impl Light {
         ((0.5 - q.y) / d.y).max(0.0)
     }
 
+    /// The one direction the light shines in, when it is as far as the sun.
+    /// REBORN_PARALLEL_FIXED: a parallel light too, as before.
+    pub fn far_dir(&self) -> Option<Vec3> {
+        self.parallel.filter(|_| self.kind != LightKind::Parallel || !parallel_columns() || crate::envflag::flag("REBORN_PARALLEL_FIXED"))
+    }
+
     pub fn column(&self, p: Vec3) -> f32 {
         let (mw, c) = self.mat_frame;
         let m = if (mw, c) != (Mat3::IDENTITY, Vec3::ZERO) && mw.determinant().abs() > 1e-12 { mw } else { Mat3::from_diagonal(Vec3::splat(2.0)) };
@@ -1388,11 +1452,7 @@ impl Light {
             return 0.0;
         }
         let (tx, tz) = (1.0 - 4.0 * q.x * q.x, 1.0 - 4.0 * q.z * q.z);
-        match self.edge {
-            [a, b] if a == 0.0 && b == 0.0 => 1.0,
-            [a, b] if a == 1.0 && b == 1.0 => tx * tz,
-            [a, b] => tx.max(0.0).powf(a) * tz.max(0.0).powf(b),
-        }
+        soft_edge(tx, tz, self.edge)
     }
 
     /// Beam factor at world point `p` (direction `d` light → point, for the older models).
@@ -1406,10 +1466,15 @@ impl Light {
             // down the axis, with a hard edge: real duck with a new one (real/sq_s s1) has the
             // lit pixels of the small preview at full strength up to the edge (red +41 .. +59
             // on the outermost ones), where ours faded over the outer fifth (+7 .. +22 there).
-            // No softness is read for these lights. REBORN_SQBEAM_SOFT: the faded edge.
+            // REBORN_SQBEAM_SOFT: the faded edge.
             (Some(a), Some((to_local, true))) if !crate::envflag::flag("REBORN_OLDBEAM") && !crate::envflag::flag("REBORN_SQBEAM_SOFT") => {
                 let l = to_local * (p - a);
-                if -l.y > 1e-6 && l.x.abs().max(l.z.abs()) <= -0.5 * l.y { 1.0 } else { 0.0 }
+                if !(-l.y > 1e-6 && l.x.abs().max(l.z.abs()) <= -0.5 * l.y) {
+                    return 0.0;
+                }
+                // Its softness as a parallel light's, across the pyramid at that height (0x58a633).
+                let (x, z) = (2.0 * l.x / l.y, 2.0 * l.z / l.y);
+                soft_edge(1.0 - x * x, 1.0 - z * z, self.edge)
             }
             _ => self.beam(d),
         }
@@ -1444,7 +1509,9 @@ impl Light {
             if s == 0.0 {
                 return 1.0;
             }
-            let t = ((c - EDGE) * 9.472_136).min(1.0);
+            // (Not below 0: with the tolerance above a fractional softness gave no number at all, and the
+            // light's glow white specks: real/na5 s13.)
+            let t = ((c - EDGE) * 9.472_136).clamp(0.0, 1.0);
             return if s == 1.0 { t } else { t.powf(s) };
         }
         let a = -l.y * env("REBORN_SPOTDIR", 1.0);
@@ -1484,14 +1551,29 @@ impl Light {
                 return m.color_at(q, n);
             }
         }
+        // A square light's record is half a unit each way. The parallel one's point goes straight down
+        // to its bottom, y = -0.5 (0x54350d..0x543600), the square spotlight's there from the apex
+        // (0, 0.5, 0) (0x58a6d8..0x58a7a0); the normal is down in both (real/nb6 s9).
+        // REBORN_SQGELSPHERE: the direction from the middle, as before.
+        let square = matches!(self.kind, LightKind::Parallel | LightKind::SquareSpot) && !crate::envflag::flag("REBORN_SQGELSPHERE");
+        if square {
+            let v = inv * (p - c);
+            let s = if self.kind == LightKind::Parallel { 1.0 } else { -1.0 / (v.y - 0.5) };
+            let n = (inv.transpose() * Vec3::NEG_Y).normalize_or_zero();
+            if s.is_finite() {
+                return m.color_at(c + mw * Vec3::new(s * v.x, -0.5, s * v.z), n);
+            }
+        }
         let dir = (inv * (p - c)).normalize_or_zero();
         let q = c + mw * dir;
         let n = (inv.transpose() * dir).normalize_or_zero();
         m.color_at(q, n)
     }
 
+    /// For a light without a material of its own, the picture straight across its beam. One with a
+    /// material has it there (`mat_tint`): a spotlight's gel was laid on twice (real/ph7, ph8).
     pub fn gel_tint(&self, d: Vec3) -> Vec3 {
-        let (Some(img), Some((to_local, _))) = (&self.gel, self.cone) else { return Vec3::ONE };
+        let (Some(img), Some((to_local, _)), None) = (&self.gel, self.cone, &self.mat) else { return Vec3::ONE };
         let l = to_local * d;
         if l.y >= -1e-6 {
             return Vec3::ONE;
@@ -1533,7 +1615,98 @@ pub struct SavedTime {
     pub lights: Vec<Light>,
 }
 
+impl Light {
+    /// Take what the Light Lab sets, all but the place, from `l`.
+    pub fn relight(&mut self, l: &Light) {
+        (self.color, self.intensity, self.softness, self.falloff, self.no_shadow, self.gel, self.visible, self.edge, self.off, self.relit) =
+            (l.color, l.intensity, l.softness, l.falloff, l.no_shadow, l.gel.clone(), l.visible, l.edge, l.off, true);
+    }
+}
+
+/// A square beam's softness: how near the middle, 1, a point is each way, by its exponents (0x5434af).
+fn soft_edge(tx: f32, tz: f32, edge: [f32; 2]) -> f32 {
+    match edge {
+        [a, b] if a == 0.0 && b == 0.0 => 1.0,
+        [a, b] if a == 1.0 && b == 1.0 => tx * tz,
+        [a, b] => tx.max(0.0).powf(a) * tz.max(0.0).powf(b),
+    }
+}
+
 impl Scene {
+    /// Add an object as the last of the list, in the wireframe's draw order (`wire_order`) too.
+    /// REBORN_WIRE_STALEORDER: the order is left, so index order is used from then on, as before.
+    pub fn push_object(&mut self, o: Object) {
+        let (k, n) = (self.objects.len(), self.objects.len() + self.wire_only.len());
+        self.objects.push(o);
+        if self.wire_order.len() == n && !crate::envflag::flag("REBORN_WIRE_STALEORDER") {
+            self.wire_order.iter_mut().for_each(|i| if *i >= k { *i += 1 });
+            self.wire_order.push(k);
+        }
+        // The lights there are come before it in the draw order, those of the file that stood last
+        // too: thelight with everything duplicated drew its own light over the copies, and the
+        // other way round once saved and opened (each light where its record is, as in
+        // real/rascity9). REBORN_WIRE_FILELIGHTSLAST: after every item, as before.
+        for (_, n) in self.light_made.iter_mut().filter(|m| m.1 != usize::MAX) {
+            if *n >= k {
+                *n += 1;
+            }
+        }
+        let mut last: Vec<usize> = Vec::new();
+        if !crate::envflag::flag("REBORN_WIRE_FILELIGHTSLAST") {
+            last.extend((0..self.lights.len()).filter(|l| !self.light_slots.iter().chain(&self.light_made).any(|s| s.0 == *l)));
+        }
+        self.light_made.extend(last.into_iter().map(|l| (l, k)));
+        self.light_made.iter_mut().filter(|m| m.1 == usize::MAX).for_each(|m| m.1 = k);
+    }
+
+    /// The origin of object `k` in the world: what its position keys move.
+    pub fn origin_of(&self, k: usize) -> Option<Vec3> {
+        let x = self.objects.get(k)?.xform?;
+        Some(self.origin_lines.iter().find(|l| l.0 == k).map_or(x.origin, |l| x.to_local.inverse() * l.1 + x.origin))
+    }
+
+    /// Take item `k` (an object, or after them a `wire_only` one) out of the draw order; the
+    /// caller removes the item itself.
+    pub fn drop_item(&mut self, k: usize) {
+        if !crate::envflag::flag("REBORN_WIRE_STALEORDER") {
+            self.wire_order.retain(|&i| i != k);
+            self.wire_order.iter_mut().for_each(|i| if *i > k { *i -= 1 });
+        }
+    }
+
+    /// The objects whose tracks at the document's time place them elsewhere than their records,
+    /// where they still stand as opened, with the place the tracks give.
+    pub fn off_track(&self) -> Vec<(usize, Option<Xform>)> {
+        // A pose that only re-derives the record keeps it (see `for_render`).
+        let keep_rec = !crate::envflag::flag("REBORN_POSEROUND");
+        self.render_poses.iter().filter(|(i, v, r)| self.objects.get(*i).is_some_and(|o| xform_eq(&o.xform, v)) && !xform_eq(v, r) && !(keep_rec && pose_rounding(v, r))).map(|(i, _, r)| (*i, *r)).collect()
+    }
+
+    /// Where its tracks have object `i` at the document's time, if its record, `rec`, has it elsewhere.
+    pub fn track_pose(&self, i: usize, rec: &Xform) -> Option<Xform> {
+        self.render_poses.iter().find(|(j, v, _)| *j == i && xform_eq(&Some(*rec), v)).and_then(|p| p.2)
+    }
+
+    /// Put them there, textures and all.
+    pub fn to_tracks(&mut self) -> bool {
+        let poses = self.off_track();
+        for &(i, r) in &poses {
+            self.objects[i].xform = r;
+            self.objects[i].place_textures();
+        }
+        // The groups' boxes go along (real/tp4 s1: syncrovelo's turning group, picked at 13 s).
+        // REBORN_WAKE_BOXSTAY: they stay where the records have them, as before.
+        if !poses.is_empty() && !crate::envflag::flag("REBORN_WAKE_BOXSTAY") {
+            let first = self.wire_only.len().saturating_sub(self.group_boxes);
+            for b in &mut self.wire_only[first..] {
+                if let Some((_, r)) = self.box_poses.iter().find(|(v, _)| xform_eq(&b.xform, v)) {
+                    b.xform = *r;
+                }
+            }
+        }
+        !poses.is_empty()
+    }
+
     /// The scene a render traces: with the saved time's camera and lights while the view's are as
     /// the document opened (`SavedTime`). REBORN_RENDER_LASTFRAME: the view's, as before.
     pub fn for_render(&self) -> std::borrow::Cow<'_, Scene> {
@@ -1563,13 +1736,52 @@ impl Scene {
             };
             for (i, _, r) in poses {
                 s.objects[*i].xform = *r;
+                // Its textures go with it: the Beach Ball of animatetutorcompleted linked to Cone 1
+                // (real/oa5), stretched by its keys and round in its record, has its picture
+                // wrapped on the stretched shape in the original's render (2181 pixels off with the
+                // record's). REBORN_POSE_TEXREC: placed for the record, as before.
+                if !crate::envflag::flag("REBORN_POSE_TEXREC") {
+                    s.objects[*i].place_textures();
+                }
             }
             return std::borrow::Cow::Owned(s);
         }
         self.with_saved_time()
     }
 
+    /// The scene without the objects no render shows, if it has any.
+    pub(crate) fn without_unrendered(&self) -> Option<Scene> {
+        self.objects.iter().any(|o| o.unrendered).then(|| {
+            let mut s = self.clone();
+            s.objects.retain(|o| !o.unrendered);
+            s
+        })
+    }
+
+    /// Each light by itself: one that stands where it did takes its place at the saved time and
+    /// keeps what was set on it since (colour, brightness …); moved and new ones are as they are.
+    /// Before, one light more or less, or one moved, put all of them at the view's time, and a
+    /// light coloured anew was rendered in its old colour: calypso with a dish duplicated was
+    /// rendered 691 pixels off the same scene saved and opened. REBORN_SAVEDTIME_ALL: so.
     fn with_saved_time(&self) -> std::borrow::Cow<'_, Scene> {
+        if let (Some(st), false) = (self.saved_time.as_deref(), crate::envflag::flag("REBORN_SAVEDTIME_ALL") || crate::envflag::flag("REBORN_RENDER_LASTFRAME")) {
+            if (self.camera.position, self.camera.target, self.camera.fov_deg) != st.view_camera {
+                return std::borrow::Cow::Borrowed(self);
+            }
+            let mut s = self.clone();
+            s.camera = st.camera.clone();
+            for (l, (p, r)) in s.lights.iter_mut().zip(st.view_lights.iter().zip(&st.lights)) {
+                if l.position != *p {
+                    continue;
+                }
+                let mut r = r.clone();
+                if l.relit {
+                    r.relight(l);
+                }
+                *l = r;
+            }
+            return std::borrow::Cow::Owned(s);
+        }
         match self.saved_time.as_deref() {
             Some(st) if !crate::envflag::flag("REBORN_RENDER_LASTFRAME")
                 && (self.camera.position, self.camera.target, self.camera.fov_deg) == st.view_camera
@@ -1596,6 +1808,8 @@ pub struct Scene {
     /// Objects whose animation tracks at the document's time place them elsewhere than their
     /// records do: (index, the view's placement, the render's). See `for_render`.
     pub render_poses: Vec<(usize, Option<Xform>, Option<Xform>)>,
+    /// The same for the groups' boxes (`wire_only`'s last): the view's placement, the tracks'.
+    pub box_poses: Vec<(Option<Xform>, Option<Xform>)>,
     pub objects: Vec<Object>,
     pub sky: Sky,
     pub camera: Camera,
@@ -1639,11 +1853,12 @@ pub struct Scene {
     /// (light, item): a light drawn in the wireframe where its lit-volume item (one of
     /// `light_volumes`) comes in the draw order, as real Bryce draws lights among the objects.
     pub light_slots: Vec<(usize, usize)>,
-    /// (light, objects there were): a light made in the app, drawn in the wireframe before the
-    /// object of that index, that is after everything made before it (see wire.rs).
+    /// (light, item): a light drawn in the wireframe before that item, that is after everything
+    /// made before it; `usize::MAX`: after all there is (see wire.rs, `push_object`).
     pub light_made: Vec<(usize, usize)>,
-    /// (object, world pivot): objects whose origin is moved off their centre (record t1 at
-    /// 0x164 not zero), drawn in the wireframe with a line from the centre to the origin.
+    /// (object, its origin in its own space): objects whose origin is moved off their centre
+    /// (record t1 at 0x164 not zero), drawn in the wireframe with a line from the centre to it.
+    /// In the object's space, so it goes where the object goes.
     pub origin_lines: Vec<(usize, Vec3)>,
 }
 

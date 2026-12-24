@@ -3,6 +3,7 @@
 //! steps, randomize, and saving the texture as a named preset (with the save and replace
 //! sub-dialogs of the same file). Art comes from the user's install at runtime.
 
+use crate::numbox::{DlgKey, EditBox, Rule};
 use crate::matlab::LabResult;
 use reborn_core::bnoise::Perm;
 use reborn_core::btexture::Texture;
@@ -19,7 +20,7 @@ pub const H: i32 = 225;
 pub enum Sub {
     None,
     /// Save: typing the preset name.
-    Save(String),
+    Save(EditBox),
     /// Replace: a preset with this name exists.
     Replace(String),
 }
@@ -156,7 +157,12 @@ impl QuickTex {
         // Sub-dialogs.
         match &self.sub {
             Sub::None => {}
-            Sub::Save(t) | Sub::Replace(t) => {
+            Sub::Save(_) | Sub::Replace(_) => {
+                let t = match &self.sub {
+                    Sub::Save(b) => b.text(),
+                    Sub::Replace(t) => t.clone(),
+                    Sub::None => String::new(),
+                };
                 let replace = matches!(self.sub, Sub::Replace(_));
                 let (dx, dy) = self.sub_origin();
                 let (sw, sh) = if replace { (295, 112) } else { (250, 90) };
@@ -210,7 +216,7 @@ impl QuickTex {
         match self.sub.clone() {
             Sub::Save(t) => {
                 if inside(self.sub_el("save ok")) {
-                    return self.confirm_save(&t);
+                    return self.confirm_save(&t.text());
                 }
                 if inside(self.sub_el("save cancel")) {
                     self.sub = Sub::None;
@@ -221,7 +227,7 @@ impl QuickTex {
                 if inside(self.sub_el("replace ok")) {
                     self.write(&t);
                 } else if inside(self.sub_el("replace cancel")) {
-                    self.sub = Sub::Save(t);
+                    self.sub = Sub::Save(EditBox::new(&t, Rule::Text).long(63));
                     return LabResult::Redraw;
                 }
                 self.sub = Sub::None;
@@ -236,7 +242,7 @@ impl QuickTex {
             return LabResult::Cancel;
         }
         if inside(self.el("texture name")) {
-            self.sub = Sub::Save(String::new());
+            self.sub = Sub::Save(EditBox::new("", Rule::Text).long(63));
             return LabResult::Redraw;
         }
         for k in 0..4 {
@@ -315,21 +321,20 @@ impl QuickTex {
         }
     }
 
-    pub fn key(&mut self, s: &str, enter: bool, backspace: bool) -> LabResult {
+    pub fn key(&mut self, key: DlgKey) -> LabResult {
+        let enter = key == DlgKey::Enter;
         if let Some((_, _, d)) = &mut self.colordlg {
-            let r = d.key(s, enter, backspace);
+            let r = d.key(key);
             return self.color_result(r);
         }
         match &mut self.sub {
             Sub::Save(t) => {
                 if enter {
-                    let t = t.clone();
+                    let t = t.text();
                     return self.confirm_save(&t);
                 }
-                if backspace {
-                    t.pop();
-                } else {
-                    t.push_str(s);
+                if let DlgKey::Edit(k) = key {
+                    t.key(k);
                 }
                 LabResult::Redraw
             }

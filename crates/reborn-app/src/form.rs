@@ -3,6 +3,7 @@
 //! own install at runtime; this file only knows which elements are number fields, check boxes
 //! and the OK / Cancel buttons.
 
+use crate::numbox::{self, Did, DlgKey, EditBox, Place, Rule};
 use crate::matlab::LabResult;
 use reborn_core::picture::Image;
 use reborn_core::ui::{blit, UiFile};
@@ -63,15 +64,60 @@ pub struct Form {
     /// Text fields whose text starts at the left (`REBORN_FORM_TEXTX` px in, default 2) instead
     /// of centred (real Add Preset: "preset name 42" from x 621 in the field at 619).
     pub text_left: Vec<String>,
+    /// Disabled fields that keep their number, in 128 grey (the camera dialog's Origin, real/cd1).
+    pub faint: Vec<String>,
+    /// Text fields drawn in the file's own style until they are typed into, with the place of the
+    /// ink from the field's left (the camera's name, real/cd1).
+    pub styled: Vec<(String, i32)>,
+    /// An element's picture drawn over the checks under it, which take no clicks then.
+    pub grey_art: Vec<String>,
     /// Labels placed by the program rather than by their ixtx flags: (element, `ftext` flags,
     /// px the text moves right). The Render Report centres its title and time and right-aligns
     /// its numbers, though every one of its text elements has the flags 0x63.
     pub label_flags: Vec<(String, u32, i32)>,
     ok: String,
     cancel: String,
-    editing: Option<(usize, String)>,
-    /// The edited field's text is selected (typing replaces it): Document Setup opens so.
-    sel_all: bool,
+    editing: Option<(usize, EditBox)>,
+    /// What was typed in number boxes and the number it made: they go on showing it.
+    kept: std::collections::HashMap<usize, (String, f32)>,
+    /// The button is down in the edited field.
+    marking: bool,
+    /// The last press on a field: when, and which.
+    last_press: Option<(std::time::Instant, usize)>,
+    /// Time boxes that follow one another as they are typed in (`tie`): each row's name prefix
+    /// ("text cur") and its frame number box, the rate's box, and the rate where there is none.
+    ties: Vec<(String, Option<String>)>,
+    /// Document Setup: the render sizes' multiples of the document's, one for each row.
+    pub sizes: Vec<(usize, usize)>,
+    /// The row whose frame number was typed last, and the time it made.
+    pub numbered: Option<(String, [f32; 4])>,
+    rate: (Option<String>, f64),
+}
+
+/// A time as the setup dialogs show it: hours, minutes, seconds, frames, and the whole number of
+/// frames (0x4a9c70). The frame is what is left of that number, the rest the time's own.
+pub fn split_time(t: f64, fps: f64) -> ([f32; 4], f32) {
+    let rate = (fps as u32).max(1);
+    let n = (rate as f64 * t) as u32;
+    let h = (t * 0.0002777777777777778).trunc();
+    let t = t - h * 3600.0;
+    let m = (t * 0.016666666666666666).trunc();
+    ([h as f32, m as f32, (t - m * 60.0).trunc() as f32, (n % rate) as f32], n as f32)
+}
+
+/// The time four boxes hold (0x4a9c30).
+pub fn join_time(v: [f32; 4], fps: f64) -> f64 {
+    let v = v.map(|x| x as f64);
+    v[2] + v[1] * 60.0 + v[0] * 3600.0 + v[3] / fps
+}
+
+const PARTS: [&str; 4] = ["hour", "minute", "second", "frame"];
+
+/// A field's whole number: minutes, seconds and frames show two digits ("00"), as the original;
+/// Render Animation's hours too (real/mk11 s2), Animation Setup's one.
+fn whole(n: &str, v: f32) -> String {
+    let two = n.ends_with(" minute") || n.ends_with(" second") || n.ends_with(" frame") || n == "text start hour" || n == "text end hour";
+    if two { format!("{v:02.0}") } else { format!("{v:.0}") }
 }
 
 impl Form {
@@ -205,8 +251,17 @@ impl Form {
             ok,
             cancel,
             editing: None,
-            sel_all: false,
+            kept: Default::default(),
+            sizes: Vec::new(),
+            marking: false,
+            last_press: None,
+            ties: Vec::new(),
+            numbered: None,
+            rate: (None, 15.0),
             text_left: Vec::new(),
+            faint: Vec::new(),
+            styled: Vec::new(),
+            grey_art: Vec::new(),
             label_flags: Vec::new(),
         })
     }
@@ -234,6 +289,11 @@ impl Form {
         self.ui.styles.get(name).map(|s| (s.font.clone(), s.size))
     }
 
+    /// The width that style breaks its lines at, 0 for none.
+    pub fn wrap(&self, name: &str) -> f32 {
+        self.ui.styles.get(name).map_or(0.0, |s| s.wrap as f32)
+    }
+
     /// Name the elements that confirm and dismiss the dialog, where the file does not call
     /// them "ok" and "cancel" (saverevert.dat: "save", "save cancel").
     pub fn set_buttons(&mut self, ok: &str, cancel: &str) {
@@ -244,6 +304,23 @@ impl Form {
     /// An element's rect (left, top, right, bottom).
     pub fn elem_rect(&self, name: &str) -> Option<(i32, i32, i32, i32)> {
         self.rect(name)
+    }
+
+    /// Whether one of `grey_art` lies over an element.
+    pub fn covered(&self, n: &str) -> bool {
+        let Some(r) = self.rect(n) else { return false };
+        self.grey_art.iter().filter_map(|g| self.rect(g)).any(|g| r.0 >= g.0 && r.1 >= g.1 && r.2 <= g.2 && r.3 <= g.3)
+    }
+
+    /// Put `grey_art`'s pictures into the background.
+    pub fn grey(&mut self, names: &[&str]) {
+        for n in names {
+            self.grey_art.push(n.to_string());
+            if let (Some(r), Some(i)) = (self.rect(n), self.ui.images.get(*n)) {
+                let bg = &mut self.background;
+                reborn_core::ui::blit_alpha(&mut bg.px, bg.w, bg.h, i, r.0, r.1, reborn_core::ui::OPAQUE);
+            }
+        }
     }
 
     fn is_disabled(&self, n: &str) -> bool {
@@ -371,7 +448,7 @@ impl Form {
             let active = matches!(&self.editing, Some((k, _)) if *k == i);
             fill(px, r, if active { [255, 255, 255, 255] } else { [225, 225, 225, 255] });
             let s = match &self.editing {
-                Some((k, t)) if *k == i => format!("{t}_"),
+                Some((k, t)) if *k == i => format!("{}_", t.text()),
                 _ if v.fract() == 0.0 => format!("{v:.0}"),
                 _ => format!("{v:.2}"),
             };
@@ -382,7 +459,7 @@ impl Form {
             let active = matches!(&self.editing, Some((e, _)) if *e == 1000 + k);
             fill(px, r, if active { [255, 255, 255, 255] } else { [225, 225, 225, 255] });
             let s = match &self.editing {
-                Some((e, t)) if *e == 1000 + k => format!("{t}_"),
+                Some((e, t)) if *e == 1000 + k => format!("{}_", t.text()),
                 _ => t.clone(),
             };
             text(px, ox + r.0 + 2, oy + r.1 + (r.3 - r.1 - 8) / 2, &s, [0, 0, 0, 255]);
@@ -428,6 +505,14 @@ impl Form {
         }
         for (n, i) in &self.overlays {
             if let Some(r) = self.rect(n) {
+                // No wider than its element: the 107 px "materials title" in 105 (real/mlib s1).
+                // REBORN_FORM_OVERWIDE: all of it, as before.
+                let i = &if i.w as i32 > r.2 - r.0 && n == "preset title" && !reborn_core::envflag::flag("REBORN_FORM_OVERWIDE") {
+                    let k = (r.2 - r.0) as usize;
+                    Image { w: k, h: i.h, px: i.px.chunks_exact(i.w).flat_map(|l| l[..k].to_vec()).collect() }
+                } else {
+                    i.clone()
+                };
                 reborn_core::ui::blit_alpha(px, w, h, i, ox + r.0, oy + r.1, 256);
             }
         }
@@ -445,10 +530,18 @@ impl Form {
         }
         for (n, ls, step) in &self.lines {
             let (Some(r), Some(st)) = (self.rect(n), self.ui.styles.get(n.as_str())) else { continue };
+            // The first line's ink begins at the element's corner, the others follow it a line apart
+            // (real/nb4 s7). REBORN_FORM_LINESLEFT: a pixel to the left and by the fitted rule, as before.
+            if !reborn_core::envflag::flag("REBORN_FORM_LINESLEFT") {
+                ft(px, [ox + r.0, oy + r.1, ox + r.2, (oy + r.1) * 16], &ls.join("\n"), &st.font, st.size, st.argb, crate::lab::BASE);
+                continue;
+            }
             for (i, l) in ls.iter().enumerate() {
-                // 1 px left of the rect: real Sky&Fog and Objects library names (fitted 4.8 -> 2.0).
                 let y = oy + r.1 + (i as f32 * step).round() as i32;
-                ft(px, [ox + r.0 - 1, y, ox + r.2, y + r.3 - r.1], l, &st.font, st.size, st.argb, 0);
+                {
+                    // 1 px left of the rect: real Sky&Fog and Objects library names (fitted 4.8 -> 2.0).
+                    ft(px, [ox + r.0 - 1, y, ox + r.2, y + r.3 - r.1], l, &st.font, st.size, st.argb, 0);
+                }
             }
         }
         for &((l, t, r, b), c) in &self.boxes {
@@ -498,41 +591,13 @@ impl Form {
             }
         };
         let field = |px: &mut [[u8; 4]], r: (i32, i32, i32, i32), s: &str| field_al(px, r, s, 0x80, 0);
-        // Selected text: the Windows highlight (10, 36, 106) one pixel round the glyphs, the
-        // text white (real capture: box 175..187 x 69..78 on "640").
-        let selected = |px: &mut [[u8; 4]], r: (i32, i32, i32, i32), t: &str, flags: u32, lx: i32| {
-            if let Some(f) = win {
-                // The selection fills the selected characters' cells, the text in white.
-                let rr = win_rect(r, lx);
-                let x = win_x(f, rr, t, flags);
-                for y in rr[1].max(0)..(rr[1] + f.pix_height as i32).min(rr[3]).min(h as i32) {
-                    for xx in x.max(rr[0]).max(0)..(x + f.width(t)).min(rr[2]).min(w as i32) {
-                        px[y as usize * w + xx as usize] = [10, 36, 106, 255];
-                    }
-                }
-                f.draw(px, w, h, x, rr[1], t, [255, 255, 255, 255], rr);
-                return;
+        // The box being typed in; without the font its text and an underline.
+        let edited = |px: &mut [[u8; 4]], r: (i32, i32, i32, i32), t: &EditBox, flags: u32, lx: i32| {
+            if win.is_some() {
+                t.draw(px, w, h, Place { r: win_rect(r, lx), centre: flags & 0x80 != 0 });
+            } else {
+                field_al(px, r, &format!("{}_", t.text()), flags, lx);
             }
-            let rr = [ox + r.0 + lx, oy + r.1 + dy, ox + r.2, oy + r.3 + dy];
-            let mut probe = vec![[255u8, 255, 255, 255]; w * h];
-            ft(&mut probe, rr, t, "helvetica", 8.0, 0xff00_0000, flags | 0x8000_0000);
-            let (mut x0, mut x1) = (i32::MAX, i32::MIN);
-            for y in rr[1].max(0)..rr[3].min(h as i32) {
-                for x in rr[0].max(0)..rr[2].min(w as i32) {
-                    if probe[y as usize * w + x as usize][0] < 200 {
-                        x0 = x0.min(x);
-                        x1 = x1.max(x);
-                    }
-                }
-            }
-            if x0 <= x1 {
-                for y in (oy + r.1).max(0)..(oy + r.1 + 10).min(h as i32) {
-                    for x in (x0 - 1).max(0)..(x1 + 2).min(w as i32) {
-                        px[y as usize * w + x as usize] = [10, 36, 106, 255];
-                    }
-                }
-            }
-            ft(px, rr, t, "helvetica", 8.0, 0xffff_ffff, flags | 0x8000_0000);
         };
         // An EDIT control paints its whole client area in the window colour: on the real
         // Document Setup the four fields are pure white exactly over their element rects
@@ -556,23 +621,27 @@ impl Form {
                         px[y as usize * w + x as usize] = [212, 208, 200, 255];
                     }
                 }
+                if self.faint.contains(n) {
+                    let s = if v.fract() == 0.0 { format!("{v:.0}") } else { format!("{v:.2}") };
+                    match win {
+                        Some(f) => {
+                            let rr = win_rect(r, 0);
+                            f.draw(px, w, h, win_x(f, rr, &s, 0x80), rr[1], &s, [128, 128, 128, 255], rr);
+                        }
+                        None => {
+                            ft(px, [ox + r.0, oy + r.1 + dy, ox + r.2, oy + r.3 + dy], &s, "helvetica", 8.0, 0xff80_8080, 0x8000_0080);
+                        }
+                    }
+                }
                 continue;
             }
             white(px, r);
-            if let (true, Some((k, t))) = (self.sel_all, &self.editing) {
-                if *k == i {
-                    selected(px, r, t, 0x80, 0);
+            let s = match &self.editing {
+                Some((k, t)) if *k == i => {
+                    edited(px, r, t, 0x80, 0);
                     continue;
                 }
-            }
-            let s = match &self.editing {
-                Some((k, t)) if *k == i => format!("{t}_"),
-                _ if v.fract() == 0.0 => {
-                    // Minutes, seconds and frames show two digits ("00"), as the original.
-                    let two = n.ends_with(" minute") || n.ends_with(" second") || n.ends_with(" frame");
-                    if two { format!("{v:02.0}") } else { format!("{v:.0}") }
-                }
-                _ => format!("{v:.2}"),
+                _ => self.shown(i),
             };
             field(px, r, &s);
         }
@@ -581,9 +650,14 @@ impl Form {
             let Some(r) = self.rect(n) else { continue };
             let (flags, x) = if self.text_left.contains(n) { (0, lx) } else { (0x80, 0) };
             white(px, r);
+            if let Some((_, x)) = self.styled.iter().find(|(m, _)| m == n).filter(|_| !matches!(&self.editing, Some((e, _)) if *e == 1000 + k)) {
+                if let Some(st) = self.ui.texts.get(n.as_str()).and_then(|t| self.ui.styles.get(&t.1)) {
+                    ft(px, [ox + r.0 + x, oy + r.1, ox + r.2, oy + r.3], t, &st.font, st.size, st.argb, 0);
+                    continue;
+                }
+            }
             match &self.editing {
-                Some((e, t)) if *e == 1000 + k && self.sel_all => selected(px, r, t, flags, x),
-                Some((e, t)) if *e == 1000 + k => field_al(px, r, &format!("{t}_"), flags, x),
+                Some((e, t)) if *e == 1000 + k => edited(px, r, t, flags, x),
                 _ => field_al(px, r, t, flags, x),
             }
         }
@@ -591,11 +665,16 @@ impl Form {
             let Some(r) = self.rect(n) else { continue };
             let rr = [ox + r.0, oy + r.1, ox + r.2, oy + r.3];
             let ixtx = self.ui.texts.get(n.as_str());
-            let style = ixtx.and_then(|t| self.ui.styles.get(&t.1)).or_else(|| self.ui.styles.get(n.as_str()));
+            // makemovie.dat's labels without a style of their own have its "info" (real/mk11 s2: 11 px
+            // helvetica bold, 105 grey).
+            let style = ixtx.and_then(|t| self.ui.styles.get(&t.1)).or_else(|| self.ui.styles.get(n.as_str())).or_else(|| self.ui.styles.get("info"));
             // A list row: its ixtx text on the left (6 px in), ours right-aligned (4 px in); the
             // on row is a bar of the row's colour element (black) over its rect with light text
             // (real Document Setup capture: bar x 20..247, y 210..224 for the element 20,210-248,225).
             if let Some(row) = n.strip_suffix(" title").filter(|row| self.rows.iter().any(|x| x == row)) {
+                if l.is_empty() {
+                    continue;
+                }
                 let on = self.check(row);
                 if on {
                     let c = self.ui.colors.get(row.to_string().as_str()).copied().unwrap_or([0, 0, 0, 255]);
@@ -648,14 +727,22 @@ impl Form {
                 _ => text(px, rr[0] + 16, rr[1] + (r.3 - r.1 - 8) / 2, l, [40, 40, 40, 255]),
             }
         }
-        let bead = self.ui.images.get("microbead").or_else(|| self.ui.images.get("button on")).map(|i| &**i);
+        let bead = self.ui.images.get("microbead").or_else(|| self.ui.images.get("button on")).or_else(|| self.ui.images.get("radio on")).or_else(|| self.ui.images.get("radio high")).map(|i| &**i);
         // A lone check (not in a radio group) shows the red tick "check selected" where the file
         // has one (real Document Setup: Constrain Proportions).
         let tick = self.ui.images.get("check selected").or_else(|| self.ui.images.get("check on")).map(|i| &**i).or(self.tick.as_ref());
         let (bx, by): (i32, i32) = std::env::var("REBORN_FORM_BEAD").ok().and_then(|v| v.split_once(',').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))).unwrap_or((0, 0));
         for (n, on) in &self.checks {
             let Some(r) = self.rect(n) else { continue };
-            if *on && !self.rows.contains(n) {
+            // A lone check with an empty button of its own has it drawn (real/mk2 s2: Scale
+            // Translation). REBORN_FORM_NOCHECKOFF: not, as before.
+            let states = self.ui.elements.iter().find(|e| &e.name == n).map(|e| &e.states);
+            let state = |s: &str| states.filter(|v| v.iter().any(|x| x == s)).and_then(|_| self.ui.images.get(s)).filter(|_| !reborn_core::envflag::flag("REBORN_FORM_NOCHECKOFF"));
+            if let (Some(i), Some(_)) = (state(if *on { "check on" } else { "check off" }), state("check off")) {
+                blit(px, w, h, i, ox + r.0 + bx, oy + r.1 + by);
+                continue;
+            }
+            if *on && !self.rows.contains(n) && !self.covered(n) {
                 let radio = self.radios.iter().any(|g| g.contains(n));
                 if let Some(i) = if radio { bead } else { tick.or(bead) } {
                     blit(px, w, h, i, ox + r.0 + bx, oy + r.1 + by);
@@ -667,19 +754,178 @@ impl Form {
     /// Focus number field `i` with its text selected, as Document Setup opens (the real dialog
     /// shows the width "640" highlighted).
     pub fn focus(&mut self, i: usize) {
-        if let Some((_, v)) = self.fields.get(i) {
-            let s = if v.fract() == 0.0 { format!("{v:.0}") } else { format!("{v:.2}") };
-            self.editing = Some((i, s));
-            self.sel_all = true;
+        if i < self.fields.len() {
+            self.editing = Some((i, self.boxed(i)));
         }
+    }
+
+    /// `focus` by the field's name.
+    pub fn focus_field(&mut self, name: &str) {
+        if let Some(i) = self.fields.iter().position(|f| f.0 == name) {
+            self.focus(i);
+        }
+    }
+
+    /// Box `k` (1000 and up: the text fields) as typing in it begins, all of it selected.
+    fn boxed(&self, k: usize) -> EditBox {
+        if k >= 1000 {
+            // The presets' name takes 63 characters, their description 256 (0x4d697c, 0x4d6a3e).
+            let (n, t) = &self.texts[k - 1000];
+            return EditBox::new(t, Rule::Text).long(if n == "preset name" { 63 } else if n == "preset description" { 256 } else { 32 });
+        }
+        // Animation Setup and Render Animation take whole numbers only (0x4a6add, 0x4b22a0).
+        let n = &self.fields[k].0;
+        let b = EditBox::new(&self.shown(k), if self.ties.is_empty() { Rule::Number } else { Rule::Whole }).big(n.starts_with("offset "));
+        // The numbers each dialog takes: 3D Transformations 0x481f30..0x48228c, the camera's
+        // 0x486510..0x487234, Multi-Replicate 0x4d343f..0x4d3a4f (a Size too small becomes 0).
+        let first = n.split(' ').next().unwrap_or("");
+        match first {
+            _ if !self.sizes.is_empty() => b.still(),
+            "quanity" => b.within(0.0, 999.0),
+            "rotate" => b.within(-999.0, 999.0),
+            "scale" if n == "scale" => b.within(1.0, 1000.0),
+            "scale" if self.fields.iter().any(|f| f.0 == "quanity") => b.within(0.0, 9999.0),
+            "offset" | "origin" | "pan" | "scale" => b.within(-99999.0, 99999.0),
+            _ if n == "field of view" => b.within(1.0, 180.0),
+            _ => b,
+        }
+    }
+
+    /// Where box `k`'s text stands.
+    fn place(&self, k: usize) -> Place {
+        let n = if k >= 1000 { &self.texts[k - 1000].0 } else { &self.fields[k].0 };
+        let left = k >= 1000 && self.text_left.contains(n);
+        let r = self.rect(n).unwrap_or_default();
+        Place { r: [r.0 + if left { 2 } else { 0 }, r.1, r.2, r.3], centre: !left }
+    }
+
+    /// Number field `i` as it stands in its box.
+    fn shown(&self, i: usize) -> String {
+        let (n, v) = &self.fields[i];
+        if let Some((t, _)) = self.kept.get(&i).filter(|(_, w)| w == v) {
+            return t.clone();
+        }
+        if v.fract() == 0.0 { whole(n, *v) } else { format!("{v:.2}") }
+    }
+
+    /// Make rows of time boxes follow one another, as `retie` says.
+    pub fn tie(&mut self, rows: &[(&str, Option<&str>)], rate_box: Option<&str>, fps: f64) {
+        if !reborn_core::envflag::flag("REBORN_FORM_NOTIES") {
+            self.ties = rows.iter().map(|(a, b)| (a.to_string(), b.map(String::from))).collect();
+            self.rate = (rate_box.map(String::from), fps);
+        }
+    }
+
+    pub fn time_of(&self, row: &str) -> f64 {
+        join_time(PARTS.map(|p| self.get(&format!("{row} {p}"))), self.fps())
+    }
+
+    fn fps(&self) -> f64 {
+        self.rate.0.as_ref().map_or(self.rate.1, |n| self.get(n) as f64)
+    }
+
+    /// After typing in box `k`: its number kept within its limits, the row's frame number made
+    /// from its time or its time from its number, and both rows' numbers from a new rate (the
+    /// original's handler 0x4a8c9c..0x4a97d5; real/as2 s4, s5, as4). A box with nothing in it
+    /// counts 0. The frame box may hold the rate itself, and a new rate below either row's frame
+    /// puts both at it (0x4a8eca..0x4a9129): the original's ways.
+    fn retie(&mut self, k: usize) {
+        let Some((_, t)) = self.editing.clone().filter(|(e, _)| *e == k && !self.ties.is_empty()) else { return };
+        let Some(name) = self.fields.get(k).map(|f| f.0.clone()) else { return };
+        let typed = t.number();
+        let is_rate = self.rate.0.as_ref() == Some(&name);
+        let row = self.ties.iter().find(|(p, n)| name.starts_with(p.as_str()) || n.as_ref() == Some(&name)).cloned();
+        if !is_rate && row.is_none() {
+            return;
+        }
+        let number = row.as_ref().is_some_and(|r| r.1.as_ref() == Some(&name));
+        let fps = self.fps();
+        let (lo, hi) = match &name {
+            _ if is_rate => (1.0, 999.0),
+            _ if number => (0.0, 99999.0),
+            n if n.ends_with("hour") => (0.0, 99.0),
+            n if n.ends_with("frame") => (0.0, fps),
+            _ => (0.0, 59.0),
+        };
+        let v = typed.clamp(lo, hi).trunc();
+        self.fields[k].1 = v as f32;
+        if v != typed {
+            let s = self.shown(k);
+            if let Some((_, b)) = &mut self.editing {
+                b.put(&s);
+                // One put right is all selected (real/lg6 s13, s16).
+                b.select_all();
+            }
+        }
+        let trunc = |t: f64, fps: f64| (t * fps).trunc() as f32;
+        if is_rate {
+            let rows = self.ties.clone();
+            for (p, n) in &rows {
+                if let Some(n) = n {
+                    let t = trunc(self.time_of(p), v);
+                    self.set(n, t);
+                }
+            }
+            if rows.iter().any(|(p, _)| self.get(&format!("{p} frame")) as f64 > v) {
+                for (p, _) in &rows {
+                    self.set(&format!("{p} frame"), v as f32);
+                }
+            }
+        } else if let Some((p, n)) = row {
+            if number {
+                let t = split_time(v / fps, fps).0;
+                self.numbered = Some((p.clone(), t));
+                for (part, x) in PARTS.iter().zip(t) {
+                    self.set(&format!("{p} {part}"), x);
+                }
+            } else if let Some(n) = n {
+                let t = trunc(self.time_of(&p), fps);
+                self.set(&n, t);
+            }
+        }
+    }
+
+    /// No field picked.
+    pub fn unfocus(&mut self) {
+        self.editing = None;
+        self.marking = false;
     }
 
     /// Focus text field `name` with its text selected (real Add Preset opens so).
     pub fn focus_text(&mut self, name: &str) {
         if let Some(k) = self.texts.iter().position(|(n, _)| n == name) {
-            self.editing = Some((1000 + k, self.texts[k].1.clone()));
-            self.sel_all = true;
+            self.editing = Some((1000 + k, self.boxed(1000 + k)));
         }
+    }
+
+    /// A press on field `k` (1000 and up: the text fields) holding `s`: the caret at the nearest
+    /// place between two characters, or on a second press soon after the whole text selected, as
+    /// a Windows edit box does (real/as2 s3). REBORN_FORM_PRESSCLEAR: a number emptied, as before.
+    fn put_caret(&mut self, k: usize, x: i32) {
+        let mut b = match self.editing.take() {
+            Some((e, b)) if e == k => b,
+            _ => self.boxed(k),
+        };
+        if reborn_core::envflag::flag("REBORN_FORM_PRESSCLEAR") && k < 1000 {
+            b.put("");
+        }
+        let now = std::time::Instant::now();
+        let twice = self.last_press.replace((now, k)).is_some_and(|(t, j)| j == k && now.duration_since(t).as_millis() < 500);
+        b.press(self.place(k), x, twice);
+        self.marking = !twice;
+        self.editing = Some((k, b));
+    }
+
+    /// The pointer moved, the button perhaps held in a box: the selection follows it.
+    pub fn motion(&mut self, x: i32) -> LabResult {
+        let Some((k, mut b)) = self.editing.clone().filter(|_| self.marking) else { return LabResult::None };
+        b.drag(self.place(k), x);
+        self.editing = Some((k, b));
+        LabResult::Redraw
+    }
+
+    pub fn release(&mut self) {
+        self.marking = false;
     }
 
     pub fn text(&self, name: &str) -> String {
@@ -690,7 +936,7 @@ impl Form {
     pub fn text_now(&self, name: &str) -> String {
         let k = self.texts.iter().position(|(n, _)| n == name);
         match (&self.editing, k) {
-            (Some((e, t)), Some(k)) if *e == 1000 + k => t.clone(),
+            (Some((e, t)), Some(k)) if *e == 1000 + k => t.text(),
             _ => self.text(name),
         }
     }
@@ -701,20 +947,51 @@ impl Form {
         }
     }
 
+    /// Take what is being typed as the field's value.
+    pub fn finish(&mut self) {
+        self.commit();
+    }
+
     fn commit(&mut self) {
         if let Some((k, t)) = self.editing.take() {
             if k >= 1000 {
                 if let Some(x) = self.texts.get_mut(k - 1000) {
-                    x.1 = t;
+                    x.1 = t.text();
                 }
-            } else if let Ok(v) = t.trim().parse::<f32>() {
-                self.fields[k].1 = v;
+            } else {
+                if t.text() == self.shown(k) {
+                    return;
+                }
+                // Document Setup's was counted as it was typed (`resize`).
+                if !t.text().trim().is_empty() && self.sizes.is_empty() {
+                    self.fields[k].1 = t.number() as f32;
+                }
+                // As in Object Attributes (real/lg3 s14, lg4 s25). REBORN_BOX_REWRITE.
+                if self.ties.is_empty() && !reborn_core::envflag::flag("REBORN_BOX_REWRITE") {
+                    self.kept.insert(k, (t.text(), self.fields[k].1));
+                }
             }
         }
     }
 
     pub fn press(&mut self, x: i32, y: i32) -> LabResult {
+        let was = self.editing.clone();
+        let r = self.press_on(x, y);
+        // One on nothing leaves the field being typed in as it was (real/lb6: after it Tab goes to
+        // the second). REBORN_FORM_LETGO: it let go of it.
+        if r == LabResult::None && !reborn_core::envflag::flag("REBORN_FORM_LETGO") {
+            self.editing = was;
+        }
+        r
+    }
+
+    fn press_on(&mut self, x: i32, y: i32) -> LabResult {
         let inside = |r: Option<(i32, i32, i32, i32)>| r.is_some_and(|r| x >= r.0 && x < r.2 && y >= r.1 && y < r.3);
+        // The box being typed in keeps its caret and its undo when pressed again.
+        let same = self.editing.clone().filter(|(k, _)| {
+            let p = self.place(*k).r;
+            inside(Some((p[0], p[1], p[2], p[3])))
+        });
         self.commit();
         if inside(self.rect(&self.ok)) {
             return LabResult::Ok;
@@ -727,16 +1004,16 @@ impl Form {
                 return LabResult::Redraw;
             }
         }
-        self.sel_all = false;
+        self.editing = same;
         for i in 0..self.fields.len() {
             if inside(self.rect(&self.fields[i].0)) && !self.is_disabled(&self.fields[i].0) {
-                self.editing = Some((i, String::new()));
+                self.put_caret(i, x);
                 return LabResult::Redraw;
             }
         }
         for k in 0..self.texts.len() {
             if inside(self.rect(&self.texts[k].0)) {
-                self.editing = Some((1000 + k, self.texts[k].1.clone()));
+                self.put_caret(1000 + k, x);
                 return LabResult::Redraw;
             }
         }
@@ -748,7 +1025,7 @@ impl Form {
             }
         }
         for i in 0..self.checks.len() {
-            if inside(self.rect(&self.checks[i].0)) {
+            if inside(self.rect(&self.checks[i].0)) && !self.covered(&self.checks[i].0) {
                 let (n, on) = self.checks[i].clone();
                 let radio = self.radios.iter().any(|g| g.contains(&n));
                 if let Some((o, g)) = self.owner.clone() {
@@ -771,49 +1048,152 @@ impl Form {
         LabResult::None
     }
 
-    pub fn key(&mut self, s: &str, enter: bool, tab: bool, backspace: bool) -> LabResult {
+    /// A number typed in Document Setup (0x4719e0): at most 4000 wide and 32000 high, the other of
+    /// the two by the aspect ratio, or, with Constrain Proportions off, the aspect ratio by them;
+    /// the list then shows the new sizes and is back at 1 : 1.00, whatever was chosen before
+    /// (real/lg5 s3, s21). REBORN_DSET_ATOK: all of it only with OK, as before.
+    fn resize(&mut self, k: usize) {
+        let Some(typed) = self.editing.as_ref().map(|e| e.1.number() as f32) else { return };
+        let at = |f: &Self, i: usize| f.fields[i].1;
+        // Rounded so (0x623040).
+        let near = |v: f32| (v as f64 + 0.49).trunc() as f32;
+        let mut v = typed;
+        let most = [4000.0, 32000.0][k.min(1)];
+        if k < 2 && (v > most || v <= 0.0) {
+            v = v.trunc().clamp(1.0, most);
+        } else if v <= 0.0 {
+            v = 0.01;
+        }
+        if v != typed {
+            if let Some((_, b)) = &mut self.editing {
+                b.put(&crate::numbox::written(v as f64));
+                b.select_all();
+            }
+        }
+        self.fields[k].1 = if k < 2 { v.trunc() } else { v };
+        let r = at(self, 2) / at(self, 3);
+        let mut own = false;
+        match k {
+            0 | 1 if !self.check("constrain prop") => {
+                let q = at(self, 0) / at(self, 1);
+                let n = (1..100).find(|n| {
+                    let x = (*n as f32 * q) as f64;
+                    x - x.floor() < 0.001
+                });
+                let n = n.unwrap_or(1) as f32;
+                (self.fields[2].1, self.fields[3].1) = (q * n, n);
+            }
+            0 => {
+                self.fields[1].1 = near(at(self, 0) / r);
+                if at(self, 1) > 32000.0 {
+                    self.fields[1].1 = 32000.0;
+                    self.fields[0].1 = near(32000.0 * r);
+                    own = true;
+                }
+            }
+            1 => {
+                self.fields[0].1 = near(at(self, 1) * r);
+                if at(self, 0) > 4000.0 {
+                    self.fields[0].1 = 4000.0;
+                    self.fields[1].1 = near(4000.0 / r);
+                    own = true;
+                }
+            }
+            2 => self.fields[0].1 = near(at(self, 1) * r).min(4000.0),
+            _ => self.fields[1].1 = near(at(self, 0) / r).min(32000.0),
+        }
+        if own {
+            let t = self.shown(k);
+            if let Some((_, b)) = &mut self.editing {
+                b.put(&t);
+                b.select_all();
+            }
+        }
+        self.list_sizes();
+    }
+
+    /// The list of render sizes for the document's size, 1 : 1.00 chosen; one more than 4000 wide
+    /// or 32000 high is left out (0x4722e0).
+    pub fn list_sizes(&mut self) {
+        let (w, h) = (self.fields[0].1, self.fields[1].1);
+        for (i, (num, den)) in self.sizes.clone().into_iter().enumerate() {
+            let m = num as f32 / den as f32;
+            let (w, h) = ((w * m).trunc(), (h * m).trunc());
+            let n = format!("render res {i} title");
+            if let Some(l) = self.labels.iter_mut().find(|l| l.0 == n) {
+                l.1 = if w > 4000.0 || h > 32000.0 { String::new() } else { format!("{w:.0} x {h:.0}") };
+            }
+        }
+        if let Some(i) = self.sizes.iter().position(|s| s.0 == s.1) {
+            self.set_check(&format!("render res {i}"), true);
+        }
+    }
+
+    pub fn key(&mut self, key: DlgKey) -> LabResult {
+        // Return takes the number being typed and closes with OK at once (real/uc8 s7 Edit Sky &
+        // Fog, lb6 s7 Document Setup). REBORN_RETURN_COMMITS: the first Return only took it.
+        let at_once = !reborn_core::envflag::flag("REBORN_RETURN_COMMITS");
+        let enter = key == DlgKey::Enter;
         if let Some(t) = &mut self.tabs {
-            if t.key(s, enter, backspace) {
+            if t.key(key) && !(enter && at_once) {
                 return LabResult::Redraw;
             }
         }
         if enter {
             if self.editing.is_some() {
                 self.commit();
-                return LabResult::Redraw;
+                if !at_once {
+                    return LabResult::Redraw;
+                }
             }
             return LabResult::Ok;
         }
-        if tab {
+        if key == DlgKey::Tab {
+            // With no box being typed in Tab does nothing (real/ld9 s3..s15, Animation Setup).
+            // REBORN_FORM_TABIN: it begins at the first.
+            if self.editing.is_none() && !reborn_core::envflag::flag("REBORN_FORM_TABIN") {
+                return LabResult::None;
+            }
+            // Shift goes to the box before (0x4aa810).
+            let n = self.fields.len().max(1);
+            let back = numbox::MODS.with(|m| m.get()).shift && !numbox::old();
             let next = match &self.editing {
-                Some((k, _)) => (k + 1) % self.fields.len().max(1),
+                Some((k, _)) if back => (k + n - 1) % n,
+                Some((k, _)) => (k + 1) % n,
                 _ => 0,
             };
+            // Leaving a frame number makes its row's time from it once more (real/lg6 s21).
+            if let Some(k) = self.editing.as_ref().map(|e| e.0).filter(|k| self.fields.get(*k).is_some_and(|f| self.ties.iter().any(|t| t.1.as_ref() == Some(&f.0)))) {
+                self.retie(k);
+            }
             self.commit();
-            self.sel_all = false;
-            if !self.fields.is_empty() {
-                self.editing = Some((next, String::new()));
-            }
+            // The next box's number, selected (real/as2 s6, as4 s9).
+            self.focus(next);
             return LabResult::Redraw;
         }
-        if let Some((_, t)) = &mut self.editing {
-            if std::mem::take(&mut self.sel_all) {
-                t.clear();
-            }
-            if backspace {
-                t.pop();
-            } else {
-                t.push_str(s);
-            }
+        let DlgKey::Edit(e) = key else { return LabResult::None };
+        let Some((k, b)) = &mut self.editing else { return LabResult::None };
+        let k = *k;
+        // Every key in Document Setup counts anew, one that changes nothing too (0x472b23).
+        if !self.sizes.is_empty() {
+            b.key(e);
+            self.resize(k);
             return LabResult::Redraw;
         }
-        LabResult::None
+        match b.key(e) {
+            Did::Nothing => LabResult::None,
+            Did::Moved => LabResult::Redraw,
+            Did::Changed => {
+                self.retie(k);
+                LabResult::Redraw
+            }
+        }
     }
 }
 
 /// MS Sans Serif for the edit fields (see Form::draw), loaded once; None with REBORN_FIELD_OLDFONT
 /// or when the font file is missing.
-fn win_field_font() -> Option<&'static reborn_core::winfont::Strike> {
+pub fn win_field_font() -> Option<&'static reborn_core::winfont::Strike> {
     static F: std::sync::OnceLock<Option<reborn_core::winfont::Strike>> = std::sync::OnceLock::new();
     if reborn_core::envflag::flag("REBORN_FIELD_OLDFONT") {
         return None;

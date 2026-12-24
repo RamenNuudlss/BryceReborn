@@ -52,9 +52,20 @@ pub struct Track {
     pub props: Vec<(String, Vec<f64>)>,
 }
 
+/// The preview's view as a memory dot keeps it.
+#[derive(Clone, Debug)]
+pub struct Kept {
+    zoom: f32,
+    pan: (f32, f32),
+    orbit: (f32, f32),
+    fit: bool,
+}
+
 pub struct TimeRoom {
     background: Image,
-    ui: UiFile,
+    /// The original's rows, ruler, keys and curve (`lab`); None with REBORN_TR_ROWS_OLD.
+    pub lab: Option<Box<crate::lab::Lab>>,
+    pub ui: UiFile,
     /// Visible time range on the time line.
     pub t0: f64,
     pub t1: f64,
@@ -161,7 +172,8 @@ impl TimeRoom {
         let ui = UiFile::load(&bryce.join("Data").join("timeroom.dat")).map_err(|e| eprintln!("bryce-reborn: {e}")).ok()?;
         let mut bg = Image { w: W as usize, h: H as usize, px: vec![[150, 150, 150, 255]; (W * H) as usize] };
         for n in ["time room background", "time room background middle", "time room background bottom"] {
-            if let (Some(e), Some(i)) = (ui.elements.iter().find(|e| e.name == n), ui.images.get(n)) {
+            // The seam's picture has a name of its own ("bk middle"); it was left grey.
+            if let (Some(e), Some(i)) = (ui.elements.iter().find(|e| e.name == n), ui.images.get(n).or_else(|| ui.images.get("bk middle"))) {
                 reborn_core::ui::copy_art(&mut bg.px, bg.w, bg.h, i, e.rect.left, e.rect.top);
             }
         }
@@ -169,7 +181,45 @@ impl TimeRoom {
         // Real opens at 100 px a second whatever the animation's length: the duck (20 s) shows
         // 0.0 to 4.4 labelled every 40 px over the 463 px marker container (real/amb1 s4).
         let t1 = if old { dur.max(1.0) } else { 4.63 };
-        Some(TimeRoom { background: bg, ui, t0: 0.0, t1, top: 0, drawer: 0, mem: [None; 8], drag: None, pan: None, preview: None, old, dur: dur.max(1e-3), open: Vec::new(), prop_sel: None, lit: None, held: None, pzoom: 1.0, ppan: (0.0, 0.0), phold: None, pcam: false, porbit: (0.0, 0.0), odrag: None, pdraft: false, pfit: false })
+        Some(TimeRoom { background: bg, lab: None, ui, t0: 0.0, t1, top: 0, drawer: 0, mem: [None; 8], drag: None, pan: None, preview: None, old, dur: dur.max(1e-3), open: Vec::new(), prop_sel: None, lit: None, held: None, pzoom: 1.0, ppan: (0.0, 0.0), phold: None, pcam: false, porbit: (0.0, 0.0), odrag: None, pdraft: false, pfit: false })
+    }
+
+    pub fn kept(&self) -> Kept {
+        Kept { zoom: self.pzoom, pan: self.ppan, orbit: self.porbit, fit: self.pfit }
+    }
+
+    pub fn take_kept(&mut self, k: &Kept) {
+        (self.pzoom, self.ppan, self.porbit, self.pfit, self.pcam) = (k.zoom, k.pan, k.orbit, k.fit, false);
+    }
+
+    fn draw_preview(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32) {
+        let p = self.rect("preview screen area");
+        let Some(im) = &self.preview else { return };
+        for y in 0..(p.3 - p.1) {
+            for xx in 0..(p.2 - p.0) {
+                let s = im.px[(y as usize * im.h / (p.3 - p.1) as usize) * im.w + xx as usize * im.w / (p.2 - p.0) as usize];
+                let (dx, dy) = (ox + p.0 + xx, oy + p.1 + y);
+                if dx >= 0 && dy >= 0 && (dx as usize) < w && (dy as usize) < h {
+                    px[dy as usize * w + dx as usize] = s;
+                }
+            }
+        }
+    }
+
+    /// The whole screen: black about the lab (the original takes its other windows away), the
+    /// lab's own drawing and the button the pointer is on.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_lab(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, now: f64, fps: f64, frames: bool, menu: bool, ftext: crate::attrs::FText) {
+        let Some(lab) = &self.lab else { return };
+        px.fill([0, 0, 0, 255]);
+        reborn_core::ui::copy_art(px, w, h, &self.background, ox, oy);
+        self.draw_preview(px, w, h, ox, oy);
+        lab.draw(&self.ui, px, w, h, ox, oy, now, fps, frames, menu, ftext);
+        if let Some((n, x, y)) = self.held.as_ref().or(self.lit.as_ref()) {
+            if let Some(i) = self.ui.images.get(n) {
+                blit(px, w, h, i, ox + x, oy + y);
+            }
+        }
     }
 
     fn rect(&self, name: &str) -> (i32, i32, i32, i32) {
@@ -677,6 +727,8 @@ impl TimeRoom {
                     "drawer 1" | "drawer 8" => Some(TrAction::Redraw),
                     _ => None,
                 };
+                // The lab sees to its transport itself.
+                let act = act.filter(|_| self.lab.is_none() || !name.starts_with("drawer "));
                 if let Some(h) = hl.filter(|h| self.ui.images.contains_key(h)) {
                     self.held = Some((h, ex, ey));
                 }
@@ -684,6 +736,9 @@ impl TimeRoom {
                     return a;
                 }
             }
+        }
+        if self.lab.is_some() {
+            return TrAction::None;
         }
         if self.old && inside(self.rect("ok")) {
             return TrAction::Close;

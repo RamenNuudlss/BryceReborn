@@ -8,12 +8,23 @@ pub struct WireStyle {
     /// The document's paper, w x h, drawn on instead of a transparent buffer (paper style only):
     /// strokes blend into it as Bryce's do. None: a transparent buffer for the caller to composite.
     pub paper_bg: Option<std::sync::Arc<Vec<[u8; 4]>>>,
+    /// The steps round shapes are drawn in: while a tool drags, not selected, selected (the
+    /// Wireframe Resolution menu, Bryce 3D.exe 0x40e490).
+    pub res: [usize; 3],
+    /// What lines fade to with their depth, and locked objects and shadows are moved toward: the
+    /// view's colour (+0x1d4, 0xcacaca at 0x5d222e), a flat background's own when it has one
+    /// (0x40e340, real/bg1 s11 black, s23 white).
+    pub fade_to: [u8; 3],
     pub background: [u8; 4],
     pub object: [u8; 4],
     pub ground: [u8; 4],
     pub selected: [u8; 4],
     /// Depth cueing: lines fade toward the background with distance from the camera.
     pub depth_cue: bool,
+    /// The Depth Cue control's amount (view +0x1e8; 0.5 to start with, 0 none, 2 the most).
+    pub fade_amount: f32,
+    /// Plain lines in whole pixels of the full colour, not smoothed (Control+click on Depth Cue).
+    pub plain: bool,
     /// Locked objects (Object Attributes), drawn at half the usual strength.
     pub locked: Vec<usize>,
     /// Objects not drawn (Attributes ▸ Hidden).
@@ -49,27 +60,58 @@ pub struct WireStyle {
     /// A drag is on (an object moved in the view, or a link / target drag): everything is drawn
     /// coarser and the selection has no box or handles (real/drag1, link1).
     pub dragging: bool,
+    /// The selection's box where it is not the world's: Object Space's (see the app's `own_box`).
+    pub own_box: Option<[Vec3; 8]>,
     /// Box matrices of objects turned by tracking (see `selection_box_with`).
     pub rest: Vec<(usize, Mat3)>,
+    /// The selected objects and lights inside groups selected whole (see `selection_box_with`).
+    pub grouped: Vec<usize>,
+    pub grouped_lights: Vec<usize>,
+    /// The selected paths inside selected groups: drawn selected, but not counted in the box.
+    pub grouped_paths: Vec<usize>,
     /// Ground shadow opacity (0: none) and the height they are dropped onto.
     pub shadow_alpha: f32,
     pub shadow_y: f32,
     /// Director's View: the document camera, drawn as its view pyramid (see `camera_strokes`).
     pub camera_obj: Option<Camera>,
+    /// The selection in its colour only, without box and handles (the Motion Lab's preview).
+    pub no_handles: bool,
+    /// The size of the picture `camera_obj` takes, when it is not the one drawn into.
+    pub camera_size: Option<(usize, usize)>,
+    /// The document's camera where the view is another's and it is not drawn (hidden): the scene's
+    /// box, and so the depth fade, counts it all the same. Real torusballet opens in Director's
+    /// View with its camera hidden, and its lines fade over 2.83..40.26 (real/tp2 s0).
+    pub fade_cam: Option<Camera>,
+    /// It is the selection: its body in the selection's red (real/dc4 s2).
+    pub sel_cam: bool,
+    /// Where the selected camera's lens line ends while it is dragged (0x40f739).
+    pub aim: Option<Vec3>,
+    /// Its field of view is drawn (the camera dialog's Show FOV).
+    pub camera_fov: bool,
     /// Motion paths of selected animated objects: the sampled curve and the key positions
     /// (real/sel_animatetutorcompleted: a grey curve like an object line, 3 x 3 pure blue squares
     /// at the keys).
     pub motion: Vec<(Vec<Vec3>, Vec<Vec3>)>,
     /// The object each entry of `motion` belongs to: its keys and curve go down just before it.
     pub motion_of: Vec<usize>,
+    /// How each entry of `motion` is drawn (its object's Animation tab).
+    pub motion_look: Vec<crate::links::MotionLook>,
     /// Motion paths (C3dPath objects), drawn as ribbons like any object line (see `path_ribbon`).
     pub paths: Vec<PathLine>,
     /// The selected path, an index into `paths`: drawn in the selection colour with a 3 x 3
     /// pure blue square at each node (real/pathlib3: "Path 2" added, deselected, clicked).
     pub sel_path: Option<usize>,
+    /// Paths selected together with other things (real statue, Select All: "6 objects", the path
+    /// among them, its nodes marked and the handles round it too, real/tq5 s1).
+    pub more_paths: Vec<usize>,
 }
 
 impl WireStyle {
+    /// Path `k` is selected, alone or among other things.
+    fn path_sel(&self, k: usize) -> bool {
+        self.sel_path == Some(k) || self.more_paths.contains(&k)
+    }
+
     /// Light `k` is selected, alone or among other things.
     fn light_sel(&self, k: usize) -> bool {
         self.sel_light == Some(k) || self.more_lights.contains(&k)
@@ -84,16 +126,16 @@ impl Default for WireStyle {
         // 0xf22f2f (far), 255 + (202 - 255) t / 256 and 202 t / 256 for t 46..60. With (220, 30,
         // 30) the selected skull was 22,761 pixels off real's, 10,593 with this.
         // REBORN_WIRE_SELOLDRED: (220, 30, 30).
-        WireStyle { more_lights: Vec::new(), paper_bg: None, background: [222, 222, 222, 255], object: [90, 90, 90, 255], ground: [210, 120, 210, 255], selected: if crate::envflag::flag("REBORN_WIRE_SELOLDRED") { [220, 30, 30, 255] } else { [255, 0, 0, 255] }, depth_cue: false, locked: Vec::new(), hidden: Vec::new(), origins: Vec::new(), near: 0.01, near_rel: 0.0, paper: false, sel_light: None, half_res: Vec::new(), hide_underground: true, link: None, dragging: false, rest: Vec::new(), shadow_alpha: 0.0, shadow_y: 0.0, camera_obj: None, motion: Vec::new(), motion_of: Vec::new(), paths: Vec::new(), sel_path: None }
+        WireStyle { fade_to: [202; 3], own_box: None, res: [8, 32, 16], more_paths: Vec::new(), fade_cam: None, grouped: Vec::new(), grouped_lights: Vec::new(), grouped_paths: Vec::new(), more_lights: Vec::new(), paper_bg: None, background: [222, 222, 222, 255], object: [90, 90, 90, 255], ground: [210, 120, 210, 255], selected: if crate::envflag::flag("REBORN_WIRE_SELOLDRED") { [220, 30, 30, 255] } else { [255, 0, 0, 255] }, depth_cue: false, fade_amount: 0.5, plain: false, locked: Vec::new(), hidden: Vec::new(), origins: Vec::new(), near: 0.01, near_rel: 0.0, paper: false, sel_light: None, half_res: Vec::new(), hide_underground: true, link: None, dragging: false, rest: Vec::new(), shadow_alpha: 0.0, shadow_y: 0.0, camera_obj: None, no_handles: false, camera_size: None, sel_cam: false, aim: None, camera_fov: true, motion: Vec::new(), motion_of: Vec::new(), motion_look: Vec::new(), paths: Vec::new(), sel_path: None }
     }
 }
 
 /// Camera projection matching `Camera::ray` (diagonal FOV, 2D zoom and pan).
 pub struct Projector {
-    pos: Vec3,
-    right: Vec3,
-    up: Vec3,
-    fwd: Vec3,
+    pub pos: Vec3,
+    pub right: Vec3,
+    pub up: Vec3,
+    pub fwd: Vec3,
     hx: f32,
     hy: f32,
     pan: (f32, f32),
@@ -138,8 +180,15 @@ impl Projector {
             ortho: cam.ortho,
             near: 0.01,
             hi: cam.hi.filter(|_| cam.ortho.is_none()).map(|h| {
-                let r = h.up.cross(h.fwd);
-                [r, h.up, h.fwd].map(|a| (a, -(h.pos.x * a.x + h.pos.y * a.y + h.pos.z * a.z)))
+                // A camera that tracks an object is aimed with plain world up, not square to the
+                // view: real calib1 opens looking down at its sphere (real/cl1 s0), where taking
+                // that up as it was drew the horizon across the middle. REBORN_WIRE_RAWUP.
+                let (mut r, mut up) = (h.up.cross(h.fwd), h.up);
+                if h.up.dot(h.fwd).abs() > 1e-9 && !crate::envflag::flag("REBORN_WIRE_RAWUP") {
+                    r = r.normalize_or_zero();
+                    up = h.fwd.cross(r);
+                }
+                [r, up, h.fwd].map(|a| (a, -(h.pos.x * a.x + h.pos.y * a.y + h.pos.z * a.z)))
             }),
         }
     }
@@ -240,6 +289,8 @@ thread_local! {
     /// Set while drawing over the document's own paper (`WireStyle::paper_bg`): opaque pixels take
     /// Bryce's integer blend.
     static ON_PAPER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// `WireStyle::plain` while drawing.
+    static PLAIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// REBORN_WIRE_DEPTHDUMP measuring aid: per-pixel camera depth of the last stroke plotted, and the
     /// current segment's screen ends and depths.
     static DEPTH: std::cell::RefCell<(Vec<f32>, [f32; 6])> = const { std::cell::RefCell::new((Vec::new(), [0.0; 6])) };
@@ -368,6 +419,12 @@ fn clip2d(mut a: (f32, f32), mut b: (f32, f32), w: usize, h: usize) -> Option<((
     Some((a, b))
 }
 
+/// Bryce's anti-aliased line in a picture of its own (the Motion Lab's curves), at its half
+/// strength; `dash` as `Pen::dash`.
+pub fn smooth_line(px: &mut [[u8; 4]], w: usize, h: usize, a: (f32, f32), b: (f32, f32), c: [u8; 4], dash: u8) {
+    line(px, w, h, Pen { aa: true, alpha: 0.5, max: false, dash }, a, b, c);
+}
+
 fn line(px: &mut [[u8; 4]], w: usize, h: usize, pen: Pen, a: (f32, f32), b: (f32, f32), c: [u8; 4]) {
     // REBORN_WIRE_NOCLIP2D: no clip, every pixel inside the image is drawn.
     let (a, b) = if pen.aa && bryce_raster() && !crate::envflag::flag("REBORN_WIRE_NOCLIP2D") {
@@ -388,6 +445,28 @@ fn line(px: &mut [[u8; 4]], w: usize, h: usize, pen: Pen, a: (f32, f32), b: (f32
         }
     }
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    // The view's smoothing off (+0x1dc, 0x5d356b): the plain line of 0x5e1620 (y-major) and
+    // 0x5e0af0 (x-major), one pixel of the colour itself a step, no dashes, the same 16.16 ends.
+    if pen.aa && PLAIN.with(|p| p.get()) {
+        let steep = dy.abs() >= dx.abs();
+        if dx == 0.0 && dy == 0.0 || dx.abs().max(dy.abs()) > 8192.0 {
+            return;
+        }
+        let (mut a, mut b) = if steep { ((a.1, a.0), (b.1, b.0)) } else { (a, b) };
+        if a.0 > b.0 {
+            std::mem::swap(&mut a, &mut b);
+        }
+        const S: f32 = 65536.0;
+        let slope = (((b.1 - a.1) / (b.0 - a.0)) * S) as i64;
+        let (x0, x1, mut yy) = ((a.0 * S) as i64, (b.0 * S) as i64, (a.1 * S) as i64);
+        for k in 0..=(x1 - x0) >> 16 {
+            let (m, n) = (((x0 >> 16) + k) as i32, (yy >> 16) as i32);
+            let (x, y) = if steep { (n, m) } else { (m, n) };
+            plot(px, w, h, x, y, c, 1.0, false);
+            yy += slope;
+        }
+        return;
+    }
     // Negative members' dash (2) is the same line-drawer mask (see below), counted from the
     // segment's far end: real arrangingobjectscompleted's umbrella, whose negative Cone 2 lies
     // over the positive Cone 1, matches pixel for pixel this way (745 pixels off by over 40
@@ -668,6 +747,12 @@ pub fn light_box(l: &crate::scene::Light) -> [Vec3; 8] {
     // turned with it.
     if l.kind == LightKind::Radial && !crate::envflag::flag("REBORN_LIGHTBOX_OWN") {
         let (mw, c) = light_record(l);
+        // The box of 25 x 24 points on the ball (0x59e630), a little within it where it is turned
+        // or stretched (real/cs5 s7). REBORN_LIGHTBOX_EXACT: the ball's own, as before.
+        if !crate::envflag::flag("REBORN_LIGHTBOX_EXACT") {
+            let (lo, hi) = crate::br3::sphere_light_points(mw, c).iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(a, b), q| (a.min(*q), b.max(*q)));
+            return std::array::from_fn(|k| Vec3::new(if k & 1 == 0 { lo.x } else { hi.x }, if k & 2 == 0 { lo.y } else { hi.y }, if k & 4 == 0 { lo.z } else { hi.z }));
+        }
         let r = mw.transpose();
         let h = Vec3::new(r.x_axis.length(), r.y_axis.length(), r.z_axis.length());
         return std::array::from_fn(|k| c + h * Vec3::new(if k & 1 == 0 { -1.0 } else { 1.0 }, if k & 2 == 0 { -1.0 } else { 1.0 }, if k & 4 == 0 { -1.0 } else { 1.0 }));
@@ -692,9 +777,21 @@ pub fn light_box(l: &crate::scene::Light) -> [Vec3; 8] {
             let r = Vec3::new(Vec3::new(ax.x, az.x, 0.0).length(), Vec3::new(ax.y, az.y, 0.0).length(), Vec3::new(ax.z, az.z, 0.0).length());
             (ends[0].min(ends[1]).min(centre - r), ends[0].max(ends[1]).max(centre + r))
         } else {
-            let pts = [centre + ax, centre - ax, centre + az, centre - az];
+            // 24 points, 15 degrees apart (0x53bd62), which for statue's are the four at the ends.
+            // REBORN_LIGHTBOX_EXACT: the four, as before.
+            let n = if crate::envflag::flag("REBORN_LIGHTBOX_EXACT") { 4 } else { 24 };
+            let pts: Vec<Vec3> = (0..n).map(|k| (k as f32 * 360.0 / n as f32).to_radians().sin_cos()).map(|(s, co)| centre + ax * s + az * co).collect();
             (pts.iter().fold(ends[0].min(ends[1]), |a, p| a.min(*p)), pts.iter().fold(ends[0].max(ends[1]), |a, p| a.max(*p)))
         };
+        return std::array::from_fn(|k| Vec3::new(if k & 1 == 0 { lo.x } else { hi.x }, if k & 2 == 0 { lo.y } else { hi.y }, if k & 4 == 0 { lo.z } else { hi.z }));
+    }
+    // Square spotlights' and parallel lights' too, round the points of `square_light_points`: the
+    // duck's skull made one of each, turned 68 degrees (real/cs7 s7, s11). REBORN_LIGHTBOX_SQOWN:
+    // turned with the light, as before.
+    if square_lights() && matches!(l.kind, LightKind::SquareSpot | LightKind::Parallel) && !crate::envflag::flag("REBORN_LIGHTBOX_OWN") && !crate::envflag::flag("REBORN_LIGHTBOX_SQOWN") {
+        let (mw, c) = light_record(l);
+        let v = crate::br3::square_light_points(mw, c);
+        let (lo, hi) = v.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(a, b), q| (a.min(*q), b.max(*q)));
         return std::array::from_fn(|k| Vec3::new(if k & 1 == 0 { lo.x } else { hi.x }, if k & 2 == 0 { lo.y } else { hi.y }, if k & 4 == 0 { lo.z } else { hi.z }));
     }
     let (m, t) = light_frame(l);
@@ -720,9 +817,10 @@ pub fn path_box(p: &PathLine) -> Option<[Vec3; 8]> {
 /// The world-aligned box around the selected objects and the selected lights together (real
 /// duck, two new radial lights and the objects added one by one with Shift held and Tab:
 /// real/ml5 s5..s10, the handles go round everything selected).
-pub fn selection_box_lights(scene: &Scene, selected: &[usize], as_box: &[usize], rest: &[(usize, Mat3)], lights: &[usize]) -> Option<[Vec3; 8]> {
-    let mut boxes: Vec<[Vec3; 8]> = selection_box_with(scene, selected, as_box, rest).into_iter().collect();
+pub fn selection_box_lights(scene: &Scene, selected: &[usize], as_box: &[usize], rest: &[(usize, Mat3)], lights: &[usize], grouped: &[usize], paths: &[[Vec3; 8]]) -> Option<[Vec3; 8]> {
+    let mut boxes: Vec<[Vec3; 8]> = selection_box_with(scene, selected, as_box, rest, grouped).into_iter().collect();
     boxes.extend(lights.iter().filter_map(|&k| scene.lights.get(k)).map(light_box));
+    boxes.extend(paths);
     if boxes.len() < 2 {
         return boxes.pop();
     }
@@ -738,23 +836,76 @@ pub fn selection_box_lights(scene: &Scene, selected: &[usize], as_box: &[usize],
 /// world-aligned box around the selected objects' own boxes. None with nothing
 /// selected or only infinite planes.
 pub fn selection_box(scene: &Scene, selected: &[usize], as_box: &[usize]) -> Option<[Vec3; 8]> {
-    selection_box_with(scene, selected, as_box, &[])
+    selection_box_with(scene, selected, as_box, &[], selected)
 }
 
 /// As `selection_box`, with the box of the objects in `rest` taken from the given matrix instead of
 /// their own: an object turned to face its track object keeps the box it had before (real/targ1:
 /// the new sphere's wire turns towards the duck, its handles stay where they were).
-pub fn selection_box_with(scene: &Scene, selected: &[usize], as_box: &[usize], rest: &[(usize, Mat3)]) -> Option<[Vec3; 8]> {
-    selection_box_inner(scene, selected, as_box, rest, true)
+/// `grouped`: the selected objects inside selected groups, which count by the group's box. The
+/// rest count beside the groups: calypso with everything selected has its handles round the
+/// ground and the mountains as well as the dish groups (real/hg5 s1).
+/// REBORN_GROUPSEL_ALONE: the groups' boxes alone, as before.
+pub fn selection_box_with(scene: &Scene, selected: &[usize], as_box: &[usize], rest: &[(usize, Mat3)], grouped: &[usize]) -> Option<[Vec3; 8]> {
+    selection_box_inner(scene, selected, as_box, rest, grouped, true, false)
+}
+
+/// One object's box in its own frame, not the world's: the frame of handles in Object Space.
+pub fn object_frame_box(scene: &Scene, i: usize, as_box: &[usize], rest: &[(usize, Mat3)]) -> Option<[Vec3; 8]> {
+    selection_box_inner(scene, &[i], as_box, rest, &[], true, true)
 }
 
 /// One object's own (turned) box around its outline, as the view fit takes it (real calypso's
 /// fit loop, see the app's `fit_view`), not the world-aligned selection box.
 pub fn object_own_box(scene: &Scene, i: usize) -> Option<[Vec3; 8]> {
-    selection_box_inner(scene, &[i], &[], &[], false)
+    selection_box_inner(scene, &[i], &[], &[], &[], false, true)
 }
 
-fn selection_box_inner(scene: &Scene, selected: &[usize], as_box: &[usize], rest: &[(usize, Mat3)], bryce: bool) -> Option<[Vec3; 8]> {
+/// How large a shape's own box is, unscaled: what Size in Object Attributes is counted in. Real
+/// duck's skull reads 85.52, 80.94, 82.25 (real/au1 s2), its scale of 21.38 times the 4 x 3.786 x
+/// 3.846 box of its record. REBORN_ATTR_SCALE: 1 for every shape (the scale alone), as before.
+pub fn own_size(s: &Shape) -> Vec3 {
+    if crate::envflag::flag("REBORN_ATTR_SCALE") {
+        return Vec3::ONE;
+    }
+    let span = |v: &[Vec3]| v.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(a, b), q| (a.min(*q), b.max(*q)));
+    let d = match s {
+        Shape::Mesh(m) if m.primitive.is_none() => m.rec_bounds.unwrap_or_else(|| span(&m.verts)),
+        Shape::Torus { .. } => crate::br3::primitive_box_points(s).map_or((Vec3::splat(-0.5), Vec3::splat(0.5)), |v| span(&v)),
+        // A terrain's record box is 0.01 of its grid larger on each side: 128.01 for 128 and 32767.51
+        // for 32767.5 (its rows are 1/256 and 1/65535). Real reads 163.71 for a scale of 15.98626
+        // (real/ra2 s2). REBORN_ATTR_TERRAINBOX: without, as before.
+        Shape::Terrain(t) if !crate::envflag::flag("REBORN_ATTR_TERRAINBOX") => {
+            let r = 1.0 + 0.02 / t.field.res.max(1) as f32;
+            return Vec3::new(r, 65535.02 / 65535.0, r);
+        }
+        _ => return Vec3::ONE,
+    };
+    let d = d.1 - d.0;
+    Vec3::from_array(d.to_array().map(|v| if v.is_finite() && v > 1e-6 { v } else { 1.0 }))
+}
+
+/// The box Show As Box draws an object as, in its own frame: a mesh's as its record keeps it (real
+/// duck's skull, real/au2 s4: turned with it, round it), a terrain's whole cube, else round its
+/// outline. REBORN_ASBOX_UNIT: the unit cube for everything, as before.
+fn shown_box(o: &crate::scene::Object) -> (Vec3, Vec3) {
+    let unit = (Vec3::splat(-0.5), Vec3::splat(0.5));
+    if crate::envflag::flag("REBORN_ASBOX_UNIT") {
+        return unit;
+    }
+    match &o.shape {
+        Shape::Terrain(_) => unit,
+        Shape::Mesh(ms) if ms.rec_bounds.is_some() => ms.rec_bounds.unwrap_or(unit),
+        s => {
+            let v = outline(s);
+            let (lo, hi) = v.iter().flat_map(|e| [e.0, e.1]).fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(a, b), q| (a.min(q), b.max(q)));
+            if lo.x <= hi.x { (lo, hi) } else { unit }
+        }
+    }
+}
+
+fn selection_box_inner(scene: &Scene, selected: &[usize], as_box: &[usize], rest: &[(usize, Mat3)], grouped: &[usize], bryce: bool, own: bool) -> Option<[Vec3; 8]> {
+    let mut boxes: Vec<[Vec3; 8]> = Vec::new();
     // A selected group (its bounding boxes are in the selection, numbered after the objects):
     // the handles sit on the outermost group's own box (real arrangingobjectscompleted, umbrella
     // group selected: the largest red box carries them).
@@ -784,10 +935,14 @@ fn selection_box_inner(scene: &Scene, selected: &[usize], as_box: &[usize], rest
                 hi = hi.max(p);
             }
         }
-        return Some(std::array::from_fn(|c| Vec3::new(if c & 1 == 0 { lo.x } else { hi.x }, if c & 2 == 0 { lo.y } else { hi.y }, if c & 4 == 0 { lo.z } else { hi.z })));
+        let all = std::array::from_fn(|c| Vec3::new(if c & 1 == 0 { lo.x } else { hi.x }, if c & 2 == 0 { lo.y } else { hi.y }, if c & 4 == 0 { lo.z } else { hi.z }));
+        if crate::envflag::flag("REBORN_GROUPSEL_ALONE") || selected.iter().all(|i| *i >= first || grouped.contains(i)) {
+            return Some(all);
+        }
+        boxes.push(all);
     }
-    let mut boxes: Vec<[Vec3; 8]> = Vec::new();
-    for &i in selected {
+    let in_group = group.is_some();
+    for &i in selected.iter().filter(|i| !in_group || !grouped.contains(i)) {
         let Some(o) = scene.objects.get(i) else { continue };
         // A plane's box is its grid square, flat: real duck's Water Plane 1 selected alone
         // (real/marq s7) has handles on the grid's four corners, its edge middles and centre,
@@ -810,7 +965,9 @@ fn selection_box_inner(scene: &Scene, selected: &[usize], as_box: &[usize], rest
         let unit = bryce && matches!(o.shape, Shape::Terrain(_)) && !crate::envflag::flag("REBORN_SELBOX_FIT");
         if let Some(y) = plane {
             (lo, hi) = (Vec3::new(-5.0, y, -5.0), Vec3::new(5.0, y, 5.0));
-        } else if as_box.contains(&i) || unit {
+        // Show As Box leaves the frame of handles as it was: real duck's skull ticked so (real/au2
+        // s4) has them where au1's, not ticked, has them. REBORN_ASBOX_UNIT: on the unit cube.
+        } else if (as_box.contains(&i) && crate::envflag::flag("REBORN_ASBOX_UNIT")) || unit {
             (lo, hi) = (Vec3::splat(-0.5), Vec3::splat(0.5));
             // A lattice's box is its record's, +-65535.01 height units of 1.5259019568319286e-05
             // under the identity: 1.0000000000000002 in doubles, so the new one about (0, 1, 0)
@@ -849,7 +1006,7 @@ fn selection_box_inner(scene: &Scene, selected: &[usize], as_box: &[usize], rest
         // turned. Real duck's Sphere 1 with the Water Plane (real/tab s6): the box's top
         // corners at (404, 569), (585, 615), (917, 590), where the cube's corners put them at
         // (404, 568), (585, 613), (917, 588). REBORN_SELBOX_CUBEPTS: the cube's corners.
-        if bryce && plane.is_none() && !as_box.contains(&i) && !crate::envflag::flag("REBORN_SELBOX_CUBEPTS") {
+        if bryce && !own && plane.is_none() && !(as_box.contains(&i) && crate::envflag::flag("REBORN_ASBOX_UNIT")) && !crate::envflag::flag("REBORN_SELBOX_CUBEPTS") {
             if let Some(pts) = crate::br3::primitive_box_points(&o.shape) {
                 let (mut a, mut b) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
                 for q in pts {
@@ -874,7 +1031,7 @@ fn selection_box_inner(scene: &Scene, selected: &[usize], as_box: &[usize], rest
     // above shows corner handles at (91, 92) and (91, 108) and side face handles at (11, 99) and
     // (176, 102), where its own turned box puts them at (56, 90), (56, 109), (15, 107), (136, 101)
     // (fitted camera, $TEMP/ui/selfit.py). REBORN_SELBOX_OWN: the object's own box.
-    let own = !bryce || crate::envflag::flag("REBORN_SELBOX_OWN");
+    let own = own || crate::envflag::flag("REBORN_SELBOX_OWN");
     match boxes.len() {
         0 => None,
         1 if own => Some(boxes[0]),
@@ -889,6 +1046,9 @@ fn selection_box_inner(scene: &Scene, selected: &[usize], as_box: &[usize], rest
     }
 }
 
+/// The line of a link drag over nothing (real/bo6 s10: (201, 192, 192) on paper 222).
+const LINK_FAINT: f32 = 0.16;
+const LINK_CAMERA: f32 = 0.27;
 const LINK_BLUE: [u8; 4] = [52, 52, 240, 255];
 
 /// One object's strokes, kept apart until the object is done (see `draw_with`).
@@ -1509,7 +1669,7 @@ fn motion_segs(curve: &[Vec3], style: &WireStyle) -> Vec<(Vec3, Vec3)> {
 /// Stroke index of the camera drawn in Director's View, and of its body.
 const CAMERA_STROKE: usize = usize::MAX - 16;
 /// Stroke ids of lights drawn among the objects (`LIGHT_STROKE + light index`): no ground shadow.
-const LIGHT_STROKE: usize = usize::MAX - (1 << 20);
+pub const LIGHT_STROKE: usize = usize::MAX - (1 << 20);
 const CAMERA_BODY: usize = usize::MAX - 15;
 const PATH_STROKE: usize = usize::MAX - 14;
 
@@ -1532,6 +1692,8 @@ pub struct PathLine {
     /// How far the path was moved since it was read (the nudge keys), added to its record's
     /// translation and position key on Save.
     pub moved: Vec3,
+    /// How far it was moved in all since it was read, `moved` being put into the file now and then.
+    pub shift: Vec3,
     /// The record's block id and runtime pointer in the file it was read from (a deleted file
     /// path leaves the file's object list by them on Save).
     pub id: u32,
@@ -1630,7 +1792,7 @@ pub fn path_render_objects(paths: &[PathLine]) -> Vec<crate::scene::Object> {
                 shape: crate::scene::Shape::Mesh(std::sync::Arc::new(crate::mesh::MeshShape::new(verts, Vec::new(), Vec::new(), tris))),
                 material: (**mat).clone(),
                 xform: None,
-                light_box: false, wire: p.colour,
+                light_box: false, unrendered: false, wire: p.colour,
             })
         })
         .collect()
@@ -1770,6 +1932,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         _ => vec![if style.paper { [0, 0, 0, 0] } else { style.background }; w * h],
     };
     ON_PAPER.with(|o| o.set(on_paper));
+    PLAIN.with(|o| o.set(style.plain));
     let pen = Pen { aa: style.paper, alpha: 0.5, max: false, dash: 0 };
     let dump = std::env::var("REBORN_WIRE_DEPTHDUMP").ok();
     DEPTH.with(|d| d.borrow_mut().0 = if dump.is_some() { vec![0.0; w * h] } else { Vec::new() });
@@ -1910,7 +2073,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             add(Vec3::splat(1.0));
             // The document camera: Director's View draws it as an object (`camera_obj`), else it is
             // the view's own eye.
-            let cam = match &style.camera_obj {
+            let cam = match style.camera_obj.as_ref().or(style.fade_cam.as_ref()) {
                 Some(c) => Some((c.position, c.target - c.position)),
                 None => pr.ortho.is_none().then_some((pr.pos, pr.fwd)),
             };
@@ -1957,7 +2120,11 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         if crate::envflag::flag("REBORN_WIRE_FADEDUMP") {
             eprintln!("fade near {lo} far {hi} box {bl} {bh} view hx {} hy {} pos {:?} fwd {:?}", pr.hx, pr.hy, pr.pos, pr.fwd);
         }
-        (lo, 0.5 / (hi - lo).max(1.0))
+        // REBORN_WIRE_FADESET=near,far: that range, to try one.
+        if let Some((a, b)) = std::env::var("REBORN_WIRE_FADESET").ok().and_then(|v| v.split_once(',').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))) {
+            (lo, hi) = (a, b);
+        }
+        (lo, style.fade_amount / (hi - lo).max(1.0))
     }).filter(|f| f.0 < f32::MAX);
     // For each stroke, whether it is on the near side of a selected object (see below).
     let mut front: Vec<bool> = Vec::new();
@@ -2004,7 +2171,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                     let zm = ((wa - pr.pos).dot(pr.fwd) + (wb - pr.pos).dot(pr.fwd)) * 0.5;
                     let f = (((zm - near) * k * 256.0) as i32).clamp(0, 256);
                     for ch in 0..3 {
-                        c[ch] = (c[ch] as i32 + ((202 - c[ch] as i32) * f >> 8)) as u8;
+                        c[ch] = (c[ch] as i32 + ((style.fade_to[ch] as i32 - c[ch] as i32) * f >> 8)) as u8;
                     }
                 }
             }
@@ -2075,7 +2242,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                 continue;
             }
         }
-        if style.origins.contains(&i) {
+        if style.origins.contains(&i) && crate::envflag::flag("REBORN_ORIGIN_CROSS") {
             for d in [Vec3::X, Vec3::Y, Vec3::Z] {
                 if let Some((a, b)) = pr.segment(t - d * 0.4, t + d * 0.4) {
                     line(&mut px, w, h, pen, a, b, [0, 150, 0, 255]);
@@ -2108,7 +2275,11 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             // Real statue (tlprobe10.sh, segments at 0x5d30a0): the nine lines along z (x = -10 ..
             // 10 local), then the nine along x, each from its -10 end. REBORN_WIRE_PLANEPAIRS: the
             // two directions interleaved, as before.
-            let lines: Vec<(Vec3, Vec3)> = if crate::envflag::flag("REBORN_WIRE_PLANEPAIRS") {
+            // Shown as a box it is the flat box round the grid (real/mk5 s3).
+            // REBORN_ASBOX_PLANEGRID: the whole grid, as before.
+            let lines: Vec<(Vec3, Vec3)> = if as_box.contains(&i) && !crate::envflag::flag("REBORN_ASBOX_PLANEGRID") {
+                box_edges(Vec3::new(-ext, y, -ext), Vec3::new(ext, y, ext))
+            } else if crate::envflag::flag("REBORN_WIRE_PLANEPAIRS") {
                 (-n..=n).flat_map(|k| {
                     let f = k as f32 * ext / n as f32;
                     [(Vec3::new(f, y, -ext), Vec3::new(f, y, ext)), (Vec3::new(-ext, y, f), Vec3::new(ext, y, f))]
@@ -2122,7 +2293,17 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             {
                 for (a, b) in lines {
                     let c = if selected.contains(&i) { style.selected } else { fam.unwrap_or(style.ground) };
-                    let (wa, wb) = (m * a + t, m * b + t);
+                    // Below the ground it is dropped or cut like any line (a mesh turned into a
+                    // plane 2.1 under it shows its handles alone, real/cv2 s7).
+                    // REBORN_WIRE_PLANEUNDER: drawn there too, as before.
+                    let (wa, wb) = if crate::envflag::flag("REBORN_WIRE_PLANEUNDER") {
+                        (m * a + t, m * b + t)
+                    } else {
+                        match motion_segs(&[m * a + t, m * b + t], style).first() {
+                            Some(&s) => s,
+                            None => continue,
+                        }
+                    };
                     base.push(c);
                     // Plane lines go through the same line-list add (0x5d30a0) and so get the
                     // depth fade like any other. REBORN_WIRE_PLANENOFADE: unfaded.
@@ -2131,7 +2312,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                         let zm = ((wa - pr.pos).dot(pr.fwd) + (wb - pr.pos).dot(pr.fwd)) * 0.5;
                         let t = (((zm - near) * k * 256.0) as i32).clamp(0, 256);
                         for ch in 0..3 {
-                            fc[ch] = (fc[ch] as i32 + ((202 - fc[ch] as i32) * t >> 8)) as u8;
+                            fc[ch] = (fc[ch] as i32 + ((style.fade_to[ch] as i32 - fc[ch] as i32) * t >> 8)) as u8;
                         }
                     }
                     strokes.push((wa, wb, fc, i));
@@ -2172,15 +2353,15 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             } else {
                 for ch in 0..3 {
                     let v = col[ch] as f32 * (1.0 / 255.0);
-                    col[ch] = ((v + (202.0 / 255.0 - v) * 0.6) * 255.0) as u8;
+                    col[ch] = ((v + (style.fade_to[ch] as f32 / 255.0 - v) * 0.6) * 255.0) as u8;
                 }
             }
         }
         // While a link or target drag is on, everything is drawn coarser. REBORN_WIRE_DRAGN=<steps>
         // (32: full detail).
         let underground_cut = !crate::envflag::flag("REBORN_WIRE_UNDERGROUND");
-        let dragn = (style.dragging || style.link.is_some()).then(|| std::env::var("REBORN_WIRE_DRAGN").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(8));
-        let mut edges = if as_box.contains(&i) { box_edges(Vec3::splat(-0.5), Vec3::splat(0.5)) } else if let (true, Shape::Cube { min, max }) = (o.light_box && !crate::envflag::flag("REBORN_WIRE_LIGHTSOLID_LATTICE"), &o.shape) { light_solid_edges(*min, *max) } else if let Some(n) = dragn.filter(|n| *n < 32) { outline_n(&o.shape, n) } else if style.half_res.contains(&i) && !crate::envflag::flag("REBORN_WIRE_NOHALF") { outline_n(&o.shape, 16) } else { outline(&o.shape) };
+        let dragn = (style.dragging || style.link.is_some()).then(|| std::env::var("REBORN_WIRE_DRAGN").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(style.res[0]));
+        let mut edges = if as_box.contains(&i) { let (a, b) = shown_box(o); box_edges(a, b) } else if let (true, Shape::Cube { min, max }) = (o.light_box && !crate::envflag::flag("REBORN_WIRE_LIGHTSOLID_LATTICE"), &o.shape) { light_solid_edges(*min, *max) } else if let Some(n) = dragn { outline_n(&o.shape, n) } else if style.half_res.contains(&i) && !crate::envflag::flag("REBORN_WIRE_NOHALF") { outline_n(&o.shape, style.res[2]) } else { outline_n(&o.shape, style.res[1]) };
         // A group's box is its twelve edges, without a cube's face lines (12 segments for each
         // group, vtable 0x628d30, where a cube adds 48: gdb on real rendertut, real/cubeprobe).
         if i >= scene.objects.len() + scene.wire_only.len().saturating_sub(scene.group_boxes) {
@@ -2203,7 +2384,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         // A moved origin's line, first, from the centre (Scene::origin_lines).
         if let Some(&(_, p)) = scene.origin_lines.iter().find(|(k, _)| *k == i) {
             if m.determinant().abs() > 1e-12 && !as_box.contains(&i) {
-                edges.insert(0, (Vec3::ZERO, m.inverse() * (p - t)));
+                edges.insert(0, (Vec3::ZERO, p));
             }
         }
         // The selection is drawn as two layers, the side facing away and the side facing the
@@ -2255,7 +2436,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                     let t = (((zm - near) * k * 256.0) as i32).clamp(0, 256);
                     let mut c = col;
                     for ch in 0..3 {
-                        c[ch] = (c[ch] as i32 + ((202 - c[ch] as i32) * t >> 8)) as u8;
+                        c[ch] = (c[ch] as i32 + ((style.fade_to[ch] as i32 - c[ch] as i32) * t >> 8)) as u8;
                     }
                     c
                 }
@@ -2267,15 +2448,18 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
     // Motion paths: ribbons in the path's family colour, depth-faded like object lines; the
     // selected one in the selection colour (real/pathlib3).
     for (pi, pl) in style.paths.iter().enumerate() {
-        let col = if style.sel_path == Some(pi) { style.selected } else { pl.colour.map_or(style.object, |c| [c[0], c[1], c[2], 255]) };
-        for (wa, wb) in path_ribbon(pl) {
+        let col = if style.path_sel(pi) { style.selected } else { pl.colour.map_or(style.object, |c| [c[0], c[1], c[2], 255]) };
+        // Cut at the ground like every line the list add takes, shadow and all (0x5d3143..0x5d322b:
+        // nothing of one wholly below; real/mk8 s3, a path under the ground: no shadow).
+        // REBORN_PATH_UNDERGROUND: whole, as before.
+        for (wa, wb) in path_ribbon(pl).into_iter().flat_map(|(a, b)| if crate::envflag::flag("REBORN_PATH_UNDERGROUND") { vec![(a, b)] } else { motion_segs(&[a, b], style) }) {
             base.push(col);
             let mut c = col;
             if let Some((near, k)) = fade {
                 let zm = ((wa - pr.pos).dot(pr.fwd) + (wb - pr.pos).dot(pr.fwd)) * 0.5;
                 let t = (((zm - near) * k * 256.0) as i32).clamp(0, 256);
                 for ch in 0..3 {
-                    c[ch] = (c[ch] as i32 + ((202 - c[ch] as i32) * t >> 8)) as u8;
+                    c[ch] = (c[ch] as i32 + ((style.fade_to[ch] as i32 - c[ch] as i32) * t >> 8)) as u8;
                 }
             }
             strokes.push((wa, wb, c, PATH_STROKE));
@@ -2296,7 +2480,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                 let t = (((zm - near) * k * 256.0) as i32).clamp(0, 256);
                 let mut c = c;
                 for ch in 0..3 {
-                    c[ch] = (c[ch] as i32 + ((202 - c[ch] as i32) * t >> 8)) as u8;
+                    c[ch] = (c[ch] as i32 + ((style.fade_to[ch] as i32 - c[ch] as i32) * t >> 8)) as u8;
                 }
                 c
             }
@@ -2307,7 +2491,8 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         // -2.8821, 7.2454, 5.9008: t 66, 74, 97, 94) and 0x44 + (0xca - 0x44) t / 256 is the 0x66,
         // 0x6a, 0x76, 0x75 they are drawn in. REBORN_WIRE_CAMOBJCOL: the object colour, as before.
         let cam_col = if crate::envflag::flag("REBORN_WIRE_CAMOBJCOL") { style.object } else { [0x44, 0x44, 0x44, 255] };
-        for (a, b) in camera_strokes(cam, w, h, cam_cut) {
+        let (cw, ch) = style.camera_size.unwrap_or((w, h));
+        for (a, b) in camera_strokes(cam, cw, ch, cam_cut).into_iter().filter(|_| style.camera_fov) {
             strokes.push((a, b, cfade(a, b, cam_col), CAMERA_STROKE));
             base.push(style.object);
         }
@@ -2324,11 +2509,18 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         // (90, 96, 222) used unfaded before, which was too pale close to the near plane: the
         // camera in the orthographic views (real/views). REBORN_WIRE_CAMBODYOLD: as before.
         let body_old = crate::envflag::flag("REBORN_WIRE_CAMBODYOLD");
-        for (n, (a, b)) in camera_body(cam, w, h).into_iter().enumerate() {
+        for (n, (a, mut b)) in camera_body(cam, w, h).into_iter().enumerate() {
+            // Dragged by its lens line, the camera has that line reach to the point it looks at
+            // (0x52f7fb..0x52f883; real/sl1 s6).
+            if let (0, Some(p)) = (n, style.aim) {
+                b = p;
+            }
             let c = if n == 0 && black_lens {
                 cfade(a, b, [0, 0, 0, 255])
             } else if body_old {
                 [90, 96, 222, 255]
+            } else if style.sel_cam {
+                cfade(a, b, style.selected)
             } else {
                 cfade(a, b, [0, 11, 244, 255])
             };
@@ -2414,16 +2606,27 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                 }
             }
         }
-        // A motion curve drops its shadow with its object's, in the selection's shadow colour:
-        // real animatetutorcompleted has a faint red line on the ground from the ball to its last
-        // key (real/ap1 s0, rows 666 and 667). REBORN_MOTION_NOSHADOW: none, as before.
+        // A motion curve drops its shadow with its object's, in the shadow colour of the tangents'
+        // teal whether the object is selected or not (real animatetutorcompleted, rows 665 to 668:
+        // real/oa2 s0 selected, s17 not); a ribbon's rails and bars and the tangents drop theirs too
+        // (s10, s5). REBORN_MOTION_SHADOWRED: the plain curve's, in the selection's, as before;
+        // REBORN_MOTION_NOSHADOW: none.
+        let path_shadow = [0u8, 0x77, 0x66, 255];
+        let shadow_red = crate::envflag::flag("REBORN_MOTION_SHADOWRED");
         if bryce_shadow && !crate::envflag::flag("REBORN_MOTION_NOSHADOW") && !crate::envflag::flag("REBORN_MOTION_CURVELATE") {
             for (m, (curve, _)) in style.motion.iter().enumerate() {
-                let Some(&i) = style.motion_of.get(m).filter(|i| **i < nobj) else { continue };
+                let Some(&i) = style.motion_of.get(m).filter(|i| **i < nobj || **i >= LIGHT_STROKE) else { continue };
                 let at = sh_strokes.iter().position(|s| s.3 == i).unwrap_or(sh_strokes.len());
-                let segs = motion_segs(curve, style);
-                sh_base.splice(at..at, segs.iter().map(|_| style.selected));
-                sh_strokes.splice(at..at, segs.into_iter().map(|(a, b)| (a, b, style.selected, i)));
+                let mut segs = motion_segs(curve, style);
+                if let Some(look) = style.motion_look.get(m).filter(|_| !shadow_red) {
+                    if !look.ribbon.is_empty() {
+                        segs = look.ribbon.iter().flat_map(|(a, b)| motion_segs(&[*a, *b], style)).collect();
+                    }
+                    segs.extend(look.tangents.iter().flat_map(|(a, b)| motion_segs(&[*a, *b], style)));
+                }
+                let c = if shadow_red { style.selected } else { path_shadow };
+                sh_base.splice(at..at, segs.iter().map(|_| c));
+                sh_strokes.splice(at..at, segs.into_iter().map(|(a, b)| (a, b, c, i)));
             }
         }
         let (strokes, base) = (&sh_strokes, &sh_base);
@@ -2451,13 +2654,13 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                 // The selected path's too (real/pathlib2 s6: (183, 160, 160) under "Path 2", where
                 // its red moved toward 0xcacaca gave (209, 172, 172)); its strokes are the ones in
                 // the selection colour.
-                } else if (selected.contains(i) && *i < nobj) || (*i >= LIGHT_STROKE && style.light_sel(*i - LIGHT_STROKE) && !crate::envflag::flag("REBORN_WIRE_LIGHTSHRED")) || (*i == PATH_STROKE && style.sel_path.is_some() && c0 == style.selected) {
+                } else if (selected.contains(i) && (*i < nobj || (nobj..nobj + scene.wire_only.len()).contains(i) && !crate::envflag::flag("REBORN_WIRE_BOXSHRED")) && (shadow_red || c0 != path_shadow)) || (*i >= LIGHT_STROKE && style.light_sel(*i - LIGHT_STROKE) && !crate::envflag::flag("REBORN_WIRE_LIGHTSHRED")) || (*i == PATH_STROKE && (style.sel_path.is_some() || !style.more_paths.is_empty()) && c0 == style.selected) {
                     [0xb0, 0x90, 0x90, c0[3]]
                 } else {
                     let mut o = c0;
                     for ch in 0..3 {
                         let v = c0[ch] as f32 * (1.0 / 255.0);
-                        o[ch] = ((v + (202.0 / 255.0 - v) * 0.8) * 255.0) as u8;
+                        o[ch] = ((v + (style.fade_to[ch] as f32 / 255.0 - v) * 0.8) * 255.0) as u8;
                     }
                     o
                 };
@@ -2469,7 +2672,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                     let zm = ((fa - pr.pos).dot(pr.fwd) + (fb - pr.pos).dot(pr.fwd)) * 0.5;
                     let t = (((zm - near) * kk * 256.0) as i32).clamp(0, 256);
                     for ch in 0..3 {
-                        sc[ch] = (sc[ch] as i32 + ((202 - sc[ch] as i32) * t >> 8)) as u8;
+                        sc[ch] = (sc[ch] as i32 + ((style.fade_to[ch] as i32 - sc[ch] as i32) * t >> 8)) as u8;
                     }
                 }
                 if let Some((sa, sb)) = pr.segment_z(fa, fb) {
@@ -2537,16 +2740,26 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
     // REBORN_MOTION_CURVELATE: the curve over the objects, unpaled, and the squares under them
     // all, as before.
     let curve_late = crate::envflag::flag("REBORN_MOTION_CURVELATE");
-    let draw_curves = |px: &mut [[u8; 4]], of: &[(Vec<Vec3>, Vec<Vec3>)]| {
-        for (curve, _) in of {
-            for (wa, wb) in motion_segs(curve, style) {
+    let plain = crate::links::MotionLook::default();
+    let look = |m: usize| style.motion_look.get(m).unwrap_or(&plain);
+    let draw_curves = |px: &mut [[u8; 4]], from: usize, of: &[(Vec<Vec3>, Vec<Vec3>)]| {
+        for (k, (curve, _)) in of.iter().enumerate() {
+            let look = look(from + k);
+            // Show As Ribbon: two rails and the bars between (0x570369); Show Tangents: the
+            // curve's arms in their own colour (0x5701e4).
+            let arms = look.tangents.iter().flat_map(|(a, b)| motion_segs(&[*a, *b], style)).map(|s| (s, [0u8, 0x77, 0x66, 255]));
+            // The object's family colour: real pendulum's Radial Light 2 is blue and so is its
+            // curve (real/hg4 s1); Cylinder 1's beside it is grey like it.
+            let pen_of = look.colour.map_or([85u8, 85, 85, 255], |c| [c[0], c[1], c[2], 255]);
+            let body = if look.ribbon.is_empty() { motion_segs(curve, style) } else { look.ribbon.iter().flat_map(|(a, b)| motion_segs(&[*a, *b], style)).collect() };
+            for ((wa, wb), pen_col) in body.into_iter().map(|s| (s, pen_of)).chain(arms) {
                 if let Some((a, b)) = pr.segment(wa, wb) {
-                    let mut col = [85, 85, 85, 255];
+                    let mut col = pen_col;
                     if let Some((near, k)) = fade.filter(|_| !curve_late) {
                         let zm = ((wa - pr.pos).dot(pr.fwd) + (wb - pr.pos).dot(pr.fwd)) * 0.5;
                         let t = (((zm - near) * k * 256.0) as i32).clamp(0, 256);
                         for ch in 0..3 {
-                            col[ch] = (col[ch] as i32 + ((202 - col[ch] as i32) * t >> 8)) as u8;
+                            col[ch] = (col[ch] as i32 + ((style.fade_to[ch] as i32 - col[ch] as i32) * t >> 8)) as u8;
                         }
                     }
                     line(px, w, h, pen, a, b, col);
@@ -2554,9 +2767,9 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             }
         }
     };
-    let draw_keys = |px: &mut [[u8; 4]], of: &[(Vec<Vec3>, Vec<Vec3>)]| {
+    let draw_keys = |px: &mut [[u8; 4]], from: usize, of: &[(Vec<Vec3>, Vec<Vec3>)]| {
         let cut = style.hide_underground && !crate::envflag::flag("REBORN_MOTION_UNDERGROUND");
-        for (_, keys) in of {
+        for (_, keys) in of.iter().enumerate().filter(|(k, _)| !look(from + k).no_keys).map(|(_, m)| m) {
             for k in keys {
                 if let Some((x, y)) = key_px(*k) {
                     let ring = cut && k.y < -1e-4;
@@ -2575,7 +2788,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         }
     };
     if !keys_late && curve_late {
-        draw_keys(&mut px, &style.motion);
+        draw_keys(&mut px, 0, &style.motion);
     }
     let mut motion_left: Vec<usize> = if curve_late { Vec::new() } else { (0..style.motion.len()).collect() };
     let mut draw_motion = |px: &mut [[u8; 4]], i: Option<usize>| {
@@ -2584,9 +2797,9 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             if now {
                 let of = std::slice::from_ref(&style.motion[m]);
                 if !keys_late {
-                    draw_keys(px, of);
+                    draw_keys(px, m, of);
                 }
-                draw_curves(px, of);
+                draw_curves(px, m, of);
             }
             !now
         });
@@ -2652,15 +2865,35 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
     }
     layer.next(usize::MAX, &mut px);
     draw_motion(&mut px, None);
-    if let Some((_, cur)) = style.link {
+    // The dot at that point: two rows of four pixels and four of six between them, dark red, the
+    // four paler for a point under the ground (0x52f8bc..0x52fa9b, 0x53098c).
+    if let Some((p, (x, y))) = style.aim.and_then(|p| Some((p, pr.point(p)?))) {
+        let (x, y) = (x.floor() as i32 - 1, y.floor() as i32 - 2);
+        for r in 0..6 {
+            let side = (1..5).contains(&r) as i32;
+            for i in x - side..=x + 3 + side {
+                if i >= 0 && y + r >= 0 && (i as usize) < w && ((y + r) as usize) < h {
+                    let g = if side == 1 && p.y < 0.0 { 0x55 } else { 0 };
+                    px[(y + r) as usize * w + i as usize] = [0xaa, g, g, 255];
+                }
+            }
+        }
+    }
+    if let (Some((_, cur)), true, Some(c)) = (style.link, style.sel_cam, &style.camera_obj) {
+        // From the selected camera's own place, grey also over an object (real/sv3 s4: 163 and 182
+        // on paper 222 and 210 at row 460).
+        if let Some(a) = pr.point(c.position) {
+            line(&mut px, w, h, Pen { alpha: LINK_CAMERA, ..pen }, a, cur, [0, 0, 0, 255]);
+        }
+    } else if let Some((_, cur)) = style.link {
         // From the middle of the selection to the cursor.
-        if let Some(c) = selection_box_with(scene, selected, as_box, &style.rest) {
+        if let Some(c) = selection_box_with(scene, selected, as_box, &style.rest, &style.grouped) {
             if let Some(a) = pr.point(c.iter().copied().sum::<Vec3>() / 8.0) {
                 // Blue over an object; over nothing the faint dark red of the box edges
                 // ((194, 179, 179) on paper 210: (102, 32, 32) at about 0.16; real/link3).
                 match style.link {
                     Some((Some(_), _)) => line(&mut px, w, h, pen, a, cur, LINK_BLUE),
-                    _ => line(&mut px, w, h, Pen { alpha: 0.32, ..pen }, a, cur, [102, 32, 32, 255]),
+                    _ => line(&mut px, w, h, Pen { alpha: LINK_FAINT, ..pen }, a, cur, [102, 32, 32, 255]),
                 }
             }
         }
@@ -2678,12 +2911,12 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
     let handles_late = ((style.sel_light.is_some() && selected.is_empty()) || !style.more_lights.is_empty() || any_light) && !crate::envflag::flag("REBORN_WIRE_LIGHTLAST");
     macro_rules! handles {
         () => {
-        if style.paper && style.link.is_none() && !style.dragging && !crate::envflag::flag("REBORN_WIRE_NOHANDLES") {
+        if style.paper && style.link.is_none() && !style.dragging && !style.no_handles && !crate::envflag::flag("REBORN_WIRE_NOHANDLES") {
             // The selection's bounding box and handles (real duck scene, new sphere selected): faint box
             // edges ((-12, -19, -19) on paper 222: (102, 32, 32) at opacity 0.1), a black 3 x 3 square
             // on each of the eight corners and a 77 grey one on each face centre. REBORN_WIRE_NOHANDLES:
             // none.
-            let sel_box = if style.more_lights.is_empty() { selection_box_with(scene, selected, as_box, &style.rest).or_else(|| style.sel_light.and_then(|k| scene.lights.get(k)).map(light_box)).or_else(|| style.sel_path.and_then(|k| style.paths.get(k)).and_then(path_box)) } else { selection_box_lights(scene, selected, as_box, &style.rest, &style.more_lights) };
+            let sel_box = if style.own_box.is_some() { style.own_box } else if style.more_lights.is_empty() && style.more_paths.is_empty() { selection_box_with(scene, selected, as_box, &style.rest, &style.grouped).or_else(|| style.sel_light.and_then(|k| scene.lights.get(k)).map(light_box)).or_else(|| style.sel_path.and_then(|k| style.paths.get(k)).and_then(path_box)) } else { selection_box_lights(scene, selected, as_box, &style.rest, &style.more_lights.iter().copied().filter(|k| !style.grouped_lights.contains(k)).collect::<Vec<_>>(), &style.grouped, &style.more_paths.iter().filter(|k| !style.grouped_paths.contains(k)).filter_map(|&k| path_box(style.paths.get(k)?)).collect::<Vec<_>>()) };
             if let Some(c) = sel_box {
                 // Real draws the box's twelve edges (0x5d4350, adds at 0x5d44ed..0x5d45d6) through the
                 // line-list add like any line, main pass only, in 0xb09090 (view +0x1cc at the add, gdb
@@ -2719,7 +2952,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                                         let zm = ((wa - pr.pos).dot(pr.fwd) + (wb - pr.pos).dot(pr.fwd)) * 0.5;
                                         let t = (((zm - near) * k * 256.0) as i32).clamp(0, 256);
                                         for ch in 0..3 {
-                                            col[ch] = (col[ch] as i32 + ((202 - col[ch] as i32) * t >> 8)) as u8;
+                                            col[ch] = (col[ch] as i32 + ((style.fade_to[ch] as i32 - col[ch] as i32) * t >> 8)) as u8;
                                         }
                                     }
                                     line(&mut px, w, h, pen, sa, sb, col);
@@ -2803,14 +3036,14 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         }
     }
     if curve_late {
-        draw_curves(&mut px, &style.motion);
+        draw_curves(&mut px, 0, &style.motion);
     }
     if keys_late {
-        draw_keys(&mut px, &style.motion);
+        draw_keys(&mut px, 0, &style.motion);
     }
     // The selected path's nodes: 3 x 3 pure blue squares (real/pathlib3 s6 and s10, every node
     // of "Path 2" on screen), placed as the motion keys' squares.
-    if let Some(pl) = style.sel_path.and_then(|k| style.paths.get(k)) {
+    for pl in style.sel_path.iter().chain(&style.more_paths).filter_map(|&k| style.paths.get(k)) {
         for k in &pl.node_pos {
             if let Some((x, y)) = pr.point(*k) {
                 let (x, y) = (x.floor() as i32 + 1, y.floor() as i32 + 1);
@@ -2862,6 +3095,25 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
     }
     if handles_late {
         handles!();
+    }
+    // Show Origin Handle: a selected object ticked so has a 3 x 3 square of pure green at its
+    // origin, over the motion keys' blue ones; one not selected has none (real pendulum with bit
+    // 0x1000 put in Cylinder 1's record, real/og1, og3, og4; torusballet's Torus 2, real/tp2).
+    // Like the handles it is gone while the object is dragged (real/rc1 s7).
+    // REBORN_NOORIGINSQUARE: none, as before.
+    if style.paper && !style.dragging && !style.no_handles && !crate::envflag::flag("REBORN_NOORIGINSQUARE") {
+        for p in style.origins.iter().filter(|i| selected.contains(i)).filter_map(|&i| scene.origin_of(i)) {
+            let Some((x, y)) = pr.point(p) else { continue };
+            if crate::envflag::flag("REBORN_ORIGIN_LOG") {
+                eprintln!("origin square at {x} {y}");
+            }
+            let (x, y) = (x.floor() as i32 + 1, y.floor() as i32 + 1);
+            for (xx, yy) in (0..9).map(|k| (x - 1 + k % 3, y - 1 + k / 3)) {
+                if xx >= 0 && yy >= 0 && (xx as usize) < w && (yy as usize) < h {
+                    px[yy as usize * w + xx as usize] = [0, 255, 0, 255];
+                }
+            }
+        }
     }
     ON_PAPER.with(|o| o.set(false));
     px

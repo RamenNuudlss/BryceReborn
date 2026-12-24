@@ -45,7 +45,7 @@ pub struct Globals {
     pub g388: f64,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Filter {
     pub kind: i32,
     pub n: i32,
@@ -53,14 +53,14 @@ pub struct Filter {
     pub bias: f32,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ColourMap {
     pub mode: i32,
     /// Three colours as [b, g, r] bytes (Bryce's in-memory order).
     pub c: [[u8; 3]; 3],
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Component {
     pub has_colour: bool,
     /// Component flag word (file c+0): bit 1 colour, bit 2 bump.
@@ -118,7 +118,7 @@ pub fn noise_params(m: [f64; 9]) -> [i32; 5] {
     [a, b, x.round() as i32, y.round() as i32, z.round() as i32]
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Texture {
     pub ncomp: usize,
     pub outputs: i32,
@@ -150,10 +150,22 @@ pub struct Texture {
     pub name: String,
     /// The file record (for comparing textures by content).
     pub raw: Vec<u8>,
+    pub home: Home,
+}
+
+/// The pointer of the record in the open file a texture was read from, through every change made to
+/// it here; 0: none. Two textures are the same or not whatever theirs are.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Home(pub u32);
+
+impl PartialEq for Home {
+    fn eq(&self, _: &Home) -> bool {
+        true
+    }
 }
 
 /// Texture placement stored ahead of the evaluator block (renderer routine 0x55f440).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Mapping {
     /// 0 object space (bbox-normalised), 1 world space, 2 parametric, 4 world top, 6/7 other, 8 random.
     pub mode: i32,
@@ -177,6 +189,16 @@ impl Mapping {
             offset: [m.d(0x12c), m.d(0x134), m.d(0x13c)],
             quat: [m.d(0x144), m.d(0x14c), m.d(0x154), m.d(0x15c)],
             picture,
+        }
+    }
+
+    /// Write them back into a record.
+    pub fn put(&self, rec: &mut [u8], le: bool) {
+        for (o, v) in [(0x10c, self.mode as u32), (0x110, self.flags)] {
+            rec[o..o + 4].copy_from_slice(&if le { v.to_le_bytes() } else { v.to_be_bytes() });
+        }
+        for (k, v) in self.scale.iter().chain(&self.offset).chain(&self.quat).enumerate() {
+            rec[0x114 + 8 * k..0x11c + 8 * k].copy_from_slice(&if le { v.to_le_bytes() } else { v.to_be_bytes() });
         }
     }
 
@@ -293,6 +315,7 @@ impl Texture {
             .collect();
         let comps_first: Component = comps[0].clone();
         Some(Texture {
+            home: Home(0),
             raw: Vec::new(),
             ncomp: ncomp as usize,
             outputs: r.i(4),
