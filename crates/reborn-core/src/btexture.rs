@@ -108,10 +108,7 @@ pub struct Component {
 /// a = XY, b = YZ. WAVE60 component 1's file matrix is this of (12, 195, 36, 109, 36) to the
 /// file's precision; the texture-wide turbulence uses the same form with a offset by 90.
 pub fn noise_matrix(p: [i32; 5]) -> [f64; 9] {
-    let (a, b) = ((p[0] as f64).to_radians(), (p[1] as f64).to_radians());
-    let (x, y, z) = (p[2] as f64, p[3] as f64, p[4] as f64);
-    let (ca, sa, cb, sb) = (a.cos(), a.sin(), b.cos(), b.sin());
-    [x * ca, x * sa * cb, -x * sa * sb, -y * sa, y * ca * cb, y * ca * sb, 0.0, z * sb, z * cb]
+    matrix(p.map(f64::from))
 }
 
 /// The phase (turbulence) matrix of stored [XY, YZ, X, Y, Z]: `noise_matrix` with XY offset by 90
@@ -149,6 +146,8 @@ pub struct Texture {
     /// The texture-wide distortion has a noise type (header word 0x10, bits 2..7), whatever its amount:
     /// Bryce's evaluator then takes the prologue 0x5a6570 (tex+0x3f0 != 0, 0x5a817d).
     pub gt_typed: bool,
+    /// The texture-wide distortion as the header has it, whatever its amount.
+    pub head: Distort,
     /// Output selector (file 0x414; Bryce's in-memory 0x418).
     pub sel: i32,
     /// Per-blend colour operation (file 0x3fc / 0x400; Bryce blend 0x5a7180's op argument).
@@ -165,6 +164,53 @@ pub struct Texture {
     /// The file record (for comparing textures by content).
     pub raw: Vec<u8>,
     pub home: Home,
+}
+
+/// The header's texture-wide distortion (words 0x10..0x28), and the filter behind it (0x2c..0x38),
+/// which counts only while the whole has a value.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Distort {
+    pub ntype: u32,
+    pub mode: i32,
+    pub octaves: u32,
+    pub acc: u32,
+    /// 0 to 100.
+    pub amount: f64,
+    /// XY and YZ in degrees, then X, Y, Z: whole in the file, not in the program.
+    pub p: [f64; 5],
+    pub filter: Filter,
+}
+
+impl Default for Distort {
+    fn default() -> Distort {
+        Distort { ntype: 0, mode: 0, octaves: 0, acc: 0, amount: 0.0, p: [0.0; 5], filter: Filter { kind: 0, n: 0, gain: 0.5, bias: 0.5 } }
+    }
+}
+
+impl Distort {
+    /// As the evaluator takes it (texture setup 0x5b0920; prologue 0x5a6570): a component whose
+    /// phase is this, the amount by 1/3600, the first angle offset by 90.
+    fn component(&self, like: &Component) -> Option<Box<Component>> {
+        if self.amount == 0.0 || self.ntype == 0 || crate::envflag::flag("REBORN_NOGTURB") {
+            return None;
+        }
+        let mut c = like.clone();
+        c.turb = self.amount / 3600.0;
+        c.t_type = self.ntype;
+        c.t_mode = self.mode;
+        c.t_oct = self.octaves;
+        c.t_acc = self.acc;
+        c.t = matrix([self.p[0] + 90.0, self.p[1], self.p[2], self.p[3], self.p[4]]);
+        Some(Box::new(c))
+    }
+}
+
+/// `noise_matrix` of numbers that need not be whole.
+pub fn matrix(p: [f64; 5]) -> [f64; 9] {
+    let (a, b) = (p[0].to_radians(), p[1].to_radians());
+    let (x, y, z) = (p[2], p[3], p[4]);
+    let (ca, sa, cb, sb) = (a.cos(), a.sin(), b.cos(), b.sin());
+    [x * ca, x * sa * cb, -x * sa * sb, -y * sa, y * ca * cb, y * ca * sb, 0.0, z * sb, z * cb]
 }
 
 /// The pointer of the record in the open file a texture was read from, through every change made to
@@ -327,7 +373,18 @@ impl Texture {
                 }
             })
             .collect();
-        let comps_first: Component = comps[0].clone();
+        // The word at 0x10 as a component's noise word, the amount (whole) at 0x14, angles at 0x18 and
+        // 0x1c, scales at 0x20..0x28.
+        let w = r.i(0x10);
+        let head = Distort {
+            ntype: ((w >> 2) & 63) as u32,
+            mode: w & 3,
+            octaves: ((w >> 8) % 10) as u32,
+            acc: ((w >> 8) / 10) as u32,
+            amount: r.i(0x14) as f64,
+            p: std::array::from_fn(|k| r.i(0x18 + 4 * k) as f64),
+            filter: r.filter(0x2c),
+        };
         Some(Texture {
             home: Home(0),
             raw: Vec::new(),
@@ -340,28 +397,8 @@ impl Texture {
             cops: [r.i(0x3fc), r.i(0x400)],
             gturb_fresh: r.i(0x41c) != 0 && !crate::envflag::flag("REBORN_GTURBHALVED"),
             gt_typed: (r.i(0x10) >> 2) & 63 != 0,
-            gturb: {
-                // Bryce (texture setup 0x5b0920; evaluator prologue 0x5a6570): word at 0x10 as a
-                // component's noise word, amount (integer) at 0x14 scaled by 1/3600, angles at
-                // 0x18 / 0x1c (degrees; the first offset by 90), scales at 0x20..0x28.
-                let amount = r.i(0x14);
-                let w = r.i(0x10);
-                (amount != 0 && ((w >> 2) & 63) != 0 && !crate::envflag::flag("REBORN_NOGTURB")).then(|| {
-                    let a = (r.i(0x18) as f64 + 90.0).to_radians();
-                    let b = (r.i(0x1c) as f64).to_radians();
-                    let (s0, s1, s2) = (r.i(0x20) as f64, r.i(0x24) as f64, r.i(0x28) as f64);
-                    let (c1, sn1, cb, sb) = (a.cos(), a.sin(), b.cos(), b.sin());
-                    let t = [s0 * c1, cb * sn1 * s0, -s0 * sn1 * sb, -s1 * sn1, cb * c1 * s1, sb * c1 * s1, 0.0, s2 * sb, s2 * cb];
-                    let mut c = comps_first.clone();
-                    c.turb = amount as f64 / 3600.0;
-                    c.t_type = ((w >> 2) & 63) as u32;
-                    c.t_mode = w & 3;
-                    c.t_oct = ((w >> 8) % 10) as u32;
-                    c.t_acc = ((w >> 8) / 10) as u32;
-                    c.t = t;
-                    Box::new(c)
-                })
-            },
+            gturb: head.component(&comps[0]),
+            head: head.clone(),
             // Texture-level filter enable: bit 0 of the word at 0x414 (Bryce's in-memory 0x418, the
             // file layout sitting 4 bytes lower here: clouds' Rocky gray, kind 7 gain 2, doubles
             // every value in Bryce's evaluator). REBORN_GFILTER418 reads the old offset.
@@ -499,6 +536,17 @@ impl Texture {
             all = any;
         }
         self.sel = all;
+        // The filter of the whole counts while there is a value to filter (bit 0 of the outputs word).
+        // REBORN_SETTLE_NOFILTER: it stayed as it was in the file.
+        if !crate::envflag::flag("REBORN_SETTLE_NOFILTER") {
+            if all & 1 == 0 {
+                if let Some(f) = self.gfilter.take() {
+                    self.head.filter = f;
+                }
+            } else if self.gfilter.is_none() {
+                self.gfilter = Some(self.head.filter);
+            }
+        }
         self.gturb_fresh = self.comps[..self.ncomp.min(self.comps.len())].iter().any(|c| c.bump_on) && !crate::envflag::flag("REBORN_GTURBHALVED");
     }
 
@@ -1276,8 +1324,18 @@ pub fn write_diff(old: &Texture, new: &Texture, rec: &mut [u8], le: bool) {
         }
     };
     cmap(&mut put, 0x3c, &old.colour, &new.colour);
-    if let (Some(a), Some(b)) = (&old.gfilter, &new.gfilter) {
-        filt(&mut put, 0x2c, a, b);
+    filt(&mut put, 0x2c, old.gfilter.as_ref().unwrap_or(&old.head.filter), new.gfilter.as_ref().unwrap_or(&new.head.filter));
+    let (a, b) = (&old.head, &new.head);
+    if (a.ntype, a.mode, a.octaves, a.acc) != (b.ntype, b.mode, b.octaves, b.acc) {
+        put(0x10, word(b.ntype, b.mode, b.octaves, b.acc));
+    }
+    if a.amount != b.amount {
+        put(0x14, b.amount as i32 as u32);
+    }
+    for j in 0..5 {
+        if a.p[j] != b.p[j] {
+            put(0x18 + 4 * j, b.p[j] as i32 as u32);
+        }
     }
     for (k, &c) in COMPS.iter().enumerate() {
         let (Some(a), Some(b)) = (old.comps.get(k), new.comps.get(k)) else { continue };
@@ -1320,5 +1378,196 @@ pub fn write_diff(old: &Texture, new: &Texture, rec: &mut [u8], le: bool) {
                 }
             }
         }
+    }
+}
+
+/// Edits of a whole texture that the original's windows make (Environmental Attributes' cloud
+/// buttons, the Deep Texture Editor's random button).
+impl Texture {
+    fn used(&self) -> usize {
+        self.ncomp.min(self.comps.len())
+    }
+
+    /// The distortion of the whole anew after `head` changed.
+    fn headed(&mut self) {
+        self.gt_typed = self.head.ntype != 0;
+        self.gturb = self.head.component(&self.comps[0]);
+    }
+
+    /// Cloud Cover's Turbulence + and - (0x4a5e70, 0x4a5f40): every used component's phase amount and
+    /// the whole's, 20 at a time and not below 0. The whole's gets a noise if it has none (type 6 in
+    /// three dimensions, at 60) and loses it again at 0.
+    pub fn more_turbulence(&mut self, up: bool) {
+        let step = if up { 20.0 } else { -20.0 };
+        let n = self.used();
+        for c in &mut self.comps[..n] {
+            c.turb = ((c.turb * 10.0).round() + step).max(0.0) / 10.0;
+        }
+        let h = &mut self.head;
+        if up && h.ntype == 0 {
+            (h.ntype, h.mode) = (6, 2);
+            h.p = [0.0, h.p[1], 60.0, 60.0, 60.0];
+        }
+        h.amount = (h.amount + step).max(0.0);
+        if !up && h.amount == 0.0 {
+            h.ntype = 0;
+        }
+        self.settle();
+        self.headed();
+    }
+
+    /// Cloud Cover's Complexity + and - (0x4a6010, 0x4a6290): one octave more or less, 0 to 8, of every
+    /// noise there is, and with it twice or half the frequency.
+    pub fn more_complexity(&mut self, up: bool) {
+        let k = if up { 2.0 } else { 0.5 };
+        let step = |ty: u32, oct: &mut u32| {
+            let on = ty > 0 && if up { *oct < 8 } else { *oct > 0 };
+            if on {
+                *oct = if up { *oct + 1 } else { *oct - 1 };
+            }
+            on
+        };
+        let n = self.used();
+        for c in &mut self.comps[..n] {
+            for (ty, oct, m, p, unit) in [(c.ntype, &mut c.octaves, &mut c.m, &mut c.np, 1.0), (c.t_type, &mut c.t_oct, &mut c.t, &mut c.tp, 360.0)] {
+                if step(ty, oct) {
+                    // The program holds them as they are, the file whole numbers.
+                    let part = freqs(m, unit).map(|v| v * k);
+                    m.iter_mut().for_each(|v| *v *= k);
+                    for j in 0..3 {
+                        p[2 + j] = part[j] as i32;
+                    }
+                }
+            }
+        }
+        let h = &mut self.head;
+        if step(h.ntype, &mut h.octaves) {
+            h.p[2..].iter_mut().for_each(|v| *v *= k);
+        }
+        self.settle();
+        self.headed();
+    }
+
+    /// A random texture (0x5a9f70). `step` is the session generator (axiom_rng).
+    pub fn randomize(&mut self, step: &mut dyn FnMut() -> u32) {
+        self.ncomp = pick(step, 3) as usize + 1;
+        while self.comps.len() < self.ncomp {
+            let c = self.comps[0].clone();
+            self.comps.push(c);
+        }
+        let mut all = 0;
+        for c in &mut self.comps[..self.ncomp] {
+            c.randomize(step);
+            all |= c.flags;
+        }
+        self.outputs = all;
+        for b in &mut self.blend {
+            *b = (unit(step) * 16.0) as i32;
+        }
+        // Colours of the whole only without any else, or one time in four.
+        if all & 2 != 0 && share(step) > 0.25 {
+            self.colour.mode = 0;
+        } else {
+            self.outputs |= 2;
+            self.colour.mode = (step() & 0xf) as i32 + 1;
+            self.colour.space = 0;
+            for c in &mut self.colour.c {
+                for k in [2, 1, 0] {
+                    c[k] = (unit(step) * 255.0) as i32 as u8;
+                }
+            }
+        }
+        self.settle();
+        self.headed();
+    }
+}
+
+/// A matrix's three frequencies, as its rows are long.
+fn freqs(m: &[f64; 9], by: f64) -> [f64; 3] {
+    std::array::from_fn(|r| (((m[r * 3].powi(2) + m[r * 3 + 1].powi(2) + m[r * 3 + 2].powi(2)).sqrt() * by) as f32) as f64)
+}
+
+/// 0 .. n - 1 (the state's low twelve bits).
+fn pick(step: &mut dyn FnMut() -> u32, n: u32) -> u32 {
+    (step() & 0xfff) % n
+}
+
+/// 0 to 1 out of the state's low word, taken as signed (0x62b8c0).
+fn unit(step: &mut dyn FnMut() -> u32) -> f64 {
+    step() as i16 as f64 * 1.5259254737998596e-05 + 0.5
+}
+
+/// The same for a chance (0x62b8b0).
+fn share(step: &mut dyn FnMut() -> u32) -> f64 {
+    step() as i16 as f64 * 1.5259021896696422e-05 + 0.5
+}
+
+impl Component {
+    /// A random component (0x5a93a0; the editor's "c1 random" to "c3 random", 0x47918f). Every
+    /// number of real/ef4's saved cloud is what this makes of the generator's states from one place
+    /// of the session on.
+    pub fn randomize(&mut self, step: &mut dyn FnMut() -> u32) {
+        self.flags = pick(step, 7) as i32 + 1;
+        // The bump three times in four not.
+        if share(step) <= 0.75 {
+            self.flags &= !4;
+        }
+        if self.flags == 0 {
+            self.flags = 2;
+        }
+        let f = &mut self.filter;
+        f.kind = (unit(step) * 12.0) as i32;
+        if share(step) <= 0.4 {
+            f.kind = 0;
+        }
+        f.n = pick(step, 7) as i32 + 2;
+        let gain = unit(step) * 1.5 + 0.5;
+        (f.gain, f.bias) = (gain as f32, (1.0 - gain) as f32);
+        match f.kind {
+            1 => f.bias = 0.0,
+            3 => f.gain = (unit(step) * 17.0 + 3.0) as f32,
+            _ => {}
+        }
+        self.ntype = pick(step, 25) + 1;
+        self.mode = pick(step, 3) as i32;
+        self.octaves = pick(step, 3);
+        self.acc = pick(step, 7) + 1;
+        let place = |step: &mut dyn FnMut() -> u32, most: f64| {
+            let a = unit(step) * 360.0 - 180.0;
+            let b = unit(step) * 360.0 - 180.0;
+            let x = (unit(step) * most + 1.0) as f32 as f64;
+            [a, b, x, unit(step) * 200.0 - 100.0 + x, unit(step) * 200.0 - 100.0 + x].map(|v| v as f32 as f64)
+        };
+        let p = place(step, 599.0);
+        (self.np, self.m) = (p.map(|v| v as i32), matrix(p));
+        if share(step) <= 0.2 {
+            self.t_type = pick(step, 25) + 1;
+            self.t_mode = pick(step, 3) as i32;
+            self.t_oct = pick(step, 3);
+            self.t_acc = pick(step, 7) + 1;
+            self.turb = pick(step, 101) as f64 / 10.0;
+        } else {
+            (self.t_type, self.t_mode, self.t_oct, self.t_acc, self.turb) = (0, 0, 0, 0, 0.0);
+        }
+        let p = place(step, 399.0);
+        self.tp = p.map(|v| v as i32);
+        self.t = matrix([p[0] + 90.0, p[1], p[2], p[3], p[4]]).map(|v| v / 360.0);
+        let mode = match pick(step, 17) as i32 {
+            9 | 10 => 6,
+            m => m,
+        };
+        self.colour.mode = match (self.flags & 2 != 0, mode) {
+            (true, 0) => 6,
+            (true, m) => m,
+            _ => 0,
+        };
+        self.colour.space = if share(step) <= 0.2 { 0x40 } else { 0 };
+        for c in &mut self.colour.c {
+            for k in [2, 1, 0] {
+                c[k] = step() as u8;
+            }
+        }
+        self.has_colour = self.flags & 2 != 0;
+        self.bump_on = self.flags & 4 != 0;
     }
 }

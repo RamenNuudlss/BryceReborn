@@ -18,6 +18,8 @@ const FIELDS: [&str; 12] = ["offset x", "offset y", "offset z", "rotate x", "rot
 
 pub struct Attrs {
     ui: UiFile,
+    /// OK or Cancel, while the button is held.
+    pub held: Option<crate::form::Held>,
     background: Image,
     pub name: String,
     /// offset (position), rotate (degrees, XYZ), size, origin.
@@ -68,7 +70,7 @@ pub fn unit(k: usize) -> f32 {
 /// REBORN_ATTR_TRIM: trailing zeros dropped ("15", "25.6"), as before.
 fn shown(v: f32) -> String {
     if !reborn_core::envflag::flag("REBORN_ATTR_TWODEC") && !reborn_core::envflag::flag("REBORN_ATTR_TRIM") && v.abs() < 1e9 {
-        return if (v - v.trunc()).abs() > 0.001 { format!("{v:.2}") } else { format!("{}", v.trunc() as i64) };
+        return if (v - v.trunc()).abs() > 0.001 { crate::numbox::two(v as f64) } else { format!("{}", v.trunc() as i64) };
     }
     let t = format!("{:.2}", v);
     if t == "0.00" || t == "-0.00" {
@@ -150,7 +152,7 @@ impl Attrs {
         (0..3).for_each(|k| vals[6 + k] *= dims[k]);
         vals[9..].copy_from_slice(&d[..3]);
         let tabs = Tabs::new(&ui, la, names);
-        Some(Attrs { ui, background: bg, name: name.to_string(), vals, role, editing: None, kept: Default::default(), marking: false, last_press: None, flags, was_tabs: tabs.v.clone(), tabs, dims, was: vals, group: None, tied: false, transfer: false, fresh: true, opened: std::time::Instant::now() })
+        Some(Attrs { ui, background: bg, name: name.to_string(), vals, role, editing: None, kept: Default::default(), marking: false, last_press: None, flags, was_tabs: tabs.v.clone(), tabs, dims, was: vals, group: None, tied: false, transfer: false, fresh: true, opened: std::time::Instant::now(), held: None })
     }
 
     fn rect(&self, name: &str) -> Option<(i32, i32, i32, i32)> {
@@ -159,6 +161,11 @@ impl Attrs {
 
     pub fn draw(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, text: &dyn Fn(&mut [[u8; 4]], i32, i32, &str, [u8; 4]), ftext: FText) {
         reborn_core::ui::copy_art(px, w, h, &self.background, ox, oy);
+        if let Some(n) = self.held.as_ref().filter(|h| h.on).map(|h| h.name.as_str()) {
+            if let (Some(r), Some(i)) = (self.rect(n), crate::form::lit(&self.ui, n)) {
+                blit(px, w, h, i, ox + r.0, oy + r.1);
+            }
+        }
         if self.tabs.draw(&self.ui, px, w, h, ox, oy, text, ftext) {
             return;
         }
@@ -374,6 +381,16 @@ impl Attrs {
         }
     }
 
+    /// Take what is being typed.
+    pub fn settle(&mut self) {
+        self.commit();
+    }
+
+    /// The pointer is on OK or Cancel.
+    pub fn over(&self, name: &str, x: i32, y: i32) -> bool {
+        self.rect(name).is_some_and(|r| crate::form::within(r, x, y))
+    }
+
     pub fn press(&mut self, x: i32, y: i32) -> LabResult {
         // Outside it the dialog closes as with Cancel (real/lb1 s12, lb2 s7).
         // REBORN_ATTR_STAYS: nothing happened.
@@ -385,6 +402,11 @@ impl Attrs {
         }
         let inside = |r: Option<(i32, i32, i32, i32)>| r.is_some_and(|r| x >= r.0 && x < r.2 && y >= r.1 && y < r.3);
         let same = self.editing.clone().filter(|(k, _)| inside(self.rect(if *k == 12 { "object name" } else { FIELDS[*k] })));
+        // The box being typed in stays as it is until the button does its work (real/ei4 s6).
+        let held = [("ok", LabResult::Ok), ("cancel", LabResult::Cancel)].into_iter().find(|b| inside(self.rect(b.0)));
+        if let Some((_, r)) = held.filter(|_| !reborn_core::envflag::flag("REBORN_OK_ONPRESS")) {
+            return r;
+        }
         self.commit();
         if inside(self.rect("ok")) {
             return LabResult::Ok;

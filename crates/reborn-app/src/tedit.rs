@@ -75,6 +75,8 @@ const MIX: How = How { shape: None, at_once: false, repeats: false, range: None,
 
 /// What the held button does.
 enum Hold {
+    /// OK (true) or Cancel: lit, and done when the button comes up, wherever (real/ei5).
+    Shut(bool),
     /// The scrubber, at the pointer's last x.
     Scrub { x: i32 },
     /// "next" or "prev".
@@ -916,17 +918,19 @@ impl TerrainEd {
             self.look(true);
             return LabResult::Redraw;
         }
-        if inside(OK, x, y) {
-            return LabResult::Ok;
-        }
-        if inside(CANCEL, x, y) {
-            return LabResult::Cancel;
+        for (r, ok) in [(OK, true), (CANCEL, false)] {
+            if inside(r, x, y) || self.time.as_ref().and_then(|t| t.hit(x, y - TC_Y)) == Some(if ok { "ok" } else { "cancel" }) {
+                if !reborn_core::envflag::flag("REBORN_OK_ONPRESS") {
+                    self.lit = Some((if ok { "ok" } else { "cancel" }, 256));
+                    self.hold = Some(Hold::Shut(ok));
+                    return LabResult::Redraw;
+                }
+                return if ok { LabResult::Ok } else { LabResult::Cancel };
+            }
         }
         if let Some(n) = self.time.as_ref().and_then(|t| t.hit(x, y - TC_Y)) {
             self.lit = None;
             match n {
-                "ok" => return LabResult::Ok,
-                "cancel" => return LabResult::Cancel,
                 "time options" => self.menu("mat time", &["Animation Setup...", "-", "Ticker Marks>"], Vec::new(), x, y),
                 "scrubber" | "guideline" => {
                     self.time.as_ref().map(|t| t.used("scrubber"));
@@ -1447,6 +1451,7 @@ impl TerrainEd {
         self.lit = None;
         match self.hold.take() {
             None => return LabResult::None,
+            Some(Hold::Shut(ok)) => return if ok { LabResult::Ok } else { LabResult::Cancel },
             Some(Hold::Op { how, last, .. }) => self.end_op(how, last.is_some()),
             Some(Hold::Paint { .. }) => self.made(),
             Some(Hold::Frame { .. } | Hold::Turn { .. } | Hold::Filtered | Hold::Curve { .. } | Hold::Smooth) => self.look(true),

@@ -376,7 +376,7 @@ fn texture_preview_as(t: &reborn_core::btexture::Texture, shape: usize, bumps: b
         t.gturb_fresh = false;
         t.comps.iter_mut().for_each(|c| c.bump_on = false);
     }
-    Some(crate::dte::shaped(&t, reborn_core::bnoise::Perm::shared()?, shape, 96, 0.2))
+    Some(crate::dte::shaped(&t, reborn_core::bnoise::Perm::shared()?, shape, 96, 0.2, true))
 }
 
 /// The scene objects of preset `p` in the open category's file, and the bytes they were read from.

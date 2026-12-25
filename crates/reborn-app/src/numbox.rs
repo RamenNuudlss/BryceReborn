@@ -129,7 +129,18 @@ pub fn number(s: &str) -> f64 {
 
 /// A number as the boxes write it (0x50b935..0x50b99a): whole when within a thousandth of it.
 pub fn written(v: f64) -> String {
-    if (v - v.trunc()).abs() <= 0.001 { format!("{}", v.trunc() as i64) } else { format!("{v:.2}") }
+    if (v - v.trunc()).abs() <= 0.001 { format!("{}", v.trunc() as i64) } else { two(v) }
+}
+
+/// Two decimals as the C library's "%.2f": an exact half goes away from 0, 4.625 is 4.63
+/// (real/eh6 s12, s21). REBORN_HALF_EVEN: to the even one, 4.62, as before.
+pub fn two(v: f64) -> String {
+    let eighth = v * 8.0;
+    if eighth.fract() == 0.0 && eighth % 2.0 != 0.0 && v.abs() < 1e12 && !reborn_core::envflag::flag("REBORN_HALF_EVEN") {
+        let c = (v.abs() * 100.0 + 0.5) as i64;
+        return format!("{}{}.{:02}", if v < 0.0 { "-" } else { "" }, c / 100, c % 100);
+    }
+    format!("{v:.2}")
 }
 
 impl EditBox {
@@ -394,6 +405,11 @@ impl EditBox {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn halves_go_up() {
+        assert_eq!([4.625, 2.625, -0.125, 0.375, 3.5, 1.0 / 3.0].map(two), ["4.63", "2.63", "-0.13", "0.38", "3.50", "0.33"]);
+    }
 
     fn with(m: Mods, b: &mut EditBox, k: EditKey) -> Did {
         MODS.with(|c| c.set(m));

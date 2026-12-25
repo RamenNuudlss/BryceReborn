@@ -22,6 +22,8 @@ pub const COLOURS: [[u8; 3]; 25] = [
 
 pub struct Family {
     ui: UiFile,
+    /// OK or Cancel, while the button is held.
+    pub held: Option<crate::form::Held>,
     background: Image,
     /// Chosen family, 0..25.
     pub pick: usize,
@@ -62,7 +64,7 @@ impl Family {
         } else {
             UiFile::load(&bryce.join("Data").join("colorpicker.dat")).ok().and_then(|p| p.images.get("color picker image").map(|i| i.as_ref().clone()))
         };
-        Some(Family { ui, background: bg, pick, colours: COLOURS, picker, picking: None, seen: Default::default() })
+        Some(Family { ui, background: bg, pick, colours: COLOURS, picker, picking: None, seen: Default::default(), held: None })
     }
 
     fn rect(&self, name: &str) -> Option<(i32, i32, i32, i32)> {
@@ -77,6 +79,11 @@ impl Family {
 
     pub fn draw(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, ftext: FText) {
         reborn_core::ui::copy_art(px, w, h, &self.background, ox, oy);
+        if let Some(n) = self.held.as_ref().filter(|h| h.on).map(|h| h.name.as_str()) {
+            if let (Some(r), Some(i)) = (self.rect(n), crate::form::lit(&self.ui, n)) {
+                blit(px, w, h, i, ox + r.0, oy + r.1);
+            }
+        }
         let fill = |px: &mut [[u8; 4]], r: (i32, i32, i32, i32), c: [u8; 3]| {
             for y in (oy + r.1).max(0)..(oy + r.3).min(h as i32) {
                 for x in (ox + r.0).max(0)..(ox + r.2).min(w as i32) {
@@ -158,6 +165,11 @@ impl Family {
 
     pub fn is_picking(&self) -> bool {
         self.picking.is_some()
+    }
+
+    /// The pointer is on OK or Cancel.
+    pub fn over(&self, name: &str, x: i32, y: i32) -> bool {
+        self.rect(name).is_some_and(|r| crate::form::within(r, x, y))
     }
 
     pub fn press(&mut self, x: i32, y: i32) -> LabResult {

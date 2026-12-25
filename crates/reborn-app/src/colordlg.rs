@@ -30,6 +30,8 @@ pub enum ColorResult {
 
 pub struct ColorDialog {
     ui: UiFile,
+    /// OK or Cancel, while the button is held.
+    held: Option<crate::form::Held>,
     background: Image,
     pub w: i32,
     pub h: i32,
@@ -202,7 +204,7 @@ impl ColorDialog {
         }
         let c = c.clamp(Vec3::ZERO, Vec3::ONE);
         let strip = ui.images.get("color picker image").cloned();
-        Some(ColorDialog { ui, background: bg, w, h, mode: 0, v: to8(c), from: None, strip, c, drag: None, editing: None, marking: false, last_press: None, lit: old(), pick: None, first: c, screen: Default::default() })
+        Some(ColorDialog { ui, held: None, background: bg, w, h, mode: 0, v: to8(c), from: None, strip, c, drag: None, editing: None, marking: false, last_press: None, lit: old(), pick: None, first: c, screen: Default::default() })
     }
 
     fn rect(&self, name: &str) -> (i32, i32, i32, i32) {
@@ -281,6 +283,12 @@ impl ColorDialog {
                 px[y as usize * w + x as usize] = c;
             }
         };
+        if let Some(b) = self.held.as_ref().filter(|b| b.on) {
+            let r = self.rect(&b.name);
+            if let Some(i) = crate::form::lit(&self.ui, &b.name) {
+                reborn_core::ui::blit_alpha(px, w, h, i, ox + r.0, oy + r.1, reborn_core::ui::OPAQUE);
+            }
+        }
         let to8 = |v: Vec3| [(v.x * 255.0) as u8, (v.y * 255.0) as u8, (v.z * 255.0) as u8, 255];
         // Mode buttons: the selected one in its "selected" art.
         for (k, n) in MODES.iter().enumerate() {
@@ -449,12 +457,17 @@ impl ColorDialog {
     pub fn press(&mut self, x: i32, y: i32) -> ColorResult {
         let inside = |r: (i32, i32, i32, i32)| x >= r.0 && x < r.2 && y >= r.1 && y < r.3;
         let same = self.editing.clone();
-        self.commit();
-        if inside(self.rect("ok")) {
-            return ColorResult::Ok(self.c);
+        if reborn_core::envflag::flag("REBORN_OK_ONPRESS") || !["ok", "cancel"].iter().any(|n| inside(self.rect(n))) {
+            self.commit();
         }
-        if inside(self.rect("cancel")) {
-            return ColorResult::Cancel;
+        for n in ["ok", "cancel"] {
+            if inside(self.rect(n)) {
+                if !reborn_core::envflag::flag("REBORN_OK_ONPRESS") {
+                    self.held = Some(crate::form::Held { name: n.into(), on: true });
+                    return ColorResult::Redraw;
+                }
+                return if n == "ok" { ColorResult::Ok(self.c) } else { ColorResult::Cancel };
+            }
         }
         for (k, n) in MODES.iter().enumerate() {
             if inside(self.rect(n)) {
@@ -483,7 +496,7 @@ impl ColorDialog {
                     self.from = Some(x);
                     return ColorResult::None;
                 }
-                return self.motion(x);
+                return self.motion(x, y);
             }
         }
         // The colour box is an eyedropper: held, the colour under the pointer anywhere on the
@@ -495,7 +508,12 @@ impl ColorDialog {
         ColorResult::None
     }
 
-    pub fn motion(&mut self, x: i32) -> ColorResult {
+    pub fn motion(&mut self, x: i32, y: i32) -> ColorResult {
+        if let Some(h) = &mut self.held {
+            let r = self.ui.elements.iter().find(|e| e.name == h.name).map(|e| (e.rect.left, e.rect.top, e.rect.right, e.rect.bottom));
+            let on = r.is_some_and(|r| crate::form::within(r, x, y));
+            return if std::mem::replace(&mut h.on, on) == on { ColorResult::None } else { ColorResult::Redraw };
+        }
         if self.pick.is_some() {
             let (x, y) = POINTER.with(|p| p.get());
             let s = self.screen.borrow();
@@ -526,7 +544,17 @@ impl ColorDialog {
         ColorResult::Redraw
     }
 
-    pub fn release(&mut self) {
+    pub fn release(&mut self) -> ColorResult {
+        if let Some(h) = self.held.take() {
+            if h.on {
+                self.commit();
+            }
+            return match (h.on, h.name == "ok") {
+                (true, true) => ColorResult::Ok(self.c),
+                (true, false) => ColorResult::Cancel,
+                _ => ColorResult::Redraw,
+            };
+        }
         self.drag = None;
         // Let go, the eyedropper's colour fills the whole box (real/cp13 s10).
         // REBORN_COLORDLG_KEEPFIRST: the left half keeps the first one, as before.
@@ -534,6 +562,7 @@ impl ColorDialog {
             self.first = self.c;
         }
         self.marking = false;
+        ColorResult::Redraw
     }
 
     pub fn key(&mut self, key: DlgKey) -> ColorResult {

@@ -1921,7 +1921,20 @@ struct Unit {
     lights: Vec<usize>,
 }
 
+/// The windows whose OK and Cancel wait for the button to come up.
+#[derive(Clone, Copy)]
+enum Shut {
+    Dte,
+    Form,
+    Family,
+    Attrs,
+}
+
+const SHUTS: [Shut; 4] = [Shut::Dte, Shut::Form, Shut::Family, Shut::Attrs];
+
 struct App {
+    /// Keys pressed while a window's button is held.
+    keys_waiting: Vec<KeyIn>,
     ws: Workspace,
     scene_data: Option<reborn_core::scene::Scene>,
     /// Original file bytes and per-object file locations, for saving edits back.
@@ -2328,6 +2341,8 @@ struct App {
     /// selection's material).
     dte: Option<dte::Dte>,
     dte_slot: Option<usize>,
+    /// Environmental Attributes while the Texture Editor is open on one of its clouds.
+    sky_behind: Option<(skyedit::SkyEdit, (String, form::Form))>,
     /// 2D picture editor while open.
     pictedit: Option<pictedit::PictEdit>,
     /// The document's pictures ([0x637974]).
@@ -5570,7 +5585,7 @@ impl App {
             let px = acc + dx;
             let a = if shift { (px / 64) as f32 * std::f32::consts::FRAC_PI_4 } else if alt { px as f32 * 0.000_845_33 } else { px as f32 * 0.008_726_64 };
             let (axis, way) = [("Y", 57.295_78), ("X", -57.295_78), ("Z", -57.295_78f32)][(part - 1).min(2)];
-            self.ws.readout = Some(vec![format!("16Rotate {} {axis}", ["Object", "World", "Camera"][space.min(2)]), format!("10{:.2}", a * way)]);
+            self.ws.readout = Some(vec![format!("16Rotate {} {axis}", ["Object", "World", "Camera"][space.min(2)]), format!("10{}", numbox::two((a * way) as f64))]);
         }
         if el == "unit" {
             // The = key (0x571720): each side of the own box 2 units (one of none keeps its
@@ -7108,7 +7123,13 @@ impl App {
                 // Memory section: Bryce Reborn shows the machine's cores and the share used for rendering.
                 let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
                 let share = p.render_share;
-                self.form = form::Form::open(&self.bryce, "prefs.dat", &[("percent used", share as f32)], &checks, &[&["def state", "prev state"], &["objs in view", "objs in world center"]]).map(|mut f| {
+                // The original has the window without it (real/ej2). REBORN_PREF_SHARE: shown, as before.
+                let own = reborn_core::envflag::flag("REBORN_PREF_SHARE");
+                let (fields, skip) = if own { (vec![("percent used", share as f32)], vec![]) } else { (vec![], vec!["total ram", "current ram", "percent"]) };
+                self.form = form::Form::open_skipping(&self.bryce, "prefs.dat", &fields, &checks, &[&["def state", "prev state"], &["objs in view", "objs in world center"]], &skip).map(|mut f| {
+                    if !own {
+                        return (cmd.to_string(), f);
+                    }
                     f.texts.push(("total ram".into(), format!("{cores} cores")));
                     f.texts.push(("current ram".into(), format!("{} thr", render_threads(share))));
                     f.actions.push("percent arrows".into());
@@ -7159,7 +7180,10 @@ impl App {
             }
             "esky" => {
                 let Some(sc) = &self.scene_data else { return true };
-                let s = skyedit::SkyEdit::from_sky(&sc.sky, self.sky_state.pal.as_ref(), self.scene.as_deref().map(std::path::Path::new));
+                // The document as it is held, with what was changed since it was opened.
+                let held = self.source.as_ref().map(|s| s.0.as_slice()).filter(|_| !reborn_core::envflag::flag("REBORN_SKYEDIT_STILL"));
+                let file = if held.is_none() { self.scene.as_ref().and_then(|p| std::fs::read(p).ok()) } else { None };
+                let mut s = skyedit::SkyEdit::from_sky(&sc.sky, self.sky_state.pal.as_ref(), held.or(file.as_deref()));
                 self.form = s.open(&self.bryce).map(|f| (cmd.to_string(), f));
                 self.skyedit = Some(s);
             }
@@ -8614,6 +8638,14 @@ impl App {
         match r {
             matlab::LabResult::None => return,
             matlab::LabResult::Redraw => {}
+            matlab::LabResult::Ok | matlab::LabResult::Cancel if self.sky_behind.is_some() => {
+                // Back to Environmental Attributes, whose cloud it was.
+                let t = self.dte.take().filter(|_| r == matlab::LabResult::Ok).map(|d| d.tex.clone());
+                if let Some((mut s, mut f)) = self.sky_behind.take() {
+                    s.deep_done(&mut f.1, t);
+                    (self.skyedit, self.form) = (Some(s), Some(f));
+                }
+            }
             matlab::LabResult::Ok if self.dte_slot.is_some() => {
                 // Back into the Materials Lab slot it came from.
                 if let (Some(d), Some(k)) = (self.dte.take(), self.dte_slot.take()) {
@@ -9850,6 +9882,8 @@ impl App {
         if matches!(cmd.as_str(), "objlib" | "matlib" | "texlib" | "skylib") && matches!(a.as_str(), "add" | "delete" | "import" | "export") {
             let lib = cmd.clone();
             self.lib_button(&lib, &a);
+            // The counts stay away beneath its question (real/ek2 s3, ek6 s5).
+            self.ws.help_gone = Some(self.ws.info.clone());
             return;
         }
         // Set: a save chooser with the film's name in it (real/re1 s8). Format: a menu of the one
@@ -10283,6 +10317,18 @@ impl App {
             }
             "esky" => {
                 let mut sky_edit = sky_edit;
+                // The clouds' own textures first, so that the sky is read from both.
+                if let Some(s) = sky_edit.as_ref().filter(|s| s.textures().iter().any(Option::is_some)) {
+                    let out = self.source.as_ref().and_then(|d| reborn_core::skyrec::write_clouds(d.0.clone(), s.textures()));
+                    match out.and_then(|b| self.rebase_source(b)) {
+                        Some(imp) => {
+                            self.take_sky(&imp);
+                            self.sky_state.set_inputs(&imp);
+                            self.show_sky_palette();
+                        }
+                        None => eprintln!("bryce-reborn: the cloud textures could not be changed"),
+                    }
+                }
                 if let Some(p) = sky_edit.as_mut().and_then(|s| {
                     s.take(&f);
                     s.pal()
@@ -10421,7 +10467,9 @@ impl App {
                 self.prefs.image_with_scene = f.check("image with scene");
                 self.prefs.create_in_view = f.check("objs in view");
                 self.prefs.copy_sky = f.check("copy sky");
-                self.prefs.render_share = (f.get("percent used").round() as u32).clamp(10, 100);
+                if reborn_core::envflag::flag("REBORN_PREF_SHARE") {
+                    self.prefs.render_share = (f.get("percent used").round() as u32).clamp(10, 100);
+                }
                 self.prefs.save();
             }
             _ => {}
@@ -15622,6 +15670,103 @@ impl App {
         self.refresh();
     }
 
+    /// The button went down on a window's OK or Cancel, which waits for it to come up
+    /// (`form::Held`). REBORN_OK_ONPRESS: it closes at once, as before.
+    fn hold_shut(&mut self, on: Shut, r: &matlab::LabResult) -> bool {
+        let ok = match r {
+            matlab::LabResult::Ok => true,
+            matlab::LabResult::Cancel => false,
+            _ => return false,
+        };
+        if reborn_core::envflag::flag("REBORN_OK_ONPRESS") {
+            return false;
+        }
+        let name = match (on, &self.form) {
+            (Shut::Form, Some((_, f))) => f.shut_name(ok).to_string(),
+            _ => if ok { "ok" } else { "cancel" }.to_string(),
+        };
+        if let Some(h) = self.shut_held(on) {
+            *h = Some(form::Held { name, on: true });
+        }
+        self.redraw_window();
+        true
+    }
+
+    /// Sky&Fog, Animation Setup and Preferences stay lit and close wherever the button comes up (real/eh1
+    /// s21..s23, ei9, ek8 s9..s11), as the two labs do; every other window only on the button itself.
+    fn shut_loose(&self, on: Shut) -> bool {
+        matches!((on, &self.form), (Shut::Form, Some((cmd, _))) if matches!(cmd.as_str(), "esky" | "aset" | "pref"))
+    }
+
+    fn shut_waits(&mut self) -> bool {
+        SHUTS.into_iter().any(|on| self.shut_held(on).is_some_and(|h| h.is_some()) && !self.shut_loose(on))
+    }
+
+    /// The pointer moved with the button held.
+    fn shut_move(&mut self) {
+        let (cx, cy) = self.ws_cursor();
+        for on in SHUTS {
+            let Some(name) = self.shut_held(on).and_then(|h| h.as_ref().map(|h| h.name.clone())) else { continue };
+            if self.shut_loose(on) {
+                return;
+            }
+            let over = match on {
+                Shut::Dte => self.dte.as_ref().map(|d| d.over(&name, cx - (ws_w() as i32 - dte::W) / 2, cy - (ws_h() as i32 - dte::H) / 2)),
+                Shut::Form => self.form.as_ref().map(|(cmd, f)| {
+                    let (x, y) = self.form_xy(cmd, f.w, f.h);
+                    f.over(&name, cx - x, cy - y)
+                }),
+                Shut::Family => self.family.as_ref().map(|(f, x, y)| f.over(&name, cx - x, cy - y)),
+                Shut::Attrs => self.attrs.as_ref().map(|a| a.over(&name, cx - attr_x(), cy - attr_y())),
+            };
+            if let (Some(over), Some(Some(h))) = (over, self.shut_held(on)) {
+                if std::mem::replace(&mut h.on, over) != over {
+                    self.redraw_window();
+                }
+            }
+            return;
+        }
+    }
+
+    fn shut_held(&mut self, on: Shut) -> Option<&mut Option<form::Held>> {
+        match on {
+            Shut::Dte => self.dte.as_mut().map(|d| &mut d.held),
+            Shut::Form => self.form.as_mut().map(|f| &mut f.1.held),
+            Shut::Family => self.family.as_mut().map(|f| &mut f.0.held),
+            Shut::Attrs => self.attrs.as_mut().map(|a| &mut a.held),
+        }
+    }
+
+    /// The button came up.
+    fn shut_up(&mut self) {
+        for on in SHUTS {
+            let Some(h) = self.shut_held(on).and_then(|h| h.take()) else { continue };
+            if !h.on {
+                return self.redraw_window();
+            }
+            match on {
+                Shut::Form => self.form.iter_mut().for_each(|f| f.1.settle()),
+                Shut::Attrs => self.attrs.iter_mut().for_each(|a| a.settle()),
+                _ => {}
+            }
+            let r = match (on, &mut self.form) {
+                (Shut::Form, Some((_, f))) if h.name == f.shut_name(true) => matlab::LabResult::Ok,
+                (Shut::Form, Some((_, f))) if h.name != f.shut_name(false) => {
+                    f.fired = Some(h.name);
+                    self.form_fired();
+                    return self.redraw_window();
+                }
+                _ if h.name == "ok" => matlab::LabResult::Ok,
+                _ => matlab::LabResult::Cancel,
+            };
+            return match on {
+                Shut::Dte => self.dte_result(r),
+                Shut::Family => self.family_result(r),
+                Shut::Form | Shut::Attrs => self.lab_result(r),
+            };
+        }
+    }
+
     fn lab_result(&mut self, r: matlab::LabResult) {
         match r {
             matlab::LabResult::Ok if self.form.is_some() => self.close_form(true),
@@ -16736,8 +16881,30 @@ impl App {
         }
         self.box_mods();
         if matches!(ev, WindowEvent::MouseInput { state: ElementState::Released, .. }) {
+            self.shut_up();
+            for k in std::mem::take(&mut self.keys_waiting) {
+                self.key_event(k);
+            }
+            if let Some(r) = self.dte.as_mut().map(|d| d.release()) {
+                self.dte_result(r);
+            }
             if let Some((_, f)) = &mut self.form {
                 f.release();
+                if let Some(s) = &mut self.skyedit {
+                    let bryce = self.bryce.clone();
+                    let ask = s.release(f, &mut || axiom_step(&bryce));
+                    if let skyedit::Ask::Editor(t) = ask {
+                        if let Some(p) = reborn_core::bnoise::Perm::shared() {
+                            self.dte = dte::Dte::open(&self.bryce, &t, std::sync::Arc::new(p.clone()));
+                        }
+                        if self.dte.is_some() {
+                            self.sky_behind = self.skyedit.take().zip(self.form.take());
+                        }
+                    }
+                    if let Some(w) = &self.window {
+                        w.request_redraw();
+                    }
+                }
             }
             if let Some(a) = &mut self.attrs {
                 a.release();
@@ -16754,6 +16921,9 @@ impl App {
             }
         } else if !self.space_event(&ev) {
             self.window_event_in(id, ev);
+            if matches!(seen, WindowEvent::CursorMoved { .. }) {
+                self.shut_move();
+            }
         } else if let WindowEvent::MouseInput { state, .. } = &seen {
             self.left_down = *state == ElementState::Pressed;
         }
@@ -16814,6 +16984,19 @@ impl App {
                 self.lab_result(matlab::LabResult::Redraw);
             }
             return;
+        }
+        if let (Some((cmd, w, h)), true) = (self.form.as_ref().map(|(c, f)| (c.clone(), f.w, f.h)), self.skyedit.is_some()) {
+            let o = self.form_xy(&cmd, w, h);
+            if self.skyedit.as_mut().unwrap().motion(&mut self.form.as_mut().unwrap().1, x - o.0, y - o.1) {
+                self.lab_result(matlab::LabResult::Redraw);
+                // The colour under the pointer is the drawn one, so again once it stands there
+                // (real/ef4 s7).
+                if self.form.as_ref().is_some_and(|f| f.1.pick.is_some()) {
+                    self.frame();
+                    self.skyedit.as_mut().unwrap().motion(&mut self.form.as_mut().unwrap().1, x - o.0, y - o.1);
+                }
+                return;
+            }
         }
         let r = match (&mut self.form, &mut self.attrs) {
             (Some((cmd, f)), _) => {
@@ -16930,7 +17113,9 @@ impl App {
                     let t = self.dte.as_ref().unwrap().tex.clone();
                     self.open_textures(0, &std::sync::Arc::new(t));
                 }
-                self.dte_result(r);
+                if !self.hold_shut(Shut::Dte, &r) {
+                    self.dte_result(r);
+                }
             }
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } if self.back_color.is_some() => {
                 let ((cx, cy), (x, y)) = (self.ws_cursor(), self.back_color_xy());
@@ -16938,17 +17123,16 @@ impl App {
                     let r = if state == ElementState::Pressed {
                         d.press(cx - x, cy - y)
                     } else {
-                        d.release();
-                        colordlg::ColorResult::Redraw
+                        d.release()
                     };
                     self.back_color_result(r);
                 }
             }
             WindowEvent::CursorMoved { position, .. } if self.back_color.is_some() => {
                 self.cursor = (position.x, position.y);
-                let ((cx, _), (x, _)) = (self.ws_cursor(), self.back_color_xy());
+                let ((cx, cy), (x, y)) = (self.ws_cursor(), self.back_color_xy());
                 if let Some(d) = &mut self.back_color {
-                    let r = d.motion(cx - x);
+                    let r = d.motion(cx - x, cy - y);
                     self.back_color_result(r);
                 }
             }
@@ -17096,9 +17280,22 @@ impl App {
                     return;
                 }
                 let f = &mut self.form.as_mut().unwrap().1;
+                if let Some(s) = &mut self.skyedit {
+                    if !matches!(s.press(f, cx - x, cy - y), skyedit::Ask::No) {
+                        return self.lab_result(matlab::LabResult::Redraw);
+                    }
+                }
                 let r = f.press(cx - x, cy - y);
+                if let Some(s) = &mut self.skyedit {
+                    s.pressed(f);
+                }
+                if let Some((_, f)) = self.form.as_mut().filter(|_| !reborn_core::envflag::flag("REBORN_OK_ONPRESS")) {
+                    f.hold_fired();
+                }
                 self.form_fired();
-                self.lab_result(r);
+                if !self.hold_shut(Shut::Form, &r) {
+                    self.lab_result(r);
+                }
                 self.link_menu(cx, cy);
             }
             WindowEvent::MouseInput { state: ElementState::Pressed, .. } if self.overlay.is_some() => {
@@ -17124,12 +17321,18 @@ impl App {
                 let (cx, cy) = self.ws_cursor();
                 let (f, x, y) = self.family.as_mut().unwrap();
                 let r = f.press(cx - *x, cy - *y);
-                self.family_result(r);
+                if !self.hold_shut(Shut::Family, &r) {
+                    self.family_result(r);
+                }
             }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if self.attrs.is_some() && self.popup.is_none() => {
                 let (cx, cy) = self.ws_cursor();
-                let r = self.attrs.as_mut().unwrap().press(cx - attr_x(), cy - attr_y());
-                self.lab_result(r);
+                let (x, y) = (cx - attr_x(), cy - attr_y());
+                let r = self.attrs.as_mut().unwrap().press(x, y);
+                // A press beside it closes it at once.
+                if !((0..attrs::W).contains(&x) && (0..attrs::H).contains(&y) && self.hold_shut(Shut::Attrs, &r)) {
+                    self.lab_result(r);
+                }
                 self.link_menu(cx, cy);
             }
             WindowEvent::CursorMoved { position, .. } if self.tedit.is_some() => {
@@ -17394,7 +17597,7 @@ impl App {
                     }
                     self.ws.help_under |= bare;
                     // (Behind a library its triangle opened there is still nothing.)
-                    let blank = !reborn_core::envflag::flag("REBORN_HELP_STAYS") && self.form.as_ref().is_some_and(|f| matches!(f.0.as_str(), "objlib" | "matlib" | "skylib"));
+                    let blank = !reborn_core::envflag::flag("REBORN_HELP_STAYS") && self.form.as_ref().is_some_and(|f| matches!(f.0.split(' ').next(), Some("objlib" | "matlib" | "skylib" | "addpreset" | "delpreset")));
                     self.ws.help_gone = blank.then(|| self.ws.info.clone());
                 }
                 self.frame_hold = None;
@@ -17765,6 +17968,10 @@ impl App {
     /// (winit's own event cannot be made by hand). It goes to the topmost thing that takes keys.
     fn key_event(&mut self, event: KeyIn) {
         use winit::keyboard::{Key, NamedKey};
+        // While a window's button is held the keys wait (real/ei2 s11..s13: Escape).
+        if self.shut_waits() {
+            return self.keys_waiting.push(event);
+        }
         if event.logical_key == Key::Named(NamedKey::Space) {
             self.space_key(event.pressed);
         }
@@ -17917,15 +18124,25 @@ impl App {
             }
             _ if self.form.is_some() => {
                 use winit::keyboard::{Key, NamedKey};
+                let add = self.form.as_ref().unwrap().0.starts_with("addpreset ");
                 let f = &mut self.form.as_mut().unwrap().1;
                 let r = match &event.logical_key {
                     // Not in Render to Disk (real/rte3 s24: it stands, its box still selected).
-                    // nor in Edit Mesh (real/me2 s18).
-                    Key::Named(NamedKey::Escape) if f.disk.is_some() || f.shape.as_ref().is_some_and(|s| s.tube().is_none()) => matlab::LabResult::None,
+                    // nor in Edit Mesh (real/me2 s18) or Add Preset (real/ek2 s17).
+                    Key::Named(NamedKey::Escape) if f.disk.is_some() || (add && !reborn_core::envflag::flag("REBORN_ADDPRESET_ESC")) || f.shape.as_ref().is_some_and(|s| s.tube().is_none()) => matlab::LabResult::None,
                     Key::Named(NamedKey::Escape) => matlab::LabResult::Cancel,
                     _ => typed.map_or(matlab::LabResult::None, |k| f.key(k)),
                 };
                 self.lab_result(r);
+            }
+            // REBORN_FAMILY_NOKEYS: the keys went to the program beneath, Escape to the render.
+            _ if self.family.is_some() && !reborn_core::envflag::flag("REBORN_FAMILY_NOKEYS") => {
+                use winit::keyboard::{Key, NamedKey};
+                match &event.logical_key {
+                    Key::Named(NamedKey::Escape) => self.family_result(matlab::LabResult::Cancel),
+                    Key::Named(NamedKey::Enter) => self.family_result(matlab::LabResult::Ok),
+                    _ => {}
+                }
             }
             _ if self.attrs.is_some() => {
                 use winit::keyboard::{Key, NamedKey};
@@ -18698,7 +18915,7 @@ fn main() {
     }
     // Headless check: REBORN_SNAPSHOT=out.ppm writes one workspace frame and exits.
     if let Ok(out) = std::env::var("REBORN_SNAPSHOT") {
-        let mut app = App { lone: Vec::new(), own_way: Vec::new(), camera_group: None, frames_cache: Default::default(), lib_drag: None, sel_by_all: false, popup_press: None, press_frame: None, steps: Default::default(), step_skip: true, step_base: Vec::new(), files: Default::default(), key_rows: Vec::new(), pict_list: Vec::new(), lib_mat: None, def_mat: None, aside: Default::default(), bare_press: false, key_things: 0, cam_at: 0.0, camera_fov: None, path_chains: Default::default(), light_chains: Default::default(), lab_cleared: Default::default(), type_hold: None, chic_since: None, disperse: None, disperse_from: None, fly_button: false, pic_zoom: None, left_down: false, chic_wait: None, sky_state: Default::default(), film_clock: None, film_stop: None, sel_first: None, fresh: Default::default(), more_paths: Vec::new(), placed: false, motion_keys: Default::default(), awake: true, light_paths: Default::default(), cam_late: None, late: false, parsed: Default::default(), group_on: Default::default(), group_words: Default::default(), added_blocks: Default::default(), group_blocks: Default::default(), group_hung: Default::default(), doc_no: 0, stood_cache: Default::default(), tex_at: (0, Vec::new()), file_info: (0, 0), time_edits: Default::default(), file_pose: None, timed: false, aa_set: false, ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Default::default(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, view_dots: Default::default(), saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_modes: [3, 3], camera_tracks: false, director: false, camera_hidden: false, camera_family: None, camera_colour: None, path_lines: Vec::new(), sel_path: None, sel_cam: false, dlg_pick: false, dlg_at: None, path_base: 0, merged_paths: Vec::new(), other_cam: None, hires: None, hires_rx: None, hires_gen: 0, hires_want: (0, 0), hires_due: None, cam_zone: 0, cam_raw: (0.0, 0.0), cam_raw_seen: false, fov_step: None, cam_edits: Vec::new(), cam_known: [None, None], file_view_ptrs: [None; 2], cam_mode_file: [0; 2], cam_checks: Default::default(), abs_pointer: false, cam_prewarp: None, tab_cursor: 0, alt_vcr: false, light_pos: Vec::new(), light_file: Vec::new(), solo: None, popup_sub: None, plane_hold: None, view_hold: None, key_shown: None, loaded_at: 0, cam_click: None, plane_menu_icon: None, made: Vec::new(), marquee: None, marquee_xor: false, marquee_keep: false, drag_depth: None, info_hold: None, bitmap: None, stale: false, sun_link: None, cam_anchor: None, view_cams: Vec::new(), info_base: None, camera_name: "Camera".into(), auto_key: !Prefs::load().no_auto_key, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), light_la: Default::default(), file_links: Vec::new(), file_light_links: Default::default(), file_camera_link: Default::default(), file_light_blocks: Vec::new(), file_camera_ptr: None, link_names: Default::default(), seen: None, lightlab: None, sel_light: None, more_lights: Vec::new(), dte: None, dte_slot: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, tool_drag: false, cam_held: false, edited: false, key_keep: None, cutting: false, movie_to: None, movie: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), popup_row: None, opts: Opts::default(), aset_vals: [[0.0; 4]; 3], aset_mode: 0, aset_scale: false, guide_hold: None, time_dots: Default::default(), scrub_acc: 0, cue_amount: 0.5, cue_plain: false, cue_from: 0, press_wait: None, frame_hold: None, past_end: false, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, play_mode: 0, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), file_chains: Vec::new(), box_chains: Vec::new(), ungrouped: Vec::new(), motion_cache: Default::default(), group_names: Default::default(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, family_nums: Default::default(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), marked: Default::default(), marked_groups: Default::default(), marked_lights: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, node_drag: None, edit_acc: 0, edit_press: Default::default(), rides: Default::default(), stretch: Default::default(), image_mode: 0, patch: Default::default(), hires_crop: None, nano_stale: None, pointers: Default::default(), space: false, space_tool: None, aim: None, back_color: None, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+        let mut app = App { keys_waiting: Vec::new(), lone: Vec::new(), own_way: Vec::new(), camera_group: None, frames_cache: Default::default(), lib_drag: None, sel_by_all: false, popup_press: None, press_frame: None, steps: Default::default(), step_skip: true, step_base: Vec::new(), files: Default::default(), key_rows: Vec::new(), pict_list: Vec::new(), lib_mat: None, def_mat: None, aside: Default::default(), bare_press: false, key_things: 0, cam_at: 0.0, camera_fov: None, path_chains: Default::default(), light_chains: Default::default(), lab_cleared: Default::default(), type_hold: None, chic_since: None, disperse: None, disperse_from: None, fly_button: false, pic_zoom: None, left_down: false, chic_wait: None, sky_state: Default::default(), film_clock: None, film_stop: None, sel_first: None, fresh: Default::default(), more_paths: Vec::new(), placed: false, motion_keys: Default::default(), awake: true, light_paths: Default::default(), cam_late: None, late: false, parsed: Default::default(), group_on: Default::default(), group_words: Default::default(), added_blocks: Default::default(), group_blocks: Default::default(), group_hung: Default::default(), doc_no: 0, stood_cache: Default::default(), tex_at: (0, Vec::new()), file_info: (0, 0), time_edits: Default::default(), file_pose: None, timed: false, aa_set: false, ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Default::default(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, view_dots: Default::default(), saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_modes: [3, 3], camera_tracks: false, director: false, camera_hidden: false, camera_family: None, camera_colour: None, path_lines: Vec::new(), sel_path: None, sel_cam: false, dlg_pick: false, dlg_at: None, path_base: 0, merged_paths: Vec::new(), other_cam: None, hires: None, hires_rx: None, hires_gen: 0, hires_want: (0, 0), hires_due: None, cam_zone: 0, cam_raw: (0.0, 0.0), cam_raw_seen: false, fov_step: None, cam_edits: Vec::new(), cam_known: [None, None], file_view_ptrs: [None; 2], cam_mode_file: [0; 2], cam_checks: Default::default(), abs_pointer: false, cam_prewarp: None, tab_cursor: 0, alt_vcr: false, light_pos: Vec::new(), light_file: Vec::new(), solo: None, popup_sub: None, plane_hold: None, view_hold: None, key_shown: None, loaded_at: 0, cam_click: None, plane_menu_icon: None, made: Vec::new(), marquee: None, marquee_xor: false, marquee_keep: false, drag_depth: None, info_hold: None, bitmap: None, stale: false, sun_link: None, cam_anchor: None, view_cams: Vec::new(), info_base: None, camera_name: "Camera".into(), auto_key: !Prefs::load().no_auto_key, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), light_la: Default::default(), file_links: Vec::new(), file_light_links: Default::default(), file_camera_link: Default::default(), file_light_blocks: Vec::new(), file_camera_ptr: None, link_names: Default::default(), seen: None, lightlab: None, sel_light: None, more_lights: Vec::new(), dte: None, dte_slot: None, sky_behind: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, tool_drag: false, cam_held: false, edited: false, key_keep: None, cutting: false, movie_to: None, movie: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), popup_row: None, opts: Opts::default(), aset_vals: [[0.0; 4]; 3], aset_mode: 0, aset_scale: false, guide_hold: None, time_dots: Default::default(), scrub_acc: 0, cue_amount: 0.5, cue_plain: false, cue_from: 0, press_wait: None, frame_hold: None, past_end: false, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, play_mode: 0, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), file_chains: Vec::new(), box_chains: Vec::new(), ungrouped: Vec::new(), motion_cache: Default::default(), group_names: Default::default(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, family_nums: Default::default(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), marked: Default::default(), marked_groups: Default::default(), marked_lights: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, node_drag: None, edit_acc: 0, edit_press: Default::default(), rides: Default::default(), stretch: Default::default(), image_mode: 0, patch: Default::default(), hires_crop: None, nano_stale: None, pointers: Default::default(), space: false, space_tool: None, aim: None, back_color: None, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
         app.render_doc();
         // REBORN_SCRIPT="create:sphere;pick:460,320;orbit:40,0;render" drives the workspace headless.
         if let Ok(script) = std::env::var("REBORN_SCRIPT") {
@@ -19474,7 +19691,7 @@ fn main() {
     let el = EventLoop::new().expect("event loop");
     crash::watch();
     PROXY.set(std::sync::Mutex::new(el.create_proxy())).ok();
-    let mut app = App { lone: Vec::new(), own_way: Vec::new(), camera_group: None, frames_cache: Default::default(), lib_drag: None, sel_by_all: false, popup_press: None, press_frame: None, steps: Default::default(), step_skip: true, step_base: Vec::new(), files: Default::default(), key_rows: Vec::new(), pict_list: Vec::new(), lib_mat: None, def_mat: None, aside: Default::default(), bare_press: false, key_things: 0, cam_at: 0.0, camera_fov: None, path_chains: Default::default(), light_chains: Default::default(), lab_cleared: Default::default(), type_hold: None, chic_since: None, disperse: None, disperse_from: None, fly_button: false, pic_zoom: None, left_down: false, chic_wait: None, sky_state: Default::default(), film_clock: None, film_stop: None, sel_first: None, fresh: Default::default(), more_paths: Vec::new(), placed: false, motion_keys: Default::default(), awake: true, light_paths: Default::default(), cam_late: None, late: false, parsed: Default::default(), group_on: Default::default(), group_words: Default::default(), added_blocks: Default::default(), group_blocks: Default::default(), group_hung: Default::default(), doc_no: 0, stood_cache: Default::default(), tex_at: (0, Vec::new()), file_info: (0, 0), time_edits: Default::default(), file_pose: None, timed: false, aa_set: false, ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Default::default(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, view_dots: Default::default(), saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_modes: [3, 3], camera_tracks: false, director: false, camera_hidden: false, camera_family: None, camera_colour: None, path_lines: Vec::new(), sel_path: None, sel_cam: false, dlg_pick: false, dlg_at: None, path_base: 0, merged_paths: Vec::new(), other_cam: None, hires: None, hires_rx: None, hires_gen: 0, hires_want: (0, 0), hires_due: None, cam_zone: 0, cam_raw: (0.0, 0.0), cam_raw_seen: false, fov_step: None, cam_edits: Vec::new(), cam_known: [None, None], file_view_ptrs: [None; 2], cam_mode_file: [0; 2], cam_checks: Default::default(), abs_pointer: false, cam_prewarp: None, tab_cursor: 0, alt_vcr: false, light_pos: Vec::new(), light_file: Vec::new(), solo: None, popup_sub: None, plane_hold: None, view_hold: None, key_shown: None, loaded_at: 0, cam_click: None, plane_menu_icon: None, made: Vec::new(), marquee: None, marquee_xor: false, marquee_keep: false, drag_depth: None, info_hold: None, bitmap: None, stale: false, sun_link: None, cam_anchor: None, view_cams: Vec::new(), info_base: None, camera_name: "Camera".into(), auto_key: !Prefs::load().no_auto_key, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), light_la: Default::default(), file_links: Vec::new(), file_light_links: Default::default(), file_camera_link: Default::default(), file_light_blocks: Vec::new(), file_camera_ptr: None, link_names: Default::default(), seen: None, lightlab: None, sel_light: None, more_lights: Vec::new(), dte: None, dte_slot: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, tool_drag: false, cam_held: false, edited: false, key_keep: None, cutting: false, movie_to: None, movie: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), popup_row: None, opts: Opts::default(), aset_vals: [[0.0; 4]; 3], aset_mode: 0, aset_scale: false, guide_hold: None, time_dots: Default::default(), scrub_acc: 0, cue_amount: 0.5, cue_plain: false, cue_from: 0, press_wait: None, frame_hold: None, past_end: false, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, play_mode: 0, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), file_chains: Vec::new(), box_chains: Vec::new(), ungrouped: Vec::new(), motion_cache: Default::default(), group_names: Default::default(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, family_nums: Default::default(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), marked: Default::default(), marked_groups: Default::default(), marked_lights: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, node_drag: None, edit_acc: 0, edit_press: Default::default(), rides: Default::default(), stretch: Default::default(), image_mode: 0, patch: Default::default(), hires_crop: None, nano_stale: None, pointers: Default::default(), space: false, space_tool: None, aim: None, back_color: None, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
+    let mut app = App { keys_waiting: Vec::new(), lone: Vec::new(), own_way: Vec::new(), camera_group: None, frames_cache: Default::default(), lib_drag: None, sel_by_all: false, popup_press: None, press_frame: None, steps: Default::default(), step_skip: true, step_base: Vec::new(), files: Default::default(), key_rows: Vec::new(), pict_list: Vec::new(), lib_mat: None, def_mat: None, aside: Default::default(), bare_press: false, key_things: 0, cam_at: 0.0, camera_fov: None, path_chains: Default::default(), light_chains: Default::default(), lab_cleared: Default::default(), type_hold: None, chic_since: None, disperse: None, disperse_from: None, fly_button: false, pic_zoom: None, left_down: false, chic_wait: None, sky_state: Default::default(), film_clock: None, film_stop: None, sel_first: None, fresh: Default::default(), more_paths: Vec::new(), placed: false, motion_keys: Default::default(), awake: true, light_paths: Default::default(), cam_late: None, late: false, parsed: Default::default(), group_on: Default::default(), group_words: Default::default(), added_blocks: Default::default(), group_blocks: Default::default(), group_hung: Default::default(), doc_no: 0, stood_cache: Default::default(), tex_at: (0, Vec::new()), file_info: (0, 0), time_edits: Default::default(), file_pose: None, timed: false, aa_set: false, ws, scene, source: None, scene_data: None, rendered: false, selected: None, view: 0, doc_camera: None, drag: None, window: None, surface: None, cursor: (0.0, 0.0), matlab: None, clip: Default::default(), clip_mat: None, clip_xform: None, dup_src: Default::default(), as_box: Vec::new(), print_size: (640, 480), overlay: None, popup: None, view_dots: Default::default(), saved_skies: Default::default(), nano_textures: true, nano_sky_only: false, depth_cue: false, cam_modes: [3, 3], camera_tracks: false, director: false, camera_hidden: false, camera_family: None, camera_colour: None, path_lines: Vec::new(), sel_path: None, sel_cam: false, dlg_pick: false, dlg_at: None, path_base: 0, merged_paths: Vec::new(), other_cam: None, hires: None, hires_rx: None, hires_gen: 0, hires_want: (0, 0), hires_due: None, cam_zone: 0, cam_raw: (0.0, 0.0), cam_raw_seen: false, fov_step: None, cam_edits: Vec::new(), cam_known: [None, None], file_view_ptrs: [None; 2], cam_mode_file: [0; 2], cam_checks: Default::default(), abs_pointer: false, cam_prewarp: None, tab_cursor: 0, alt_vcr: false, light_pos: Vec::new(), light_file: Vec::new(), solo: None, popup_sub: None, plane_hold: None, view_hold: None, key_shown: None, loaded_at: 0, cam_click: None, plane_menu_icon: None, made: Vec::new(), marquee: None, marquee_xor: false, marquee_keep: false, drag_depth: None, info_hold: None, bitmap: None, stale: false, sun_link: None, cam_anchor: None, view_cams: Vec::new(), info_base: None, camera_name: "Camera".into(), auto_key: !Prefs::load().no_auto_key, keys: Default::default(), random_amount: 0.3, obj_flags: Default::default(), obj_la: Default::default(), camera_la: Default::default(), light_la: Default::default(), file_links: Vec::new(), file_light_links: Default::default(), file_camera_link: Default::default(), file_light_blocks: Vec::new(), file_camera_ptr: None, link_names: Default::default(), seen: None, lightlab: None, sel_light: None, more_lights: Vec::new(), dte: None, dte_slot: None, sky_behind: None, pictedit: None, tpic_src: 0, timeroom: None, ease: Default::default(), paths: Default::default(), flyaround: None, tool_drag: false, cam_held: false, edited: false, key_keep: None, cutting: false, movie_to: None, movie: None, browse: None, picture: None, form: None, doc_res: (640, 480), doc_aa: 1, render_res: RES_1X, report_time: false, time_frames: false, prefs: Prefs::load(), time: 0.0, anim: [0.0, 15.0], popup_ticks: Vec::new(), popup_row: None, opts: Opts::default(), aset_vals: [[0.0; 4]; 3], aset_mode: 0, aset_scale: false, guide_hold: None, time_dots: Default::default(), scrub_acc: 0, cue_amount: 0.5, cue_plain: false, cue_from: 0, press_wait: None, frame_hold: None, past_end: false, work_range: None, skyedit: None, skylib: None, objlib: None, form_under: None, playing: None, play_mode: 0, also: Vec::new(), groups: Vec::new(), file_groups: Vec::new(), box_groups: Vec::new(), file_chains: Vec::new(), box_chains: Vec::new(), ungrouped: Vec::new(), motion_cache: Default::default(), group_names: Default::default(), merged: Vec::new(), undo: Vec::new(), redo: Vec::new(), attrs: None, family: None, family_nums: Default::default(), tedit: None, terrain_edited: Default::default(), orig_materials: Vec::new(), mat_edited: Default::default(), marked: Default::default(), marked_groups: Default::default(), marked_lights: Default::default(), links: Vec::new(), link_drag: None, obj_drag: None, node_drag: None, edit_acc: 0, edit_press: Default::default(), rides: Default::default(), stretch: Default::default(), image_mode: 0, patch: Default::default(), hires_crop: None, nano_stale: None, pointers: Default::default(), space: false, space_tool: None, aim: None, back_color: None, track_rest: Default::default(), key_times: Default::default(), track_times: Default::default(), link_parent: Vec::new(), deleted: Vec::new(), sky_save: None, orig_sky: None, orig_floor: 0.1, modifiers: Default::default(), bryce: bryce.clone() };
     el.run_app(&mut app).expect("run");
 }
 

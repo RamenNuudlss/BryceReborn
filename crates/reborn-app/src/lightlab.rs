@@ -95,6 +95,8 @@ pub struct LightLab {
     pub request: Option<Ask>,
     /// Numeric colour dialog for the light colour.
     pub colordlg: Option<crate::colordlg::ColorDialog>,
+    /// OK or Cancel, while the button is held.
+    held: Option<crate::form::Held>,
     bryce: std::path::PathBuf,
 }
 
@@ -163,7 +165,7 @@ impl LightLab {
         LAST_SOFT.set(set.softness);
         let mut lab = LightLab {
             ui, strip, background: bg, w, h, light: light.clone(), body, frame: reborn_core::wire::light_record(light), file, first: set, set, mat0: mat.clone(), mat, gel: Gel::Keep, touched: false, looks: Vec::new(), hold: None, note: None,
-            seen: Default::default(), view: VIEW, in_scene: false, scene, preview: None, want_picture: false, request: None, colordlg: None, bryce: bryce.to_path_buf(),
+            seen: Default::default(), view: VIEW, in_scene: false, scene, preview: None, want_picture: false, request: None, colordlg: None, held: None, bryce: bryce.to_path_buf(),
         };
         lab.update_preview();
         Some(lab)
@@ -442,6 +444,12 @@ impl LightLab {
                 blit(px, w, h, i, ox + r.0, oy + r.1);
             }
         }
+        if let Some(b) = self.held.as_ref().filter(|b| b.on) {
+            let r = self.rect(&b.name);
+            if let Some(i) = crate::form::lit(&self.ui, if b.name == "picttextures" { "pict gels" } else { &b.name }) {
+                blit(px, w, h, i, ox + r.0, oy + r.1);
+            }
+        }
         let r = self.rect("light options");
         // It stays as it is while its menu is up (real/na2 s5).
         if let Some(i) = self.ui.images.get("light options normal") {
@@ -499,11 +507,14 @@ impl LightLab {
             return self.dlg(r);
         }
         let on = |n: &str| inside(self.rect(n), x, y);
-        if on("ok") {
-            return LabResult::Ok;
-        }
-        if on("cancel") {
-            return LabResult::Cancel;
+        for n in ["ok", "cancel"] {
+            if on(n) {
+                if !reborn_core::envflag::flag("REBORN_OK_ONPRESS") {
+                    self.held = Some(crate::form::Held { name: n.into(), on: true });
+                    return LabResult::Redraw;
+                }
+                return if n == "ok" { LabResult::Ok } else { LabResult::Cancel };
+            }
         }
         for (k, n) in ["light intensity", "light softness"].into_iter().enumerate() {
             if on(n) {
@@ -545,16 +556,27 @@ impl LightLab {
             self.update_preview();
             return LabResult::Redraw;
         }
-        if on("picttextures") {
-            self.want_picture = true;
-            self.request = Some(Ask::Picture);
-            return LabResult::Redraw;
-        }
-        if on("texture gels") {
-            self.request = Some(Ask::Materials);
-            return LabResult::Redraw;
+        for n in ["picttextures", "texture gels"] {
+            if on(n) {
+                if !reborn_core::envflag::flag("REBORN_OK_ONPRESS") {
+                    // Like OK (real/ek9 s17..s24).
+                    self.held = Some(crate::form::Held { name: n.into(), on: true });
+                } else {
+                    self.gel(n);
+                }
+                return LabResult::Redraw;
+            }
         }
         LabResult::None
+    }
+
+    fn gel(&mut self, n: &str) {
+        if n == "picttextures" {
+            self.want_picture = true;
+            self.request = Some(Ask::Picture);
+        } else {
+            self.request = Some(Ask::Materials);
+        }
     }
 
     /// An item of the options menu (0x48f61e).
@@ -628,9 +650,14 @@ impl LightLab {
 
     pub fn motion(&mut self, x: i32, y: i32) -> LabResult {
         if self.colordlg.is_some() {
-            let (dx, _) = self.dlg_xy();
-            let r = self.colordlg.as_mut().unwrap().motion(x - dx);
+            let (dx, dy) = self.dlg_xy();
+            let r = self.colordlg.as_mut().unwrap().motion(x - dx, y - dy);
             return self.dlg(r);
+        }
+        if let Some(n) = self.held.as_ref().map(|h| h.name.clone()) {
+            let on = inside(self.rect(&n), x, y);
+            let was = std::mem::replace(&mut self.held.as_mut().unwrap().on, on);
+            return if was == on { LabResult::None } else { LabResult::Redraw };
         }
         match &mut self.hold {
             // A step for every two pixels across, taken from where the last one was (0x48f810).
@@ -661,7 +688,17 @@ impl LightLab {
 
     pub fn release(&mut self) -> LabResult {
         if let Some(d) = &mut self.colordlg {
-            d.release();
+            let r = d.release();
+            return self.dlg(r);
+        }
+        if let Some(h) = self.held.take() {
+            match h.name.as_str() {
+                _ if !h.on => {}
+                "ok" => return LabResult::Ok,
+                "cancel" => return LabResult::Cancel,
+                n => self.gel(n),
+            }
+            return LabResult::Redraw;
         }
         match self.hold.take() {
             None => return LabResult::None,

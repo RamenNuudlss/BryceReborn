@@ -58,6 +58,10 @@ pub struct Dte {
     ui: UiFile,
     background: Image,
     pub tex: Texture,
+    /// OK or Cancel, while the button is held.
+    pub held: Option<crate::form::Held>,
+    /// The components it was opened with, which the reset buttons put back.
+    first: Vec<Component>,
     perm: Arc<Perm>,
     /// Component the panels edit (0..ncomp), 3 = the combined result (filter only).
     pub comp: usize,
@@ -125,6 +129,7 @@ pub fn new_texture() -> Texture {
         gturb: None,
         gturb_fresh: false,
         gt_typed: false,
+        head: Default::default(),
         sel: 0,
         cops: [0, 0],
         gfilter: None,
@@ -148,7 +153,8 @@ impl Dte {
             tex.comps.push(default_component());
             tex.ncomp = 1;
         }
-        let mut d = Dte { menu: None, wants_library: false, library: None, ui, background: bg, tex, perm, comp: 0, shape: 0, panel: 0, open: [reborn_core::envflag::flag("REBORN_DTE_OLD"), false, false], nedit: None, previews: Vec::new(), editing: None, colordlg: None, bryce: bryce.to_path_buf(), status: String::new(), hover: None, helped: false };
+        let mut d = Dte { menu: None, wants_library: false, library: None, ui, background: bg, tex, perm, comp: 0, shape: 0, panel: 0, open: [reborn_core::envflag::flag("REBORN_DTE_OLD"), false, false], nedit: None, previews: Vec::new(), editing: None, colordlg: None, bryce: bryce.to_path_buf(), status: String::new(), hover: None, helped: false, first: Vec::new(), held: None };
+        d.first = d.tex.comps.clone();
         d.update_previews();
         Some(d)
     }
@@ -160,6 +166,15 @@ impl Dte {
     /// count only while their panel shows. Returns whether the look changed. REBORN_DTE_NOHOVER:
     /// none.
     pub fn hover(&mut self, x: i32, y: i32) -> bool {
+        // While OK or Cancel is held it stays the one pointed at (real/ei6 s9, s15).
+        if self.held.is_some() {
+            return false;
+        }
+        if self.colordlg.is_some() {
+            let (x, y) = self.colour_at(x, y);
+            let r = self.colordlg.as_mut().unwrap().2.motion(x, y);
+            return self.color_result(r) != LabResult::None;
+        }
         if reborn_core::envflag::flag("REBORN_DTE_NOHOVER") || reborn_core::envflag::flag("REBORN_DTE_OLD") {
             return false;
         }
@@ -241,18 +256,18 @@ impl Dte {
     /// The sphere (shape 2): d = (x - c, c - y), r = |d|, normal (dx, dy, c - r) normalised;
     /// inside r <= c the point is 0.2 times the normal, outside it is the origin; slope 1 - |ny|,
     /// orientation nx clamped to [0, 1], altitude 1 - y / n.
-    fn render_flat(&self, t: &Texture, n: usize, sc: f64) -> Image {
-        shaped(t, &self.perm, self.shape, n, sc)
+    fn render_flat(&self, t: &Texture, n: usize, sc: f64, whole: bool) -> Image {
+        shaped(t, &self.perm, self.shape, n, sc, whole)
     }
 
-    fn render(&self, t: &Texture, n: usize) -> Image {
+    fn render(&self, t: &Texture, n: usize, whole: bool) -> Image {
         // Flat previews sample as the Materials Lab tray thumbnails do (labthumbs: point
         // (u * 0.2, v * 0.2, 0) with the slope globals from u and v). Fitted on real/dte3, where
         // all four previews show that large-scale picture. REBORN_DTE_OLDPREVIEW: ours as before.
         if (self.shape == 0 || !reborn_core::envflag::flag("REBORN_DTE_OLDSHAPES")) && !reborn_core::envflag::flag("REBORN_DTE_OLDPREVIEW") {
             let sc = std::env::var("REBORN_DTE_PSCALE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.2);
             if !reborn_core::envflag::flag("REBORN_DTE_NOPSHADE") {
-                return self.render_flat(t, n, sc);
+                return self.render_flat(t, n, sc, whole);
             }
             let [c, _, _] = reborn_core::labthumbs::thumbnails_scaled(t, &self.perm, n, sc);
             return Image { w: n, h: n, px: c };
@@ -380,9 +395,9 @@ impl Dte {
     }
 
     pub fn update_previews(&mut self) {
-        let mut v = vec![self.render(&self.tex, 100)];
+        let mut v = vec![self.render(&self.tex, 100, true)];
         for k in 0..self.tex.ncomp.min(3) {
-            v.push(self.render(&self.single(k), 100));
+            v.push(self.render(&self.single(k), 100, false));
         }
         self.previews = v;
         let c = &self.tex.comps[self.comp.min(self.tex.ncomp - 1)];
@@ -611,22 +626,26 @@ impl Dte {
             // At the rect's corner (real/dte2, dte3 and nc9 s6, exactly). REBORN_DTE_STATUS1: 1 px up
             // and left, as before.
             let d = if reborn_core::envflag::flag("REBORN_DTE_STATUS1") { 1 } else { 0 };
-            // A help line sits 1 px up from the rect's corner, not also 1 px left as the title
-            // does: best whole-pixel shift over five help lines of real/dteh (status mean error
-            // 0.3 .. 7.9; no single shift fits all, the rest is sub-pixel glyph placement).
-            // REBORN_DTE_HELPSHIFT=dx,dy overrides.
+            // A help line too (real/eh5 s6..s15: no pixel off). REBORN_DTE_HELPUP: 1 px higher, as before.
             match self.hover.as_ref().map(|h| h.0.as_str()).filter(|t| !t.is_empty()) {
                 Some(line) => {
-                    let (sx, sy) = std::env::var("REBORN_DTE_HELPSHIFT").ok().and_then(|v| v.split_once(',').map(|(a, b)| (a.parse().unwrap_or(0), b.parse().unwrap_or(0)))).unwrap_or((0, -1));
-                    ftext(px, [ox + r.0 + sx, oy + r.1 + sy, ox + r.2, oy + r.3], line, &font, size, argb, 0)
+                    let up = reborn_core::envflag::flag("REBORN_DTE_HELPUP") as i32;
+                    ftext(px, [ox + r.0, oy + r.1 - up, ox + r.2, oy + r.3], line, &font, size, argb, 0)
                 }
                 None if self.helped => true,
                 None => ftext(px, [ox + r.0 - d, oy + r.1 - d, ox + r.2, oy + r.3], "Deep Texture Editor", &font, size, argb, 0),
             };
         }
         if let Some((_, Some((n, x, y)))) = &self.hover {
-            if let Some(i) = self.ui.images.get(n) {
+            // The shape shown does not light (real/eh5 s13). REBORN_DTE_SHAPELIT: it does, as before.
+            let shown = n.starts_with(["flat", "cube", "sphere"][self.shape.min(2)]) && !reborn_core::envflag::flag("REBORN_DTE_SHAPELIT");
+            if let Some(i) = self.ui.images.get(n).filter(|_| !shown) {
                 blit(px, w, h, i, ox + x, oy + y);
+            }
+        }
+        if let Some(n) = self.held.as_ref().filter(|h| h.on).map(|h| h.name.as_str()) {
+            if let Some(i) = crate::form::lit(&self.ui, n) {
+                blit(px, w, h, i, ox + self.el(n).0, oy + self.el(n).1);
             }
         }
     }
@@ -870,7 +889,7 @@ impl Dte {
         let mut t = self.single(k.min(self.tex.ncomp - 1));
         t.comps[0].has_colour = false;
         t.colour.mode = 0;
-        let img = self.render(&t, (r.2 - r.0).max(8) as usize);
+        let img = self.render(&t, (r.2 - r.0).max(8) as usize, false);
         blit(px, w, h, &img, ox + r.0, oy + r.1);
     }
 
@@ -894,6 +913,21 @@ impl Dte {
                 m[r * 3 + j] = s * x + co * y;
             }
         }
+    }
+
+    /// The pointer is on OK or Cancel.
+    pub fn over(&self, name: &str, x: i32, y: i32) -> bool {
+        crate::form::within(self.el(name), x, y)
+    }
+
+    fn colour_at(&self, x: i32, y: i32) -> (i32, i32) {
+        self.colordlg.as_ref().map_or((x, y), |(_, _, d)| (x - (W - d.w) / 2, y - (H - d.h) / 2))
+    }
+
+    /// The button came up: the colour dialog's own holds end.
+    pub fn release(&mut self) -> LabResult {
+        let r = self.colordlg.as_mut().map(|d| d.2.release());
+        r.map_or(LabResult::None, |r| self.color_result(r))
     }
 
     pub fn press(&mut self, x: i32, y: i32, alt: bool) -> LabResult {
@@ -1156,6 +1190,19 @@ impl Dte {
                     }
                 }
             }
+            // The original's own routines, on the session's generator (0x479170). REBORN_DTE_OWNRANDOM:
+            // ours, as before.
+            if inside(self.el(&format!("c{k} random"))) && !reborn_core::envflag::flag("REBORN_DTE_OWNRANDOM") {
+                let bryce = self.bryce.clone();
+                let step = &mut || crate::axiom_step(&bryce);
+                if k == 0 {
+                    self.tex.randomize(step);
+                } else {
+                    self.tex.comps[k - 1].randomize(step);
+                }
+                self.settled();
+                return LabResult::Redraw;
+            }
             if k > 0 && inside(self.el(&format!("c{k} random"))) {
                 let seed = (x as u64) << 20 ^ (y as u64) << 8 ^ k as u64 ^ std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos() as u64);
                 let mut r = reborn_core::noise::Rng::new(seed);
@@ -1170,7 +1217,8 @@ impl Dte {
                 return LabResult::Redraw;
             }
             if k > 0 && inside(self.el(&format!("c{k} reset"))) {
-                self.tex.comps[k - 1] = default_component();
+                // As the editor opened with it (0x4792f0). REBORN_DTE_PLAINRESET: a plain one, as before.
+                self.tex.comps[k - 1] = self.first.get(k - 1).filter(|_| !reborn_core::envflag::flag("REBORN_DTE_PLAINRESET")).cloned().unwrap_or_else(default_component);
                 self.settled();
                 return LabResult::Redraw;
             }
@@ -1380,6 +1428,28 @@ impl Dte {
 
 #[cfg(test)]
 mod tests {
+    /// Environmental Attributes' second Randomize in real/ef4, whose generator started at 84302369: the
+    /// texture in its saved file.
+    #[test]
+    fn randomize_as_recorded() {
+        let draws = [
+            0x6057u32, 0xe570, 0x00f0, 0x2d6a, 0x6422, 0x1272, 0x58e9, 0x495a, 0xf4c2, 0x609e, 0xe010, 0x9b42, 0xc439, 0xbba3, 0xf40d, 0x0bde, 0xb3ab, 0x3edd, 0x0196, 0xf0c5, 0xaa89, 0xf532, 0xf2e0,
+            0x3c1b, 0x1c59, 0x1c7c, 0xe981, 0xbd86, 0x7d8c, 0xc017, 0xcc60, 0x60db, 0xe194, 0x9315, 0x91b3, 0xa6ae, 0xebaf, 0x6223, 0xf8f7, 0xf8ac, 0xba8f, 0x54ed, 0x6221, 0x0be8, 0xa8ef, 0xdf68,
+        ];
+        let (mut t, mut k) = (super::new_texture(), 0);
+        t.randomize(&mut || {
+            k += 1;
+            draws[k - 1]
+        });
+        assert_eq!(k, draws.len());
+        assert_eq!((t.ncomp, t.outputs, t.blend, t.colour.mode), (1, 3, [1, 1], 16));
+        assert_eq!(t.colour.c, [[120, 120, 225], [225, 212, 58], [95, 40, 139]]);
+        let c = &t.comps[0];
+        assert_eq!((c.flags, c.ntype, c.mode, c.octaves, c.acc, c.colour.mode), (3, 20, 0, 2, 3, 5));
+        assert_eq!((c.np, c.tp), ([-141, -84, 140, 131, 149], [88, 2, 176, 109, 168]));
+        assert_eq!((c.filter.kind, c.filter.n, c.filter.gain), (8, 5, 1.7709738));
+    }
+
     use super::*;
     #[test]
     fn default_texture_varies() {
@@ -1421,13 +1491,16 @@ fn num4(v: f64) -> String {
 }
 
 /// The preview of a texture on a flat, a cube or a sphere (0x5b16e0): see `Dte::render_flat`; the
-/// texture library's too (0x4be91a).
-pub fn shaped(t: &Texture, perm: &reborn_core::bnoise::Perm, shape: usize, n: usize, sc: f64) -> Image {
+/// texture library's too (0x4be91a). `whole`: the combination, not one component.
+pub fn shaped(t: &Texture, perm: &reborn_core::bnoise::Perm, shape: usize, n: usize, sc: f64, whole: bool) -> Image {
     let mut t = t.clone();
     t.outputs |= 2;
     let cs = &t.comps[..t.ncomp];
-    let colour = cs.iter().any(|c| c.flags & 2 != 0);
     let alpha = cs.iter().any(|c| c.flags & 1 != 0);
+    // The whole is in colour too when only values come out but it maps them to colours itself
+    // (0x5b1848..0x5b1853; the duck's cloud in real/eg1 s17). REBORN_DTE_GREYWHOLE: grey, as before.
+    let maps = whole && alpha && t.colour.mode != 0 && !reborn_core::envflag::flag("REBORN_DTE_GREYWHOLE");
+    let colour = maps || cs.iter().any(|c| c.flags & 2 != 0);
     let bump = cs.iter().any(|c| c.bump_on);
     let mut px = vec![[0u8, 0, 0, 255]; n * n];
     for row in 0..n {

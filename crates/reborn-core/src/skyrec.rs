@@ -247,10 +247,43 @@ pub fn write(bytes: Vec<u8>, e: &Edit, t: Option<f64>) -> Option<Vec<u8>> {
             let ib = block(&w, "C3dSunLight", sun)?;
             let mut rec = w.block(ib).to_vec();
             let le = order(&rec);
-            let f = get_u32(&rec, 268, le);
-            put_u32(&mut rec, 268, (f & !0x100) | if off { 0 } else { 0x100 }, le);
+            // The word it is read from (Pal::of); real/ef6's file: 0x00400501 became 0x00400401.
+            // REBORN_NOSUN_268: the one before it, as before, where nothing finds it.
+            let at = if crate::envflag::flag("REBORN_NOSUN_268") { 268 } else { 272 };
+            let f = get_u32(&rec, at, le);
+            put_u32(&mut rec, at, (f & !0x100) | if off { 0 } else { 0x100 }, le);
             w.put_block(ib, &rec);
         }
+    }
+    Some(w.serialize())
+}
+
+/// The names of the sky's two cloud textures, as Environmental Attributes has them: Stratus, Cumulus.
+pub const CLOUDS: [&str; 2] = ["high cloud texture", "low cloud texture"];
+
+/// The sky's cloud textures as the document holds them.
+pub fn cloud_textures(bytes: &[u8]) -> [Option<crate::btexture::Texture>; 2] {
+    let c = crate::br3::Composite::parse(bytes.to_vec()).ok();
+    let objs = c.as_ref().map_or(Vec::new(), |c| c.objects());
+    CLOUDS.map(|n| {
+        let o = objs.iter().find(|o| o.class == "C3dTexture" && o.name == n)?;
+        crate::btexture::Texture::parse(&o.data, *o.data.first()? == 1)
+    })
+}
+
+/// The document with changed cloud textures in their records.
+pub fn write_clouds(bytes: Vec<u8>, new: [Option<&crate::btexture::Texture>; 2]) -> Option<Vec<u8>> {
+    let ids: Vec<(u32, Vec<u8>, usize)> = {
+        let c = crate::br3::Composite::parse(bytes.clone()).ok()?;
+        let objs = c.objects();
+        (0..2).filter(|k| new[*k].is_some()).filter_map(|k| objs.iter().find(|o| o.class == "C3dTexture" && o.name == CLOUDS[k]).map(|o| (o.id, o.data.clone(), k))).collect()
+    };
+    let mut w = Writer::new(bytes)?;
+    for (id, mut rec, k) in ids {
+        let le = *rec.first()? == 1;
+        let old = crate::btexture::Texture::parse(&rec, le)?;
+        crate::btexture::write_diff(&old, new[k]?, &mut rec, le);
+        w.put_block(id, &rec);
     }
     Some(w.serialize())
 }
@@ -357,8 +390,13 @@ pub struct Pal {
     pub wind: [i64; 3],
 }
 
-/// trunc(v·a·b) as the x87 code has it: the products not rounded to doubles between.
+/// trunc(v·a·b) in plain doubles: the program runs the x87 at 53 bits, as its C library sets it. The
+/// duck's rainbow opacity 0.3 reads 30 (real/ef7 s5) and a turbulence of 0.99 reads 99 (real/ef8
+/// s27), where products kept longer gave 29 and 98. REBORN_PAL_X87: those.
 fn trunc2(v: f64, a: f64, b: f64) -> i64 {
+    if !crate::envflag::flag("REBORN_PAL_X87") {
+        return (v * a * b) as i64;
+    }
     let p = v * a;
     let e = v.mul_add(a, -p);
     let q = p * b;
@@ -461,7 +499,8 @@ impl Pal {
         put(a.env[4] != b.env[4], 0x12, (a.env[4] * a.env[4]) as f64 * 0.0005);
         put(a.env[5] != b.env[5], 0x10, a.env[5] as f64 * 0.05);
         put(a.freq != b.freq, 7, (a.freq as f64 * 0.01).clamp(1e-7, 2.0));
-        put(a.amp != b.amp, 6, a.amp as f64 * 0.01);
+        // 0x44a476. (A saved file can be one off in the last bit where the texture previews left the original rounding down.)
+        put(a.amp != b.amp, 6, a.amp as f64 * 0.002 * 5.0);
         put(a.moon[0] != b.moon[0], 0x14, a.moon[0] as f64);
         put(a.earth != b.earth, 0x15, a.earth as f64 * 0.01);
         put(a.moon[1] != b.moon[1], 0x16, a.moon[1] as f64);
@@ -537,6 +576,12 @@ impl Pal {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn numbers_cut_off_in_doubles() {
+        // The duck's rainbow opacity (real/ef7 s5) and a turbulence of 0.99 (real/ef8 s27).
+        assert_eq!([super::trunc2(0.3, 100.0, 1.0), super::trunc2(0.99, 100.0, 1.0)], [30, 99]);
+    }
+
     use super::*;
 
     /// The integers come back from the numbers they are written as (the palette would creep down

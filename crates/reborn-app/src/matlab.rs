@@ -130,6 +130,8 @@ enum Hold {
     /// In the field being typed in.
     Mark(Field),
     Button,
+    /// OK (true) or Cancel: lit, and done when the button comes up, wherever (real/ei3).
+    Shut(bool),
 }
 
 /// What a number is typed for.
@@ -1525,6 +1527,10 @@ impl MatLab {
         }
         if let Some(n) = self.time.as_ref().and_then(|t| t.hit(x, y - TC_Y)) {
             match n {
+                "ok" | "cancel" if !reborn_core::envflag::flag("REBORN_OK_ONPRESS") => {
+                    self.lit = Some(self.time_lit(n, 256));
+                    self.hold = Some(Hold::Shut(n == "ok"));
+                }
                 "ok" => return LabResult::Ok,
                 "cancel" => return LabResult::Cancel,
                 "time options" => self.menu("mat time".into(), ["Animation Setup...", "-", "Ticker Marks>"].map(String::from).to_vec(), Vec::new(), x, y),
@@ -1657,8 +1663,8 @@ impl MatLab {
 
     fn moved(&mut self, x: i32, y: i32) -> LabResult {
         if self.colordlg.is_some() {
-            let (dx, _) = self.dlg_origin();
-            let r = self.colordlg.as_mut().unwrap().1.motion(x - dx);
+            let (dx, dy) = self.dlg_origin();
+            let r = self.colordlg.as_mut().unwrap().1.motion(x - dx, y - dy);
             return self.dlg_result(r);
         }
         if let Some((_, px, py)) = &mut self.picking {
@@ -1782,8 +1788,8 @@ impl MatLab {
     pub fn release(&mut self, x: i32, y: i32) -> LabResult {
         self.at = (x, y);
         if let Some((_, d)) = &mut self.colordlg {
-            d.release();
-            return LabResult::None;
+            let r = d.release();
+            return self.dlg_result(r);
         }
         if let Some((i, _, _)) = self.picking.take() {
             if let Some(c) = self.seen.take() {
@@ -1793,6 +1799,9 @@ impl MatLab {
             return LabResult::Redraw;
         }
         let hold = self.hold.take();
+        if let Some(Hold::Shut(ok)) = hold {
+            return if ok { LabResult::Ok } else { LabResult::Cancel };
+        }
         let held = hold.is_some();
         self.flush_preview();
         if std::mem::take(&mut self.turning) {

@@ -8,8 +8,51 @@ use crate::matlab::LabResult;
 use reborn_core::picture::Image;
 use reborn_core::ui::{blit, UiFile};
 
+/// A colour swatch held down: the strip opens under it and the colour under the pointer is taken,
+/// on the strip or anywhere on the screen (0x403580).
+pub struct Pick {
+    /// The swatch's element.
+    pub elem: String,
+    pub strip: Image,
+    /// The pointer.
+    pub at: (i32, i32),
+    /// The colour it had, and the one under the pointer as last drawn.
+    pub was: [u8; 3],
+    pub seen: std::cell::Cell<Option<[u8; 3]>>,
+}
+
+impl Pick {
+    /// The strip's colour under the pointer.
+    pub fn on_strip(&self, f: &Form) -> Option<[u8; 3]> {
+        let r = f.elem_rect(&self.elem)?;
+        let (x, y) = (self.at.0 - r.0, self.at.1 - r.3 - 2);
+        let there = x >= 0 && y >= 0 && x < self.strip.w as i32 && y < self.strip.h as i32;
+        there.then(|| self.strip.px[y as usize * self.strip.w + x as usize][..3].try_into().unwrap())
+    }
+}
+
+/// A window's OK or Cancel lit, as it is while the button is held on it.
+pub fn lit<'a>(ui: &'a UiFile, name: &str) -> Option<&'a Image> {
+    let n = name.trim_end_matches(" button").trim_start_matches("save ");
+    ["pre", "selected", "sel"].iter().find_map(|s| ui.images.get(&format!("{n} {s}"))).map(|i| &**i)
+}
+
+/// OK, Cancel or another button with a lit picture that the mouse button went down on. It is lit
+/// while the pointer is on it and does its work when the button comes up there (real/ei1, ei2, ei4,
+/// ei6, ei8, ei10, ej3 to ej6, ek2, ek3); in some windows wherever the pointer is (`App::shut_loose`).
+#[derive(Clone)]
+pub struct Held {
+    pub name: String,
+    pub on: bool,
+}
+
+pub fn within(r: (i32, i32, i32, i32), x: i32, y: i32) -> bool {
+    x >= r.0 && x < r.2 && y >= r.1 && y < r.3
+}
+
 pub struct Form {
     ui: UiFile,
+    pub held: Option<Held>,
     background: Image,
     pub w: i32,
     pub h: i32,
@@ -96,6 +139,12 @@ pub struct Form {
     rate: (Option<String>, f64),
     /// Edit Mesh or Edit Torus: its controls.
     pub shape: Option<crate::shapeed::ShapeEd>,
+    /// Pictures at a place of their own, over everything else (Cloud Cover's wind knob).
+    pub placed: Vec<(i32, i32, Image)>,
+    /// A held colour swatch with its strip under it.
+    pub pick: Option<Pick>,
+    /// (field, lowest, highest): what a box takes, looked at with every key.
+    pub limits: Vec<(String, f64, f64)>,
 }
 
 /// A time as the setup dialogs show it: hours, minutes, seconds, frames, and the whole number of
@@ -132,6 +181,34 @@ impl Form {
 
     /// As `open`, leaving out the art of elements whose names start with any of `skip` (the other
     /// tabs of a tabbed dialog).
+    /// OK's or Cancel's name in the file.
+    pub fn shut_name(&self, ok: bool) -> &str {
+        if ok { &self.ok } else { &self.cancel }
+    }
+
+    fn settle_unless_held(&mut self) {
+        if reborn_core::envflag::flag("REBORN_OK_ONPRESS") {
+            self.commit();
+        }
+    }
+
+    /// Take what is being typed.
+    pub fn settle(&mut self) {
+        self.commit();
+    }
+
+    /// The pointer is on the button.
+    pub fn over(&self, name: &str, x: i32, y: i32) -> bool {
+        self.rect(name).is_some_and(|r| within(r, x, y))
+    }
+
+    /// What was just pressed waits for the button to come up if the file has a lit picture for it.
+    pub fn hold_fired(&mut self) {
+        if let Some(a) = self.fired.take_if(|a| lit(&self.ui, a).is_some()) {
+            self.held = Some(Held { name: a, on: true });
+        }
+    }
+
     pub fn open_skipping(bryce: &std::path::Path, file: &str, fields: &[(&str, f32)], checks: &[(&str, bool)], radios: &[&[&str]], skip: &[&str]) -> Option<Form> {
         Self::open_on(bryce, file, fields, checks, radios, skip, [200, 200, 200, 255])
     }
@@ -141,7 +218,12 @@ impl Form {
         let ui = UiFile::load(&bryce.join("Data").join(file)).map_err(|e| eprintln!("bryce-reborn: {e}")).ok()?;
         // Size: the union of every element's rectangle.
         let (mut w, mut h) = (40, 40);
-        for e in ui.elements.iter().skip(1).filter(|e| !skip.iter().any(|p| e.name.starts_with(p))) {
+        // A file with its own picture for the whole window is as big as that (prefs.dat's 227 x 205).
+        let back = ui.images.get("prefs back").filter(|_| skip.contains(&"percent"));
+        if let Some(i) = back {
+            (w, h) = (i.w as i32, i.h as i32);
+        }
+        for e in ui.elements.iter().skip(1).filter(|e| back.is_none() && !skip.iter().any(|p| e.name.starts_with(p))) {
             // An element with art reaches as far as its art: edit3dtrans.dat's background claims
             // 20..1108 for a 116 px picture (REBORN_FORM_OLD: the rectangle).
             match ui.images.get(&e.name).filter(|_| !reborn_core::envflag::flag("REBORN_FORM_OLD")) {
@@ -264,6 +346,10 @@ impl Form {
             numbered: None,
             rate: (None, 15.0),
             shape: None,
+            held: None,
+            placed: Vec::new(),
+            pick: None,
+            limits: Vec::new(),
             text_left: Vec::new(),
             faint: Vec::new(),
             styled: Vec::new(),
@@ -338,6 +424,13 @@ impl Form {
         self.overlay_part(elem, image, 1.0);
     }
 
+    /// Element `elem`'s own picture at another place.
+    pub fn put_own(&mut self, elem: &str, x: i32, y: i32) {
+        if let Some(i) = self.ui.images.get(elem) {
+            self.placed.push((x, y, (**i).clone()));
+        }
+    }
+
     /// As `overlay_own`, the colour scaled by `k` (0 black, 1 as is), the alpha kept.
     /// With `disc`, only the pixels within that radius of the picture's centre are drawn.
     pub fn overlay_shaded(&mut self, elem: &str, image: &str, k: f32, disc: Option<f32>) {
@@ -354,7 +447,8 @@ impl Form {
     }
 
     /// As `overlay_shaded` with a black mask over the picture: `mask(x, y)` is the black's alpha
-    /// (0..255) at picture pixel (x, y), drawn at `opacity` / 255 (the moon phase shadow).
+    /// (0..255) at picture pixel (x, y), drawn at `opacity` / 255 (the moon phase shadow). Round the
+    /// picture it darkens the art's rim (real/ef3 s5: every pixel). REBORN_SKYEDIT_STILL: not so.
     pub fn overlay_masked(&mut self, elem: &str, image: &str, mask: impl Fn(usize, usize) -> u32, opacity: u32, disc: Option<f32>) {
         if let Some(i) = self.ui.images.get(image) {
             let (cx, cy) = (i.w as f32 / 2.0, i.h as f32 / 2.0);
@@ -364,7 +458,12 @@ impl Form {
                     let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
                     dx * dx + dy * dy <= r * r
                 });
-                let a = mask(x, y).min(255) * opacity.min(255) / 255;
+                let old = reborn_core::envflag::flag("REBORN_SKYEDIT_STILL");
+                let a = mask(x, y).min(255) * opacity.min(255);
+                let a = if old { a / 255 } else { a >> 8 };
+                if !inside && !old {
+                    return [0, 0, 0, a as u8];
+                }
                 let f = |c: u8| ((c as u32 * (255 - a) + 127) / 255) as u8;
                 [f(p[0]), f(p[1]), f(p[2]), if inside { p[3] } else { 0 }]
             }).collect();
@@ -754,6 +853,30 @@ impl Form {
                 }
             }
         }
+        if let Some(n) = self.held.as_ref().filter(|h| h.on).map(|h| &h.name) {
+            if let (Some(r), Some(i)) = (self.rect(n), lit(&self.ui, n)) {
+                reborn_core::ui::blit_alpha(px, w, h, i, ox + r.0, oy + r.1, reborn_core::ui::OPAQUE);
+            }
+        }
+        for (x, y, i) in &self.placed {
+            reborn_core::ui::blit_exact255(px, w, h, i, ox + x, oy + y);
+        }
+        if let Some((p, r)) = self.pick.as_ref().and_then(|p| Some((p, self.rect(&p.elem)?))) {
+            let (sx, sy) = ((ox + r.0).min(w as i32 - p.strip.w as i32), oy + r.3 + 2);
+            reborn_core::ui::copy_art(px, w, h, &p.strip, sx, sy);
+            let (x, y) = (ox + p.at.0, oy + p.at.1);
+            let own = p.at.0 >= r.0 && p.at.0 < r.2 && p.at.1 >= r.1 && p.at.1 < r.3;
+            let c = if own || x < 0 || y < 0 || x >= w as i32 || y >= h as i32 { p.was } else { px[y as usize * w + x as usize][..3].try_into().unwrap() };
+            p.seen.set(Some(c));
+            // The old colour stays in the left half.
+            for (x0, x1, c) in [(r.0, r.0 + (r.2 - r.0) / 2, p.was), (r.0 + (r.2 - r.0) / 2, r.2, c)] {
+                for y in (oy + r.1).max(0)..(oy + r.3).min(h as i32) {
+                    for x in (ox + x0).max(0)..(ox + x1).min(w as i32) {
+                        px[y as usize * w + x as usize] = [c[0], c[1], c[2], 255];
+                    }
+                }
+            }
+        }
     }
 
     /// Focus number field `i` with its text selected, as Document Setup opens (the real dialog
@@ -784,8 +907,12 @@ impl Form {
         // The numbers each dialog takes: 3D Transformations 0x481f30..0x48228c, the camera's
         // 0x486510..0x487234, Multi-Replicate 0x4d343f..0x4d3a4f (a Size too small becomes 0).
         let first = n.split(' ').next().unwrap_or("");
+        if let Some(l) = self.limits.iter().find(|l| &l.0 == n) {
+            return b.within(l.1, l.2);
+        }
         match first {
-            _ if !self.sizes.is_empty() => b.still(),
+            // Nor do Render to Disk's step (real/eh6 s22..s24, s36..s38).
+            _ if !self.sizes.is_empty() || self.disk.is_some() => b.still(),
             "quanity" => b.within(0.0, 999.0),
             "rotate" => b.within(-999.0, 999.0),
             "scale" if n == "scale" => b.within(1.0, 1000.0),
@@ -813,7 +940,7 @@ impl Form {
         if self.disk.is_some() {
             return crate::numbox::written(*v as f64);
         }
-        if v.fract() == 0.0 { whole(n, *v) } else { format!("{v:.2}") }
+        if v.fract() == 0.0 { whole(n, *v) } else { crate::numbox::two(*v as f64) }
     }
 
     /// Make rows of time boxes follow one another, as `retie` says.
@@ -893,8 +1020,9 @@ impl Form {
         }
     }
 
-    /// No field picked.
+    /// No field picked, what was typed taken.
     pub fn unfocus(&mut self) {
+        self.commit();
         self.editing = None;
         self.marking = false;
     }
@@ -930,6 +1058,26 @@ impl Form {
         b.drag(self.place(k), x);
         self.editing = Some((k, b));
         LabResult::Redraw
+    }
+
+    /// A field's number changed by a drag beside it: a box being typed in shows it, the caret
+    /// behind it (real/ef2 s6).
+    pub fn slide_to(&mut self, name: &str, v: f32) {
+        self.set(name, v);
+        let Some(k) = self.fields.iter().position(|(n, _)| n == name) else { return };
+        self.kept.remove(&k);
+        if let Some((j, b)) = &mut self.editing {
+            if *j == k {
+                b.put(&numbox::written(v as f64));
+            }
+        }
+    }
+
+    /// The drag is over: the box being typed in is all selected again (real/ef2 s9).
+    pub fn slid(&mut self) {
+        if let Some((_, b)) = &mut self.editing {
+            b.select_all();
+        }
     }
 
     /// The pointer moved over Edit Mesh or Edit Torus.
@@ -1000,6 +1148,8 @@ impl Form {
                 }
                 // Document Setup's was counted as it was typed (`resize`).
                 if self.disk.is_some() {
+                    // Its text stays until a number changes: 75.5 dots, 75 counted (real/eh6 s18).
+                    self.kept.insert(k, (t.text(), self.fields[k].1));
                     return;
                 }
                 if !t.text().trim().is_empty() && self.sizes.is_empty() {
@@ -1032,7 +1182,12 @@ impl Form {
             inside(Some((p[0], p[1], p[2], p[3])))
         });
         let was = self.editing.clone();
-        self.commit();
+        // The box being typed in stays as it is until the button does its work (real/ei1 s5).
+        if inside(self.rect(&self.ok)) || inside(self.rect(&self.cancel)) {
+            self.settle_unless_held();
+        } else {
+            self.commit();
+        }
         if inside(self.rect(&self.ok)) {
             return LabResult::Ok;
         }
@@ -1173,6 +1328,7 @@ impl Form {
     /// limits is put right in its box and selected (real/rte2, rte3).
     fn disk_sizes(&mut self, k: usize) {
         let Some([ax, ay]) = self.disk else { return };
+        self.kept.clear();
         let Some(typed) = self.editing.as_ref().map(|e| e.1.number() as f32) else { return };
         let whole = |v: f32, most: f32| v.trunc().clamp(1.0, most);
         let most = if k < 2 { 65535.0 } else { 9999.0 };
@@ -1182,22 +1338,24 @@ impl Form {
         if k < 2 {
             // The other size; one past its limits is put right and this one made from it.
             let (own, other) = if k == 0 { (ax, ay) } else { (ay, ax) };
-            let n = (other / own * v).trunc();
+            // Held in doubles, the inches kept as floats: 5 high is 499 wide at 75 (0x4adb19; real/eh6 s29).
+            let (other, own_) = (other as f64, own as f64);
+            let n = (other / own_ * v as f64).trunc() as f32;
             self.fields[1 - k].1 = whole(n, 65535.0);
             if !(1.0..=65535.0).contains(&n) {
-                let back = (own / other * self.fields[1 - k].1).trunc();
+                let back = (own_ / other * self.fields[1 - k].1 as f64).trunc() as f32;
                 self.fields[k].1 = back;
                 put |= back > own;
             }
         } else if k > 2 {
-            self.fields[7 - k].1 = if k == 3 { ay / ax * v } else { ax / ay * v };
+            self.fields[7 - k].1 = (if k == 3 { ay as f64 / ax as f64 } else { ax as f64 / ay as f64 } * v as f64) as f32;
         }
         let dpi = self.fields[2].1;
         for i in 0..2 {
             if k < 3 {
                 self.fields[3 + i].1 = self.fields[i].1 / dpi;
             } else {
-                self.fields[i].1 = whole(self.fields[3 + i].1 * dpi, 65535.0);
+                self.fields[i].1 = whole((self.fields[3 + i].1 as f64 * dpi as f64).trunc() as f32, 65535.0);
             }
         }
         if put {
@@ -1213,7 +1371,8 @@ impl Form {
     /// The two lines under them (0x4aead0).
     pub fn disk_text(&mut self) {
         let Some([ax, ay]) = self.disk else { return };
-        let n = self.fields[0].1 as f64 * self.fields[1].1 as f64 * 4.0;
+        // In 32 bits, so 65535 x 65535 is 4.29 Gigabytes (real/eh7 s25).
+        let n = (self.fields[0].1 as u32).wrapping_mul(self.fields[1].1 as u32).wrapping_mul(4) as f64;
         let size = if n > 1e9 {
             format!("{:.2} Gigabytes", n * 1e-9)
         } else if n > 1e6 {

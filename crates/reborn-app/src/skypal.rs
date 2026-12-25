@@ -87,6 +87,13 @@ fn mode_at(v: i64) -> usize {
 /// Their flags.
 const MODES: [u32; 4] = [3, 5, 9, 0];
 
+impl SkyState {
+    /// What the thumbnails are drawn from, after the clouds' textures changed.
+    pub fn set_inputs(&mut self, imp: &Import) {
+        self.inputs = imp.sky_widgets.clone();
+    }
+}
+
 impl App {
     /// The palette of a document just opened.
     pub fn read_sky_palette(&mut self, imp: &Import) {
@@ -438,3 +445,4 @@ impl App {
         true
     }
 }
+

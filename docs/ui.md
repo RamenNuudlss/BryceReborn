@@ -2546,7 +2546,8 @@ c0's colour mode and add texture):
   State names can carry a stray leading byte ("Fcube prelite") and the shape buttons' lit art is
   filed as "cube hilite" / "sphere hilite"; both are looked up. Lit regions match real within
   0.4 - 1.1 levels (the cube was 22.3).
-- REBORN_DTE_NOHOVER turns this off; REBORN_DTE_HELPSHIFT=dx,dy moves the help line.
+- REBORN_DTE_NOHOVER turns this off; REBORN_DTE_HELPUP puts the help line 1 px higher, as
+  before. The preview shape that is shown does not light (REBORN_DTE_SHAPELIT).
 
 ## Advanced Motion Lab
 
@@ -2860,8 +2861,8 @@ watertest, thelight, torusballet and asteroidcloud:
 - **Shadow, cloud Density / Height, Fog / Height / Haze:** the palette's integers, by the
   scene-load rules (Sky::env_values). Duck shows Fog 4 where the record's fog is 0, which is
   not explained yet.
-- **Amp., Scale, Speed, Turbulence:** sky record 328, 336, 848, 856 ×100, truncated in x87
-  precision. Oldcanyon's -1.97 reads -196, not the double product's -197.
+- **Amp., Scale, Speed, Turbulence:** sky record 328, 336, 848, 856 ×100. Amplitude and scale go through
+  0.5 - (v x 0.2) x -500 (0x449738), so oldcanyon's -1.97 reads -196, not -197.
 - **Checks** are sky flags (268), decoded by comparing which checks each scene shows:
   - Link Sun to View 0x200, Stratus 0x20, Cumulus 0x40.
   - Rings 0x10000, Use Moon Image 0x20000, Moon Phase 0x40000, Horizon Illusion 0x100000.
@@ -2919,14 +2920,42 @@ Diffs against the real dialog (mean per pixel over the dialog):
 - **Script:** `click:sky&fog menu;popup:Edit Sky&Fog...` opens the dialog, and
   `formclick:tab 2` / `formclick:tab 3` switch tabs.
 
-Open:
-- **Starfield and Comets** are the sun record's word at 268. Real thelight shows both on with
-  0x08000040; the scenes that show both off have 4 or 0 there. Seven scenes carry exactly
-  0x08000040, so the two bits are never seen apart, and which one is Starfield is a guess.
-- **Undecoded storage:** Disable Sunlight, and the rainbow, volumetric and blend values (off on
-  every captured scene). These start off and are kept for the session only.
-- **On OK:** the cloud motion values are stored but do not change the render. A new sun
-  position moves the sun when it is not linked to the view.
+**Every control of the window works** (real/ef1..ef9, eg1..eg5 and the routines 0x49f110..0x4a6780). What the
+recordings show, all of it the same in ours:
+
+- **One window for the whole session.** Opened again, whatever the document, it shows the tab, the Edit arrow and the
+  wind knob where they were left.
+- **Bars and sliders** (Speed, Turbulence, Earthshine, Softness) and the **small pictures** beside Horizon Illusion,
+  Rings, Rainbows, Volumetric World and Blend with Sun are dragged: a pixel across is one of the first number, a
+  pixel up one of the second (0x4a3930, 0x4a3b00, 0x4a4110, 0x4a4340, 0x4a44c0), with their check on only. A held
+  slider is the file's "value bead". Letting go selects the number of the box being typed in.
+- **The moon** turns under the pointer with Moon Phase on (0x4a4c90). Its shadow darkens the art's rim too, and its
+  strength is (mask x opacity) >> 8.
+- **The wind knob** goes round the ball after the pointer; the ball, let go, stops the clouds (Speed and Turbulence 0).
+- **Cloud buttons** (+ and - of Turbulence and Complexity, Randomize, Editor, Reset) light while held, wherever the
+  pointer goes, and act when the button comes up. They change the layer the dark arrow points to. Randomize draws
+  from the session's generator; real/ef4's texture comes out number for number from that session's seed. Editor is
+  the Deep Texture Editor on the cloud's texture.
+- **Colours:** a held swatch opens the strip under it; the colour under the pointer, anywhere on the screen, goes to the
+  texture, whose picture is drawn in blocks of 4 x 4 meanwhile. With the texture's colour mode off there are none.
+- **Typing:** the number is looked at with every key. One past its limits (PAL_FIELDS) becomes the limit, all of it
+  selected. The bars and the moon stay as they are until dragged or the window is opened again.
+- **Checks that hang on another** (Secondary Ring, Secondary Bow, Rough and Fine, Blend Fog and Blend Haze) show only
+  while it is on and are remembered meanwhile. Volumetric World with neither turns on Rough, Blend turns on Fog.
+- **OK** makes the sun anew from its three boxes always (0x49f110), puts the numbers of a switched-off Horizon
+  Illusion, Rings or Moon Phase back to what they were, and turns Secondary Ring, Rough, Fine, Blend Fog and Blend
+  Haze off with their check. The moon's angles come back from the direction, a degree off now and then.
+- **Disable Sunlight** is bit 0x100 of the sun record's word at 272. The palette's skull goes dark with it.
+  REBORN_NOSUN_268: the word before it, as before, where nothing looks.
+- **Numbers** are the record's value times 100 or 10 cut off in plain doubles: the program's C library runs the x87 at 53
+  bits. 0.3 reads 30 and 0.99 reads 99. REBORN_PAL_X87: with longer products, 29 and 98.
+- The file's 21 "illusion N" pictures are never shown by the original, which only works out which it would be.
+
+REBORN_SKYEDIT_STILL turns all of these off: bars, moon, knob, buttons and pictures only look right, as before.
+REBORN_SKYEDIT_SUNKEEP: OK leaves the sun alone unless one of its boxes was changed.
+
+Open: which of Starfield and Comets is which bit of the sun record's word at 268. Real thelight shows both on with
+0x08000040, and no scene has only one of them.
 
 REBORN_SKYEDIT_OLD: the menu item only logs. REBORN_SKYEDIT_NOACTIVE: no "cloud dir active" ball.
 
@@ -3813,6 +3842,37 @@ Where the original has a fault, ours keeps the sensible behaviour:
   counterclockwise when written.
 * The digits in our boxes are Windows' MS Sans Serif, as in the other windows; the recordings show Wine's stand-in.
 
+## OK and Cancel (2026-12-25)
+
+* A window's OK or Cancel is lit when the mouse button goes down on it and does its work when it comes up.
+  REBORN_OK_ONPRESS: when it goes down, as before.
+* In Sky & Fog, Animation Setup, Preferences, the Materials Lab and the Terrain Editor it stays lit and works wherever the
+  pointer is by then (real/eh1 s21..s23, ei9, ek8, ei3, ei5). Everywhere else it is lit only while the pointer is on it
+  and works only there; let go beside it, nothing happens (Document Setup real/ei1, Render Animation ei2, Object
+  Attributes ei4, Texture Editor ei6, the save question ei8, Light Lab ei10, Multi-Replicate ej3, 3D Transformations ej4,
+  the camera ej5, Family ej6, Render to Disk ek10, Add Preset ek2, the colour picker ek3, the libraries ek4, ek5). So do
+  the libraries' Add, Delete, Import and Export, Don't Save, and the Light Lab's Pict Gels and Texture Gels (ek9).
+* Meanwhile the box being typed in keeps its caret and selection (ei1 s5, ei4 s6), the Texture Editor's bottom line stays
+  (ei6 s9), and keys wait for the button (ei2 s11..s13).
+* The bars of the colour picker can be dragged in the Texture Editor too.
+* Family: Return is OK, Escape Cancel, other keys do nothing (ek7, ek11, ej1). REBORN_FAMILY_NOKEYS: they went to the main
+  window, where Escape shows the picture. Beside OK the original leaves the colour chiclet as it was until the object is
+  selected again; here it has the new colour at once.
+* Escape does not close Add Preset (ek2 s17). REBORN_ADDPRESET_ESC.
+* The counts stay away beneath the questions of a library (ek2 s3, ek6 s5).
+* Left as it is: when Escape brings the wires back from the picture, the original draws the selected object's icons but they
+  take no press until something is selected again; a press there starts a selection frame (real/bo7 s16..s19, el1, el2).
+  Ours work at once.
+
+## Preferences and Render to Disk (2026-12-25)
+
+* Preferences is as big as its picture and has no more than the original shows (real/ej2, ek8). REBORN_PREF_SHARE: with the
+  share of the processors to render with below it, as before; without it the last share chosen is kept.
+* Render to Disk (real/eh6, eh7, all 52 steps): Up and Down only move the caret, a box shows what was typed until another
+  number changes (75.5 dots per inch, 75 counted), inches are held as the original does (5 high at 75 is 499 wide), and the
+  size on disk is counted in 32 bits (65535 x 65535 is "4.29 Gigabytes").
+* Numbers with two decimals round halves away from zero, 4.625 to 4.63 (eh6 s12). REBORN_HALF_EVEN.
+
 ## Texture editor and library together (2026-12-24)
 
 * The texture library opens from the Deep Texture Editor's arrows and what is picked goes into the texture being edited.
@@ -3820,6 +3880,11 @@ Where the original has a fault, ours keeps the sensible behaviour:
 * The editor's bottom line shows its name until the pointer first meets something with a help line; from then on it is
   empty where there is none (real/ta1 s6, s8). REBORN_DTE_NAMEBACK. Beneath the library the last line stays, and is
   gone when the library closes (real/ta2 s12, s16).
+* The combination, and a texture in the library, is in colour when only values come out of its components but it maps them
+  to colours itself (0x5b1848; real/eg1 s17). REBORN_DTE_GREYWHOLE: grey, as before.
+* Randomize of a component or of the whole draws as the original does, from the session's generator
+  (REBORN_DTE_OWNRANDOM: ours as before). A component's Reset brings back the one the editor was opened with
+  (REBORN_DTE_PLAINRESET: a plain one).
 * Escape closes an open menu or library first, then the editor. REBORN_DTE_KEYSFIRST: the editor at once.
 * After a change of the outputs, the blend modes or the number of components the texture's combination is settled
   anew. REBORN_DTE_NOSETTLE: the components go together as in the file whatever was changed.
