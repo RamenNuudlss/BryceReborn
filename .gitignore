@@ -5,5 +5,5 @@ __pycache__/
 workdata/
 handoff/
 bryce-reborn.bundle
-target-dev/
-target-agent/
+target-*/
+dist/

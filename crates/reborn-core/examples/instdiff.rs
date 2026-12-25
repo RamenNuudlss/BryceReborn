@@ -5,7 +5,7 @@ fn main() {
     let read = |p: &str| {
         let w = reborn_core::br3write::Writer::new(std::fs::read(p).unwrap()).unwrap();
         let mut m: BTreeMap<(String, String, usize), Vec<(u32, u32)>> = BTreeMap::new();
-        for (c, v) in w.instances() {
+        for (c, v) in w.instances_owned() {
             for i in v {
                 let e = &w.block(i.list)[i.at..i.at + 60];
                 let n = String::from_utf8_lossy(&e[12..40]).split('\0').next().unwrap_or("").to_string();

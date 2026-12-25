@@ -602,10 +602,18 @@ pub struct Xform {
     pub hi: Option<(glam::DMat3, glam::DVec3)>,
 }
 
+/// The determinant under which a placement counts as squashed flat. A small object is not:
+/// sulfurplanet's "Mesh 1" is 2048 units wide in its record and scaled by 0.00005, 1e-13 here, and
+/// the original shows, counts and selects it (real/sg1 s0, s2: 13 objects where ours had 12).
+/// REBORN_SMALL_GONE: 1e-12, as before.
+pub fn tiny_det() -> f32 {
+    if crate::envflag::flag("REBORN_SMALL_GONE") { 1e-12 } else { 1e-30 }
+}
+
 impl Xform {
     /// Build from Bryce's object-to-world form: world = m * local + t.
     pub fn from_world(m: Mat3, t: Vec3) -> Option<Self> {
-        if m.determinant().abs() < 1e-12 {
+        if m.determinant().abs() < crate::scene::tiny_det() {
             return None;
         }
         Some(Xform { to_local: m.inverse(), origin: t, hi: None })
@@ -618,6 +626,13 @@ pub enum Role {
     Positive,
     Negative,
     Intersect,
+}
+
+/// How far an infinite slab reaches in its own units. Bryce's has no end (vtable 0x62acd0): with 1e4 the sand
+/// under lighttut's sea showed in the first rows under the horizon of the side views, 9500 units out
+/// (real/op_lighttut s4). REBORN_SLABEND: 1e4, as before.
+pub fn slab_extent() -> f32 {
+    if crate::envflag::flag("REBORN_SLABEND") { 1.0e4 } else { 1.0e7 }
 }
 
 #[derive(Clone)]
@@ -675,6 +690,13 @@ impl Object {
     /// and padded by 1% of its size on each side (real/kd_sph). None for planes, which have no
     /// bounds and are tested by every ray.
     pub fn world_box_padded(&self) -> Option<(Vec3, Vec3)> {
+        let (wl, wh) = self.world_box()?;
+        let pad = (wh - wl) * 0.01;
+        Some((wl - pad, wh + pad))
+    }
+
+    /// The box round the object's own box in the world. None for a plane.
+    pub fn world_box(&self) -> Option<(Vec3, Vec3)> {
         let (lo, hi) = match &self.shape {
             Shape::Plane { .. } => return None,
             Shape::Sphere { center, radius } => (*center - Vec3::splat(*radius), *center + Vec3::splat(*radius)),
@@ -688,8 +710,7 @@ impl Object {
             wl = wl.min(w);
             wh = wh.max(w);
         }
-        let pad = (wh - wl) * 0.01;
-        Some((wl - pad, wh + pad))
+        Some((wl, wh))
     }
 
     /// Is the world point inside this object's solid? (Planes: below; terrains and meshes: never.)
@@ -1247,6 +1268,8 @@ pub fn pan_k() -> (f32, f32) {
 
 #[derive(Clone)]
 pub struct Camera {
+    /// The render menu's 360° Panoramic (the camera's flag 0x10000): see `ray64`.
+    pub panorama: bool,
     pub position: Vec3,
     pub target: Vec3,
     pub fov_deg: f32,
@@ -1268,6 +1291,81 @@ pub struct Camera {
     pub pivot: Option<Vec3>,
 }
 
+/// The render menu's Perspective or 360° (`Lit`), Mask, Distance and Altitude renders.
+#[derive(Clone, Debug, Default)]
+pub enum RenderKind {
+    #[default]
+    Lit,
+    /// White where one of these objects is met first.
+    Mask(Vec<bool>),
+    /// Black to white from the scene's nearest depth to its farthest along the camera's axis.
+    Distance(f64, f64),
+    /// Black to white from the scene's lowest height to its highest.
+    Altitude(f64, f64),
+}
+
+impl Scene {
+    /// Leaves only the objects `keep` says, for a render; the lights' bodies keep their mark.
+    pub fn keep_objects(&mut self, keep: impl Fn(usize) -> bool) {
+        let kept: Vec<usize> = (0..self.objects.len()).filter(|&i| keep(i)).collect();
+        self.light_volumes = self.light_volumes.iter().filter_map(|v| kept.iter().position(|k| k == v)).collect();
+        let mut i = 0;
+        self.objects.retain(|_| {
+            i += 1;
+            keep(i - 1)
+        });
+    }
+
+    /// Ask for the render menu's kind `k` (0 Perspective, 1 360°, 2 Mask, 3 Distance, 4 Altitude);
+    /// `sel` the selected objects. The span is that of the objects' boxes and the origin, of the
+    /// world for the altitude and of the camera for the distance, so the eye itself for it
+    /// (0x5d9519..0x5d9886: both boxes start as zeros).
+    pub fn set_kind(&mut self, k: usize, sel: &dyn Fn(usize) -> bool) {
+        self.camera.panorama = k == 1;
+        let boxes = || self.objects.iter().filter_map(|o| o.world_box());
+        self.kind = match k {
+            2 => RenderKind::Mask((0..self.objects.len()).map(sel).collect()),
+            3 => {
+                let (o, f) = self.camera.axis();
+                let (lo, hi) = boxes().fold((0.0f64, 0.0f64), |s, (a, b)| {
+                    (0..8).fold(s, |(l, h), c| {
+                        let p = glam::DVec3::new(if c & 1 != 0 { b.x } else { a.x } as f64, if c & 2 != 0 { b.y } else { a.y } as f64, if c & 4 != 0 { b.z } else { a.z } as f64);
+                        let z = (p - o).dot(f);
+                        (l.min(z), h.max(z))
+                    })
+                });
+                RenderKind::Distance(lo, hi)
+            }
+            4 => {
+                let (lo, hi) = boxes().fold((0.0f64, 0.0f64), |(l, h), (a, b)| (l.min(a.y as f64), h.max(b.y as f64)));
+                RenderKind::Altitude(lo, hi)
+            }
+            _ => RenderKind::Lit,
+        };
+    }
+
+    /// The colour of a camera ray in a Mask, Distance or Altitude render (0x5e3f87..0x5e40db,
+    /// before any shading). None: the ordinary render.
+    pub fn plain_kind(&self, ray: &Ray) -> Option<Vec3> {
+        if matches!(self.kind, RenderKind::Lit) {
+            return None;
+        }
+        let hit = self.intersect(ray);
+        let p = hit.as_ref().map(|h| ray.o + ray.d * h.t);
+        let part = |v: f64, a: f64, b: f64| if b > a { ((v - a) / (b - a)) as f32 } else { 0.0 };
+        Some(Vec3::splat(match (&self.kind, p) {
+            (RenderKind::Mask(m), _) => hit.is_some_and(|h| m.get(h.obj) == Some(&true)) as u8 as f32,
+            (RenderKind::Distance(a, b), Some(p)) => {
+                let (o, f) = self.camera.axis();
+                part((p.as_dvec3() - o).dot(f), *a, *b)
+            }
+            (RenderKind::Distance(..), None) => 1.0,
+            (RenderKind::Altitude(a, b), Some(p)) => part(p.y as f64, *a, *b),
+            _ => 0.0,
+        }))
+    }
+}
+
 /// A camera's pose in doubles.
 #[derive(Clone, Copy, Debug)]
 pub struct CameraHi {
@@ -1277,11 +1375,19 @@ pub struct CameraHi {
     pub fov: f64,
     pub zoom: (f64, f64),
     pub pan: (f64, f64),
+    /// The size of its film (record 0x2dc): 1, and 5 for the view from above (all 88 scenes). It cancels out of the
+    /// picture and only decides where the view's numbers are rounded (0x52e150).
+    pub film: f64,
 }
 
 impl Camera {
     pub fn look(position: Vec3, target: Vec3, fov_deg: f32) -> Self {
-        Camera { position, target, fov_deg, fov_horizontal: false, up: None, zoom: (1.0, 1.0), pan: (0.0, 0.0), ortho: None, hi: None, pivot: None }
+        Camera { panorama: false, position, target, fov_deg, fov_horizontal: false, up: None, zoom: (1.0, 1.0), pan: (0.0, 0.0), ortho: None, hi: None, pivot: None }
+    }
+
+    /// The camera's place and the way it looks.
+    pub fn axis(&self) -> (glam::DVec3, glam::DVec3) {
+        self.hi.map_or_else(|| (self.position.as_dvec3(), (self.target - self.position).as_dvec3().normalize()), |h| (h.pos, h.fwd))
     }
 
     /// The origin of this camera's rays: the double-precision position rounded once, else `position`.
@@ -1315,6 +1421,17 @@ impl Camera {
         let right = up0.cross(fwd).normalize();
         let up = fwd.cross(right);
         let fov = hi.map_or((self.fov_deg as f64).to_radians(), |h| h.fov);
+        // 360° Panoramic (0x5d820f..0x5d82ef): across the picture a full turn about the camera's
+        // up axis, up it a height of pi (Axiom's CMath::_2pi_ and pi_, times -0.5..0.5) at distance
+        // 1, from the camera's own place. The field of view, zoom and pan take no part.
+        if self.panorama {
+            let a = sx * std::f64::consts::PI;
+            let d = (right * a.sin() + up * (sy * std::f64::consts::FRAC_PI_2) + fwd * a.cos()).normalize();
+            let ray = Ray { o: pos64.as_vec3(), d: d.as_vec3() };
+            LAST_EYE.with(|e| e.set(Some(ray.o)));
+            RAY64.with(|r| r.set(Some((ray.o, ray.d, pos64, d))));
+            return ray;
+        }
         let (zoom, pan) = hi.map_or(((self.zoom.0 as f64, self.zoom.1 as f64), (self.pan.0 as f64, self.pan.1 as f64)), |h| (h.zoom, h.pan));
         let t = (fov * 0.5).tan();
         let (mut hx, mut hy) = if self.fov_horizontal && !crate::envflag::flag("REBORN_FOVDIAG") {
@@ -1499,7 +1616,7 @@ impl Light {
     /// matrix and centre when a file is opened (br3's light import).
     pub fn transform(&mut self, d: Mat3, to: Vec3) {
         let (mw, c) = crate::wire::light_record(self);
-        if d.determinant().abs() < 1e-12 || !d.is_finite() || !to.is_finite() {
+        if d.determinant().abs() < crate::scene::tiny_det() || !d.is_finite() || !to.is_finite() {
             return;
         }
         let (a, b) = self.moved.unwrap_or((Mat3::IDENTITY, Vec3::ZERO));
@@ -1537,7 +1654,7 @@ impl Light {
     /// face, where its rays start, not to infinity (objects above the light do not shade its column).
     pub fn column_reach(&self, p: Vec3, ld: Vec3) -> f32 {
         let (mw, c) = self.mat_frame;
-        let m = if (mw, c) != (Mat3::IDENTITY, Vec3::ZERO) && mw.determinant().abs() > 1e-12 { mw } else { Mat3::from_diagonal(Vec3::splat(2.0)) };
+        let m = if (mw, c) != (Mat3::IDENTITY, Vec3::ZERO) && mw.determinant().abs() > crate::scene::tiny_det() { mw } else { Mat3::from_diagonal(Vec3::splat(2.0)) };
         let inv = m.inverse();
         let (q, d) = (inv * (p - self.position), inv * ld);
         if d.y <= 1e-9 {
@@ -1554,7 +1671,7 @@ impl Light {
 
     pub fn column(&self, p: Vec3) -> f32 {
         let (mw, c) = self.mat_frame;
-        let m = if (mw, c) != (Mat3::IDENTITY, Vec3::ZERO) && mw.determinant().abs() > 1e-12 { mw } else { Mat3::from_diagonal(Vec3::splat(2.0)) };
+        let m = if (mw, c) != (Mat3::IDENTITY, Vec3::ZERO) && mw.determinant().abs() > crate::scene::tiny_det() { mw } else { Mat3::from_diagonal(Vec3::splat(2.0)) };
         let q = m.inverse() * (p - self.position);
         if !(q.y <= 0.5 && q.x.abs() <= 0.5 && q.z.abs() <= 0.5) {
             return 0.0;
@@ -1643,7 +1760,7 @@ impl Light {
     pub fn mat_tint(&self, p: Vec3) -> Vec3 {
         let Some(m) = &self.mat else { return Vec3::ONE };
         let (mw, c) = self.mat_frame;
-        if crate::envflag::flag("REBORN_LIGHTTEXWORLD") || mw.determinant().abs() < 1e-12 {
+        if crate::envflag::flag("REBORN_LIGHTTEXWORLD") || mw.determinant().abs() < crate::scene::tiny_det() {
             return m.color_at(p, Vec3::Y);
         }
         let inv = mw.inverse();
@@ -1812,7 +1929,30 @@ impl Scene {
                 }
             }
         }
-        !poses.is_empty()
+        // The lights too: statue's two spotlights, on its camera, stand 0.01 off in its records, and
+        // Select All alone puts them where 10 s has them (the records of real/ld2). Beside a file read
+        // at that time they looked moved by hand and got keys. REBORN_WAKE_LIGHTSTAY: they stay.
+        let mut lit = false;
+        if let Some(st) = self.saved_time.clone().filter(|s| s.lights.len() == self.lights.len() && s.view_lights.len() == self.lights.len() && !crate::envflag::flag("REBORN_WAKE_LIGHTSTAY")) {
+            let mut new = (*st).clone();
+            for (k, l) in self.lights.iter_mut().enumerate() {
+                let r = &st.lights[k];
+                if l.position != st.view_lights[k] || l.moved.is_some() || (r.position - l.position).length() <= 1e-4 * (1.0 + l.position.length()) {
+                    continue;
+                }
+                let mut r = r.clone();
+                if l.relit {
+                    r.relight(l);
+                }
+                new.view_lights[k] = r.position;
+                *l = r;
+                lit = true;
+            }
+            if lit {
+                self.saved_time = Some(std::sync::Arc::new(new));
+            }
+        }
+        !poses.is_empty() || lit
     }
 
     /// The scene a render traces: with the saved time's camera and lights while the view's are as
@@ -1911,6 +2051,8 @@ impl Scene {
 
 #[derive(Clone)]
 pub struct Scene {
+    /// What a render shows of each point.
+    pub kind: RenderKind,
     /// See `SavedTime`.
     pub saved_time: Option<std::sync::Arc<SavedTime>>,
     /// Objects whose animation tracks at the document's time place them elsewhere than their
@@ -2352,6 +2494,12 @@ impl Scene {
             // along it; with the surface listed first whatever the direction the plane had no span there
             // and the ray went free, lighting the wall. REBORN_PLANECROSSORDER keeps the old order.
             let (a, b) = (((*y - lo.y) / ld.y, n), ((*y - 1.0e6 - lo.y) / ld.y, -n));
+            // The far side is not seen (its visible byte is 0, 0x585762). Real duck grouped with its water
+            // (real/rgrpos, rgt3): the water is as dark as without the group; ours met the far side.
+            // REBORN_CSGPLANEFAR: seen, as before.
+            if !crate::envflag::flag("REBORN_CSGPLANEFAR") {
+                CSG_UNSEEN.with(|c| c.borrow_mut().push((i, b.0)));
+            }
             return if a.0 <= b.0 || crate::envflag::flag("REBORN_PLANECROSSORDER") { vec![a, b] } else { vec![b, a] };
         }
         // A terrain lists all its crossings in one pass: the stepping walk below needs 2e-4 between two
@@ -2417,7 +2565,28 @@ impl Scene {
                     None => (ray.o.as_dvec3(), ray.d.as_dvec3(), glam::DMat3::IDENTITY),
                 };
                 let tt = tl.transpose();
-                return m.all_hits64(lo, ld).into_iter().map(|(t, n)| (t as f32, (tt * n.as_dvec3()).normalize().as_vec3())).collect();
+                let world = |n: Vec3| (tt * n.as_dvec3()).normalize().as_vec3();
+                let hits = m.all_hits64(lo, ld);
+                CSG_GEO.with(|c| c.borrow_mut().extend(hits.iter().filter(|h| h.2 != Vec3::ZERO).map(|h| (i, h.0 as f32, world(h.2)))));
+                // A mesh that is not solid: 1e-5 past each crossing an unseen one (0x5bc80f, its visible
+                // byte 0, its normal 0), so that a surface crossed once is a thin sheet of the group.
+                // Real duck, all of it Positive in one group (real/rgrpos, gt1-gt3, gi1, gi3): the whole
+                // skull; without, the skull went wherever a ray crosses it once. thelight's lightning is
+                // solid (0x12000048). REBORN_CSGNOSHEET: without.
+                if m.sheet && !crate::envflag::flag("REBORN_CSGNOSHEET") {
+                    let mut out = Vec::new();
+                    for (t, n, _) in hits {
+                        let a = t as f32;
+                        // At least the next number, or the unseen one would hide the seen one.
+                        let b = ((t + 1e-5) as f32).max(a.next_up());
+                        out.push((a, world(n)));
+                        out.push((b, Vec3::ZERO));
+                        CSG_UNSEEN.with(|c| c.borrow_mut().push((i, b)));
+                    }
+                    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    return out;
+                }
+                return hits.into_iter().map(|(t, n, _)| (t as f32, world(n))).collect();
             }
         }
         let step = 1e-4 / ray.d.length().max(1e-9);
@@ -2653,6 +2822,12 @@ impl Scene {
             // facing away, turned it up and lit the wall (0.376, 0.312, 0.222). REBORN_CSGGEOBYPOS: by pos.
             let src = if crate::envflag::flag("REBORN_CSGGEOBYPOS") { e.pos } else { e.src };
             let exact = CSG_GEO.with(|c| c.borrow().iter().find(|g| g.0 == src && g.1 == e.t).map(|g| g.2));
+            // A mesh's face as the same mesh has it without a group: its normal is on the viewer's side.
+            // Real duck in a group (real/rgt2): the faces seen nearly edge-on are lit. REBORN_CSGNOMESHGEO:
+            // the side by the smoothed normal, as before.
+            if let (Shape::Mesh(_), Some(g), false) = (&self.objects[src].shape, exact, crate::envflag::flag("REBORN_CSGNOMESHGEO")) {
+                return Hit { t: e.t, n: e.n, obj: e.owner, front: Some(true), geo: Some(g), back: g.dot(ray.d) > 0.0 };
+            }
             if crate::envflag::flag("REBORN_CSGDEBUG") { eprintln!("  csg geo src {src} t {} exact {exact:?} have {:?}", e.t, CSG_GEO.with(|c| c.borrow().clone())); }
             let front = exact.filter(|_| !crate::envflag::flag("REBORN_CSGNOFRONT") && !crate::envflag::flag("REBORN_CSGNOGEO")).map(|g| g.dot(ray.d) < 0.0);
             if exact.is_some() && !crate::envflag::flag("REBORN_CSGNOGEO") {

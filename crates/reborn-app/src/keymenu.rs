@@ -60,7 +60,7 @@ impl App {
         }
         let t = self.time;
         let out = self.sky_state.pal.as_ref().zip(self.source.as_ref()).and_then(|(p, s)| {
-            let file = Pal::read(&reborn_core::br3::pose_records(s.0.clone(), t, |o| o.class == "C3dBaseSky" || o.class == "C3dSunLight"))?;
+            let file = Pal::read(&reborn_core::br3::pose_records(s.0.clone(), t, |o, _| o.class == "C3dBaseSky" || o.class == "C3dSunLight"))?;
             let e = p.since(&file);
             if e.is_empty() { None } else { skyrec::write(s.0.clone(), &e, Some(t)) }
         });
@@ -123,7 +123,7 @@ impl App {
         if !add {
             let Some(w) = Writer::new(bytes.clone()) else { return };
             let blocks: Vec<u32> = things.iter().filter_map(|h| br3write::block_of(&w, h.ptr)).collect();
-            bytes = reborn_core::br3::pose_records(bytes, t, |o| blocks.contains(&o.id));
+            bytes = reborn_core::br3::pose_records(bytes, t, |o, _| blocks.contains(&o.id));
         }
         let Some(mut w) = Writer::new(bytes) else { return };
         let whole = !add && self.modifiers.shift_key();
@@ -159,7 +159,7 @@ impl App {
     /// + or - let go at once.
     pub fn key_button(&mut self, add: bool) {
         self.settle_keys();
-        let Some(w) = self.source.as_ref().and_then(|s| Writer::new(s.0.clone())) else { return };
+        let Some(w) = self.writer() else { return };
         let things = self.key_things(&w);
         if things.is_empty() {
             self.settle_sky();
@@ -176,7 +176,7 @@ impl App {
     /// + or - held: the menu, at the press.
     pub fn key_menu(&mut self, add: bool, x: i32, y: i32) {
         self.settle_keys();
-        let Some(w) = self.source.as_ref().and_then(|s| Writer::new(s.0.clone())) else { return };
+        let Some(w) = self.writer() else { return };
         let t = self.time;
         let list = |th: &Thing| -> Vec<Prop> { br3write::block_of(&w, th.ptr).map_or(Vec::new(), |b| propkeys::listed(&w, b, (!add).then_some(t))) };
         let mut rows: Vec<(String, Option<(Thing, Vec<Prop>)>)> = Vec::new();

@@ -49,12 +49,20 @@ impl Browser {
     /// Save mode: the folder plus the typed name.
     fn save_now(&self) -> BrowseResult {
         match self.save.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
-            Some(n) => BrowseResult::Chosen(self.dir.join(n)),
+            Some(n) if !crate::files::good_name(n) => BrowseResult::None,
+            Some(n) if self.dir.is_dir() || std::path::Path::new(n).is_absolute() => BrowseResult::Chosen(self.dir.join(n)),
+            Some(_) => BrowseResult::None,
             None => BrowseResult::None,
         }
     }
 
     fn read(&mut self) {
+        // Above a drive's top folder: the drives.
+        if self.dir.as_os_str().is_empty() {
+            self.entries = (b'A'..=b'Z').map(|c| format!("{}:\\", c as char)).filter(|d| std::path::Path::new(d).is_dir()).map(|d| (d, true)).collect();
+            (self.sel, self.top) = (None, 0);
+            return;
+        }
         let mut dirs = Vec::new();
         let mut files = Vec::new();
         if let Ok(rd) = std::fs::read_dir(&self.dir) {
@@ -73,7 +81,7 @@ impl Browser {
         dirs.sort_by_key(|d| d.0.to_lowercase());
         files.sort_by_key(|f| f.0.to_lowercase());
         self.entries = Vec::new();
-        if self.dir.parent().is_some() {
+        if self.dir.parent().is_some() || cfg!(windows) {
             self.entries.push(("..".into(), true));
         }
         self.entries.extend(dirs);
@@ -86,7 +94,7 @@ impl Browser {
     fn activate(&mut self, k: usize) -> BrowseResult {
         let Some((name, is_dir)) = self.entries.get(k).cloned() else { return BrowseResult::None };
         if is_dir {
-            self.dir = if name == ".." { self.dir.parent().map(|p| p.to_path_buf()).unwrap_or(self.dir.clone()) } else { self.dir.join(name) };
+            self.dir = if name == ".." { self.dir.parent().map(|p| p.to_path_buf()).unwrap_or_default() } else { self.dir.join(name) };
             self.read();
             BrowseResult::Redraw
         } else {
@@ -98,7 +106,7 @@ impl Browser {
     pub fn choose(&mut self, name: &str) -> BrowseResult {
         match self.entries.iter().position(|e| e.0 == name) {
             Some(k) => self.activate(k),
-            None if self.save.is_some() => {
+            None if self.save.is_some() && crate::files::good_name(name) => {
                 self.save = Some(name.into());
                 self.save_now()
             }

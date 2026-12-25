@@ -115,7 +115,7 @@ fn swapped(v: &[u8], n: usize) -> Vec<u8> {
 
 /// The class of the record at block `ib`.
 pub fn class_of(w: &Writer, ib: u32) -> Option<String> {
-    w.instances().into_iter().find_map(|(c, v)| v.iter().any(|i| i.ib == ib).then_some(c))
+    w.instances_owned().into_iter().find_map(|(c, v)| v.iter().any(|i| i.ib == ib).then_some(c))
 }
 
 /// The byte order of the record at block `ib`.
@@ -196,7 +196,7 @@ fn rest(class: &str, le: bool) -> Vec<u8> {
 
 /// A key at `t` for each property `which` says (0x51ec20, 0x51eca0). True when something was made.
 pub fn add(w: &mut Writer, ptr: u32, t: f64, which: impl Fn(&Prop) -> bool, ground: Option<&crate::scene::TerrainShape>) -> bool {
-    let at = |w: &Writer| w.instances().into_iter().find_map(|(c, v)| v.iter().find(|i| i.ptr == ptr && (c.starts_with("C3d") && !c.contains("List"))).map(|i| (c, i.ib)));
+    let at = |w: &Writer| w.instances_owned().into_iter().find_map(|(c, v)| v.iter().find(|i| i.ptr == ptr && (c.starts_with("C3d") && !c.contains("List"))).map(|i| (c, i.ib)));
     let Some((class, _)) = at(w) else { return false };
     let mut any = false;
     for p in props(&class).into_iter().filter(|p| which(p)) {
@@ -238,6 +238,25 @@ pub fn add(w: &mut Writer, ptr: u32, t: f64, which: impl Fn(&Prop) -> bool, grou
         any = true;
     }
     any
+}
+
+/// Property `number` of the thing `ptr`, a double, is `v` at `t`: a key there, made if there is
+/// none, has it. True when it could be.
+pub fn put(w: &mut Writer, ptr: u32, number: usize, t: f64, v: f64) -> bool {
+    if !add(w, ptr, t, |p| p.number == number, None) {
+        return false;
+    }
+    let at = w.instances_owned().into_iter().find_map(|(c, l)| l.iter().find(|i| i.ptr == ptr && c.starts_with("C3d") && !c.contains("List")).map(|i| (c.to_string(), i.ib)));
+    let Some((class, ib)) = at else { return false };
+    let Some(le) = order(w, ib, &class) else { return false };
+    let Some(p) = props(&class).into_iter().find(|p| p.number == number) else { return false };
+    let Some((tb, mut tr)) = track_of(w, ib, le, &p) else { return false };
+    let Some(k) = here(&tr, t) else { return false };
+    let v = if tr.le() { v.to_le_bytes() } else { v.to_be_bytes() };
+    let Some(d) = tr.keys[k].2.get_mut(..8) else { return false };
+    d.copy_from_slice(&v);
+    w.put_block(tb, &tr.bytes());
+    true
 }
 
 fn point(w: &mut Writer, ib: u32, le: bool, at: usize, ptr: u32) {

@@ -79,9 +79,7 @@ const SLIDER: [(&str, Val); 12] = [
 ];
 const BUMP: usize = 4;
 const REFRACTION: usize = 7;
-const DENSITY: usize = 8;
 const FUZZ: usize = 10;
-const QUALITY: usize = 11;
 
 /// The transform panel's number fields, by part (scale, rotate, offset) and axis.
 const FIELDS: [[&str; 3]; 3] = [["scale x", "scale y", "scale z"], ["rotate x", "rotate y", "rotate z"], ["offset x", "offset y", "offset z"]];
@@ -591,12 +589,18 @@ impl MatLab {
             key_here: false,
             pict_tray: None,
         };
+        // REBORN_LAB_LOOKNEW: the selection from the first side each time, as before.
+        if let (Ok(k), false) = (LAST_LOOK.lock(), reborn_core::envflag::flag("REBORN_LAB_LOOKNEW")) {
+            if let Some(l) = k.clone() {
+                (lab.preview_shape, lab.close_up, lab.neutral, lab.view) = (l.shape, l.close_up, l.neutral, l.view);
+            }
+        }
         lab.update_preview();
         Some(lab)
     }
 
     /// The camera of the stage (0x4ffd20): 1.25 up and 4.596 away, turned by 45 degrees.
-    const VIEW: (f64, f64, f64, (f32, f32)) = (-std::f64::consts::FRAC_PI_4, 0.0, -4.596, (0.0, 0.0));
+    pub const VIEW: (f64, f64, f64, (f32, f32)) = (-std::f64::consts::FRAC_PI_4, 0.0, -4.596, (0.0, 0.0));
 
     /// The material as edited. One left alone comes back as it was.
     pub fn material(&self) -> Material {
@@ -1056,21 +1060,8 @@ impl MatLab {
 
     /// Menu 0x320 of the preview's arrow (0x501ff0; real/lj1 s4).
     fn preview_menu(&mut self, x: i32, y: i32) {
-        let items = ["Normal View", "Up Close", "-", "Render With Neutral Sky", "Render With Neutral Ground", "-", "Current Selection", "Box", "Sphere", "Cone", "Cylinder", "Terrain", "Ground", "Torus"];
-        // The view itself has no tick, normal or close (real/lj1 s4).
-        let mut t = Vec::new();
-        t.extend((0..2).filter(|k| self.neutral[*k]).map(|k| 3 + k));
-        t.push(match self.preview_shape {
-            3 => 6,
-            1 => 7,
-            0 => 8,
-            4 => 9,
-            5 => 10,
-            6 => 11,
-            2 => 12,
-            _ => 13,
-        });
-        self.menu("mat preview".into(), items.map(String::from).to_vec(), t, x, y);
+        let t = self.look().ticks();
+        self.menu("mat preview".into(), PREVIEW_MENU.map(String::from).to_vec(), t, x, y);
     }
 
     /// Menus 0x2bf and 0x2c0 of the shading arrow (0x4bbd90; real/lj1 s10).
@@ -1157,13 +1148,9 @@ impl MatLab {
             return;
         }
         if owner == "mat preview" {
-            match item {
-                "Normal View" => self.close_up = false,
-                "Up Close" => self.close_up = true,
-                "Render With Neutral Sky" => self.neutral[0] ^= true,
-                "Render With Neutral Ground" => self.neutral[1] ^= true,
-                _ => self.preview_shape = ["Sphere", "Box", "Ground", "Current Selection", "Cone", "Cylinder", "Terrain", "Torus"].iter().position(|s| *s == item).unwrap_or(3),
-            }
+            let mut l = self.look();
+            l.pick(item);
+            (self.close_up, self.neutral, self.preview_shape) = (l.close_up, l.neutral, l.shape);
             self.update_preview();
             return;
         }
@@ -1731,18 +1718,7 @@ impl MatLab {
             Hold::View { x: fx, y: fy } if (x, y) != (*fx, *fy) => {
                 let (dx, dy) = ((x - *fx) as f64, (y - *fy) as f64);
                 (*fx, *fy) = (x, y);
-                let m = crate::numbox::MODS.get();
-                if crate::numbox::SPACE.get() {
-                    // With the space bar the picture slides (0x5027e0).
-                    self.view.3 .0 += dx as f32 * 0.001;
-                    self.view.3 .1 += dy as f32 * 0.001;
-                } else if m.ctrl {
-                    self.view.2 += dy * 0.02;
-                    self.view.0 += dx * 0.01;
-                } else {
-                    self.view.0 += dx * 0.01;
-                    self.view.1 += dy * 0.01;
-                }
+                turn_view(&mut self.view, dx, dy);
                 self.update_preview();
                 r = LabResult::Redraw;
             }
@@ -2268,101 +2244,26 @@ impl MatLab {
             self.stale = true;
             return;
         }
+        if let Ok(mut k) = LAST_LOOK.lock() {
+            *k = Some(self.look());
+        }
         let sc = self.stage();
         self.preview = Some(if self.turning && !reborn_core::envflag::flag("REBORN_LAB_DRAGSHADED") {
-            stage_wire(&sc, 96, 96, false)
+            stage_wire(&sc, 96, 96, false, &[])
         } else {
             let rgb = sc.adaptive_render(&RenderSettings { width: 96, height: 96, aa: 1, max_depth: 4 });
             Image { w: 96, h: 96, px: rgb.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect() }
         });
     }
 
+    fn look(&self) -> Look {
+        Look { shape: self.preview_shape, close_up: self.close_up, neutral: self.neutral, view: self.view }
+    }
+
     /// The preview's own small scene.
     fn stage(&mut self) -> reborn_core::scene::Scene {
-        use reborn_core::scene::{Camera, Object, Shape, Xform};
-        let mat = self.rec.material();
-        let mut sc = reborn_core::presets::classic();
-        sc.lights.clear();
-        let object = |name: &str, shape: Shape, material: Material, m: Mat3, at: Vec3| Object { csg: None, name: name.into(), shape, material, xform: Xform::from_world(m, at), light_box: false, unrendered: false, wire: None };
-        let ground = self.preview_shape == 2;
-        // Without the neutral ground, and for the ground alone, the floor has the material itself (0x501f4e).
-        let floor = if ground || !self.neutral[1] { mat.clone() } else { Self::lab_floor() };
-        sc.objects = vec![object("floor", Shape::Plane { y: 0.0 }, floor, Mat3::IDENTITY, Vec3::ZERO)];
-        if ground || !self.neutral[1] {
-            sc.objects[0].place_textures();
-        }
-        let cube = || Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) };
-        let ball = || Shape::Sphere { center: Vec3::ZERO, radius: 0.5 };
-        let whole = Mat3::from_diagonal(Vec3::splat(2.5));
-        let up = Vec3::new(0.0, 1.26, 0.0);
-        // A torus and a disk stand upright in the xy plane: m2 rows (0.3125, 0, 0), (0, 0, -0.375),
-        // (0, 0.3125, 0) and (1.25, 0, 0), (0, 0, -1), (0, 1.25, 0). Ours: ring 1.5, tube 0.5, so
-        // twice m2, and a disk of radius 0.5.
-        let torus = || (Shape::Torus { ring: 1.5, tube: 0.5 }, Mat3::from_cols(Vec3::new(0.625, 0.0, 0.0), Vec3::new(0.0, 0.0, -0.75), Vec3::new(0.0, 0.625, 0.0)), Vec3::new(0.0, 1.25, 0.0));
-        let disk = || (Shape::Disk, Mat3::from_cols(Vec3::new(2.5, 0.0, 0.0), Vec3::new(0.0, 0.0, -1.0), Vec3::new(0.0, 2.5, 0.0)), up);
-        let (shape, m, at) = match self.preview_shape {
-            1 => (cube(), whole, up),
-            4 => (Shape::Cone, whole, up),
-            5 => (Shape::Cylinder, whole, up),
-            // 0x500850: a new terrain 8 x 2 x 8.
-            6 => (self.terrain.get_or_insert_with(crate::new_terrain_shape).clone(), Mat3::from_diagonal(Vec3::new(8.0, 2.0, 8.0)), Vec3::new(0.0, 1.25, 0.0)),
-            7 => torus(),
-            3 => match &self.sel_shape {
-                Some(s @ Shape::Terrain(t)) if t.mirror => (s.clone(), Mat3::from_diagonal(Vec3::splat(3.0)), up),
-                Some(s @ Shape::Terrain(_)) => (s.clone(), Mat3::from_diagonal(Vec3::new(6.0, 1.5, 6.0)), Vec3::new(0.0, 0.91, 0.0)),
-                Some(Shape::Cylinder) => (Shape::Cylinder, whole, up),
-                Some(Shape::Cube { .. }) => (cube(), whole, up),
-                // A cone and a pyramid show the upright disk, a mesh the ball.
-                Some(Shape::Cone) => disk(),
-                Some(Shape::Mesh(m)) if m.primitive == Some("C3dPyramid") => disk(),
-                Some(Shape::Torus { .. }) => torus(),
-                _ => (ball(), whole, up),
-            },
-            _ => (ball(), whole, up),
-        };
-        if !ground {
-            let mut o = object("ball", shape, mat, m, at);
-            o.place_textures();
-            sc.objects.push(o);
-        }
-        sc.sky.haze_density = 0.0;
-        sc.sky.cloud_cover = 0.0;
-        sc.sky.bryce = None;
-        sc.sky.bryce_clouds = None;
-        sc.sky.night = 0.0;
-        // The lab's sun as dumped (sky +0x348, white): the library preview uses the same.
-        sc.sky.sun_dir = Vec3::new(1.0, 1.0, 0.0).normalize();
-        sc.sky.sun_color = Vec3::ONE;
-        match self.own_sky.as_ref().filter(|_| !self.neutral[0]) {
-            Some(s) => {
-                sc.sky = s.clone();
-                // A sun linked to the view goes with the lab's own (real/mu3 s14).
-                if let Some(v) = self.own_sun {
-                    let (yaw, pitch, ..) = self.view;
-                    sc.sky.sun_dir = Mat3::from_rotation_y(yaw as f32) * Mat3::from_rotation_x(pitch as f32) * v;
-                }
-            }
-            None => Self::lab_sky(&mut sc.sky),
-        }
-        // Turned by the pitch, then the yaw, about the floor's middle (0x52e6d0).
-        let (yaw, pitch, far, pan) = self.view;
-        let turn = Mat3::from_rotation_y(yaw as f32) * Mat3::from_rotation_x(pitch as f32);
-        let eye = turn * Vec3::new(0.0, 1.25, far as f32);
-        sc.camera = Camera::look(eye, eye + turn * Vec3::Z * 4.596, 48.0);
-        if self.view.1 != 0.0 {
-            sc.camera.up = Some(turn * Vec3::Y);
-        }
-        sc.camera.pan = pan;
-        // Up Close halves the 2D zoom (0x5021f0).
-        if self.close_up {
-            sc.camera.zoom = (0.5, 0.5);
-        }
-        // The preview's one sample per pixel goes through the pixel's corner, and it is drawn by
-        // Bryce's adaptive renderer (gdb labprobe9.sh, labgrp3/). Preview error against real captures: sphere
-        // 0.00, cone 0.00, pyramid 0.00, torus 0.02, cylinder 0.09, group 0.14, oldcanyon terrain 0.14, cube 0.28.
-        sc.sample_corner = true;
-        sc.jitter_grid = false;
-        sc
+        let own = Own { shape: self.sel_shape.clone(), sky: self.own_sky.clone(), sun: self.own_sun };
+        self.look().stage(self.rec.material(), &own, &mut self.terrain)
     }
 
     /// The lab world's own sky (C3dBaseSky 0x233f0a0 in labp/labdump.bin, real Bryce), as the
@@ -2385,6 +2286,8 @@ impl MatLab {
             sizes: [1.0, 4.0, 1.0, 5.0, 2.5],
             stars: (0, 0, 0),
             tint_k: (1.0, 1.0),
+            phase: [0.0; 4],
+            bow: [0.0; 7],
         });
         sky.bryce_clouds = None;
         sky.flags = 0x3e00_0083;
@@ -2440,10 +2343,187 @@ impl MatLab {
     }
 }
 
+/// A preview camera's yaw, pitch and distance, and its 2D pan.
+pub type View = (f64, f64, f64, (f32, f32));
+
+/// A drag in a preview by so much turns its camera (0x5025f0), with Ctrl brings it nearer.
+pub fn turn_view(v: &mut View, dx: f64, dy: f64) {
+    // With Alt, pressed on the way too, it is back as it was (0x502706; real/pd5 s11).
+    if crate::numbox::MODS.get().alt {
+        *v = MatLab::VIEW;
+    } else if crate::numbox::SPACE.get() {
+        // With the space bar the picture slides (0x5027e0).
+        v.3 .0 += dx as f32 * 0.001;
+        v.3 .1 += dy as f32 * 0.001;
+    } else if crate::numbox::MODS.get().ctrl {
+        v.2 += dy * 0.02;
+        v.0 += dx * 0.01;
+    } else {
+        v.0 += dx * 0.01;
+        v.1 += dy * 0.01;
+    }
+}
+
+/// That view's camera, turned by the pitch, then the yaw, about the floor's middle (0x52e6d0).
+pub fn view_camera((yaw, pitch, far, pan): View, fov: f32) -> reborn_core::scene::Camera {
+    let turn = Mat3::from_rotation_y(yaw as f32) * Mat3::from_rotation_x(pitch as f32);
+    let eye = turn * Vec3::new(0.0, 1.25, far as f32);
+    let mut c = reborn_core::scene::Camera::look(eye, eye + turn * Vec3::Z * 4.596, fov);
+    if pitch != 0.0 {
+        c.up = Some(turn * Vec3::Y);
+    }
+    c.pan = pan;
+    c
+}
+
+/// How the lab's preview was last set, kept while the program runs, also when the lab was left by
+/// Escape (real/mm7 s12: the cone again; ll1 s22: near and turned as before).
+static LAST_LOOK: std::sync::Mutex<Option<Look>> = std::sync::Mutex::new(None);
+
+/// What the preview of the Materials Lab and of the libraries shows, and how: their menu.
+#[derive(Clone)]
+pub struct Look {
+    /// 0 sphere, 1 box, 2 ground, 3 the selection, 4 cone, 5 cylinder, 6 terrain, 7 torus.
+    pub shape: usize,
+    pub close_up: bool,
+    /// Neutral sky and ground.
+    pub neutral: [bool; 2],
+    /// The camera's turn: yaw, pitch and distance (0x4ffd20), and its 2D pan.
+    pub view: View,
+}
+
+/// The document's part in that preview: the selection's shape, its sky and a sun linked to the view.
+#[derive(Clone, Default)]
+pub struct Own {
+    pub shape: Option<reborn_core::scene::Shape>,
+    pub sky: Option<reborn_core::sky::Sky>,
+    pub sun: Option<Vec3>,
+}
+
+/// The preview's menu.
+pub const PREVIEW_MENU: [&str; 14] = ["Normal View", "Up Close", "-", "Render With Neutral Sky", "Render With Neutral Ground", "-", "Current Selection", "Box", "Sphere", "Cone", "Cylinder", "Terrain", "Ground", "Torus"];
+
+impl Look {
+    /// The camera back as it was: a click with Alt (0x502520).
+    pub fn straight(&mut self) {
+        self.view = MatLab::VIEW;
+    }
+
+    /// As it is when a lab or a library opens (0x4ff212).
+    pub fn new(shape: usize) -> Look {
+        Look { shape, close_up: false, neutral: [true; 2], view: MatLab::VIEW }
+    }
+
+    /// The menu's ticks. The view itself has none, normal or close (real/lj1 s4).
+    pub fn ticks(&self) -> Vec<usize> {
+        let mut t: Vec<usize> = (0..2).filter(|k| self.neutral[*k]).map(|k| 3 + k).collect();
+        t.push(match self.shape {
+            3 => 6,
+            1 => 7,
+            0 => 8,
+            4 => 9,
+            5 => 10,
+            6 => 11,
+            2 => 12,
+            _ => 13,
+        });
+        t
+    }
+
+    pub fn pick(&mut self, item: &str) {
+        match item {
+            "Normal View" => self.close_up = false,
+            "Up Close" => self.close_up = true,
+            "Render With Neutral Sky" => self.neutral[0] ^= true,
+            "Render With Neutral Ground" => self.neutral[1] ^= true,
+            _ => self.shape = ["Sphere", "Box", "Ground", "Current Selection", "Cone", "Cylinder", "Terrain", "Torus"].iter().position(|s| *s == item).unwrap_or(3),
+        }
+    }
+
+    /// The small scene, its thing wearing `mat`; `terrain`: the new terrain it may need, kept.
+    pub fn stage(&self, mat: Material, own: &Own, terrain: &mut Option<reborn_core::scene::Shape>) -> reborn_core::scene::Scene {
+        use reborn_core::scene::{Object, Shape, Xform};
+        let mut sc = reborn_core::presets::classic();
+        sc.lights.clear();
+        let object = |name: &str, shape: Shape, material: Material, m: Mat3, at: Vec3| Object { csg: None, name: name.into(), shape, material, xform: Xform::from_world(m, at), light_box: false, unrendered: false, wire: None };
+        let ground = self.shape == 2;
+        // Without the neutral ground, and for the ground alone, the floor has the material itself (0x501f4e).
+        let floor = if ground || !self.neutral[1] { mat.clone() } else { MatLab::lab_floor() };
+        sc.objects = vec![object("floor", Shape::Plane { y: 0.0 }, floor, Mat3::IDENTITY, Vec3::ZERO)];
+        if ground || !self.neutral[1] {
+            sc.objects[0].place_textures();
+        }
+        let cube = || Shape::Cube { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) };
+        let ball = || Shape::Sphere { center: Vec3::ZERO, radius: 0.5 };
+        let whole = Mat3::from_diagonal(Vec3::splat(2.5));
+        let up = Vec3::new(0.0, 1.26, 0.0);
+        // A torus and a disk stand upright in the xy plane: m2 rows (0.3125, 0, 0), (0, 0, -0.375),
+        // (0, 0.3125, 0) and (1.25, 0, 0), (0, 0, -1), (0, 1.25, 0). Ours: ring 1.5, tube 0.5, so
+        // twice m2, and a disk of radius 0.5.
+        let torus = || (Shape::Torus { ring: 1.5, tube: 0.5 }, Mat3::from_cols(Vec3::new(0.625, 0.0, 0.0), Vec3::new(0.0, 0.0, -0.75), Vec3::new(0.0, 0.625, 0.0)), Vec3::new(0.0, 1.25, 0.0));
+        let disk = || (Shape::Disk, Mat3::from_cols(Vec3::new(2.5, 0.0, 0.0), Vec3::new(0.0, 0.0, -1.0), Vec3::new(0.0, 2.5, 0.0)), up);
+        let (shape, m, at) = match self.shape {
+            1 => (cube(), whole, up),
+            4 => (Shape::Cone, whole, up),
+            5 => (Shape::Cylinder, whole, up),
+            // 0x500850: a new terrain 8 x 2 x 8.
+            6 => (terrain.get_or_insert_with(crate::new_terrain_shape).clone(), Mat3::from_diagonal(Vec3::new(8.0, 2.0, 8.0)), Vec3::new(0.0, 1.25, 0.0)),
+            7 => torus(),
+            3 => match &own.shape {
+                Some(s @ Shape::Terrain(t)) if t.mirror => (s.clone(), Mat3::from_diagonal(Vec3::splat(3.0)), up),
+                Some(s @ Shape::Terrain(_)) => (s.clone(), Mat3::from_diagonal(Vec3::new(6.0, 1.5, 6.0)), Vec3::new(0.0, 0.91, 0.0)),
+                Some(Shape::Cylinder) => (Shape::Cylinder, whole, up),
+                Some(Shape::Cube { .. }) => (cube(), whole, up),
+                // A cone and a pyramid show the upright disk, a mesh the ball.
+                Some(Shape::Cone) => disk(),
+                Some(Shape::Mesh(m)) if m.primitive == Some("C3dPyramid") => disk(),
+                Some(Shape::Torus { .. }) => torus(),
+                _ => (ball(), whole, up),
+            },
+            _ => (ball(), whole, up),
+        };
+        if !ground {
+            let mut o = object("ball", shape, mat, m, at);
+            o.place_textures();
+            sc.objects.push(o);
+        }
+        sc.sky.haze_density = 0.0;
+        sc.sky.cloud_cover = 0.0;
+        sc.sky.bryce = None;
+        sc.sky.bryce_clouds = None;
+        sc.sky.night = 0.0;
+        // The lab's sun as dumped (sky +0x348, white): the library preview uses the same.
+        sc.sky.sun_dir = Vec3::new(1.0, 1.0, 0.0).normalize();
+        sc.sky.sun_color = Vec3::ONE;
+        match own.sky.as_ref().filter(|_| !self.neutral[0]) {
+            Some(s) => {
+                sc.sky = s.clone();
+                // A sun linked to the view goes with the lab's own (real/mu3 s14).
+                if let Some(v) = own.sun {
+                    let (yaw, pitch, ..) = self.view;
+                    sc.sky.sun_dir = Mat3::from_rotation_y(yaw as f32) * Mat3::from_rotation_x(pitch as f32) * v;
+                }
+            }
+            None => MatLab::lab_sky(&mut sc.sky),
+        }
+        sc.camera = view_camera(self.view, 48.0);
+        // Up Close halves the 2D zoom (0x5021f0).
+        if self.close_up {
+            sc.camera.zoom = (0.5, 0.5);
+        }
+        // The preview's one sample per pixel goes through the pixel's corner, and it is drawn by
+        // Bryce's adaptive renderer (gdb labprobe9.sh, labgrp3/). Preview error against real captures: sphere
+        // 0.00, cone 0.00, pyramid 0.00, torus 0.02, cylinder 0.09, group 0.14, oldcanyon terrain 0.14, cube 0.28.
+        sc.sample_corner = true;
+        sc.jitter_grid = false;
+        sc
+    }
+}
+
 /// A lab's stage in lines, as a drag in its preview shows it from the press to the release (0x502940;
 /// real/mu2 s8 to s12, na3 s29): on the view's plain grey, the light in the selection's red.
 /// REBORN_LAB_DRAGSHADED: the finished picture all the while.
-pub fn stage_wire(sc: &reborn_core::scene::Scene, w: usize, h: usize, light: bool) -> Image {
+pub fn stage_wire(sc: &reborn_core::scene::Scene, w: usize, h: usize, light: bool, sel: &[usize]) -> Image {
     let st = reborn_core::wire::WireStyle {
         paper: true,
         paper_bg: Some(std::sync::Arc::new(vec![[202, 202, 202, 255]; w * h])),
@@ -2465,7 +2545,7 @@ pub fn stage_wire(sc: &reborn_core::scene::Scene, w: usize, h: usize, light: boo
             o.xform = reborn_core::scene::Xform::from_world(Mat3::from_diagonal(Vec3::splat(2.0)), Vec3::ZERO);
         }
     }
-    Image { w, h, px: reborn_core::wire::draw_with(&sc, w, h, &st, &[], &[], &[]) }
+    Image { w, h, px: reborn_core::wire::draw_with(&sc, w, h, &st, sel, &[], &[]) }
 }
 
 /// Colour, alpha and bump thumbnails (44×44) of a slot, sampled over one unit of texture space.

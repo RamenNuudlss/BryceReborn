@@ -34,7 +34,18 @@ fn set_w14(pm: &Perm, q: [f64; 3]) {
 }
 const COMPS: [usize; 3] = [0x50, 0x160, 0x270];
 /// Octave accumulators implemented (and verified) in bnoise::accumulate.
-const ACC_OK: [u32; 12] = [0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12];
+const ACC_OK: [u32; 13] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+
+/// Can this colour mode, noise type and accumulator be evaluated exactly? All of the original's can
+/// (17 modes, 27 types, 13 accumulators). REBORN_TEX_APPROX: those ported last (modes 8, 11, 13, 15,
+/// 16, types 3 and 13, accumulator 8) are stood in for, as before.
+fn mode_ok(m: i32) -> bool {
+    (0..=16).contains(&m) && !(matches!(m, 8 | 11 | 13 | 15 | 16) && crate::envflag::flag("REBORN_TEX_APPROX"))
+}
+
+fn acc_ok(a: u32) -> bool {
+    ACC_OK.contains(&a) && !(a == 8 && crate::envflag::flag("REBORN_TEX_APPROX"))
+}
 
 /// Per-shading-point globals Bryce feeds into filters and blends (slope-, altitude- and
 /// orientation-like quantities; zero where unknown).
@@ -56,6 +67,9 @@ pub struct Filter {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ColourMap {
     pub mode: i32,
+    /// The colours' space: 0 for blue, green, red; 0x40 for saturation, lightness, hue in their place
+    /// (0x5a5600 compares the word with 0x40).
+    pub space: i32,
     /// Three colours as [b, g, r] bytes (Bryce's in-memory order).
     pub c: [[u8; 3]; 3],
 }
@@ -265,7 +279,7 @@ impl R<'_> {
         Filter { kind: self.i(o), n: self.i(o + 4), gain: self.f(o + 8), bias: self.f(o + 12) }
     }
     fn cmap(&self, o: usize) -> ColourMap {
-        ColourMap { mode: self.i(o), c: [self.col(o + 8), self.col(o + 0xc), self.col(o + 0x10)] }
+        ColourMap { mode: self.i(o), space: self.i(o + 4), c: [self.col(o + 8), self.col(o + 0xc), self.col(o + 0x10)] }
     }
 }
 
@@ -320,7 +334,7 @@ impl Texture {
             ncomp: ncomp as usize,
             outputs: r.i(4),
             blend: [r.i(8), r.i(0xc)],
-            ops: [r.i(0x400), r.i(0x404)],
+            ops: [r.i(0x404), r.i(0x408)],
             vsel: [r.i(0x40c), r.i(0x410)],
             sel: r.i(0x414),
             cops: [r.i(0x3fc), r.i(0x400)],
@@ -364,11 +378,11 @@ impl Texture {
     pub fn supported(&self) -> bool {
         self.comps[..self.ncomp].iter().all(|c| {
             supported(c.ntype)
-                && ACC_OK.contains(&c.acc)
-                && (c.turb == 0.0 || c.t_type == 0 || (supported(c.t_type) && ACC_OK.contains(&c.t_acc)))
-                && (c.colour.mode == 0 || !c.has_colour || matches!(c.colour.mode, 1 | 2 | 3 | 4 | 5 | 6 | 7 | 9 | 10 | 12 | 14))
+                && acc_ok(c.acc)
+                && (c.turb == 0.0 || c.t_type == 0 || (supported(c.t_type) && acc_ok(c.t_acc)))
+                && (!c.has_colour || mode_ok(c.colour.mode))
         }) && (!crate::envflag::flag("REBORN_NOBLEND14") || self.blend.iter().take(self.ncomp.saturating_sub(1)).all(|&b| b != 14))
-            && (matches!(self.colour.mode, 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 9 | 10 | 12 | 14) || (!(0..=16).contains(&self.colour.mode) && !crate::envflag::flag("REBORN_RAWCMODE")))
+            && (mode_ok(self.colour.mode) || (!(0..=16).contains(&self.colour.mode) && !crate::envflag::flag("REBORN_RAWCMODE")))
     }
 
     /// A stand-in for a texture with parts the renderer can't evaluate exactly: unknown noise
@@ -382,13 +396,13 @@ impl Texture {
             if !supported(c.ntype) {
                 c.ntype = 12;
             }
-            if !ACC_OK.contains(&c.acc) {
+            if !acc_ok(c.acc) {
                 c.acc = 0;
             }
-            if c.turb != 0.0 && c.t_type != 0 && !(supported(c.t_type) && ACC_OK.contains(&c.t_acc)) {
+            if c.turb != 0.0 && c.t_type != 0 && !(supported(c.t_type) && acc_ok(c.t_acc)) {
                 c.turb = 0.0;
             }
-            if c.has_colour && c.colour.mode != 0 && !matches!(c.colour.mode, 1 | 2 | 3 | 4 | 5 | 6 | 7 | 9 | 10 | 12 | 14) {
+            if c.has_colour && !mode_ok(c.colour.mode) {
                 c.colour.mode = 6;
             }
         }
@@ -397,7 +411,7 @@ impl Texture {
                 *b = 0;
             }
         }
-        if !matches!(t.colour.mode, 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 9 | 10 | 12 | 14) {
+        if !mode_ok(t.colour.mode) {
             t.colour.mode = 6;
         }
         t
@@ -422,6 +436,70 @@ impl Texture {
 
     fn comp_value(&self, c: &Component, pm: &Perm, p: [f64; 3], g: &Globals) -> f64 {
         self.comp_value_q(c, pm, p, g).0
+    }
+
+    /// How the components go together, worked out anew from their outputs and blend modes after an
+    /// edit (0x5a5600 with 0x5b0a00): per blend what becomes of the colours, the bumps and the
+    /// values (0 mixed by the old way or not at all, 1 both, 6 the later, 7 the earlier), and which
+    /// outputs the whole has. The file holds these words too (0x3fc to 0x41c).
+    pub fn settle(&mut self) {
+        let mut all = self.comps[0].flags;
+        for k in 1..self.ncomp.min(self.comps.len()) {
+            let (a, b, mode) = (all, self.comps[k].flags, self.blend[k - 1]);
+            let (any, both) = (a | b, a & b);
+            let mut c = 0;
+            if any & 2 != 0 {
+                c = match (a, b) {
+                    (2, 1) => 3,
+                    (2, 4 | 5) => 5,
+                    (1 | 5, 2) => 2,
+                    (4, 2) => 4,
+                    _ => 0,
+                };
+                if mode == 0 {
+                    if a & 2 != 0 && both & 2 == 0 {
+                        c = 7;
+                    }
+                    if b & 2 != 0 {
+                        c = 6;
+                    }
+                }
+                if a & 2 == 0 && b & 2 != 0 {
+                    c = 6;
+                }
+                if both & 2 != 0 {
+                    c = 1;
+                }
+            }
+            let mut n = 0;
+            if any & 4 != 0 {
+                if a & 4 == 0 {
+                    n = 6;
+                }
+                if matches!((a, b), (1 | 3, 4)) {
+                    n = 2;
+                }
+                if a == 4 && matches!(b, 1 | 3) {
+                    n = 3;
+                }
+                if matches!(mode, 0 | 1) && b & 4 != 0 {
+                    n = 6;
+                }
+                if both & 4 != 0 {
+                    n = 1;
+                }
+            }
+            let v = match (any & 1, both & 1, b & 1) {
+                (0, ..) => 0,
+                (_, 1, _) => 1,
+                (.., 1) => 6,
+                _ => 7,
+            };
+            (self.cops[k - 1], self.ops[k - 1], self.vsel[k - 1]) = (c, n, v);
+            all = any;
+        }
+        self.sel = all;
+        self.gturb_fresh = self.comps[..self.ncomp.min(self.comps.len())].iter().any(|c| c.bump_on) && !crate::envflag::flag("REBORN_GTURBHALVED");
     }
 
     /// Component value and the point buffer as the accumulator leaves it (used by colour mode 7).
@@ -556,6 +634,8 @@ impl Texture {
             turbulence_with(&mut p, gt, pm, self.gturb_fresh);
         }
         let mut col = self.stored_colour;
+        // REBORN_TEX_NOSPACE: every colour taken as blue, green, red, as before.
+        let spaced = !crate::envflag::flag("REBORN_TEX_NOSPACE");
         let a = &self.comps[0];
         let (mut v, qa) = self.comp_value_q(a, pm, p, g);
         if self.blend.contains(&14) {
@@ -572,6 +652,15 @@ impl Texture {
             // colour becomes the later component's colour map at its value. Other ops: open.
             let cop = self.cops[k - 1];
             let bmode = self.blend[k - 1];
+            // Parts whose colours are in different spaces: the colour so far goes to the later
+            // part's before the two are blended (0x5a7400, 0x5a74da, 0x5a75fb).
+            let spaces = (self.comps[k - 1].colour.space, self.comps[k].colour.space);
+            let turn = |c: [u8; 3]| match spaces {
+                _ if spaces.0 == spaces.1 || !spaced => c,
+                (_, 0) => hls_to_rgb(c),
+                _ => rgb_to_hls(c),
+            };
+            let grey = |v: f64| [(v * 255.0).trunc().clamp(0.0, 255.0) as u8; 3];
             if !crate::envflag::flag("REBORN_NOCOPS") {
                 if cop == 6 || (cop == 1 && bmode == 1) {
                     let mut m = self.comps[k].colour;
@@ -583,7 +672,19 @@ impl Texture {
                     if let Some(c) = lookup(&m, vb, pm, qb, qa, g) {
                         col = c;
                     }
+                } else if matches!(cop, 2 | 3) && spaced {
+                    // Only one of the two has a colour: the other joins in with its value as a grey,
+                    // the earlier part's in 2 (0x5a7478), the later's in 3 (0x5a759e), which takes
+                    // over as the value too ("CmpStone", real/txc s26).
+                    let (a, b) = if cop == 2 {
+                        (grey(v), lookup(&self.comps[k].colour, vb, pm, qa, qa, g).unwrap_or(col))
+                    } else {
+                        v = vb;
+                        (col, grey(vb))
+                    };
+                    col = cblend(bmode, turn(a), b, v, vb, g);
                 } else if cop == 1 {
+                    col = turn(col);
                     // Op 1, other modes: the later component's colour (its own map), then the colour
                     // blend of the two by the blend mode on the components' own values.
                     // The map's point buffer (mode 7's jitter) is still component A's here: Bryce's evaluator
@@ -640,8 +741,75 @@ impl Texture {
             }
             _ => col = tail(col, v),
         }
+        if spaced && self.outputs & 2 != 0 {
+            match self.space_turn() {
+                1 => col = rgb_to_hls(col),
+                2 => col = hls_to_rgb(col),
+                _ => {}
+            }
+        }
         (v, col)
     }
+
+    /// The conversion the finished colour goes through (memory word 0x41c, set at 0x5a5686..0x5a57c2
+    /// whenever a texture is prepared, used at 0x5a82ec and 0x5a83a8): 2 to red, green, blue ("Geographic",
+    /// real/txb s22), 1 the other way.
+    pub fn space_turn(&self) -> i32 {
+        let whole = self.colour.space;
+        let mut turn = 0;
+        for k in if self.ncomp == 1 { 0..1 } else { 1..self.ncomp } {
+            let c = &self.comps[k].colour;
+            if c.mode != 0 && c.space != whole {
+                turn = if whole == 0x40 { 1 } else { 2 };
+            } else if whole == 0x40 {
+                turn = 2;
+            }
+        }
+        turn
+    }
+}
+
+/// Bryce's 0x5a4120 with 0x5cbd60: [saturation, lightness, hue] to [b, g, r], a byte each.
+fn hls_to_rgb(c: [u8; 3]) -> [u8; 3] {
+    let [s, l, h] = c.map(|b| (b as f64 / 255.0) as f32 as f64);
+    let m2 = (if l <= 0.5 { (s + 1.0) * l } else { l + s - l * s }) as f32 as f64;
+    if !(m2 > 0.0) {
+        return [0; 3];
+    }
+    let m1 = l + l - m2;
+    let h = h * 6.0;
+    let part = h.trunc();
+    let step = (m2 - m1) / m2 * (h - part) * m2;
+    let (up, down) = (m1 + step, m2 - step);
+    // A hue of 255 (part 6) writes nothing in the original (0x5cbe84): red here, where it would go on.
+    let (r, g, b) = match part as i32 {
+        1 => (down, m2, m1),
+        2 => (m1, m2, up),
+        3 => (m1, down, m2),
+        4 => (up, m1, m2),
+        5 => (m2, m1, down),
+        _ => (m2, up, m1),
+    };
+    [b, g, r].map(|v| ((v as f32 as f64) * 255.0 + 0.5) as u8)
+}
+
+/// Bryce's 0x5a4060 with 0x5cbb40: [b, g, r] to [saturation, lightness, hue], a byte each.
+fn rgb_to_hls(c: [u8; 3]) -> [u8; 3] {
+    let [b, g, r] = c.map(|b| (b as f64 / 255.0) as f32 as f64);
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+    let l = (max + min) * 0.5;
+    let d = max - min;
+    if !(d > 0.0) {
+        return [0, (l * 255.0 + 0.5) as u8, 0];
+    }
+    let s = d / if l <= 0.5 { max + min } else { 2.0 - max - min };
+    let (r2, g2, b2) = ((max - r) / d, (max - g) / d, (max - b) / d);
+    let h = match () {
+        _ if r == max => if g == min { 5.0 + b2 } else { 1.0 - g2 },
+        _ if g == max => if b == min { 1.0 + r2 } else { 3.0 - b2 },
+        _ => if r == min { 3.0 + g2 } else { 5.0 - r2 },
+    } / 6.0;
+    [s, l, h].map(|v| ((v as f32 as f64) * 255.0 + 0.5) as u8)
 }
 
 pub fn turbulence(p: &mut [f64; 3], c: &Component, pm: &Perm) {
@@ -895,6 +1063,45 @@ fn lookup(m: &ColourMap, t: f64, pm: &Perm, q: [f64; 3], q0: [f64; 3], g: &Globa
             c[(3 - m.mode) as usize] = trunc_i(t * 255.0) as u8;
             Some(c)
         }
+        8 if mode_ok(8) => {
+            // Bryce 0x5a4e6d: below 0.2 a sea getting lighter (r 16t, g 16 + 64t, b 64 + 92t for t = 5
+            // times the value); above, white where the value and 0.4 of noise type 9 outweigh the slope
+            // (g358), else the mode-6 gradient of the value.
+            if t < 0.2 {
+                let s = t * 5.0;
+                return Some([trunc_i(64.0 - s * -92.0) as u8, trunc_i(16.0 - s * -64.0) as u8, trunc_i(s * 16.0) as u8]);
+            }
+            let n = noise(pm, 9, q0[0], q0[2], q0[1], 2);
+            if ((t - 0.2) * 1.25 - n * -0.4) - -0.85 - g.g358 > 0.96 {
+                Some([255, 255, 255])
+            } else {
+                Some(grad(&m.c, t, false))
+            }
+        }
+        // Bryce 0x5a5119: each channel of the first colour as the frequency of a sine of the value.
+        11 if mode_ok(11) => Some(m.c[0].map(|c| trunc_i(((((c >> 1) as f64) * t).sin() - -1.0) * 127.0) as u8)),
+        13 if mode_ok(13) => {
+            // Bryce 0x5a52d5: white on high flat ground, sand (r 224, g 224, b 64) at and under the
+            // ground, a strip of (255, 224, 127) just above it where it is flat, else the mode-4 gradient.
+            // The height is g500 with some noise type 9 in it, the slope g358.
+            let n = noise(pm, 9, q0[0], q0[2], q0[1], 2);
+            let s = g.g500 - n * -0.1;
+            if (g.g500 - n * -0.4) - g.g358 > 0.95 {
+                Some([255, 255, 255])
+            } else if !(s > 0.0) {
+                Some([0x40, 0xe0, 0xe0])
+            } else if s < 0.08 && g.g358 < 0.12 {
+                Some([0x7f, 0xe0, 0xff])
+            } else {
+                Some(grad(&m.c, t, true))
+            }
+        }
+        // Bryce 0x5a5497 and 0x5a549f: the smooth gradient at the value times twice the slope (15) or
+        // the levelness (16) less a quarter.
+        15 | 16 if mode_ok(m.mode) => {
+            let x = if m.mode == 15 { g.g358 } else { g.g388 };
+            Some(grad(&m.c, ((x + x - 0.25) * t).clamp(0.0, 1.0), true))
+        }
         12 => {
             // Bryce 0x5a51a8: the mode-7 gradient with per-channel sine ripples (r 4π, g 6π, b 8π).
             let c = grad(&m.c, t, false);
@@ -915,6 +1122,11 @@ fn lookup(m: &ColourMap, t: f64, pm: &Perm, q: [f64; 3], q0: [f64; 3], g: &Globa
                 Some(grad(&m.c, t, true))
             }
         }
+        // Mode 0 hands back the colour it was given (entry 0 of the table at 0x5a55bc is the routine's
+        // end 0x5a55a9), and all nine callers give the map's first colour (0x5a81db, 0x5a7e8c, ...):
+        // "Waves9" of the Basic textures is (0, 85, 222) in the library (real/tx9 s32, ta2 s22).
+        // REBORN_CMODE0_STORED: the colour word stored in the texture (0x380), as before.
+        0 if !crate::envflag::flag("REBORN_CMODE0_STORED") => Some(m.c[0]),
         _ => None,
     }
 }
@@ -1024,9 +1236,24 @@ pub fn write_diff(old: &Texture, new: &Texture, rec: &mut [u8], le: bool) {
             put(8 + 4 * k, new.blend[k] as u32);
         }
     }
+    let combined = |t: &Texture| [t.cops[0], t.cops[1], t.ops[0], t.ops[1], t.vsel[0], t.vsel[1], t.sel];
+    for (k, (a, b)) in combined(old).into_iter().zip(combined(new)).enumerate() {
+        if a != b {
+            put(0x3fc + 4 * k, b as u32);
+        }
+    }
+    if old.gturb_fresh != new.gturb_fresh {
+        put(0x41c, if new.gturb_fresh { 4 } else { 0 });
+    }
+    if old.space_turn() != new.space_turn() {
+        put(0x418, new.space_turn() as u32);
+    }
     let cmap = |put: &mut dyn FnMut(usize, u32), o: usize, a: &ColourMap, b: &ColourMap| {
         if a.mode != b.mode {
             put(o, b.mode as u32);
+        }
+        if a.space != b.space {
+            put(o + 4, b.space as u32);
         }
         for j in 0..3 {
             if a.c[j] != b.c[j] {

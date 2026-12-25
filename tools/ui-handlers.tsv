@@ -8,7 +8,7 @@ createpalette	(sphere|ellipsoid|squashed sphere|torus|tuboid|cylinder|squashed c
 createpalette	(radial light|spotlight|square spotlight)	creates the light with its beam shape	script: create:spotlight
 editpalette	(resize|rotate|reposition)	drag scales / rotates / moves the selection	script: resize|rotate|reposition:dx,dy
 editpalette	align	aligns the selection on the chosen axis	script: align:x,center
-editpalette	align options	align popup	script: align:x,center
+editpalette	align options	menu: Snap To Grid, Together, To World Center, To Ground, To Land (snap)	real/al1 al3 al4 al5
 editpalette	randomize	randomizes size/rotation/position of the selection	script: randomize
 skyfogpalette	(sky mode|fog height & intensity|haze intensity|cloud height|cloud cover|sun light control)	drag changes the sky setting (sky.rs SKY_CONTROLS)	script: sky:<name>,dx/dy
 timepalette	play	plays the animation in real time	manual (headless: time:t)
@@ -184,9 +184,9 @@ materialcomposer	tray name popup	choose a texture for the tray: saved presets an
 materialcomposer	tray map popup	texture mapping: object space, world space, parametric, world top	script: labmenu:map,0,1
 materialcomposer	down arrow	preview shape: sphere, cube, flat	script: labmenu:preview,0,1
 materialcomposer	right arrow	reset the material, or remove its textures	script: labmenu:material,0,1
-edit3dtexture	ok|cancel	apply the quick edit to the tray / drop	script: labtray:0,edit;qtclick:ok
-edit3dtexture	save (ok|cancel|text edit)	Save sub-dialog: name the texture preset (Bryce Reborn/Textures/<name>.htx)	script: qtclick:texture name;qttype:My Rock
-edit3dtexture	replace (ok|cancel|info text [12])	Replace sub-dialog when the name exists: replace it, or back to naming	script: qtclick:texture name;qttype:My Rock (twice)
+edit3dtexture	ok|cancel	the original has this window but no code that opens it (its table 0x623770 is never read); nor do we	evidence: no reference to 0x623770..0x62379c in the program
+edit3dtexture	save (ok|cancel|text edit)	the original has this window but no code that opens it (its table 0x623770 is never read); nor do we	evidence: no reference to 0x623770..0x62379c in the program
+edit3dtexture	replace (ok|cancel|info text [12])	the original has this window but no code that opens it (its table 0x623770 is never read); nor do we	evidence: no reference to 0x623770..0x62379c in the program
 picttextures	ok|cancel	put the result on the selection as a picture texture / drop	script: pict2d;peclick:ok
 picttextures	(pict|alpha|total) load	load a picture / alpha / result (BMP, PNG)	script: peload:pict,<file>
 picttextures	(pict|alpha|total) copy|(pict|alpha|total) paste	copy and paste between the three	script: peclick:pict copy

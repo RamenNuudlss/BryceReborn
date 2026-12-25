@@ -3,9 +3,7 @@
 
 use super::*;
 use crate::lightlab::{Ask, Gel, LightLab};
-use reborn_core::br3write::Writer;
 use reborn_core::lightsave;
-use reborn_core::matrec::Tex;
 
 impl App {
     /// Edit Lights on light `k`, with a file that has it: the one open, or for a new light the one

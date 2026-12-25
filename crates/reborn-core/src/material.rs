@@ -38,6 +38,8 @@ pub struct TexSpace {
 }
 
 thread_local! {
+    /// The length of the ray whose hit is being bumped (ctx +0x58).
+    pub static BUMP_DIST: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
     /// The hit normal the mapping routine sees (hit+0x30), set by the tracer before a material is evaluated.
     pub static MAP_NORMAL: std::cell::Cell<Vec3> = const { std::cell::Cell::new(Vec3::Y) };
     /// The last exact bump's offset (the vector subtracted from the normal before normalising) in
@@ -363,6 +365,15 @@ pub struct Bump {
     pub cube_local: Option<glam::Mat3>,
     /// Mix slots A and B whose texture carries no bump vector (see the importer's bump_shared).
     pub mix_off: [bool; 2],
+    /// Distance Blur (material flag 0x10): the bump times e^(-this * the ray's length), 0x561740:
+    /// the first slot's texture's x scale times 0.00016, for a picture times 0.0004. 0: off.
+    pub fade: f32,
+}
+
+impl Bump {
+    fn amount_at(&self) -> f32 {
+        if self.fade == 0.0 { self.amount } else { self.amount * (-(self.fade * BUMP_DIST.with(|c| c.get())).max(0.0)).exp() }
+    }
 }
 
 #[derive(Clone)]
@@ -655,6 +666,8 @@ pub struct VolExact {
     pub additive: bool,
     /// Material flag 0x400: light-scattering volume (march 0x5e9f20, visible light beams).
     pub beam: bool,
+    /// Material flag 0x200, Full Shading (march 0x5e8610): each sample is lit like a surface.
+    pub full: bool,
     /// Scale from our object-local frame to Bryce's memory-local march units beyond the usual ×2
     /// (1 for ordinary objects; cone lights' extended beam cones are built scaled up).
     pub unit: f32,
@@ -680,6 +693,19 @@ pub fn globals(n: Vec3, tp: [f64; 3]) -> crate::btexture::Globals {
 }
 
 impl Material {
+    /// The material of a Full Shading volume as its light loop sees it: nothing of what lies behind,
+    /// no bump (0x5e9baf..0x5e9bfc clear transparency, reflection and bump, and set the index to 1).
+    pub fn lit_only(&self) -> Material {
+        let mut m = self.clone();
+        (m.transparency, m.reflection, m.min_reflect, m.ior, m.ior_raw) = (0.0, 0.0, 0.0, 1.0, 1.0);
+        (m.trans_tex, m.trans_pict, m.refl_val, m.bump, m.volume, m.later) = (None, None, None, None, None, None);
+        m.val_picts[3] = None;
+        m.fresnel = false;
+        m.interior = Vec3::ONE;
+        m.bflags &= !0x270f;
+        m
+    }
+
     /// The next key's material and its weight for channel `ch`, when that one is on the way.
     fn next(&self, ch: usize) -> Option<(&Material, f32)> {
         self.later.as_deref().filter(|l| l.w[ch] > 0.0).map(|l| (&l.m, l.w[ch]))
@@ -1057,7 +1083,7 @@ impl Material {
             transparency: 0.0,
             ior: 1.33,
             fresnel: true,
-            bump: Some(Bump { amount: 0.05, scale: 6.0, tex: None, exact: false, mix: None, cube_local: None, mix_off: [false; 2] }),
+            bump: Some(Bump { amount: 0.05, scale: 6.0, tex: None, exact: false, mix: None, cube_local: None, mix_off: [false; 2], fade: 0.0 }),
             min_reflect: 0.35,
             ..Self::base(Texture::Solid(Vec3::new(0.02, 0.10, 0.16)))
         }
@@ -1069,7 +1095,7 @@ impl Material {
 
     pub fn mountain(min_y: f32, max_y: f32) -> Self {
         Material {
-            bump: Some(Bump { amount: 0.25, scale: 3.0, tex: None, exact: false, mix: None, cube_local: None, mix_off: [false; 2] }),
+            bump: Some(Bump { amount: 0.25, scale: 3.0, tex: None, exact: false, mix: None, cube_local: None, mix_off: [false; 2], fade: 0.0 }),
             ..Self::base(Texture::Altitude {
                 stops: vec![
                     (0.00, Vec3::new(0.62, 0.55, 0.40)),
@@ -1196,7 +1222,7 @@ impl Material {
             None => 1.0,
         };
         if let (true, Some(mx)) = (b.exact, &b.mix) {
-            let r = (n - mx.bump_off(p, n, b.mix_off) * b.amount * sgn).normalize_or_zero();
+            let r = (n - mx.bump_off(p, n, b.mix_off) * b.amount_at() * sgn).normalize_or_zero();
             if crate::envflag::flag("REBORN_BUMPDEBUG") {
                 eprintln!("bump mixed p {p:?} n {n:?} sgn {sgn} -> {r:?}");
             }
@@ -1242,8 +1268,8 @@ impl Material {
             if crate::envflag::flag("REBORN_BUMPDEBUG") {
                 eprintln!("bump vec {g:.6} tp {:?} p {:?} P64 {:?}", space.apply(p), p, P64.with(|c| c.get()));
             }
-            BUMP64.with(|c| c.set(Some(if plain { g64 } else { g.as_dvec3() } * (b.amount * sgn) as f64)));
-            return (n - g * b.amount * sgn).normalize_or_zero();
+            BUMP64.with(|c| c.set(Some(if plain { g64 } else { g.as_dvec3() } * (b.amount_at() * sgn) as f64)));
+            return (n - g * b.amount_at() * sgn).normalize_or_zero();
         }
         if let Some((tex, perm, space)) = &b.tex {
             let g0 = crate::btexture::Globals::default();
@@ -1252,7 +1278,7 @@ impl Material {
             let base = v(p);
             let g = Vec3::new(v(p + Vec3::X * e) - base, v(p + Vec3::Y * e) - base, v(p + Vec3::Z * e) - base) / e;
             let g_t = g - n * g.dot(n);
-            return (n - g_t * b.amount).normalize_or_zero();
+            return (n - g_t * b.amount_at()).normalize_or_zero();
         }
         let e = 0.01 * b.scale;
         let q = p / b.scale;
@@ -1264,6 +1290,6 @@ impl Material {
             f(q + Vec3::Z * e / b.scale) - base,
         ) / e;
         let g_t = g - n * g.dot(n);
-        (n - g_t * b.amount).normalize()
+        (n - g_t * b.amount_at()).normalize()
     }
 }

@@ -8,6 +8,11 @@ use glam::{Vec2, Vec3};
 
 const NONE: u32 = u32::MAX;
 
+/// A coordinate; one that is no number ("nan", 1e99) counts 0, or the whole mesh would have no place.
+fn number(s: &str) -> Option<f32> {
+    s.parse::<f32>().ok().map(|v| if v.is_finite() { v } else { 0.0 })
+}
+
 /// Parse a Wavefront OBJ: v / vn / vt and f (polygons are fanned into triangles).
 pub fn parse_obj(text: &str) -> Result<MeshShape, String> {
     let (mut v, mut n, mut t, mut tris) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -18,7 +23,7 @@ pub fn parse_obj(text: &str) -> Result<MeshShape, String> {
     };
     for line in text.lines() {
         let mut it = line.split_whitespace();
-        let nums = |it: std::str::SplitWhitespace| it.filter_map(|x| x.parse::<f32>().ok()).collect::<Vec<_>>();
+        let nums = |it: std::str::SplitWhitespace| it.filter_map(number).collect::<Vec<_>>();
         match it.next() {
             Some("v") => {
                 let p = nums(it);
@@ -73,7 +78,7 @@ pub fn parse_dxf(text: &str) -> Result<MeshShape, String> {
             let mut c = [[0f32; 3]; 4];
             let mut j = i + 2;
             while j + 1 < lines.len() && lines[j] != "0" {
-                if let (Ok(code), Ok(val)) = (lines[j].parse::<u32>(), lines[j + 1].parse::<f32>()) {
+                if let (Ok(code), Ok(val)) = (lines[j].parse::<u32>(), number(lines[j + 1]).ok_or(())) {
                     if (10..=13).contains(&code) {
                         c[(code - 10) as usize][0] = val;
                     } else if (20..=23).contains(&code) {
@@ -147,6 +152,10 @@ pub fn decode_bmp(d: &[u8]) -> Option<Image> {
     let w = w as usize;
     let stride = (w * bpp).div_ceil(32) * 4;
     let pal = 14 + hsize;
+    // As large as its header says, or nothing: a damaged one could ask for any amount of memory.
+    if !matches!(bpp, 8 | 24 | 32) || h.checked_mul(stride).and_then(|n| n.checked_add(off)).is_none_or(|n| n > d.len() + 3) {
+        return None;
+    }
     let mut px = vec![[0u8, 0, 0, 255]; w * h];
     for y in 0..h {
         let row = off + (if top_down { y } else { h - 1 - y }) * stride;
@@ -197,5 +206,15 @@ mod tests {
         b.extend_from_slice(&[10, 20, 30, 0]);
         let i = decode_bmp(&b).unwrap();
         assert_eq!(i.px[0], [30, 20, 10, 255]);
+        // A width of 64 K in the header with one pixel behind it.
+        (b[20], b[24]) = (1, 1);
+        assert!(decode_bmp(&b).is_none());
+    }
+
+    #[test]
+    fn mesh_with_no_numbers() {
+        let m = parse_obj("v nan 0 0\nv 4 inf 0\nv 4 2 1e99\nf 1 2 3\nf 7 8 9\nf 0 1 2\n").unwrap();
+        assert!(m.tris.len() == 1 && m.verts.iter().all(|v| v.is_finite()));
+        assert!(parse_obj("v 1 2 3\nf").is_err() && parse_dxf("0\n3DFACE\n10").is_ok());
     }
 }

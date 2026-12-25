@@ -23,6 +23,8 @@ pub struct Sky {
     pub sun_rec_a: Vec3,
     /// Fog density as stored (sky record 484), before the renderer's own scaling.
     pub fog_density_raw: f32,
+    /// Volumetric World's density (sky record 832), used with sky flag 0x800000 or 0x1000000.
+    pub air_density: f32,
     pub sun_rec_b: Vec3,
     /// 0..1, how much of the sky the cloud layer covers.
     pub cloud_cover: f32,
@@ -362,6 +364,10 @@ pub struct ExactClouds {
     /// Sky record 344 / 352 (memory +0x510 / +0x518): the cloud shadows' octave mix and its
     /// noise y coordinate.
     pub oct: (f64, f64),
+    /// Link Clouds to View (sky flag 0x80000): the camera's x and z, else 0. The set-up takes them off
+    /// both layers' offsets (0x58ffa6..0x58fff4: wind − eye, wind / 2 − eye), so the camera always sees
+    /// the same clouds. REBORN_NOCLOUDLINK leaves them where they are.
+    pub eye: (f64, f64),
 }
 
 impl std::fmt::Debug for ExactClouds {
@@ -411,8 +417,8 @@ impl ExactClouds {
             if let Some(tex) = &self.high {
                 let h = self.level + 24.414_062_5;
                 let t = (h - o.y) / dd.y;
-                let x = (t * dd.x + o.x + self.wind.0 * 0.5) * sc;
-                let z = (t * dd.z + o.z + self.wind.1 * 0.5) * sc;
+                let x = (t * dd.x + o.x + self.wind.0 * 0.5 - self.eye.0) * sc;
+                let z = (t * dd.z + o.z + self.wind.1 * 0.5 - self.eye.1) * sc;
                 let (v, _) = tex.eval(&self.perm, [x + 0.5 * z, z, h], &g);
                 let k = (self.cover + 0.5 * (2.0 * v - 1.0) * self.amp) * self.octave(x, z, 40.0, 0.008);
                 t_factor *= (1.0 - k.clamp(0.0, 1.0)) * dd.y;
@@ -422,8 +428,8 @@ impl ExactClouds {
             if let Some(tex) = &self.low {
                 let h = self.level;
                 let t = (h - o.y) / dd.y;
-                let x = (t * dd.x + o.x + self.wind.0) * sc;
-                let z = (t * dd.z + o.z + self.wind.1) * sc;
+                let x = (t * dd.x + o.x + self.wind.0 - self.eye.0) * sc;
+                let z = (t * dd.z + o.z + self.wind.1 - self.eye.1) * sc;
                 let (v, _) = tex.eval(&self.perm, [x + 360.3, z + 360.3, h], &g);
                 let k = (self.cover + (2.0 * v - 1.0) * self.amp) * self.octave(x, z, 20.0, 0.005);
                 t_factor *= (1.0 - k.clamp(0.0, 1.0)) * dd.y;
@@ -473,8 +479,8 @@ impl ExactClouds {
             if let Some(tex) = &self.high {
                 let h = self.level + 24.414_062_5;
                 let t = (h - o.y) / dd.y;
-                let x = (t * dd.x + o.x + self.wind.0 * 0.5) * sc;
-                let z = (t * dd.z + o.z + self.wind.1 * 0.5) * sc;
+                let x = (t * dd.x + o.x + self.wind.0 * 0.5 - self.eye.0) * sc;
+                let z = (t * dd.z + o.z + self.wind.1 * 0.5 - self.eye.1) * sc;
                 let (v, _) = tex.eval(&self.perm, [x + 0.5 * z, z, h3_high], &g);
                 let k = ((self.cover + 0.5 * (2.0 * v - 1.0) * self.amp) * self.octave(x, z, 40.0, 0.008)).clamp(0.0, 1.0) as f32;
                 let cc = c538.lerp(horizon, w * w);
@@ -486,8 +492,8 @@ impl ExactClouds {
             if let Some(tex) = &self.low {
                 let h = self.level;
                 let t = (h - o.y) / dd.y;
-                let x = (t * dd.x + o.x + self.wind.0) * sc;
-                let z = (t * dd.z + o.z + self.wind.1) * sc;
+                let x = (t * dd.x + o.x + self.wind.0 - self.eye.0) * sc;
+                let z = (t * dd.z + o.z + self.wind.1 - self.eye.1) * sc;
                 let (v1, _) = tex.eval(&self.perm, [x + 360.3, z + 360.3, h3_low], &g);
                 let k = ((self.cover + (2.0 * v1 - 1.0) * self.amp) * self.octave(x, z, 20.0, 0.005)) as f32;
                 kl_out = Some(k);
@@ -542,6 +548,11 @@ pub struct BryceDome {
     pub stars: (u32, u32, u32),
     /// Haze/fog sun-tint mix and gain (record 0x2d8 / 0x2e0 = memory +0x428 / +0x430).
     pub tint_k: (f32, f32),
+    /// The moon's phase (record 680..704, memory +0x3f8..+0x410): angle, earthshine, tilt, hardness.
+    pub phase: [f32; 4],
+    /// The rainbow (record 768..824, memory +0x450..+0x488): distance, intensity, the two bows'
+    /// relative widths, the fade at the lower edge, the lower and the upper edge's height.
+    pub bow: [f32; 7],
 }
 
 fn hls(h: f32, l: f32, s: f32) -> Vec3 {
@@ -600,6 +611,8 @@ pub struct ExactDome {
     fog_color: Vec3,
     stars: Option<std::sync::Arc<crate::stars::StarField>>,
     tint_k: (f32, f32),
+    phase: [f32; 4],
+    bow: [f32; 7],
     /// The moon picture (flag 0x20000), read from the user's install.
     moon: Option<std::sync::Arc<crate::picture::Image>>,
 }
@@ -703,6 +716,81 @@ impl ExactDome {
         col
     }
 
+    /// The rainbow in the sky: the dome calls 0x594620, whose tail draws it, only with the haze on
+    /// (0x59407b..0x5940b9).
+    pub fn rainbow_behind(&self, col: Vec3, o: Vec3, d: Vec3) -> Vec3 {
+        if self.flags & 0x80 == 0 || self.flags & 0xc00 != 0 {
+            return col;
+        }
+        self.rainbow(col, o, d, f32::INFINITY)
+    }
+
+    /// The rainbow (sky flag 0x4000), the tail of 0x594620 (0x594f1b..0x59576e; docs/re-notes/haze.md
+    /// §4): two rings on a plane square to the sunlight, 42 and 51 degrees round the point opposite the
+    /// sun, drawn over what the ray sees farther off than
+    /// they are (`far`: real duck with a bow, real/vb1, hides it behind the skull). It stands off the ray's
+    /// own start (ctx +0), unlike the haze.
+    /// REBORN_NORAINBOW leaves it out, as before.
+    pub fn rainbow(&self, col: Vec3, o: Vec3, d: Vec3, far: f32) -> Vec3 {
+        let f = self.flags;
+        if f & 0x4000 == 0 || self.sun.y < 0.0 || crate::envflag::flag("REBORN_NORAINBOW") {
+            return col;
+        }
+        let [dist, amount, w1, w2, fade, lo, up] = self.bow.map(|v| v as f64);
+        // The upper edge: a height of its own, or the low or the high cloud layer's.
+        let (mut up, mut up_on) = (up, false);
+        if f & 0x2000_0000 != 0 {
+            if f & 0x20 != 0 {
+                (up, up_on) = (self.scale as f64 + 24.4141, true);
+            }
+            if f & 0x40 != 0 {
+                (up, up_on) = (self.scale as f64, true);
+            }
+        }
+        let half = (up - lo).abs() * 0.5;
+        let (o, d, n) = (o.as_dvec3(), d.as_dvec3(), -self.sun.as_dvec3());
+        let p = o + n * dist;
+        let dn = d.dot(n);
+        if dn.abs() <= 1e-7 {
+            return col;
+        }
+        let s = (p - o).dot(n) / dn;
+        if s <= 0.0 || s >= far as f64 {
+            return col;
+        }
+        let q = o + d * s;
+        if (f & 0x1000_0000 != 0 && q.y < lo) || (up_on && q.y > up) {
+            return col;
+        }
+        let r = (q - p).length();
+        let (r1, r2) = (dist * 0.900_404_044_297, dist * 1.234_897_156_535);
+        let (w1, w2) = (dist * w1, dist * w2);
+        let (h, mut k) = if (r - r1).abs() < w1 * 0.5 {
+            let mut h = (1.0 - (r - (r1 - w1 * 0.5)) / w1) * 0.7;
+            if h < 0.5 {
+                h = (2.0 * h).powi(2) * 0.5;
+            }
+            let k = if h < 0.35 { 1.0 - (-8.0 * h * 2.857_142_857_142_857).exp() } else { 1.0 - (h - 0.35) * 2.857_142_857_142_857 };
+            (h, k * amount)
+        } else if f & 0x800_0000 != 0 && (r - r2).abs() < w2 * 0.5 {
+            let h = (r - (r2 - w2 * 0.5)) / w2 * 0.7;
+            (h, amount / 3.0 * (1.0 - (h - 0.35).abs() * 2.857_142_857_142_857))
+        } else {
+            return col;
+        };
+        let mut rgb = hls(h as f32, 0.7, 0.8);
+        if f & 0x400_0000 != 0 {
+            rgb *= self.a * (287.0 / 255.0);
+        }
+        if fade > 1e-7 {
+            k *= ((q.y - lo).abs() / fade).min(1.0);
+        }
+        if half > 1e-7 {
+            k *= ((q.y - up).abs() / half).min(1.0);
+        }
+        col + (rgb - col) * k as f32
+    }
+
     pub fn new(b: &BryceDome, sun: Vec3, haze_color: Vec3, sun_a: Vec3, sun_b: Vec3, fog: (f32, f32, Vec3)) -> Self {
         let f = b.flags;
         let y = sun.y.clamp(-1.0, 1.0);
@@ -740,8 +828,14 @@ impl ExactDome {
                 hls((140.0 + 115.0 * (1.0 - y)) / 255.0, (200.0 - 60.0 * (1.0 - y)) / 255.0, 1.0)
             } else if crate::envflag::flag("REBORN_DARKNIGHTB") {
                 hls(1.0, (140.0 + 128.0 * y) / 255.0, y + 1.0)
-            } else {
+            } else if crate::envflag::flag("REBORN_DARKNIGHTWHITE") {
                 Vec3::ONE
+            } else {
+                // The conversion (0x5cbd60) writes nothing for a hue of exactly 1 (sector 6: `cmp eax, 5;
+                // ja 0x5cbe84`), so B stays the sun's own (0x58f208), white in those two. gdb at the
+                // dome in channelmarker's right view (real/vr_chm3): B (205, 136.5, 154.5) / 255, half
+                // of A and the record's (169, 42, 81).
+                sun_b
             }
         } else if f & 2 != 0 {
             if y >= 0.0 { hls((160.0 + 60.0 * (1.0 - y)) / 255.0, 0.784_313_7, 1.0) } else { hls(0.862_745_1, (200.0 + 128.0 * y) / 255.0, y + 1.0) }
@@ -751,7 +845,12 @@ impl ExactDome {
         // Soft and Darker average their B with A; Custom keeps the sun's colour as it is.
         let bcol = if f & 6 != 0 { (a + braw) * 0.5 } else { braw };
         let c = Vec3::new(-0.5 * y, -0.5 * y, -0.625 * y);
-        let c3f0 = (-10.0 * c324.max_element()).exp();
+        let mut c3f0 = (-10.0 * c324.max_element()).exp();
+        // A moon with a phase glows less (0x58f86a..0x58f8ea), down to its earthshine.
+        if f & 0x40000 != 0 && !crate::envflag::flag("REBORN_NOPHASE") {
+            let x = if b.phase[0] > 180.0 { 360.0 - b.phase[0] } else { b.phase[0] };
+            c3f0 *= (x / 180.0 * -5.770_78 * std::f32::consts::LN_2).exp().max(b.phase[1]);
+        }
         let avg = (haze_color.x + haze_color.y + haze_color.z) * 0.333_333;
         let r = 1.0 - (-2.4 * b.haze_amount).exp();
         // The haze colours use the selected light's height: the sun by day, the moon (-sun) by night.
@@ -787,6 +886,8 @@ impl ExactDome {
             fog_color: fog.2,
             // Stars: flags 0x8000 with a star or comet count (0x591427..0x591465, set-up 0x59046b..).
             tint_k: b.tint_k,
+            phase: b.phase,
+            bow: b.bow,
             stars: (f & 0x8000 != 0 && (b.stars.1 != 0 || b.stars.2 != 0) && !crate::envflag::flag("REBORN_NOSTARS")).then(|| star_field(b.stars)),
             moon: (f & 0x20000 != 0).then(moon_image).flatten(),
         }
@@ -882,25 +983,35 @@ impl ExactDome {
         col += (self.c + Vec3::new(0.054_688_33, 0.066_407_26, 0.125_001_9)) * (pw(v, 120.0) * self.c3f0);
         // The disc (0x592448..0x592baf): inside cos(1.8°·size) of N; gnomonic (U, V) across the disc; with
         // flag 0x20000 the picture multiplies sky + 0.30518·tint by ((texel − 28)·0.55 + 148.3)/255, without
-        // it a plain +0.30518 with a two-step rim. The phase shading (0x40000) is not ported: the disc is
-        // drawn full.
+        // it a plain +0.30518 with a two-step rim.
+        // With the phase (flag 0x40000, 0x592661..0x5927d3) the disc comes in by F, earthshine up to 1:
+        // oldcanyon and thelight have it. REBORN_NOPHASE draws every moon full.
         let mut in_moon = false;
         let rad_m = (1.8f32 * _dmoon).to_radians();
         if moon_on && sm >= rad_m.cos() {
             in_moon = true;
             const K: f32 = 0.305_180_44;
             let mut m = col;
+            let p = d / sm;
+            let h = nm.y.hypot(nm.z);
+            let (w, vy) = if h > 1e-7 {
+                let (a, b) = (nm.z / h, nm.y / h);
+                (b * p.y + a * p.z, a * p.y - b * p.z)
+            } else {
+                (p.z, p.y)
+            };
+            let tan_m = rad_m.tan();
+            let (uu, vv) = ((h * p.x - nm.x * w) / tan_m, vy / tan_m);
+            let lit = if f & 0x40000 != 0 && !crate::envflag::flag("REBORN_NOPHASE") {
+                let [angle, shine, tilt, hard] = self.phase;
+                let n = Vec3::new(uu, vv, -(uu.hypot(vv) * std::f32::consts::FRAC_PI_2).cos()).normalize_or_zero();
+                let (al, be) = (angle.to_radians(), tilt.to_radians());
+                let l = Vec3::new(-be.cos() * al.sin(), -be.sin() * al.sin(), -al.cos());
+                shine + (1.0 - shine) * pw(n.dot(l), hard)
+            } else {
+                1.0
+            };
             if let (true, Some(img)) = (f & 0x20000 != 0, self.moon.as_ref()) {
-                let p = d / sm;
-                let h = nm.y.hypot(nm.z);
-                let (w, vy) = if h > 1e-7 {
-                    let (a, b) = (nm.z / h, nm.y / h);
-                    (b * p.y + a * p.z, a * p.y - b * p.z)
-                } else {
-                    (p.z, p.y)
-                };
-                let tan_m = rad_m.tan();
-                let (uu, vv) = ((h * p.x - nm.x * w) / tan_m, vy / tan_m);
                 m += (Vec3::ONE + (self.c330 - Vec3::ONE) * (1.0 - d.y.abs()).powi(3)) * K;
                 let frac = |x: f32| {
                     let u = x - x.trunc() + 1.0;
@@ -929,7 +1040,7 @@ impl ExactDome {
                 }
                 m.z += K;
             }
-            col = m;
+            col += (m - col) * lit;
         }
         // Star visibility f (0x591476..0x5937fe): fades toward the horizon with haze, 0 in the sun disc,
         // dimmed by the dome's brightness and by cloud cover.
@@ -991,6 +1102,7 @@ impl Default for Sky {
             exact_clouds: None,
             sun_rec_a: Vec3::ONE,
             fog_density_raw: 0.0,
+            air_density: 0.5,
             sun_rec_b: Vec3::ONE,
             ambient: Vec3::new(0.45, 0.52, 0.65),
             cloud_cover: 0.45,
@@ -1038,7 +1150,11 @@ impl Sky {
     /// to View carries the sun under the horizon with the camera).
     pub fn resolve_night(&mut self) -> bool {
         // Sun below the horizon: Bryce switches to night; the moon (opposite the sun) lights the scene.
-        if self.sun_dir.y < 0.0 && self.bryce.is_some_and(|b| b.mode != crate::sky::SkyMode::AtmosphereOff) && !crate::envflag::flag("REBORN_NONIGHT") {
+        // With the atmosphere off too (0x5901d0 asks for no mode): brycetitleart's top view, where its
+        // linked sun is under the horizon, has the air lit by (0.374, 0.374, 0.438) (real/op_brycetitleart
+        // s2). REBORN_OFFNONIGHT: not then, as before.
+        let off = |b: BryceDome| b.mode == crate::sky::SkyMode::AtmosphereOff && crate::envflag::flag("REBORN_OFFNONIGHT");
+        if self.sun_dir.y < 0.0 && self.bryce.is_some_and(|b| !off(b)) && !crate::envflag::flag("REBORN_NONIGHT") {
             let envk = |k: &str, d: f32| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
             self.night = (-self.sun_dir.y * envk("REBORN_NIGHTK", 4.0)).clamp(0.0, 1.0);
             self.sun_dir = -self.sun_dir;
@@ -1062,6 +1178,18 @@ impl Sky {
         false
     }
 
+    /// The sky of a side view: no haze. The original sets flag 0x400 for it (duck from the top, gdb at
+    /// 0x594f1b, real/vfe: 0xa004683 where the file has 0xa004283), which also keeps the rainbow off the
+    /// open sky (0x5940a8). REBORN_SIDEBOW: the bow stays there.
+    pub fn no_haze(&mut self) {
+        if let Some(d) = &mut self.bryce {
+            d.haze_amount = 0.0;
+            if !crate::envflag::flag("REBORN_SIDEBOW") {
+                d.flags |= 0x400;
+            }
+        }
+    }
+
     /// The fill light built from the dome colours where the sky's flags ask for it.
     pub fn resolve_fill(&mut self) {
         // Flag 0x100 without 8: Bryce builds the fill from the dome colours (fill_non8).
@@ -1077,6 +1205,19 @@ impl Sky {
 
     /// Colour seen looking along `dir` with nothing in the way.
     pub fn background(&self, origin: Vec3, dir: Vec3) -> Vec3 {
+        self.background_from(origin, dir, origin)
+    }
+
+    /// Hands linked clouds the camera in use.
+    pub fn link_clouds(&mut self, eye: Vec3) {
+        let on = self.bryce.is_some_and(|b| b.flags & 0x80000 != 0) && !crate::envflag::flag("REBORN_NOCLOUDLINK");
+        if let Some(c) = &mut self.exact_clouds {
+            c.eye = if on { (eye.x as f64, eye.z as f64) } else { (0.0, 0.0) };
+        }
+    }
+
+    /// The background for a ray that starts at `own` on the line from `origin`, where its haze starts.
+    pub fn background_from(&self, origin: Vec3, dir: Vec3, own: Vec3) -> Vec3 {
         if crate::envflag::flag("REBORN_SKYELEV") {
             return Vec3::splat(dir.y.max(0.0));
         }
@@ -1121,7 +1262,7 @@ impl Sky {
                         c = c.lerp(cl.color * (1.0 - 0.75 * self.night), k);
                     }
                 }
-                return c;
+                return ex.rainbow_behind(c, own, dir);
             }
             let mut c = self.bryce_dome(b, dir);
             // With the atmosphere off the background still goes through the haze and fog of the surface
@@ -1143,7 +1284,7 @@ impl Sky {
                 // path ours returned the fog's colour, (0.7137, 0.4548, 0.3772). REBORN_OFFDOMEHAZE=<distance>
                 // sets a fixed path (1e5 was the old one).
                 let dist = std::env::var("REBORN_OFFDOMEHAZE").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(if dir.y != 0.0 { (ex.scale / (2.0 * dir.y)).abs() } else { 1.0e12 });
-                c = ex.along(c, origin.y, dir, dist);
+                c = ex.rainbow_behind(ex.along(c, origin.y, dir, dist), own, dir);
             }
             // Sun disc (about 2.2° radius in reference renders) with a soft halo.
             if b.mode != SkyMode::AtmosphereOff && self.night == 0.0 && !crate::envflag::flag("REBORN_NOSUNDISC") {
@@ -1295,7 +1436,8 @@ impl Sky {
             SkyMode::Darker => Vec3::ZERO,
             _ => Vec3::new(0.13, 0.135, 0.19),
         };
-        let dome = dome.lerp(night_col, self.night);
+        // The plain colour of a sky with its atmosphere off has no night.
+        let dome = dome.lerp(night_col, if b.mode == SkyMode::AtmosphereOff { 0.0 } else { self.night });
         if b.mode == SkyMode::AtmosphereOff || b.haze_amount <= 0.0 {
             return dome;
         }
@@ -1320,8 +1462,9 @@ impl Sky {
         dome.lerp(haze, f.clamp(0.0, 1.0)).min(Vec3::ONE)
     }
 
-    /// Apply aerial perspective (haze) and ground fog to a surface colour seen at distance `dist`.
-    pub fn atmosphere(&self, color: Vec3, origin: Vec3, hit: Vec3, dist: f32) -> Vec3 {
+    /// Apply aerial perspective (haze) and ground fog to a surface colour seen at distance `dist`
+    /// from `origin` by a ray that itself starts at `own`.
+    pub fn atmosphere(&self, color: Vec3, origin: Vec3, hit: Vec3, dist: f32, own: Vec3) -> Vec3 {
         if crate::envflag::flag("REBORN_NOATMOS") {
             return color;
         }
@@ -1335,7 +1478,8 @@ impl Sky {
                 let d = (hit - origin).normalize_or_zero();
                 let sun = if self.night > 0.0 { -self.sun_dir } else { self.sun_dir };
                 let ex = ExactDome::new(b, sun, self.haze_color, self.sun_rec_a, self.sun_rec_b, (self.fog_height, self.fog_density_raw, self.fog_color));
-                return ex.along(color, origin.y, d, dist);
+                let c = ex.along(color, origin.y, d, dist);
+                return ex.rainbow(c, own, d, (hit - own).length());
             }
         }
         let mut c = color;

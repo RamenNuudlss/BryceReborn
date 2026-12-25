@@ -90,8 +90,12 @@ pub struct ObjKeys {
     t1: Vec3,
     /// The first offset's own track, which counts over the record's `t1`.
     off: Option<Track>,
-    /// The shear keys made here (`set_sheared`).
+    /// The shear keys: the file's when they are not all zero, or made here.
     sh: Option<Track>,
+    /// That track was changed here and goes into the file.
+    bent: bool,
+    /// When the file's shear keys are, for a track made here in place of one of zeros.
+    sht: Vec<f64>,
     /// That track was changed here and goes into the file.
     moved: bool,
     tr: [Track; 3],
@@ -159,6 +163,7 @@ impl Track {
         let mut d = head[..192].to_vec();
         let n = self.keys.len() as u32;
         d[8..12].copy_from_slice(&if le { n.to_le_bytes() } else { n.to_be_bytes() });
+        d[16..20].copy_from_slice(&if le { (self.tail.len() as u32).to_le_bytes() } else { (self.tail.len() as u32).to_be_bytes() });
         d[br3::PLAY_MODE..br3::PLAY_MODE + 4].copy_from_slice(&if le { self.mode.to_le_bytes() } else { self.mode.to_be_bytes() });
         d[148..156].copy_from_slice(&if le { self.keys[0].t.to_le_bytes() } else { self.keys[0].t.to_be_bytes() });
         for (k, key) in self.keys.iter().enumerate() {
@@ -251,13 +256,39 @@ pub(crate) fn split(m: Mat3) -> ([f64; 4], [f64; 4]) {
     (q.map(|v| v as f64), [s[0] as f64, s[1] as f64, s[2] as f64, 0.0])
 }
 
+/// Turn, size and shear of rows = diag(S) [[1, 0, 0], [h0, 1, 0], [h1, h2, 1]] R, the way `br3` reads
+/// them back. The original keys all three when a turned object is sized along other axes than its
+/// own: real/sp2's Mesh 2, in Camera space, (-0.0492, 0.0155, -0.1231) at that time and none at its
+/// other keys'.
+pub fn skew(m: Mat3) -> ([f64; 4], [f64; 4], [f64; 3]) {
+    let (q, s) = split(m);
+    let r = br3::quat_rows(q.map(|v| v as f32));
+    let h = [m.y_axis.dot(r.x_axis) / s[1] as f32, m.z_axis.dot(r.x_axis) / s[2] as f32, m.z_axis.dot(r.y_axis) / s[2] as f32];
+    (q, s, h.map(|v| if v.is_finite() { v as f64 } else { 0.0 }))
+}
+
+/// Take the keys at `t` out, the last one staying when all are there: two keys can be a float's
+/// width apart (`very_same`).
+fn drop_at(tr: &mut Track, t: f64) {
+    let last = tr.keys.last().cloned();
+    tr.keys.retain(|k| (k.t - t).abs() >= SAME);
+    if tr.keys.is_empty() {
+        tr.keys.extend(last);
+    }
+}
+
+/// REBORN_KEYS_NOSHEAR: edits key no shear, and objects that have one have no keys here, as before.
+fn no_shear() -> bool {
+    crate::envflag::flag("REBORN_KEYS_NOSHEAR")
+}
+
 impl ObjKeys {
     /// Keys for an object made here: one of each, holding its place.
     pub fn new(m: Mat3, p: Vec3, plain: bool) -> ObjKeys {
         // A terrain's record has no first matrix in force: its whole shape is in the keys.
         let base = if plain { Mat3::IDENTITY } else { m };
         let (q, s) = split(m * base.inverse());
-        ObjKeys { gone: [false; 3], m2: None, all: Vec::new(), base, off: None, sh: None, moved: false, t1: Vec3::ZERO, tr: [Track::single(0, [p.x as f64, p.y as f64, p.z as f64, 0.0]), Track::single(1, q), Track::single(2, s)] }
+        ObjKeys { gone: [false; 3], m2: None, all: Vec::new(), base, off: None, sh: None, bent: false, sht: Vec::new(), moved: false, t1: Vec3::ZERO, tr: [Track::single(0, [p.x as f64, p.y as f64, p.z as f64, 0.0]), Track::single(1, q), Track::single(2, s)] }
     }
 
     /// The keys of a file's object. None when its shear or its origin takes part: those are not
@@ -276,7 +307,12 @@ impl ObjKeys {
         // here, as before.
         let old = crate::envflag::flag("REBORN_KEYS_NOORIGIN");
         let off = if old { None } else { get(4) };
+        let sh = if no_shear() { None } else { get(3).filter(|t| t.keys.iter().any(|k| k.v.iter().any(|v| v.abs() > 1e-9))) };
+        let sht = if no_shear() { Vec::new() } else { get(3).map_or(Vec::new(), |t| t.keys.iter().map(|k| k.t).collect()) };
         for k in 3..if old || off.is_none() { 5 } else { 4 } {
+            if k == 3 && sh.is_some() {
+                continue;
+            }
             let Some(b) = d[k] else { continue };
             let (offs, vlen, le) = br3::track_key_offsets(w.block(b))?;
             let v = |o: usize| (0..3).map(|j| f64_at(w.block(b), o + 8 * j, le)).collect::<Vec<f64>>();
@@ -285,10 +321,10 @@ impl ObjKeys {
             }
         }
         let base = s.m1 * s.k;
-        (base.determinant().abs() > 1e-9).then_some(())?;
+        (base.determinant().abs() > crate::scene::tiny_det()).then_some(())?;
         // REBORN_KEYS_ALLTRACKS: an object lacking one of the three has no keys, as before.
         if d[..3].iter().all(|b| b.is_some()) || crate::envflag::flag("REBORN_KEYS_ALLTRACKS") {
-            return Some((ObjKeys { gone: [false; 3], m2: None, all: Vec::new(), base, off, sh: None, moved: false, t1: s.t1, tr: [get(0)?, get(1)?, get(2)?] }, more));
+            return Some((ObjKeys { gone: [false; 3], m2: None, all: Vec::new(), base, off, sh, bent: false, sht, moved: false, t1: s.t1, tr: [get(0)?, get(1)?, get(2)?] }, more));
         }
         let rec = w.block(s.block);
         let le = br3::record_endian(rec)?;
@@ -299,7 +335,7 @@ impl ObjKeys {
         let own = [[v[9], v[10], v[11], 0.0], q, sz];
         let gone = [0, 1, 2].map(|k| d[k].is_none());
         let one = |k: usize| if gone[k] { Some(Track::single(k, own[k])) } else { get(k) };
-        Some((ObjKeys { gone, m2: (gone[1] && gone[2]).then_some(m2), all: Vec::new(), base, off, sh: None, moved: false, t1: s.t1, tr: [one(0)?, one(1)?, one(2)?] }, more))
+        Some((ObjKeys { gone, m2: (gone[1] && gone[2]).then_some(m2), all: Vec::new(), base, off, sh, bent: false, sht, moved: false, t1: s.t1, tr: [one(0)?, one(1)?, one(2)?] }, more))
     }
 
     /// What the keys make of the first matrix's size at `t`.
@@ -314,7 +350,7 @@ impl ObjKeys {
     pub fn handed_over(&self, t: f64, m: Mat3, group: Option<(Mat3, Vec3)>) -> Option<ObjKeys> {
         let m2 = group.map_or(Mat3::IDENTITY, |g| g.0) * self.local(t).0;
         let base = m2.inverse() * m;
-        (m2.determinant().abs() > 1e-12 && base.is_finite()).then(|| ObjKeys { base, moved: true, ..self.clone() })
+        (m2.determinant().abs() > crate::scene::tiny_det() && base.is_finite()).then(|| ObjKeys { base, moved: true, ..self.clone() })
     }
 
     /// Second matrix and position at `t`, as the record holds them.
@@ -391,6 +427,19 @@ impl ObjKeys {
         group.map_or(p, |(g, gt)| g * p + gt)
     }
 
+    /// The keys as the path in the view is drawn from them: through their places, whatever curve says
+    /// when each is reached. A statue nudged a hair before its last key and saved in the original,
+    /// Sphere 1's position track with a curve of four points, shows its squares at the three keys'
+    /// own places (real/fx13). REBORN_MOTION_CURVED: where the curve puts the object at the keys'
+    /// times, as before.
+    pub fn drawn(&self) -> ObjKeys {
+        let mut k = self.clone();
+        if !crate::envflag::flag("REBORN_MOTION_CURVED") {
+            k.tr[0].tail.clear();
+        }
+        k
+    }
+
     fn parts(&self, t: f64, m: Mat3, p: Vec3, group: Option<(Mat3, Vec3)>) -> [[f64; 4]; 3] {
         let (m, p) = group.map_or((m, p), |(g, gt)| (g.inverse() * m, g.inverse() * (p - gt)));
         let m2 = m * self.base.inverse();
@@ -409,11 +458,15 @@ impl ObjKeys {
     /// by that and not by its keys (real/oa6: the Beach Ball's stay (0, 0, 0, 1)).
     pub fn set_some(&mut self, t: f64, m: Mat3, p: Vec3, group: Option<(Mat3, Vec3)>, turns: bool) -> bool {
         let new = self.parts(t, m, p, group);
-        let mut any = false;
+        let mut any = turns && !no_shear() && self.bend(t, m, group);
         for (k, v) in new.into_iter().enumerate().filter(|(k, _)| turns || *k != 1) {
             let was = self.tr[k].at(k, t);
             let size = was.iter().fold(1.0f64, |a, b| a.max(b.abs()));
-            let far = |sg: f64| (0..4).any(|j| (sg * v[j] - was[j]).abs() > 5e-5 * size);
+            // Turned by what it tracks, a thing's size comes out of another turn than its keys have, a
+            // little less exactly: storm's Cone 245 got a size key from a change of time and a save.
+            // REBORN_KEYS_TRACKTIGHT: told as finely as the rest, as before.
+            let tol = if turns || crate::envflag::flag("REBORN_KEYS_TRACKTIGHT") { 5e-5 } else { 3e-4 };
+            let far = |sg: f64| (0..4).any(|j| (sg * v[j] - was[j]).abs() > tol * size);
             if far(1.0) && !(k == 1 && !far(-1.0)) {
                 self.put(k, t, v);
                 any = true;
@@ -422,25 +475,41 @@ impl ObjKeys {
         any
     }
 
-    /// `set` with what `split` leaves out in the shear track, as Multi-Replicate's copies have it:
-    /// real/rd1's Mesh 3, sized along its axes after a turn, (0, -0.6495, 0) at 0 and none at the
-    /// other keys' times (the way `br3` reads them: rows = diag(S) [[1, 0, 0], [h0, 1, 0], [h1, h2, 1]] R).
-    pub fn set_sheared(&mut self, t: f64, m: Mat3, p: Vec3, group: Option<(Mat3, Vec3)>, at: &[f64]) {
-        let m2 = group.map_or(m, |g| g.0.inverse() * m) * self.base.inverse();
-        self.set(t, m, p, group);
-        let (q, s) = split(m2);
-        let r = br3::quat_rows(q.map(|v| v as f32));
-        let h = [m2.y_axis.dot(r.x_axis) / s[1] as f32, m2.z_axis.dot(r.x_axis) / s[2] as f32, m2.z_axis.dot(r.y_axis) / s[2] as f32];
-        if self.sh.is_none() && h.iter().all(|v| v.abs() < 1e-5) {
-            return;
+    /// The shear of the object standing at `m` into its track at `t`, where it is another than the
+    /// keys have.
+    fn bend(&mut self, t: f64, m: Mat3, group: Option<(Mat3, Vec3)>) -> bool {
+        let h = skew(group.map_or(m, |g| g.0.inverse() * m) * self.base.inverse()).2;
+        let was = self.sh.as_ref().map_or([0.0; 4], |s| s.at(3, t));
+        if (0..3).all(|j| (h[j] - was[j]).abs() <= 5e-5) {
+            return false;
         }
+        let at = if self.sht.is_empty() { self.track_times()[1].clone() } else { self.sht.clone() };
+        self.shear_key(t, h, &at);
+        true
+    }
+
+    fn shear_key(&mut self, t: f64, h: [f64; 3], at: &[f64]) {
         let none = || {
             let mut tr = Track::single(3, [0.0; 4]);
             tr.keys[0].t = at.first().copied().unwrap_or(t);
             at.iter().for_each(|&a| tr.set(3, a, [0.0; 4]));
             tr
         };
-        self.sh.get_or_insert_with(none).set(3, t, [h[0] as f64, h[1] as f64, h[2] as f64, 0.0]);
+        self.sh.get_or_insert_with(none).set(3, t, [h[0], h[1], h[2], 0.0]);
+        self.bent = true;
+    }
+
+    /// `set` with what `split` leaves out in the shear track, as Multi-Replicate's copies have it:
+    /// real/rd1's Mesh 3, sized along its axes after a turn, (0, -0.6495, 0) at 0 and none at the
+    /// other keys' times (the way `br3` reads them: rows = diag(S) [[1, 0, 0], [h0, 1, 0], [h1, h2, 1]] R).
+    pub fn set_sheared(&mut self, t: f64, m: Mat3, p: Vec3, group: Option<(Mat3, Vec3)>, at: &[f64]) {
+        let m2 = group.map_or(m, |g| g.0.inverse() * m) * self.base.inverse();
+        self.set(t, m, p, group);
+        let h = skew(m2).2;
+        if self.sh.is_none() && h.iter().all(|v| v.abs() < 1e-5) {
+            return;
+        }
+        self.shear_key(t, h, at);
     }
 
     /// The value of track `k` at `t`: a key there, the track's first when it had none.
@@ -464,6 +533,21 @@ impl ObjKeys {
         if !self.all.iter().any(|a| very_same(*a, t)) {
             self.all.push(t);
         }
+    }
+
+    /// It was made at `t`: its keys at the start are there.
+    pub fn made_at(mut self, t: f64) -> ObjKeys {
+        for tr in &mut self.tr {
+            if let [k] = &mut tr.keys[..] {
+                k.t = t;
+            }
+        }
+        self
+    }
+
+    /// The time of its first position key.
+    pub fn first(&self) -> f64 {
+        self.tr[0].keys.first().map_or(0.0, |k| k.t)
     }
 
     /// Its position keys, in the frame it stands in.
@@ -491,7 +575,7 @@ impl ObjKeys {
     pub fn regroup(&mut self, old: Option<(Mat3, Vec3)>, new: Option<(Mat3, Vec3)>) {
         let id = (Mat3::IDENTITY, Vec3::ZERO);
         let ((a, at), (b, bt)) = (old.unwrap_or(id), new.unwrap_or(id));
-        if b.determinant().abs() < 1e-12 {
+        if b.determinant().abs() < crate::scene::tiny_det() {
             return;
         }
         let d = b.inverse() * a;
@@ -507,6 +591,13 @@ impl ObjKeys {
                 k.v = if w == 1 { q } else { s };
             }
         }
+        // The new frame takes the shear out of the keys (`split`, real/oa5).
+        if !d.abs_diff_eq(Mat3::IDENTITY, 1e-6) {
+            if let Some(sh) = &mut self.sh {
+                sh.keys.iter_mut().for_each(|k| k.v = [0.0; 4]);
+                self.bent = true;
+            }
+        }
         self.m2 = self.m2.map(|m| d * m);
     }
 
@@ -520,9 +611,13 @@ impl ObjKeys {
 
     /// Take the keys at `t` away; a track keeps its last one.
     pub fn remove(&mut self, t: f64) {
+        if let Some(sh) = self.sh.as_mut().filter(|s| s.keys.len() > 1) {
+            drop_at(sh, t);
+            self.bent = true;
+        }
         for tr in &mut self.tr {
             if tr.keys.len() > 1 {
-                tr.keys.retain(|k| (k.t - t).abs() >= SAME);
+                drop_at(tr, t);
                 // The first key left keeps its time, as pendulum's Radial Light 1 with its one key
                 // at 1.53 s. REBORN_FIRSTKEY0: it goes to the start, as before.
                 if crate::envflag::flag("REBORN_FIRSTKEY0") {
@@ -534,7 +629,8 @@ impl ObjKeys {
 
     /// Move the keys at `from` to `to`. The ones at the start stay.
     pub fn shift(&mut self, from: f64, to: f64) {
-        for tr in &mut self.tr {
+        self.bent |= self.sh.is_some();
+        for tr in self.tr.iter_mut().chain(&mut self.sh) {
             for k in tr.keys.iter_mut().skip(1).filter(|k| (k.t - from).abs() < SAME) {
                 k.t = to;
             }
@@ -560,6 +656,8 @@ impl ObjKeys {
         self.tr.iter_mut().chain(&mut self.off).chain(&mut self.sh).flat_map(|t| &mut t.keys).for_each(|k| k.t *= r);
         self.all.iter_mut().for_each(|t| *t *= r);
         self.moved |= self.off.is_some();
+        self.bent |= self.sh.is_some();
+        self.sht.iter_mut().for_each(|t| *t *= r);
     }
 
     /// Every time that has a key.
@@ -584,31 +682,39 @@ impl ObjKeys {
             let mut rec = w.block(block).to_vec();
             let Some(le) = br3::record_endian(&rec) else { return false };
             let (mut m2, t2) = self.local(now);
+            let mut first = None;
             let m1 = if plain {
                 // now_m = f x (second matrix): the file's shape against ours.
                 let f = now_m.x_axis.length() / (m2 * self.base).x_axis.length().max(1e-12) / k;
                 m2 = m2 * f;
                 tr[2].keys.iter_mut().for_each(|key| key.v.iter_mut().for_each(|v| *v *= f as f64));
+                // A terrain's is its height map's scale, 1/side and 1/65535: with the identity the
+                // original showed a new terrain moved at 10 s nowhere (real/ha4).
+                // REBORN_TERRAIN_KEYM1: the identity, as before.
+                let own = glam::DMat3::from_cols_array(&std::array::from_fn(|j| f64_at(&rec, 0x11c + 8 * j, le)));
+                let terrain = w.instances().get("C3dHeightField").is_some_and(|v| v.iter().any(|i| i.ib == block));
+                if terrain && own.is_finite() && !crate::envflag::flag("REBORN_TERRAIN_KEYM1") {
+                    first = Some(own);
+                }
                 Mat3::IDENTITY
             } else {
                 m2.inverse() * now_m * (1.0 / k)
             };
-            let mut put = |o: usize, v: f32| {
-                let b = v as f64;
+            let mut put = |o: usize, b: f64| {
                 rec[o..o + 8].copy_from_slice(&if le { b.to_le_bytes() } else { b.to_be_bytes() });
             };
-            for (o, m) in [(0x11c, m1), (0x17c, m2)] {
+            for (o, m) in [(0x11c, first.unwrap_or(m1.as_dmat3())), (0x17c, m2.as_dmat3())] {
                 m.to_cols_array().iter().enumerate().for_each(|(j, v)| put(o + 8 * j, *v));
             }
             (0..3).for_each(|j| put(0x164 + 8 * j, 0.0));
-            (0..3).for_each(|j| put(0x1c4 + 8 * j, t2[j]));
+            (0..3).for_each(|j| put(0x1c4 + 8 * j, t2[j] as f64));
             w.put_block(block, &rec);
         }
         let mut ok = true;
         for k in (0..3).filter(|&k| !self.gone[k]) {
             ok &= put_track(w, block, k, ids[k], &tr[k]).is_some();
         }
-        if let Some(t) = &self.sh {
+        if let Some(t) = self.sh.as_ref().filter(|_| self.bent || made.is_some()) {
             ok &= put_track(w, block, 3, ids[3], t).is_some();
         }
         if let Some(t) = self.off.as_ref().filter(|_| self.moved && made.is_none()) {
@@ -661,13 +767,60 @@ fn put_track(w: &mut Writer, ib: u32, k: usize, at: Option<u32>, t: &Track) -> O
     let i = w.instances().get(CLASS[k]).and_then(|v| v.first().copied())?;
     let old = w.block(i.ib).to_vec();
     let tle = br3::track_key_offsets(&old)?.2;
-    let ptr = crate::br3write::add_track(w, CLASS[k], &i, t.bytes(k, old.get(..192)?, tle), ib)?;
+    // A new track has a head of its own: the words 1, 1, and 2 by its key (real/tq5's Mesh 1). Another
+    // track's says how long the time map after the keys is (word 4: 0 or just that in each of the
+    // 6049 placement tracks of the 87 scenes), and with statue's Sphere 1's, 156 bytes for a map that
+    // was not there, the original did not open the file (real/gzb, gze). REBORN_TRACK_HEADS: the head of
+    // the first track of the class, as before.
+    let head = if crate::envflag::flag("REBORN_TRACK_HEADS") { old.get(..192)?.to_vec() } else { crate::tracks::Track::single(0.0, vec![0; 4], tle).bytes()[..192].to_vec() };
+    let ptr = crate::br3write::add_track(w, CLASS[k], &i, t.bytes(k, &head, tle), ib)?;
     let mut rec = w.block(ib).to_vec();
     // A group's record has no byte order tag.
     let le = crate::br3write::endian_at(w, ib)?;
     rec[TRACKS + 4 * k..TRACKS + 4 * k + 4].copy_from_slice(&if le { ptr.to_le_bytes() } else { ptr.to_be_bytes() });
     w.put_block(ib, &rec);
     Some(())
+}
+
+/// A key at `t` in every track of the record at block `ib` but its position's: a copy that rides a
+/// path, first taken along it (`ObjKeys::key_all`; real/hz2's Sphere 3).
+pub fn key_turn(w: &mut Writer, ib: u32, t: f64) -> Option<()> {
+    let ids = track_blocks(w, ib)?;
+    let le = crate::br3write::endian_at(w, ib)?;
+    let rec = w.block(ib);
+    let v: Vec<f64> = (0..9).map(|k| f64_at(rec, 0x17c + 8 * k, le)).collect();
+    let (q, s, _) = skew(glam::DMat3::from_cols_slice(&v).as_mat3());
+    for (k, v) in [(1, q), (2, s)] {
+        let tr = match ids[k] {
+            Some(b) => {
+                let mut tr = Track::parse(k, w.block(b))?.0;
+                let v = tr.at(k, t);
+                tr.set(k, t, v);
+                tr
+            }
+            None => {
+                let mut tr = Track::single(k, v);
+                tr.keys[0].t = t;
+                tr
+            }
+        };
+        put_track(w, ib, k, ids[k], &tr)?;
+    }
+    key_rest(w, ib, [ids[3], ids[4]], &[t])
+}
+
+/// The record at block `ib` was made at `t`: the one key each of its tracks has at the start is
+/// there. Real bouncingbal's new Plane 3 at 5 s has all five at 5 (real/hz2), a new sphere too (xa).
+pub fn made_at(w: &mut Writer, ib: u32, t: f64) {
+    for (k, b) in track_blocks(w, ib).into_iter().flatten().enumerate() {
+        let Some((b, (mut tr, _))) = b.and_then(|b| Some((b, Track::parse(k, w.block(b))?))) else { continue };
+        if let ([key], true) = (&mut tr.keys[..], t > 0.0) {
+            if key.t == 0.0 {
+                key.t = t;
+                put_track(w, ib, k, Some(b), &tr);
+            }
+        }
+    }
 }
 
 /// Put the rows `m` (in the frame it stands in) into the record at block `ib`, its keys left alone:
@@ -689,7 +842,9 @@ pub fn turn_record(w: &mut Writer, ib: u32, m: glam::DMat3) -> bool {
 /// (real/gr3): the rows at 0x17c and a key in all five tracks (REBORN_GROUP_SCALEONLY: in the
 /// position's and the scale's only, as before). `all`: a key in every track, as a copy gets when it
 /// is first moved (`ObjKeys::key_all`). `t0`: the time the record itself is kept at. False
-/// (nothing changed) when a shear is keyed or comes out of it, which these keys cannot hold.
+/// (nothing changed) when an origin away from its place is keyed. A shear that comes out of it is
+/// keyed too (real/gsk2: duck grouped, turned about two axes, then sized in World space: (-0.1327, 0, 0)).
+/// REBORN_KEYS_NOSHEAR: nothing changed for that either, as before.
 pub fn move_group(w: &mut Writer, ib: u32, t: f64, t0: f64, d: (glam::DMat3, glam::DVec3), all: bool) -> bool {
     use glam::{DMat3, DVec3};
     let mut rec = w.block(ib).to_vec();
@@ -697,11 +852,14 @@ pub fn move_group(w: &mut Writer, ib: u32, t: f64, t0: f64, d: (glam::DMat3, gla
     let Some(ids) = track_blocks(w, ib) else { return false };
     let v: Vec<f64> = (0..12).map(|k| f64_at(&rec, 0x17c + 8 * k, le)).collect();
     let (m, p) = (DMat3::from_cols_slice(&v[..9]), DVec3::from_slice(&v[9..]));
-    let (q, s) = split(m.as_mat3());
-    let whole = |q: [f64; 4], s: [f64; 4]| {
+    let (q, s, h) = skew(m.as_mat3());
+    let flat = no_shear();
+    let whole = |q: [f64; 4], s: [f64; 4], h: [f64; 4]| {
         let r = br3::quat_rows(q.map(|v| v as f32)).as_dmat3();
-        DMat3::from_cols(r.x_axis * s[0], r.y_axis * s[1], r.z_axis * s[2])
+        let h = if flat { [0.0; 4] } else { h };
+        DMat3::from_cols(r.x_axis * s[0], (r.x_axis * h[0] + r.y_axis) * s[1], (r.x_axis * h[1] + r.y_axis * h[2] + r.z_axis) * s[2])
     };
+    let h = [h[0], h[1], h[2], 0.0];
     let of = |k: usize, v: [f64; 4]| match ids[k] {
         Some(b) => Track::parse(k, w.block(b)).map(|t| t.0),
         None => Some(Track::single(k, v)),
@@ -718,23 +876,35 @@ pub fn move_group(w: &mut Writer, ib: u32, t: f64, t0: f64, d: (glam::DMat3, gla
     let mut made = [true, false, false];
     let (Some(a), Some(b), Some(c)) = (of(0, [p.x, p.y, p.z, 0.0]), of(1, q), of(2, s)) else { return false };
     let mut ks = [a, b, c];
-    let sheared = ids[3].or(ids[4]).is_some_and(|_| [3, 4].iter().filter_map(|&k| ids[k]).any(|b| {
+    let Some(mut sk) = of(3, h) else { return false };
+    let held: &[usize] = if flat { &[3, 4] } else { &[4] };
+    let sheared = ids[3].or(ids[4]).is_some_and(|_| held.iter().filter_map(|&k| ids[k]).any(|b| {
         br3::track_key_offsets(w.block(b)).is_none_or(|(offs, vlen, le)| vlen < 24 || offs.iter().any(|&o| (0..3).any(|j| f64_at(w.block(b), o + 8 * j, le).abs() > 1e-6)))
     }));
     let near = |a: DMat3, b: DMat3| a.abs_diff_eq(b, 1e-4 * b.to_cols_array().iter().fold(1e-6f64, |a, v| a.max(v.abs())));
     // Without tracks for them the rows count as they are, sheared or not, until they change.
     let turned = !d.0.abs_diff_eq(DMat3::IDENTITY, 1e-6);
-    if turned && (sheared || (ids[1].is_none() && !near(whole(q, s), m))) {
+    if turned && (sheared || (ids[1].is_none() && !near(whole(q, s, h), m))) {
         return false;
     }
-    let (p1, q1, s1) = (ks[0].at(0, t), ks[1].at(1, t), ks[2].at(2, t));
+    let (p1, q1, s1, h1) = (ks[0].at(0, t), ks[1].at(1, t), ks[2].at(2, t), sk.at(3, t));
+    let mut bent = false;
     let to = d.0 * DVec3::new(p1[0], p1[1], p1[2]) + d.1;
     key(&mut ks, 0, [to.x, to.y, to.z, 0.0]);
     if turned {
-        let want = d.0 * whole(q1, s1);
-        let (q, s) = split(want.as_mat3());
-        if !near(whole(q, s), want) {
+        let want = d.0 * whole(q1, s1, h1);
+        let (q, s, h) = skew(want.as_mat3());
+        let h = [h[0], h[1], h[2], 0.0];
+        if !near(whole(q, s, h), want) {
             return false;
+        }
+        if !flat && (0..3).any(|j| (h[j] - h1[j]).abs() > 5e-5) {
+            if ids[3].is_none() {
+                (sk.keys[0].t, sk.keys[0].v) = (t, h);
+            } else {
+                sk.set(3, t, h);
+            }
+            bent = true;
         }
         let far = |a: [f64; 4], b: [f64; 4]| (0..4).any(|j| (a[j] - b[j]).abs() > 5e-5 * b.iter().fold(1.0f64, |m, v| m.max(v.abs())));
         if far(q, q1) && far(q.map(|v| -v), q1) {
@@ -747,6 +917,12 @@ pub fn move_group(w: &mut Writer, ib: u32, t: f64, t0: f64, d: (glam::DMat3, gla
         }
     }
     let all = all || made[2] && !crate::envflag::flag("REBORN_GROUP_SCALEONLY");
+    // With a track for one part and none for another, the original takes that one as nothing when
+    // it next goes by the tracks: rendertut's chair, a group 2.6 times its own size, turned and
+    // saved with two tracks, shrank to size 1 there (real/xr1). It does so to groups it moved
+    // itself, with the position's track alone (Group 4 of 0.95 in rf1 and sg2). So one with a turn
+    // or size of its own gets all five here. REBORN_GROUP_POSONLY: those that change, as before.
+    let all = all || ids[1].is_none() && ids[2].is_none() && !near(m, DMat3::IDENTITY) && !crate::envflag::flag("REBORN_GROUP_POSONLY");
     if all {
         for k in 1..3 {
             let v = ks[k].at(k, t);
@@ -759,7 +935,7 @@ pub fn move_group(w: &mut Writer, ib: u32, t: f64, t0: f64, d: (glam::DMat3, gla
     let mut put = |o: usize, v: f64| rec[o..o + 8].copy_from_slice(&if le { v.to_le_bytes() } else { v.to_be_bytes() });
     (0..3).for_each(|j| put(0x1c4 + 8 * j, p[j]));
     if turned {
-        whole(ks[1].at(1, t0), ks[2].at(2, t0)).to_cols_array().iter().enumerate().for_each(|(j, v)| put(0x17c + 8 * j, *v));
+        whole(ks[1].at(1, t0), ks[2].at(2, t0), sk.at(3, t0)).to_cols_array().iter().enumerate().for_each(|(j, v)| put(0x17c + 8 * j, *v));
     }
     w.put_block(ib, &rec);
     let old = crate::envflag::flag("REBORN_KEYS_ALLTRACKS");
@@ -768,6 +944,10 @@ pub fn move_group(w: &mut Writer, ib: u32, t: f64, t0: f64, d: (glam::DMat3, gla
             return false;
         }
     }
+    if bent && put_track(w, ib, 3, ids[3], &sk).is_none() {
+        return false;
+    }
+    let Some(ids) = track_blocks(w, ib) else { return false };
     !all || key_rest(w, ib, [ids[3], ids[4]], &[t]).is_some()
 }
 
@@ -776,7 +956,6 @@ pub fn shear_times(w: &Writer, block: u32) -> Vec<f64> {
     track_blocks(w, block).and_then(|d| Track::parse(3, w.block(d[3]?))).map_or(Vec::new(), |t| t.0.keys.iter().map(|k| k.t).collect())
 }
 
-/// The record blocks of an object's five tracks.
 /// Slide the record at block `ib` and every one of its position keys by `d` (world), when it has
 /// any. False: nothing changed.
 pub fn slide_record(w: &mut Writer, ib: u32, d: glam::DVec3) -> bool {
@@ -803,7 +982,8 @@ pub fn slide_record(w: &mut Writer, ib: u32, d: glam::DVec3) -> bool {
     true
 }
 
-pub(crate) fn track_blocks(w: &Writer, block: u32) -> Option<[Option<u32>; 5]> {
+/// The record blocks of an object's five tracks.
+pub fn track_blocks(w: &Writer, block: u32) -> Option<[Option<u32>; 5]> {
     let rec = w.block(block);
     if rec.len() < TRACKS + 20 {
         return None;

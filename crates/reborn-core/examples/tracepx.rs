@@ -5,7 +5,13 @@
 //! shading output with REBORN_SHADEPROBE=1).
 fn main() {
     let a: Vec<String> = std::env::args().collect();
-    let imp = reborn_core::br3::import_at(std::fs::read(&a[1]).unwrap(), None).unwrap();
+    let mut imp = reborn_core::br3::import_at(std::fs::read(&a[1]).unwrap(), None).unwrap();
+    // REBORN_SIDEVIEW=1: the sky of the app's side views (no haze, no fog).
+    if reborn_core::envflag::flag("REBORN_SIDEVIEW") {
+        imp.scene.sky.haze_density = 0.0;
+        imp.scene.sky.no_haze();
+        imp.scene.sky.fog_density_raw = 0.0;
+    }
     let f = |i: usize| a[i].parse::<f32>().unwrap();
     let r = if a[2] == "ray" {
         reborn_core::scene::Ray { o: glam::Vec3::new(f(3), f(4), f(5)), d: glam::Vec3::new(f(6), f(7), f(8)).normalize() }

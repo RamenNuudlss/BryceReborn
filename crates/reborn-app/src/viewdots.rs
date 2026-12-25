@@ -12,7 +12,7 @@
 //! that dot. Here both keep their own names.
 
 use crate::App;
-use reborn_core::{br3::ViewDot, br3write as bw, camsave, glam::Vec3, scene::Camera};
+use reborn_core::{br3::ViewDot, br3write as bw, camsave, glam::{DVec3, Vec3}, scene::{Camera, CameraHi}};
 
 /// The dots of the document and the one with the bead; `edited`: what a save has to write.
 #[derive(Clone, Default)]
@@ -39,14 +39,59 @@ pub fn mode_in(f: u32) -> usize {
 /// Where the director starts (0x420b74..0x420c34): (0, 3, -14.142) turned -45 degrees about the
 /// scene's centre, 60 degrees wide.
 fn director() -> Camera {
-    let turn = reborn_core::glam::Mat3::from_rotation_y(-std::f32::consts::FRAC_PI_4);
-    let position = turn * Vec3::new(0.0, 3.0, -14.142_13);
-    let mut c = Camera::look(position, position + turn * Vec3::Z, 60.0);
-    (c.fov_horizontal, c.pivot) = (true, Some(Vec3::ZERO));
+    let (s, c) = (-std::f64::consts::FRAC_PI_4).sin_cos();
+    let mut c = placed(DVec3::new(s, 0.0, c) * f64::from_bits(0xc02c_48c1_54c9_85f0) + DVec3::Y * 3.0, DVec3::new(s, 0.0, c));
+    c.pivot = Some(Vec3::ZERO);
     c
 }
 
+/// A level camera 60 degrees wide (0x3ff0c152_00000000) at `pos`, looking along `fwd`.
+fn placed(pos: DVec3, fwd: DVec3) -> Camera {
+    let fov = f64::from_bits(0x3ff0_c152_0000_0000);
+    let mut c = Camera::look(pos.as_vec3(), (pos + fwd).as_vec3(), fov.to_degrees() as f32);
+    (c.fov_horizontal, c.up) = (true, Some(Vec3::Y));
+    c.hi = Some(CameraHi { pos, fwd, up: DVec3::Y, fov, zoom: (1.0, 1.0), pan: (0.0, 0.0), film: 1.0 });
+    c
+}
+
+/// The document's camera as the original makes it (0x420972..0x420abe): at (-10, 3, 10), turned 135
+/// degrees, 60 degrees wide.
+fn camera() -> Camera {
+    let (s, c) = (0.75 * std::f64::consts::PI).sin_cos();
+    placed(DVec3::new(-10.0, 3.0, 10.0), DVec3::new(s, 0.0, c))
+}
+
+/// The side views' cameras (0x4202d4..0x420972; real/rd3's saved file): top, right, front, left,
+/// back, bottom, each 500 units out along its axis, 10 degrees wide, at half zoom.
+fn sides() -> [Camera; 6] {
+    [([0.0, 500.0, 0.0], Vec3::NEG_Y, Vec3::Z), ([500.0, 1.0, 0.0], Vec3::NEG_X, Vec3::Y), ([0.0, 1.0, -500.0], Vec3::Z, Vec3::Y), ([-500.0, 1.0, 0.0], Vec3::X, Vec3::Y), ([0.0, 1.0, 500.0], Vec3::NEG_Z, Vec3::Y), ([0.0, -500.0, 0.0], Vec3::Y, Vec3::NEG_Z)].map(|(p, d, up)| {
+        let p = Vec3::from(p);
+        let mut c = Camera::look(p, p + d, (0.174_527_777_777_777_78f64).to_degrees() as f32);
+        (c.fov_horizontal, c.up, c.zoom) = (true, Some(up), (0.5, 0.5));
+        c
+    })
+}
+
 impl App {
+    /// The view menu's Reset Views (view control 8, 0x413991..0x413a45): all eight cameras where
+    /// they start, seen from the director. REBORN_RESETVIEWS_CAMERA: the camera's view and nothing
+    /// else, as before.
+    pub fn reset_views(&mut self) {
+        self.wake_view();
+        self.show_view(7);
+        if reborn_core::envflag::flag("REBORN_RESETVIEWS_CAMERA") || !self.director || self.view != 0 {
+            return self.show_view(0);
+        }
+        if let Some(sc) = self.scene_data.as_mut() {
+            sc.camera = director();
+        }
+        self.other_cam = Some(camera());
+        self.view_cams = sides().map(Some).to_vec();
+        self.cam_modes = [0; 2];
+        self.rendered = false;
+        self.refresh();
+    }
+
     /// The dots as the palette shows them.
     pub fn show_view_dots(&mut self) {
         for k in 0..8 {
@@ -62,6 +107,7 @@ impl App {
     }
 
     pub fn press_view_dot(&mut self, k: usize, alt: bool) {
+        self.wake_view();
         let shown = self.view_shown();
         let Some(kind) = VIEWS.iter().position(|v| *v == shown) else { return };
         let Some(cam) = self.scene_data.as_ref().map(|s| s.camera.clone()) else { return };

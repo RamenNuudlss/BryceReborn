@@ -3,6 +3,7 @@
 use crate::scene::Ray;
 use glam::{Vec2, Vec3};
 
+#[derive(Clone)]
 pub struct Tri {
     pub v: [u32; 3],
     pub n: [u32; 3],
@@ -19,6 +20,7 @@ thread_local! {
     pub(crate) static LAST_GEO: std::cell::Cell<Vec3> = const { std::cell::Cell::new(Vec3::ZERO) };
 }
 
+#[derive(Clone)]
 pub struct MeshShape {
     pub verts: Vec<Vec3>,
     /// The vertices in the record's doubles (empty when not known): see intersect64.
@@ -34,6 +36,11 @@ pub struct MeshShape {
     /// palette pyramid), None for real meshes. The Materials Lab previews a C3dPyramid as real
     /// Bryce does (matlab.rs).
     pub primitive: Option<&'static str>,
+    /// Not solid (record word 0x110 without 0x2000000): in a boolean group each crossing with it is
+    /// followed by an unseen one, so that it is a thin sheet there (0x5bc80f).
+    pub sheet: bool,
+    /// Changed in the Edit Mesh window: its record is written anew (`br3::edited_mesh_record`).
+    pub edited: bool,
     nodes: Vec<Node>,
     order: Vec<u32>,
 }
@@ -65,7 +72,7 @@ pub fn pyramid(h: f32) -> MeshShape {
 
 impl MeshShape {
     pub fn new(verts: Vec<Vec3>, normals: Vec<Vec3>, uvs: Vec<Vec2>, tris: Vec<Tri>) -> Self {
-        let mut m = MeshShape { verts, verts64: Vec::new(), rec_bounds: None, place64: None, normals, uvs, tris, primitive: None, nodes: Vec::new(), order: Vec::new() };
+        let mut m = MeshShape { verts, verts64: Vec::new(), rec_bounds: None, place64: None, normals, uvs, tris, primitive: None, sheet: false, edited: false, nodes: Vec::new(), order: Vec::new() };
         m.order = (0..m.tris.len() as u32).collect();
         let cent: Vec<Vec3> = m.tris.iter().map(|t| (m.verts[t.v[0] as usize] + m.verts[t.v[1] as usize] + m.verts[t.v[2] as usize]) / 3.0).collect();
         if !m.tris.is_empty() {
@@ -73,6 +80,65 @@ impl MeshShape {
             m.build(&mut order, 0, &cent);
             m.order = order;
         }
+        m
+    }
+
+    /// As the Edit Mesh window's Smooth with its angle in degrees (0x5be340), or Unsmooth (None, 0x5bf110).
+    /// Smooth: every corner's normal is the average, not made unit again, of its own face's normal and of
+    /// those of the other faces at that vertex which lie within the angle of it; equal ones (each part within
+    /// 1e-10) are kept once. Unsmooth only marks the faces flat.
+    pub fn smoothed(&self, angle: Option<f64>) -> MeshShape {
+        let mut m = self.clone();
+        m.edited = true;
+        let at = |k: u32| self.verts64.get(k as usize).copied().unwrap_or_else(|| self.verts[k as usize].as_dvec3());
+        // The faces' normals are worked out anew first (0x5be0c0).
+        let faces: Vec<glam::DVec3> = self.tris.iter().map(|t| { let a = at(t.v[0]); (at(t.v[1]) - a).cross(at(t.v[2]) - a).normalize_or_zero() }).collect();
+        for (t, f) in m.tris.iter_mut().zip(&faces) {
+            t.flat = angle.is_none();
+            t.fnorm = (*f != glam::DVec3::ZERO).then(|| f.as_vec3());
+        }
+        let Some(angle) = angle else { return m };
+        let least = angle.to_radians().cos();
+        let mut at_vertex: Vec<Vec<u32>> = vec![Vec::new(); self.verts.len()];
+        for (k, t) in self.tris.iter().enumerate() {
+            for (c, &v) in t.v.iter().enumerate() {
+                if !t.v[..c].contains(&v) {
+                    at_vertex[v as usize].push(k as u32);
+                }
+            }
+        }
+        let mut normals: Vec<glam::DVec3> = Vec::new();
+        let mut seen: std::collections::HashMap<[i64; 3], Vec<u32>> = std::collections::HashMap::new();
+        for k in 0..m.tris.len() {
+            for c in 0..3 {
+                let own = faces[k];
+                let (mut sum, mut n) = (own, 1.0);
+                for &j in at_vertex[m.tris[k].v[c] as usize].iter().filter(|&&j| j as usize != k) {
+                    if own.dot(faces[j as usize]) >= least {
+                        sum += faces[j as usize];
+                        n += 1.0;
+                    }
+                }
+                let v = sum / n;
+                // Looked up by neighbourhoods of 1e-6, the first within 1e-10 taken as in the original's list.
+                let cell = v.to_array().map(|x| (x * 1e6).floor() as i64);
+                let mut found: Option<u32> = None;
+                for d in 0..27 {
+                    let near = [cell[0] + d % 3 - 1, cell[1] + d / 3 % 3 - 1, cell[2] + d / 9 - 1];
+                    for &i in seen.get(&near).into_iter().flatten() {
+                        if (normals[i as usize] - v).abs().max_element() < 1e-10 && found.is_none_or(|f| i < f) {
+                            found = Some(i);
+                        }
+                    }
+                }
+                m.tris[k].n[c] = found.unwrap_or_else(|| {
+                    seen.entry(cell).or_default().push(normals.len() as u32);
+                    normals.push(v);
+                    normals.len() as u32 - 1
+                });
+            }
+        }
+        m.normals = normals.iter().map(|n| n.as_vec3()).collect();
         m
     }
 
@@ -208,11 +274,11 @@ impl MeshShape {
 
     /// Every crossing of the whole line o + t·d (local frame, doubles) with the mesh's faces, behind the origin
     /// included, sorted by t, each face once (Bryce's all-hits slot +0x150 = 0x5bb4c0: the face tests of
-    /// intersect64 without the t range; the box clip does not clamp to the origin). gdb, thelight's lightning
+    /// intersect64 without the t range, each with its normal and its face's own as wound; the box clip does not clamp to the origin). gdb, thelight's lightning
     /// in its boolean group (real/glist.sh, pixel (247, 100)): the ray from (-30.941776, 40.795529, 58.109630)
     /// along (0.484587, 0.208608, -0.849505) lists 0.27727766 and 0.27737558, two faces 1e-4 apart.
-    pub fn all_hits64(&self, o: glam::DVec3, d: glam::DVec3) -> Vec<(f64, Vec3)> {
-        let mut out: Vec<(f64, Vec3)> = Vec::new();
+    pub fn all_hits64(&self, o: glam::DVec3, d: glam::DVec3) -> Vec<(f64, Vec3, Vec3)> {
+        let mut out: Vec<(f64, Vec3, Vec3)> = Vec::new();
         if self.nodes.is_empty() || self.verts64.len() != self.verts.len() {
             return out;
         }
@@ -232,7 +298,8 @@ impl MeshShape {
             if n.count > 0 {
                 for &ti in &self.order[n.a as usize..(n.a + n.count) as usize] {
                     if let Some((t, u, v)) = self.tri_hit64_in(ti, o, d, f64::NEG_INFINITY, f64::INFINITY) {
-                        out.push((t, self.finish(ti, u as f32, v as f32, d.as_vec3())));
+                        let n = self.finish(ti, u as f32, v as f32, d.as_vec3());
+                        out.push((t, n, LAST_GEO.with(|c| c.get())));
                     }
                 }
             } else if sp + 2 <= stack.len() {

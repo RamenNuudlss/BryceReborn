@@ -27,6 +27,8 @@ mod imp {
         menu: Menu,
         hwnd: isize,
         pub shown: bool,
+        /// The items by command, each with whether its file greys it.
+        items: Vec<(String, MenuItem, bool)>,
         /// Client top (device pixels) while the bar is hidden.
         base_y: Option<i32>,
     }
@@ -55,6 +57,7 @@ mod imp {
             return;
         }
         let bar = Menu::new();
+        let mut items = Vec::new();
         for m in menus {
             let sub = Submenu::new(&m.title, true);
             for it in &m.items {
@@ -71,11 +74,25 @@ mod imp {
                     code_for(k).map(|code| Accelerator::new(Some(m), code))
                 });
                 let enabled = it.flags & 0x02 == 0;
-                sub.append(&MenuItem::with_id(format!("cmd:{}", it.command), &it.name, enabled, acc)).ok();
+                let item = MenuItem::with_id(format!("cmd:{}", it.command), &it.name, enabled, acc);
+                sub.append(&item).ok();
+                items.push((it.command.clone(), item, enabled));
             }
             bar.append(&sub).ok();
         }
-        NATIVE.with(|n| *n.borrow_mut() = Some(Native { menu: bar, hwnd, shown: false, base_y: None }));
+        NATIVE.with(|n| *n.borrow_mut() = Some(Native { menu: bar, hwnd, shown: false, items, base_y: None }));
+    }
+
+    /// Grey the items of these commands and no others.
+    pub fn grey(off: &[String]) {
+        NATIVE.with(|n| {
+            for (c, item, on) in n.borrow().iter().flat_map(|n| &n.items) {
+                let on = *on && !off.contains(c);
+                if item.is_enabled() != on {
+                    item.set_enabled(on);
+                }
+            }
+        });
     }
 
     pub fn active() -> bool {
@@ -213,6 +230,7 @@ mod imp {
         false
     }
     pub fn set_shown(_: bool, _: i32) {}
+    pub fn grey(_: &[String]) {}
     pub fn track_client(_: i32, _: f64) {}
     pub fn set_waker(_: impl Fn() + Send + Sync + 'static) {}
     pub fn take_pending() -> Vec<String> {
@@ -223,4 +241,4 @@ mod imp {
     }
 }
 
-pub use imp::{active, install, popup, set_shown, set_waker, shown, take_pending, track_client};
+pub use imp::{active, grey, install, popup, set_shown, set_waker, shown, take_pending, track_client};

@@ -92,14 +92,6 @@ fn old_order() -> bool {
     reborn_core::envflag::flag("REBORN_ANGLES_XYZ")
 }
 
-/// An object's own axes, unit and square to one another, from its matrix.
-pub fn frame(m: Mat3) -> Mat3 {
-    let x = m.x_axis.normalize_or(Vec3::X);
-    let y = (m.y_axis - x * x.dot(m.y_axis)).normalize_or(x.any_orthonormal_vector());
-    let z = x.cross(y);
-    Mat3::from_cols(x, y, if z.dot(m.z_axis) < 0.0 { -z } else { z })
-}
-
 /// The turn that three angles (radians) make: about x first, then y, then z, all about the world's
 /// axes. The dialog on real pendulum's Cylinder 1 reads 8.34, -81.06, 90.01 (real/ra3), on duck's
 /// Sphere 1 68.43, 21.49, 0 (real/ra4) and on arrangingobjects' Group 4 15, 0, -10 (real/fg1):

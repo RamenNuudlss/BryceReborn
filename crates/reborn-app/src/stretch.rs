@@ -55,7 +55,7 @@ impl App {
     }
 
     fn stretch_keys(&mut self, r: f64) {
-        if let Some(mut w) = self.source.as_ref().and_then(|(b, _)| reborn_core::br3write::Writer::new(b.clone())) {
+        if let Some(mut w) = self.writer() {
             let left = reborn_core::br3write::stretch_times(&mut w, r);
             if left > 0 {
                 eprintln!("bryce-reborn: {left} tracks keep their times");

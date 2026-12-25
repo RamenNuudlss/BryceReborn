@@ -2,7 +2,7 @@
 fn main() {
     for p in std::env::args().skip(1) {
         let Some(w) = std::fs::read(&p).ok().and_then(reborn_core::br3write::Writer::new) else { continue };
-        for (c, v) in w.instances() {
+        for (c, v) in w.instances_owned() {
             let mut n = std::collections::BTreeMap::new();
             for i in &v {
                 let t = w.block(i.ib);

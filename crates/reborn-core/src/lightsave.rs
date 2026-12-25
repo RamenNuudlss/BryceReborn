@@ -73,7 +73,7 @@ fn put(d: &mut [u8], o: usize, v: &[u8], le: bool) {
 }
 
 fn light(w: &Writer, block: u32) -> Option<(String, Inst)> {
-    w.instances().into_iter().filter(|(c, _)| c.contains("Light") && !c.contains("_e")).find_map(|(c, v)| v.into_iter().find(|i| i.ib == block).map(|i| (c, i)))
+    w.instances_owned().into_iter().filter(|(c, _)| c.contains("Light") && !c.contains("_e")).find_map(|(c, v)| v.into_iter().find(|i| i.ib == block).map(|i| (c, i)))
 }
 
 /// The dialog's fields as it opens on the light at record block `block`, whose material is `mat`

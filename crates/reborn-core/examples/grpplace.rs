@@ -4,7 +4,7 @@ fn main() {
         let mut d = std::fs::read(&p).unwrap();
         // POSEAT=<s>: with the records as the tracks have them then.
         if let Some(t) = std::env::var("POSEAT").ok().and_then(|t| t.parse().ok()) {
-            d = reborn_core::br3::pose_records(d, t, |_| true);
+            d = reborn_core::br3::pose_records(d, t, |_, _| true);
         }
         let imp = reborn_core::br3::import(d.clone()).unwrap();
         let w = reborn_core::br3write::Writer::new(d).unwrap();

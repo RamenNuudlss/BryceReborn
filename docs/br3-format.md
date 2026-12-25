@@ -176,8 +176,8 @@ Runtime texture object = record bytes from 0x1f8. Verified against the original 
   +0xb8 turbulence matrix.
 - Noise word: bits 0–1 dimension mode, bits 2–7 noise type (27 types), (w>>8)%10 octaves,
   (w>>8)/10 octave accumulator (13 kinds).
-- Implemented and exact: noise types 1, 2, 5, 6, 10, 11, 16, 25, 26; accumulators 0, 1, 3, 5, 6;
-  all 14 filters; turbulence; blend modes 0–18 except 14; colour maps 4, 5, 6; texture-level
+- Implemented: all 27 noise types, 13 accumulators, 14 filters, 19 blend modes and 17 colour
+  modes; turbulence; texture-level
   colour (mixed 25% into the previous colour).
 - The 256-entry lattice permutation is read at runtime from the user's Bryce 3D.exe.
 
@@ -551,7 +551,7 @@ followed by its position.
 * Linking: an object list whose pointer is a camera, a path or a placed object holds that
   object's children; they are stored relative to the parent like group members (heirspinner's
   chained spheres otherwise collapse onto one point; 9.0 -> 6.5).
-* Paths (C3dPath, record 1000 bytes): node count at 0x288, bounding box 0x28c-0x2bb, node
+* Paths (C3dPath, record 1000 bytes): 1 at 0x280, 2 at 0x284 whatever the count (real/re3, gm2), node count at 0x288, bounding box 0x28c-0x2bb, node
   positions every 100 bytes from 0x2bc, in path space (path placement applies). statue's camera is a
   child of Path 1; Bryce renders it at the last node (camera position = node 3 + path offset,
   exact), with the path-position track (Obj_ePathT, 0..1) at 1.0. A camera on a path is not re-aimed
@@ -752,7 +752,7 @@ With d.y > 0 and sky flag 0x10:
 * Set-up (0x58fa58..): H = HLS(trunc(255 + 150y) mod 255 / 255, 0.51, 1); e = exp(-10|y|);
   c520 = lerp(cloud colour 280, H, e) · (1 + 3y while -y < 0.125, else 0.625);
   c52c = lerp(ambient 424, H, 0.75e). The low height texture coordinates switch to fixed
-  9.765625 / 34.18 with flag 0x400000, and winds follow the camera with flag 0x80000 (not ported).
+  9.765625 / 34.18 with flag 0x400000, and winds follow the camera with flag 0x80000 (Link Clouds to View, ported: real/vb5).
 Ported in sky.rs (ExactClouds). Structure 39.21 -> 40.06, colour 20.6 -> 19.2.
 
 ## Texture evaluator fixes (Bryce's evaluator 0x5a8170 run on memory snapshots: tools/re/texcheck.py)
@@ -773,7 +773,7 @@ Ported in sky.rs (ExactClouds). Structure 39.21 -> 40.06, colour 20.6 -> 19.2.
 ## Volumes (Bryce's volume march 0x5e7ce0)
 
 Material flag 0x100 (memory 0x324 = file 268) selects this march; 0x200 and 0x400 select two other
-routines (0x5e8610, 0x5e9f20), not yet read. For a sphere:
+routines (0x5e8610, Full Shading; 0x5e9f20, light; docs/re-notes/volume-marches.md). For a sphere:
 * step = 0.001 + 0.999·s^(log10 2 · 11.5416), s = file 896 (memory 0x340); march in the object's unit
   space from entry to exit, at most 200 units, fading after 100.
 * density d = max(T − threshold, 0), T the density channel's texture value, threshold = file 860.
@@ -805,7 +805,26 @@ lavalake now match Bryce's evaluator in value (to float precision) and colour (e
   value; 1 with blend mode 1 does the same starting from the earlier colour; 1 with any other mode
   blends the two colours by Bryce's colour blend 0x5a6ae0 (average, product, the colour of the
   higher / lower value, saturating add, byte subtract, weighted mix for 8..16, overlay, difference).
-  Other operations (2–5) are still open.
+  2 and 3 are for a pair in which only one part has a colour: the other joins in with its value as a
+  grey, the earlier part's in 2, the later part's in 3, which takes over as the value too (0x5a7478,
+  0x5a759e; "CmpStone"). 4 and 5, which blend a bump vector as a colour, are not ported: no preset
+  uses them.
+* **Colour space** (the word after a colour map's mode: component +0x50, texture +0x40): 0 for red,
+  green, blue; 0x40 for hue, lightness, saturation in their places. The Deep Texture Editor's colour
+  menu sets it (0x479b9f). Two parts in different spaces: the colour so far is turned into the later
+  part's before the blend. At the end the whole is turned into red, green, blue where a part's space
+  is not the texture's (memory word 0x41c, file 0x418, set at 0x5a5686..0x5a57c2 and used at 0x5a82ec;
+  0x5cbd60 one way, 0x5cbb40 the other). "Geographic", "CmpStone" and one "Bizarre" went from 9216,
+  1955 and 9216 wrong pixels of 9216 to 0. REBORN_TEX_NOSPACE.
+* **Octave accumulators 4, 5, 6 and 11** work on a copy, so blend mode 14 and colour mode 7, which read
+  the first part's point after it was evaluated, get it unmoved ("jupiter21": 5408 wrong pixels to 0).
+  REBORN_ACC_MOVES.
+* **Library previews** are made with the bumps off (0x4c27e3 prepares the texture with 0, which clears
+  the bump words at 0x5a566e and with them word 0x420), so the whole turbulence runs the plain way:
+  "Forest", "Autumn", "Storm", "Lava" and others, up to 5600 wrong pixels to 0. REBORN_LIBBUMP.
+  Of the 194 library textures 162 give their stored thumbnail to the pixel. The other 32 have one
+  that is not what the original shows for them now: its own preview (real/tx9, txb, txc, txd) was
+  compared for those on a category's first page.
 * Harness note: Unicorn caches translated code, so a call stub must not be rewritten in place;
   noisecheck.py writes one stub and passes the function and arguments through memory.
 
@@ -1108,7 +1127,8 @@ A + clamp(q², 0, 1)·(B − A). Both mixes now drive the diffuse and ambient co
   Bryce's to 5 decimals (examples/bumpat). Material flag 0x10 fades the bump with distance
   (0x561740..0x5617a4): amount = 20·bump·e^(−x), x = max(0, texture+0x168 · ray distance · k), k =
   0.00016 for 'brtx' textures and 0.0004 for pictures (constants 0x6296a0 / 0x6296a8; e^ via
-  2^(−x·log2 e)). Not ported yet (no material in the tested scene has 0x10).
+  2^(−x·log2 e)). Ported (Bump::fade): x = the hit distance times the first slot's x scale times 0.00016 for a
+  procedural texture, 0.0004 for a picture (gdb at 0x561742, real/vfb: Alien38 factor 0.51, its scale).
 * **Volume march 0x5e7ce0 corrected** (static reading, workdata notes): the opacity's inner term is
   e^{6(1 − HTEdge)} with HTEdge = shading sample S+0x98 = file 888 (0x5e8329 `fsub [esp+0x278]`), not
   e^{6d}; d is not clamped to 1; the colour is S+4, the diffuse colour (file 300 or the diffuse
@@ -1698,6 +1718,27 @@ ported: noise type 8 (0x5aed40: vortex cells 0x5aea80 displace the point, read t
 Not yet compared value-for-value with the running program. With these every texture in the 54 scenes is
 evaluated without the approximation fallback. b3dboxanim 0.9948/4.43 -> 0.9980/2.46, discogateway 0.967/12.6 ->
 0.974/5.4; calypsospacebase 0.8928/10.38 -> 0.8893/9.77.
+
+## The last texture parts: noise types 3 and 13, accumulator 8, colour modes 0, 8, 11, 13, 15, 16
+
+The scenes use none of these, the texture library does (Basic, Bump, Clouds, Psychedelic).
+
+* **Noise types** 3 (0x5aabd0) and 13 (0x5aaed0): sines along three directions 120 degrees apart. "Basic
+  Sin" is now its stored picture to the pixel. REBORN_NOISE_NOTRI: stood in for by another type, as before.
+* **Accumulator 8** (0x5afa60): the change of the noise over a step of 0.15 along the diagonal, times the
+  octave count plus 8, at most 1; octaves halve both points and weigh 1.8 times more each.
+* **Colour mode 0** hands back the colour the routine was given (0x5a55a9), and all nine callers of 0x5a4d60
+  give the map's first colour: "Waves9" is (0, 85, 222) live (real/tx9 s32, ta2 s22), not the word stored in
+  the texture, which its library picture still shows. REBORN_CMODE0_STORED: that word.
+* **Colour modes** (v = value, s = slope 0x637358, h = height 0x637500, n = noise type 9 of the point):
+  8 (0x5a4e6d) a sea under 0.2 getting lighter, above it white where 1.25(v - 0.2) + 0.4n + 0.85 - s > 0.96,
+  else the mode-6 gradient; 11 (0x5a5119) each channel c of the first colour gives 127(sin(v c/2) + 1);
+  13 (0x5a52d5) white where h + 0.4n - s > 0.95, sand (224, 224, 64) where h + 0.1n <= 0, (255, 224, 127)
+  under 0.08 where s < 0.12, else the mode-4 gradient; 15 and 16 (0x5a5497, 0x5a549f) that gradient at
+  v(2s - 0.25), or with the levelness 0x637388 for s. "Hills29", "Earth" and "SheepClouds5" are now their
+  stored pictures to the pixel. REBORN_TEX_APPROX: these modes, types and the accumulator stood in for.
+* A stored picture can be older than its texture ("Waves2" clicked in the original is not its picture), so
+  the library's differences left are judged by live captures.
 
 ## A light's textured material is evaluated on its unit sphere
 
@@ -2380,7 +2421,7 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   (frac(0.49 U + 0.5), frac(0.5 - 0.49 V)) x 255 of the gnomonic (U, V); the star factor is 0 inside. Checked
   against torusballet's reference: position, size and brightness agree and the picture's orientation is the
   decoded one (correlation over the disc 0.976; mirrored in U 0.955, in both 0.934). The phase shading
-  (flag 0x40000) is not ported, such a moon is drawn full. torusballet 0.9469/5.79 -> 0.9693/5.12, nothing
+  (flag 0x40000) was ported later (docs/re-notes/moon.md; real/vb4), such a moon was drawn full here. torusballet 0.9469/5.79 -> 0.9693/5.12, nothing
   else moved. REBORN_NOMOON, REBORN_MOONFLIPU / REBORN_MOONFLIPV.
   Left in torusballet: the ground under the lamp is about 20 % brighter in ours (probe pixel, grid (210,
   169): Bryce's colour before haze (0.3428, 0.2555, 0.0286), ours (0.416, 0.309, 0.029); the lamp has
@@ -2466,6 +2507,16 @@ Full run with the interior variants: b3dboxanim 0.9982/2.32 -> 0.9996/0.92 (pass
   plane kept; grid pixel (157, 187): three crossings, first hit the crack wall with the plane as owner).
   Ported as Scene::intersect_csg_interval for groups with a terrain member (REBORN_CSGINTERVAL=all|off).
   eteggs 0.8184/16.42 -> 0.9993/0.67 (passes).
+  - A **mesh** without bit 0x2000000 in word 0x110 ("Solid When Boolean Rendering", Edit Mesh) is a sheet: every crossing is
+    followed by an unseen one 1e-5 on with no normal (0x5bb4c0, 0x5bc80f), so an open mesh is cut without filling its inside. The
+    skull of duck, grouped, matches the original this way (real/rgi3, rgpos; REBORN_CSGNOSHEET). The lightning of thelight
+    is solid (0x12000048).
+  - A **plane's** far side, 1e6 below, is unseen (0x585762; REBORN_CSGPLANEFAR), and a plane in such a group has an inside:
+    what is seen through it is dimmed by its thickness as in a solid (real/rgt3; REBORN_CSGPLANEFREE).
+  - A mesh's crossing keeps the side of the face it was made on (REBORN_CSGNOMESHGEO: always the front).
+- A mesh's **faces** end in four words; bit 0 of the last says that the corner normals are used, without it the face is flat
+  (0x5bc0aa; Edit Mesh's Smooth and Unsmooth set and clear it, with bit 0 of the other three the other way round). In the scenes'
+  meshes they are 0, 0, 0 with 1 or 3, or 3, 3, 3, 0. REBORN_MESHFLAT333: flat by three words of 3.
 
 - Terrain shading normals (ported from the static decode in docs/re-notes/terrain-normals.md, 0x5de8c0):
   per vertex g = (-2 (H(i+1, j) - H(i-1, j)), 4, -2 (H(i, j+1) - H(i, j-1))) with H the raw 16-bit height
@@ -3698,3 +3749,27 @@ txtpresetdesc, all three under one pointer.
   files. Before, the rock preset "Rock" wore another preset's picture. REBORN_ADDRESS_ALONE.
 - An object's material is the one at its 0x118. The one written just before it is the same for all 2268
   objects of the sample scenes, but not in preset files (Boolean Lesson #1). REBORN_MAT_BYPLACE.
+
+## Written for the original to read (2026-12-24)
+
+Our saves were opened in the original, and its own saves of the same edits compared word by word.
+
+* **Head of a placement track** (Obj_ePosition, eOrient, eScale, eShear, eOrigin; 192 bytes before the first key):
+  word 1 is 1 in new ones, word 2 the number of keys, word 4 the length in bytes of the time map after the keys, word 5
+  the play mode, and the word at 156 is 2. Word 4 is 0 or exactly that length in all 6049 placement tracks of the 87
+  scenes. With 0x9c there and no map the original does not open the file (real/gzb, gze); such heads had been copied
+  from another object's track. REBORN_TRACK_HEADS: as before.
+* **Obj_eShear** holds (h0, h1, h2) of rows = diag(S) [[1, 0, 0], [h0, 1, 0], [h1, h2, 1]] R. duck grouped, turned
+  about two axes and sized in World space: turn (0, 0, 0.1668), size (1.0228, 1.2710, 1), shear (-0.1327, 0, 0)
+  (real/gsk2; ours the same to seven digits).
+* **A height field's first matrix** (0x11c) is 1/side, 1/65535, 1/side. With the unit matrix there the terrain is not
+  to be seen in the original. REBORN_TERRAIN_KEYM1.
+* **The document's camera** is the first one named "perspective" when there are several. REBORN_CAM_LAST. The star
+  before its name marks a camera with keys; view memories can have it too and may come before it (kairock's
+  "*dot1" and "*dot2", thelight's "*dot3").
+* **What hangs on a path** has its place in the record counted from the path's second matrix alone (0x17c, 0x1c4), as
+  with any parent: statue's camera at (7.45192, 2.58978, 1.60398) and the path at (-1.02450, 8.06357, -4.03237) make
+  the opened view's (6.42742, 10.65338, -2.42838). Reading and saving went by both of the path's matrices, so that
+  bouncingbal's ball, moved and saved by us, stood 0.63 units off in the original. REBORN_PATHPARENT_WHOLE.
+* **The horizon line** of the wireframe goes by the focal length with the zoom in it (sulfurplanet row 375,
+  channelmarker row 85).

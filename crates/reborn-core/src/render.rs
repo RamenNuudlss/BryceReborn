@@ -29,6 +29,9 @@ thread_local! {
     static MARCH_END: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
     /// Set by trace_volume for trace_volume_exact: an object stands inside the volume on this ray.
     static INNER_OBJ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The volume a ray is still in when it meets an open shape's volume, which it goes through unchanged
+    /// (`open_shape`).
+    static STILL_IN: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     /// Set for trace_volume by its caller: the haze path before the volume's ray (length, origin).
     static VOL_HAZE: std::cell::Cell<Option<(f32, Vec3)>> = const { std::cell::Cell::new(None) };
     /// The volume whose march produced the current continuation ray (not marched again from inside).
@@ -57,6 +60,17 @@ pub static ROWS_DONE: std::sync::atomic::AtomicUsize = std::sync::atomic::Atomic
 pub static WANT_COUNTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The counts of the last render made with `WANT_COUNTS` set.
 pub static LAST_COUNTS: std::sync::Mutex<Option<RayCounts>> = std::sync::Mutex::new(None);
+
+/// A point of a volume to be lit as a surface: the object, the normal and the material.
+type LitPoint = (usize, Vec3, std::sync::Arc<Material>);
+
+thread_local! {
+    /// The next `trace_surface` lights this point, at distance 0 on its ray, and returns its colour
+    /// alone: no haze, nothing behind (the light loop 0x5e2680 called by the march 0x5e8610).
+    static LIT_POINT: std::cell::RefCell<Option<LitPoint>> = const { std::cell::RefCell::new(None) };
+    /// Whether the march is for a shadow ray, which wants its opacity only.
+    static SHADOW_MARCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 thread_local! {
     /// Rays of the pixel being traced on this thread: primary, shadow, hits, misses.
@@ -325,14 +339,47 @@ fn glow4(m: &Material) -> bool {
     m.bflags & 4 != 0 && !crate::envflag::flag("REBORN_NOGLOW4")
 }
 
-/// Shapes whose volume is as deep everywhere (vtable +0x164 gives 1): cylinders, cones, cubes and
-/// what a square spotlight lights. REBORN_CUBEVOL_FITTED: cubes and those by the fitted march, as before.
+/// Cast Shadows off (material flag 0x80): a shadow ray that meets the surface goes on as if nothing
+/// were there (0x5e4dac -> 0x5e514a). REBORN_ALLCAST: every surface casts, as before.
+fn casts_none(m: &Material) -> bool {
+    m.bflags & 0x80 != 0 && m.volume.is_none() && !crate::envflag::flag("REBORN_ALLCAST")
+}
+
+/// Receive Shadows off (material flag 0x20): the light loop asks for no shadow ray at all (0x5e2b41
+/// for every light, the sun too). REBORN_ALLRECEIVE: every surface receives, as before.
+fn receives_none(m: &Material) -> bool {
+    m.bflags & 0x20 != 0 && m.volume.is_none() && !crate::envflag::flag("REBORN_ALLRECEIVE")
+}
+
+/// Shapes whose volume is as deep everywhere (vtable +0x164 gives 1): all but spheres and the infinite
+/// slab, whose depth is 1 - |y| (0x59a090). REBORN_CUBEVOL_FITTED: cubes and what a square spotlight
+/// lights by the fitted march, as before; REBORN_OTHERVOL_FITTED: tori, meshes, terrains and flat shapes.
 fn plain_volume(o: &crate::scene::Object) -> bool {
     use crate::scene::Shape;
     match &o.shape {
         Shape::Cylinder | Shape::Cone => true,
         Shape::Cube { .. } => !crate::envflag::flag("REBORN_CUBEVOL_FITTED"),
-        Shape::Mesh(m) => m.primitive == Some("C3dPyramid") && !crate::envflag::flag("REBORN_CUBEVOL_FITTED"),
+        Shape::Mesh(m) if m.primitive == Some("C3dPyramid") => !crate::envflag::flag("REBORN_CUBEVOL_FITTED"),
+        Shape::Sphere { .. } => false,
+        _ => !crate::envflag::flag("REBORN_OTHERVOL_FITTED") && !open_shape(o),
+    }
+}
+
+/// A mesh without a far side is marched on without end (gdb at 0x5e8034, real/vfc: duck's Mesh 2 over
+/// 478927 units of its own; the march stops at 200). REBORN_VOLOPENMESH0: not at all, as before.
+fn endless_mesh(o: &crate::scene::Object) -> bool {
+    matches!(&o.shape, crate::scene::Shape::Mesh(m) if m.primitive.is_none()) && !crate::envflag::flag("REBORN_VOLOPENMESH0")
+}
+
+/// Shapes a ray cannot be inside of (vtable +0x17c gives 0): flat ones, and a terrain without a side or
+/// a lid (0x551600). Entering one with a volume material changes nothing, so it is not seen at all
+/// (0x5e6b20 .. 0x5e6b3a: the ray goes on in what it was in): duck's sea and a new terrain with a volume
+/// material (real/ve1 s6). REBORN_OTHERVOL_FITTED: they are marched as before.
+fn open_shape(o: &crate::scene::Object) -> bool {
+    use crate::scene::Shape;
+    match &o.shape {
+        Shape::Plane { .. } | Shape::Disk | Shape::Square => true,
+        Shape::Terrain(t) => t.faces & 0x3f == 0,
         _ => false,
     }
 }
@@ -354,7 +401,7 @@ impl Scene {
     /// REBORN_SHADOW2000 blocks always.
     fn shadow_passes(&self, obj: usize, first: bool, entered: Option<usize>) -> bool {
         let m = &self.objects[obj].material;
-        if glow4(m) {
+        if glow4(m) || casts_none(m) {
             return true;
         }
         if m.volume.is_some() || m.bflags & 0x2000 == 0 || crate::envflag::flag("REBORN_SHADOW2000") || crate::envflag::flag("REBORN_SHADOW2008") {
@@ -546,7 +593,7 @@ impl Scene {
         r
     }
 
-    fn transmit_ray(&self, o: Vec3, d: Vec3, max_t: f32) -> (f32, Vec3) {
+    fn transmit_ray(&self, o: Vec3, d: Vec3, mut max_t: f32) -> (f32, Vec3) {
         let mut ray = Ray { o, d };
         let mut travelled = 0.0;
         let (mut t, mut col) = (1.0f32, Vec3::ONE);
@@ -564,6 +611,15 @@ impl Scene {
             }
             reached = false;
             met += 1;
+            // A ray that has met a volume goes on without a limit (0x5e4823 .. 0x5e6ac0 gives the child the
+            // constant [0x63c4c4], the surfaces' 0x5e514a what is left): what lies behind the light darkens
+            // it too. dockworld4's lamps stand in haloes over the sea: gdb at 0x5eb007 (real/vfd), air above
+            // them is dark, below them lit. REBORN_VOLLIGHTLIMIT: up to the light only, as before.
+            // A light's own body is not met by shadow rays (0x5e74e7: class 'lght' is left out), so the way out
+            // of pendulum's lit sphere to the other lamp keeps its limit.
+            if self.objects[h.obj].material.volume.is_some() && !self.light_volumes.contains(&h.obj) && !crate::envflag::flag("REBORN_VOLLIGHTLIMIT") {
+                max_t = f32::INFINITY;
+            }
             // A marched volume dims a light's shadow ray by its march's opacity, as it does the sun's
             // (pendulum's bob, a 0x100 volume, throws a shadow from each of the two radial lights in the
             // reference). REBORN_LIGHTVOLT lets such rays through as before.
@@ -679,10 +735,6 @@ impl Scene {
             ray.o = ray.o + ray.d * (h.t + 1e-3);
         }
         false
-    }
-
-    fn sun_visibility(&self, p: Vec3, n: Vec3, own: Option<usize>) -> f32 {
-        self.sun_visibility_col(p, n, own).0
     }
 
     /// The sun's shadow amount and filter colour. Bryce multiplies each transparent hit's S+0x54
@@ -871,6 +923,10 @@ impl Scene {
         }
         let o = &self.objects[h.obj];
         let v = o.material.volume.as_ref()?;
+        // Light goes through a shape without an inside (the same code, 0x5e6b20).
+        if open_shape(o) && v.exact.is_some() && !crate::envflag::flag("REBORN_OTHERVOL_FITTED") {
+            return Some((0.0, h.t + 1e-3));
+        }
         let ex = v.exact.filter(|e| !e.beam)?;
         if o.material.bflags & 0x2080 != 0 {
             return None;
@@ -878,6 +934,7 @@ impl Scene {
         let sphere = match &o.shape {
             crate::scene::Shape::Sphere { center, radius } => Some((*center, *radius)),
             crate::scene::Shape::Cylinder | crate::scene::Shape::Cone => None,
+            _ if plain_volume(o) && !crate::envflag::flag("REBORN_VOLSHADOW_FEW") => None,
             _ => return None,
         };
         let inside = h.n.dot(ray.d) > 0.0;
@@ -885,10 +942,15 @@ impl Scene {
             (ray.o, h.t, h.t + 1e-3)
         } else {
             let e = ray.o + ray.d * h.t;
-            let x = o.intersect(&Ray { o: e + ray.d * 1e-3, d: ray.d }, f32::INFINITY).map(|(t, _)| t + 1e-3).unwrap_or(0.0);
+            let endless = endless_mesh(o);
+            let k = if endless { 1e-4 } else { 1e-3 };
+            let x = o.intersect(&Ray { o: e + ray.d * k, d: ray.d }, f32::INFINITY).map(|(t, _)| t + k).unwrap_or(if endless { 1e6 } else { 0.0 });
             (e, x, h.t + x + 1e-3)
         };
-        Some((self.march_exact(ray, o, entry, exit_t, v, &ex, sphere, 0).1, adv))
+        let was = SHADOW_MARCH.with(|c| c.replace(true));
+        let a = self.march_exact(ray, o, entry, exit_t, v, &ex, sphere, 0).1;
+        SHADOW_MARCH.with(|c| c.set(was));
+        Some((a, adv))
     }
 
     /// Absorption of a ray over its stretch inside the solid with material `m` (up to its first hit).
@@ -911,8 +973,23 @@ impl Scene {
         crate::scene::SPAWN_PLANE.with(|s| s.replace(if on { Some((obj, o)) } else { None }))
     }
 
+    /// An infinite plane that is no part of a boolean solid. One that is gives the solid an inside: real
+    /// duck grouped with its water (real/rgrpos) shows the sky under the water at 1 - u = 0.517 (ior 1.33),
+    /// blue 159 of 255 where the free water has 163. REBORN_CSGPLANEFREE: free in groups too, as before.
+    fn free_plane(&self, k: usize) -> bool {
+        use crate::scene::Role;
+        let o = &self.objects[k];
+        matches!(o.shape, crate::scene::Shape::Plane { .. })
+            && !o.csg.is_some_and(|(g, r)| {
+                g != 0 && (r == Role::Positive || self.objects.iter().any(|q| q.csg == Some((g, Role::Positive)))) && !crate::envflag::flag("REBORN_CSGPLANEFREE")
+            })
+    }
+
     pub fn trace(&self, ray: &Ray, depth: u32, max_depth: u32) -> Vec3 {
         if depth == 0 {
+            if let Some(c) = self.plain_kind(ray) {
+                return c;
+            }
             RAY_W.with(|w| w.set(Vec3::ONE));
             // Seeded with the objects that hold the ray's origin (Bryce's 0x5eb150 at the start of a render).
             let seed: Vec<usize> = self
@@ -931,7 +1008,11 @@ impl Scene {
         if tree {
             eprintln!("{}IN d{depth} o {:.6} dir {:.6} lane {:?}", "  ".repeat(depth as usize + 1), ray.o, ray.d, crate::scene::ray64_of(ray));
         }
-        let c = self.trace_surface(ray, depth, max_depth);
+        // Volumetric World: the lit air along a ray that is in no object (0x5e6eab).
+        let air = (self.sky.flags & 0x180_0000 != 0 && crate::scene::ENTERED.with(|e| e.get()).is_none() && !crate::envflag::flag("REBORN_NOAIR"))
+            .then(|| self.lit_air(ray, depth))
+            .unwrap_or(Vec3::ZERO);
+        let c = self.trace_surface(ray, depth, max_depth) + air;
         if tree {
             eprintln!("{}OUT d{depth} col {:.4}", "  ".repeat(depth as usize + 1), c);
         }
@@ -941,6 +1022,64 @@ impl Scene {
         }
         let tmax = self.intersect(ray).map_or(f32::INFINITY, |h| h.t);
         c + self.light_glow(ray, tmax)
+    }
+
+    /// Volumetric World, the Sky & Fog option (sky flags 0x800000 rough, 0x1000000 fine; 0x5eac30, docs/
+    /// re-notes/sky-flag-800000.md): what the lights and the sun give the air along the ray up to its hit
+    /// or 64 units, in 500 or 1000 steps, added to the ray's colour. Real brycetitleart's right view has
+    /// (30, 22, 4) more on every pixel, sky and black terrain alike, from its four lights 500 away, and
+    /// its top view (33, 33, 38) more than that from the night light (real/op_brycetitleart s2, s4; the
+    /// writer is 0x5e47c2, real/vr_bta2). REBORN_NOAIR: none, as before.
+    fn lit_air(&self, ray: &Ray, depth: u32) -> Vec3 {
+        let n = if self.sky.flags & 0x80_0000 != 0 { 500.0f64 } else { 1000.0 };
+        let step = 64.0 / n * depth.max(1) as f64;
+        // A straight continuation goes on along its parent's path: distance and origin are the first ray's.
+        let (t0, from) = HAZE_FROM.with(|h| h.get());
+        let o = from.unwrap_or(ray.o).as_dvec3();
+        let d = ray.d.as_dvec3();
+        // Finding the hit must not leave its traces for the ray itself.
+        let end = self.intersect(ray).map_or(f64::INFINITY, |h| h.t as f64 + t0 as f64).min(64.0);
+        crate::scene::HIT64.with(|h| h.take());
+        let k_sun = 287.0f32 / 255.0;
+        let mut acc = glam::DVec3::ZERO;
+        let mut i = 0u32;
+        loop {
+            let t = t0 as f64 + step * i as f64;
+            if t > end {
+                break;
+            }
+            i += 1;
+            let p = (o + d * t).as_vec3();
+            let w = (1.0 - t / 64.0) * (2.0 * self.sky.air_density as f64 * 1.2);
+            for l in self.lights.iter().filter(|l| !l.dark()) {
+                let (ld, d2, far) = match l.far_dir() {
+                    Some(dir) => (-dir, 1.0, true),
+                    None => {
+                        let to = l.position - p;
+                        let d2 = to.length_squared().max(1e-6);
+                        (to / d2.sqrt(), d2, false)
+                    }
+                };
+                let mut b = (l.intensity * l.beam_at(p, -ld)) as f64;
+                if b.abs() < 1e-4 {
+                    continue;
+                }
+                if !far {
+                    b /= l.falloff(d2) as f64;
+                }
+                let (tr, tcol) = if l.no_shadow { (1.0, Vec3::ONE) } else { self.transmit(p, ld, if far { f32::INFINITY } else { d2.sqrt() }) };
+                acc += (l.color * l.gel_tint(-ld) * l.mat_tint(p) * tcol).as_dvec3() * (b * 2.4 * tr as f64 * w);
+            }
+            if self.sky.sun_in_loop && self.sky.sun_color != Vec3::ZERO {
+                let (vis, scol) = self.sun_visibility_col(p, Vec3::ZERO, None);
+                let vis = match (&self.sky.exact_clouds, &self.sky.bryce) {
+                    (Some(cl), Some(b)) if vis > 0.0 => vis * cl.shadow(p, self.sky.sun_dir, b.flags),
+                    _ => vis,
+                };
+                acc += (self.sky.sun_color / k_sun * scol).as_dvec3() * (k_sun as f64 * vis as f64 * w);
+            }
+        }
+        (acc / (2.0 * n)).min(glam::DVec3::ONE).as_vec3()
     }
 
     /// Visible lights: light scattered toward the eye by the air around each visible light,
@@ -1001,7 +1140,14 @@ impl Scene {
 
     fn trace_surface(&self, ray: &Ray, depth: u32, max_depth: u32) -> Vec3 {
         ray_count(0);
-        let hit = self.intersect(ray);
+        let lit_pt = LIT_POINT.with(|l| l.borrow_mut().take());
+        let hit = match &lit_pt {
+            Some(l) => {
+                crate::scene::HIT64.with(|h| h.set(None));
+                Some(crate::scene::Hit { t: 0.0, n: l.1, obj: l.0, front: None, geo: None, back: false })
+            }
+            None => self.intersect(ray),
+        };
         ray_count(if hit.is_some() { 2 } else { 3 });
         let Some(hit) = hit else {
             // A straight continuation that reaches the sky is a ray from its haze origin (ctx+0x70, carried
@@ -1017,18 +1163,19 @@ impl Scene {
             // The star discs are tested with the ray's double direction (0x59387b..0x593897: dot product
             // of ray+0x18 doubles and the star's doubles, 80-bit, compared with cosInner); see stars::DIR64.
             crate::stars::DIR64.with(|c| c.set(crate::scene::ray64_of(ray).map(|r| r.1)));
-            let c = self.sky.background(o, ray.d);
+            let c = self.sky.background_from(o, ray.d, ray.o);
             crate::stars::DIR64.with(|c| c.set(None));
             return c;
         };
         let obj = &self.objects[hit.obj];
-        let m = &obj.material;
+        let m = lit_pt.as_ref().map_or(&obj.material, |l| &*l.2);
+        crate::material::BUMP_DIST.with(|c| c.set(hit.t));
         // The hit in the precision lane (scene::RAY64), when the ray is in it and a primitive with a double
         // placement was met: hit point, normal and direction in doubles.
         let h64 = crate::scene::HIT64.with(|h| h.take()).filter(|h| h.0 == hit.obj && h.1 == hit.t);
         LANE_MESH.with(|c| c.set(matches!(obj.shape, crate::scene::Shape::Mesh(_))));
         let p = h64.map_or(ray.o + ray.d * hit.t, |h| h.2.as_vec3());
-        crate::material::MAP_NORMAL.with(|c| c.set(hit.n));
+        crate::material::MAP_NORMAL.with(|c| c.set(if lit_pt.is_some() { -ray.d } else { hit.n }));
         // The haze origin handed down by a straight continuation (flag-2 / flag-8 children are hazed from
         // the eye) belongs to this hit only: the rays this hit spawns by reflection or refraction are hazed
         // over their own length again. gdb ray tree on citydesertdusklanding's Render to Disk
@@ -1057,6 +1204,7 @@ impl Scene {
             VOL_HAZE.with(|h| h.set(Some((hz_own.0, hz_own.1.unwrap_or(ray.o)))));
             return self.trace_volume(ray, hit.obj, hit.t, inside, v, depth, max_depth);
         }
+        STILL_IN.with(|m| m.set(None));
         let mut n = hit.n;
         // Terrains: front/back from the triangle's geometric normal; the smoothed normal is kept as it is
         // on a front hit even when it tilts away from the ray (gdb, arrangingobjectscompleted's blanket rim:
@@ -1231,7 +1379,7 @@ impl Scene {
                 color += t * (0.7 + 0.3 * t0) * m.trans_color_at(p, nt);
             }
             let (hz_off, hz_eye) = hz_own;
-            let out = self.sky.atmosphere(color, hz_eye.unwrap_or(ray.o), p, hit.t + hz_off);
+            let out = self.sky.atmosphere(color, hz_eye.unwrap_or(ray.o), p, hit.t + hz_off, ray.o);
             // A ray that started inside a volume still gets that volume's layer up to this hit (vlx: the
             // camera sits inside the beam volume around the light; grid pixel (120, 95) returns (0.5137,
             // 0.6626, 0.9322), of which the glow chain is only (0.187, 0.260, 0.380)).
@@ -1377,7 +1525,7 @@ impl Scene {
         let far_side = matches!(obj.shape, crate::scene::Shape::Plane { .. }) && obj.csg.is_none_or(|(g, _)| g == 0) && m.volume.is_none() && ndotl > 0.0 && n.dot(self.sky.sun_dir) < 0.0 && !crate::envflag::flag("REBORN_FARSIDESHADOW");
         let (vis, sun_tint) = if ndotl <= 0.0 {
             (0.0, Vec3::ONE)
-        } else if far_side {
+        } else if far_side || receives_none(m) {
             (1.0, Vec3::ONE)
         } else if !crate::envflag::flag("REBORN_SUNTRANSMIT") || own.is_some() {
             // The sun keeps the scalar test for now: with Bryce's transmit rule it gains on some
@@ -1391,7 +1539,7 @@ impl Scene {
         // Cloud shadows: a sun shadow ray that reaches the sky is attenuated by the cloud layers
         // (Bryce 0x594130; beautdesert2's foreground gets T = 0 there). REBORN_NOCLOUDSHADOW skips it.
         let vis = match (&self.sky.exact_clouds, &self.sky.bryce) {
-            (Some(cl), Some(b)) if vis > 0.0 && !crate::envflag::flag("REBORN_NOCLOUDSHADOW") => vis * cl.shadow(p, self.sky.sun_dir, b.flags),
+            (Some(cl), Some(b)) if vis > 0.0 && !receives_none(m) && !crate::envflag::flag("REBORN_NOCLOUDSHADOW") => vis * cl.shadow(p, self.sky.sun_dir, b.flags),
             _ => vis,
         };
         // Bryce's shadow lerp I·(T + (1 − T)·X) (0x5e2b82..0x5e2ba4) with X = sky record 416 (stored as
@@ -1489,7 +1637,7 @@ impl Scene {
             SHADOW_IN_MESH.with(|c| c.set(medium_from_mesh));
             let old_shadow = crate::envflag::flag("REBORN_OLDSHADOW");
             let reach = if far && l.kind == crate::scene::LightKind::Parallel && crate::scene::parallel_columns() { l.column_reach(p, ld) } else if far { f32::INFINITY } else { d2.sqrt() };
-            let (tr, tcol) = if l.no_shadow || crate::envflag::flag("REBORN_NOLIGHTSHADOW") {
+            let (tr, tcol) = if l.no_shadow || receives_none(m) || crate::envflag::flag("REBORN_NOLIGHTSHADOW") {
                 (1.0, Vec3::ONE)
             } else if old_shadow {
                 let b = self.light_blocked(shadow_ray.o, shadow_ray.d, reach);
@@ -1504,7 +1652,7 @@ impl Scene {
             // 0.7386 for that ray, and 0.1587 against Bryce's 0.1478 for the sun's). REBORN_NOLAMPCLOUD
             // leaves lamps out.
             let tr = match (&self.sky.exact_clouds, &self.sky.bryce) {
-                (Some(cl), Some(b)) if tr > 0.0 && !l.no_shadow && !crate::envflag::flag("REBORN_NOLAMPCLOUD") && !crate::envflag::flag("REBORN_NOCLOUDSHADOW") => {
+                (Some(cl), Some(b)) if tr > 0.0 && !l.no_shadow && !receives_none(m) && !crate::envflag::flag("REBORN_NOLAMPCLOUD") && !crate::envflag::flag("REBORN_NOCLOUDSHADOW") => {
                     tr * cl.shadow(p, ld, b.flags)
                 }
                 _ => tr,
@@ -1740,7 +1888,7 @@ impl Scene {
                 // weights (0.2886, 0.2912, 0.2833) = 0.3362 × interior; the next inner hit, (−31.702,
                 // 39.440, 57.027), again (0.2887, 0.2912, 0.2833); the outer hit's reflection has 0.3364.
                 // REBORN_NOINSIDEREFL keeps the plain weight.
-                if inside && m.volume.is_none() && !matches!(obj.shape, crate::scene::Shape::Plane { .. }) && m.bflags & 0xc000 == 0 && !crate::envflag::flag("REBORN_NOINSIDEREFL") && !crate::envflag::flag("REBORN_NOINTERIOR") {
+                if inside && m.volume.is_none() && !self.free_plane(hit.obj) && m.bflags & 0xc000 == 0 && !crate::envflag::flag("REBORN_NOINSIDEREFL") && !crate::envflag::flag("REBORN_NOINTERIOR") {
                     // ... and the absorption over the stretch it travelled inside: x max(1 - u 0.02 d, 1 - u),
                     // u = 1 - e^(-2 (ior - 1)) (0x5e43ea..0x5e44df, the pair shadow rays pay too). gdb ray
                     // tree, torusballet pixel (440, 300) (workdata/disknorm.sh, diskw.sh), glass of ior 1.52:
@@ -1943,7 +2091,7 @@ impl Scene {
                     // water plane's (record 872 = (0, 0.573, 0.973)), and the ray tree of a water pixel adds
                     // the ground under it unfiltered: (0.0448, 0.1053, 0.1547) + 0.4407·(0.5105, 0.4688,
                     // 0.3795) = Bryce's (0.2711, 0.3133, 0.3245). REBORN_PLANEINTERIOR keeps the filter.
-                    let plane = matches!(self.objects[hit.obj].shape, crate::scene::Shape::Plane { .. }) && !crate::envflag::flag("REBORN_PLANEINTERIOR");
+                    let plane = self.free_plane(hit.obj) && !crate::envflag::flag("REBORN_PLANEINTERIOR");
                     if !inside && !plane && !crate::envflag::flag("REBORN_NOINTERIOR") {
                         // Material flag 0x4000 fades the filter in with the distance d the ray travelled inside
                         // (0x5e41fd..0x5e42b9): f = V + (1 − V)·(1 − k), k = min(1, 0.03·d²) (0x62c9b0). Flag
@@ -2080,8 +2228,11 @@ impl Scene {
             late_lerp = Some((behind, kt));
         }
         color += refl_add;
+        if lit_pt.is_some() {
+            return color;
+        }
         let (hz_off, hz_eye) = hz_own;
-        let out = self.sky.atmosphere(color, hz_eye.unwrap_or(ray.o), p, hit.t + hz_off);
+        let out = self.sky.atmosphere(color, hz_eye.unwrap_or(ray.o), p, hit.t + hz_off, ray.o);
         let out = match late_lerp {
             Some((behind, k)) => out + (behind - out) * k,
             None => out,
@@ -2105,11 +2256,35 @@ impl Scene {
     fn trace_volume(&self, ray: &Ray, obj: usize, t0: f32, inside: bool, v: &crate::material::Volume, depth: u32, max_depth: u32) -> Vec3 {
         let o = &self.objects[obj];
         let vol_haze = VOL_HAZE.with(|h| h.take());
+        let still_in = STILL_IN.with(|m| m.take());
+        if open_shape(o) && v.exact.is_some() && !crate::envflag::flag("REBORN_OTHERVOL_FITTED") {
+            // Rough ground seen from the side is crossed many times (real/ve1 s6, the sky at (542, 603)).
+            if depth >= max_depth + 60 {
+                return Vec3::ZERO;
+            }
+            let co = ray.o + ray.d * t0;
+            let on = Ray { o: co, d: ray.d };
+            // Still in the volume it was in, marched on from here (duck's open skull stands in the sea,
+            // real/ve2 s6: its chin goes on under the water).
+            if let Some((x, xv)) = still_in.and_then(|x| self.objects[x].material.volume.as_ref().map(|xv| (x, xv))) {
+                let far = Ray { o: co + ray.d * 1e-4, d: ray.d };
+                let end = self.objects[x].intersect(&far, f32::INFINITY).map(|(t, _)| t + 1e-4).or(endless_mesh(&self.objects[x]).then_some(1e6));
+                if let Some(end) = end {
+                    let was = MARCHED.with(|m| m.replace(None));
+                    let c = with_vol_haze(vol_haze, ray.o, co, || self.trace_volume(&on, x, end, true, xv, depth + 1, max_depth));
+                    MARCHED.with(|m| m.set(was));
+                    return c;
+                }
+            }
+            return with_vol_medium(false, 0.0, || with_vol_haze(vol_haze, ray.o, co, || self.trace(&on, depth + 1, max_depth)));
+        }
+        let endless = endless_mesh(o);
         let (entry, exit_t) = if inside {
             (ray.o, t0)
         } else {
             let e = ray.o + ray.d * t0;
-            (e, o.intersect(&Ray { o: e + ray.d * 1e-3, d: ray.d }, f32::INFINITY).map(|(t, _)| t + 1e-3).unwrap_or(0.0))
+            let k = if endless { 1e-4 } else { 1e-3 };
+            (e, o.intersect(&Ray { o: e + ray.d * k, d: ray.d }, f32::INFINITY).map(|(t, _)| t + k).unwrap_or(if endless { 1e6 } else { 0.0 }))
         };
         // The march ends at the first object inside the volume (Bryce's march takes P1 = the hit point
         // when the ray has a hit object, ctx+0x88/+0x138): stop just short of it so the continuation
@@ -2276,7 +2451,20 @@ impl Scene {
         let from_camera = entry == ray.o && ray.o == self.camera.eye();
         let entry = if exit_t * ray.d.length() > 1e-4 && !from_camera && !crate::envflag::flag("REBORN_VOLSTART0") { entry + ray.d.normalize() * 1e-4 } else { entry };
         // A cube's own frame is ours, and a pyramid's (0x541740, 0x58d970).
-        let frame = if matches!(o.shape, crate::scene::Shape::Cylinder | crate::scene::Shape::Cone) { 2.0 } else { 1.0 };
+        // The slab's faces are its matrix's y = 1 and -1 (renderanimate's Water Slab 3, br3).
+        let slab = matches!(o.shape, crate::scene::Shape::Cube { min, .. } if min.x <= -1000.0);
+        // Meshes keep their own coordinates, a torus counts twice ours (gdb at 0x5e8034, real/vfc: Mesh 2,
+        // Stone 1, Torus 1, Cylinder 1), a terrain counts its cells across and 65535 steps up (its box,
+        // vtable +0x184: +-128.01, +-32767.51).
+        let frame = match &o.shape {
+            crate::scene::Shape::Cylinder | crate::scene::Shape::Cone | crate::scene::Shape::Torus { .. } => Vec3::splat(2.0),
+            crate::scene::Shape::Terrain(t) => {
+                let n = t.field.res as f32 + 0.02;
+                Vec3::new(n, 65535.02, n) / t.size
+            }
+            _ if slab => Vec3::splat(2.0),
+            _ => Vec3::ONE,
+        };
         let to_unit = |p: Vec3| {
             let l = match &o.xform {
                 Some(x) => x.to_local * (p - x.origin),
@@ -2288,6 +2476,18 @@ impl Scene {
             }
         };
         let (l0, l1) = (to_unit(entry), to_unit(exit));
+        let to_world = |l: Vec3| {
+            let l = match sphere {
+                Some((center, radius)) => center + l * radius,
+                None => l / (frame * ex.unit),
+            };
+            o.xform.as_ref().map_or(l, |x| x.to_local.inverse() * l + x.origin)
+        };
+        // Per-step exponent: 20, for Full Shading 40 (0x5e86dc).
+        let per = if ex.full { 40.0 } else { 20.0 };
+        let shadow = SHADOW_MARCH.with(|c| c.get());
+        let lit_mat = (ex.full && !shadow).then(|| std::sync::Arc::new(o.material.lit_only()));
+        let me = if lit_mat.is_some() { self.objects.iter().position(|x| std::ptr::eq(x, o)) } else { None };
         let dist = (l1 - l0).length() as f64;
         let s = ex.quality as f64;
         let step = if s.abs() < 1e-10 { 0.001 + 0.999 * (2f64).powf(-10.0 * 11.541560327111707) } else { 0.001 + 0.999 * (2f64).powf(s.log2() * 0.3010299956639812 * 11.541560327111707) };
@@ -2298,30 +2498,40 @@ impl Scene {
         let (mut acc, mut a_sum) = (glam::DVec3::ZERO, 0.0f64);
         let mut t = 0.0f64;
         let mut cur = step;
-        let mut exp20 = step * 20.0;
+        let mut exp20 = step * per;
         while t <= dist && t < 200.0 {
             let f = if dist > 0.0 { (t / dist) as f32 } else { 0.0 };
             let p = entry.lerp(exit, f);
             let lp = l0.lerp(l1, f);
-            let tv = v.density_at(p) as f64;
-            if crate::envflag::flag("REBORN_VOLTDEBUG") { eprintln!("T {tv:.3}"); }
-            // Bryce does not clamp d to 1 (0x5e7ce0); REBORN_OLDVOLEXP keeps the old clamp and e^{6d}.
             let old = crate::envflag::flag("REBORN_OLDVOLEXP");
-            let d = if old { (tv - ex.threshold as f64).max(0.0).min(1.0) } else { (tv - ex.threshold as f64).max(0.0) };
-            let mut alpha = 0.0;
-            if d > 0.0 {
-                let w = if sphere.is_some() { 1.0 - lp.length() as f64 } else { 1.0 };
-                // The inner exponent is HTEdge (S+0x98 = file 888, read at 0x5e8329 `fsub [esp+0x278]`
-                // in the shared skeleton), a per-material constant, not the sample density.
-                let e = if old { 6.0 * d } else { 6.0 * (1.0 - ex.edge as f64) };
-                alpha = d * (1.0 - (-(e.exp() + 5.0) * w).exp());
-                if t > 100.0 {
-                    alpha *= 1.0 - (t - 100.0) * 0.01;
+            let opacity = |p: Vec3, lp: Vec3| {
+                let tv = v.density_at(p) as f64;
+                if crate::envflag::flag("REBORN_VOLTDEBUG") { eprintln!("T {tv:.3}"); }
+                // Bryce does not clamp d to 1 (0x5e7ce0); REBORN_OLDVOLEXP keeps the old clamp and e^{6d}.
+                let d = if old { (tv - ex.threshold as f64).max(0.0).min(1.0) } else { (tv - ex.threshold as f64).max(0.0) };
+                let mut alpha = 0.0;
+                if d > 0.0 {
+                    let w = if sphere.is_some() {
+                        1.0 - lp.length() as f64
+                    } else if slab {
+                        (1.0 - lp.y.abs() as f64).clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    };
+                    // The inner exponent is HTEdge (S+0x98 = file 888, read at 0x5e8329 `fsub [esp+0x278]`
+                    // in the shared skeleton), a per-material constant, not the sample density.
+                    let e = if old { 6.0 * d } else { 6.0 * (1.0 - ex.edge as f64) };
+                    alpha = d * (1.0 - (-(e.exp() + 5.0) * w).exp());
+                    if t > 100.0 {
+                        alpha *= 1.0 - (t - 100.0) * 0.01;
+                    }
+                    if ex.fuzz != 1.0 {
+                        alpha = alpha.max(0.0).powf(ex.fuzz as f64).min(1.0);
+                    }
                 }
-                if ex.fuzz != 1.0 {
-                    alpha = alpha.max(0.0).powf(ex.fuzz as f64).min(1.0);
-                }
-            }
+                alpha
+            };
+            let alpha = opacity(p, lp);
             let base_col = || match v.color_tex.as_ref() {
                 Some((tex, perm, space)) => {
                     let (_, c) = { let tp = space.apply(p); tex.eval(perm, tp, &vol_globals(tp)) };
@@ -2390,7 +2600,24 @@ impl Scene {
                 (1.0 - (1.0 - alpha).powf(exp20), None)
             };
             if a2 > 0.0 {
-                let col = base_col() * beam_col.unwrap_or(glam::DVec3::ONE);
+                // Full Shading (0x5e8dfc..0x5e9d0b): the normal is the way the opacity thins out, by three
+                // more samples 0.001 back along the object's axes, and the colour what the light loop
+                // makes of the material there, its own shadow rays and ambience included.
+                let col = if let (Some(mat), Some(me)) = (&lit_mat, me) {
+                    let g = [Vec3::X, Vec3::Y, Vec3::Z].map(|x| {
+                        let q = lp - x * 0.001;
+                        (opacity(to_world(q), q) - alpha) as f32
+                    });
+                    let g = Vec3::from(g);
+                    let n = o.xform.as_ref().map_or(g, |x| x.to_local.transpose() * g).normalize_or_zero();
+                    let was = crate::scene::ENTERED.with(|e| e.get());
+                    LIT_POINT.with(|l| *l.borrow_mut() = Some((me, n, mat.clone())));
+                    let c = self.trace_surface(&Ray { o: p, d: ray.d.normalize() }, depth, 0);
+                    crate::scene::ENTERED.with(|e| e.set(was));
+                    c.as_dvec3()
+                } else {
+                    base_col() * beam_col.unwrap_or(glam::DVec3::ONE)
+                };
                 let k = a2 * (1.0 - a_sum);
                 acc += col * k;
                 a_sum += k;
@@ -2404,7 +2631,7 @@ impl Scene {
                 if cur == 0.0 {
                     break;
                 }
-                exp20 = cur * 20.0;
+                exp20 = cur * per;
             }
             t += cur;
         }
@@ -2465,8 +2692,12 @@ impl Scene {
                 // crossing and reflected once more, out to the lit sand. REBORN_VOLDEPTH0 keeps one level.
                 // (An object standing inside the volume is met by the inside ray itself: one level.)
                 let dn = if entry != ray.o && !inner_obj && !crate::envflag::flag("REBORN_VOLDEPTH0") { depth + 2 } else { depth + 1 };
+                if inner_obj && !ex.beam {
+                    STILL_IN.with(|m| m.set(oi));
+                }
                 let c = with_vol_medium(inner_obj, o.material.ior_raw, || with_vol_haze(vol_haze, ray.o, co, || self.trace(&Ray { o: co, d: ray.d }, dn, max_depth)));
                 MARCHED.with(|m| m.set(was));
+                STILL_IN.with(|m| m.set(None));
                 c
             }
         } else {

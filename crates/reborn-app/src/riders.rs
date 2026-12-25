@@ -46,10 +46,14 @@ impl App {
         if rides.is_empty() {
             return;
         }
-        let Some(mut w) = self.source.as_ref().and_then(|(b, _)| reborn_core::br3write::Writer::new(b.clone())) else { return };
+        let Some(mut w) = self.writer() else { return };
         for r in rides.values() {
             if let Some(d) = key_path(w.block(r.track), self.time, r.s) {
                 w.put_block(r.track, &d);
+            }
+            // A copy gets its other keys too, but no position (real/hz2).
+            if self.fresh.remove(&r.block) {
+                reborn_core::objkeys::key_turn(&mut w, r.block, self.time);
             }
         }
         self.rebase_source(w.serialize());

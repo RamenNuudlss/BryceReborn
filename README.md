@@ -4,7 +4,7 @@
 
 # Bryce Reborn
 
-**A clean-room, cross-platform reimplementation of Bryce 3D (MetaCreations, 1997), written in Rust.**
+**A from-scratch, cross-platform reimplementation of Bryce 3D (MetaCreations, 1997), written in Rust.**
 
 It opens original `.br3` scenes and renders them the way Bryce does, pixel for pixel.
 
@@ -109,9 +109,9 @@ These numbers are checked automatically: `tools/calib/fullres.py` and `tools/cal
 **Workspace** (`reborn-app`)
 - Create, Edit, Sky & Fog, control, time and display palettes
 - Materials Lab with trays, numeric colour dialog, quick and deep texture editors and presets
-- Terrain Editor: elevation, filters, pictures, brushes, crop, sea level
+- Terrain Editor: elevation, filters, pictures, brushes, crop, colours, animated terrains
 - Attributes, linking and animation tabs; camera dialog
-- Light Lab, Time Room, Document and Animation Setup, Multi-Replicate, Preferences, 2D picture editor
+- Light Lab, Advanced Motion Lab, Document and Animation Setup, Multi-Replicate, Preferences, 2D picture editor
 - Open, Merge, Import Object (OBJ, DXF), Open Image
 - Every menu command handled; see [docs/ui-coverage.md](docs/ui-coverage.md) for all 537 interface elements
 
@@ -132,20 +132,23 @@ cd BryceReborn
 cargo build --release
 ```
 
-Point it at your Bryce 3D folder (the one with `Bryce 3D.exe` and `Data`), then open a scene, or give no scene for a new document:
+Then open a scene, or give no scene for a new document:
 
 ```powershell
-$env:REBORN_BRYCE = "C:\Program Files\Bryce 3D"
 .\target\release\bryce-reborn.exe "C:\path\to\scene.br3"
 ```
 
-On macOS or Linux, the same `cargo build --release` works; set `REBORN_BRYCE` with `export`. To keep the setting on Windows, run `setx REBORN_BRYCE "C:\Program Files\Bryce 3D"` (it applies to new windows).
+It finds a Bryce 3D folder (the one with `Bryce 3D.exe` and `Data`) beside itself or in the usual install places, and otherwise asks for it once. The environment variable `REBORN_BRYCE` names another one; the command-line tools need it set.
+
+On macOS or Linux, the same `cargo build --release` works; set `REBORN_BRYCE` with `export`. Only Windows has been tested so far.
+
+`bash tools/package.sh` puts the finished program and a short guide into a zip in `dist/`.
 
 ### Classic or modern interface
 
 By default Bryce Reborn looks and behaves like the original: it takes the whole screen, centres the workspace on black, renders the scene as it opens, and shows the File / Edit / Objects / Help menu bar only while the cursor touches the top edge of the screen. Press **F11** to switch to the modern interface: a normal resizable window with the menu bar always shown, a dark surround, and the workspace scaled smoothly to fit. Press F11 again to go back. The choice is saved with your preferences. `REBORN_MODERN=1` or `0` overrides it for one run.
 
-Saving writes `<name> (Bryce Reborn).br3` next to the scene, so your originals are never overwritten. Preferences, texture presets and the picture library live in `%APPDATA%\Bryce Reborn`.
+Saving writes `<name> (Bryce Reborn).br3` next to the scene, so your originals are never overwritten. Preferences, texture presets and the picture library live in `%APPDATA%\Bryce Reborn`. A changed scene is also copied there every five minutes and offered at the next start should the program ever go down.
 
 ### Rendering from the command line
 
@@ -159,9 +162,9 @@ The `reborn-render` arguments are `scene out.png width height aa`. The scene's o
 
 ## How it was made
 
-Bryce Reborn was built by observing the original program, never by copying it.
+Bryce Reborn was built by studying the original program, by running it under a debugger and by reading its disassembly, and then writing the same behaviour anew. It is not a clean-room project in the legal sense: the people who read the original also wrote the new code.
 
-1. **Probe.** Bryce 3D runs under Wine with a debugger attached. Scripts in `workdata/` (kept out of the repository) stop it at chosen addresses and print what it computes: one camera ray, the colour of one pixel, the random numbers drawn for one sample.
+1. **Probe.** Bryce 3D runs under Wine with a debugger attached. Scripts in `workdata/` (kept out of the repository) stop it at chosen addresses and print what it computes: one camera ray, the colour of one pixel, the random numbers drawn for one sample. Where that is not enough, the machine code around the address is disassembled and read.
 2. **Reimplement.** The behaviour is written fresh in Rust. Each rule cites the address or probe output it came from, in a code comment and in [docs/br3-format.md](docs/br3-format.md).
 3. **Compare.** All 54 scenes are re-rendered and compared with Bryce's own renders. A change stays only if no scene gets worse, unless there is evidence that the old behaviour was wrong.
 4. **Keep a switch.** Each change has a `REBORN_*` environment switch that restores the old behaviour, so any rule can be tested on its own.
@@ -176,10 +179,10 @@ Some of what that turned up:
 
 The decoded format and every rule are written up in [docs/br3-format.md](docs/br3-format.md) (178 sections), with longer write-ups in [docs/re-notes/](docs/re-notes).
 
-### Clean room
+### What is not in here
 
 - None of the original program's code, art, presets or sample scenes are in this repository, nor in its history.
-- The interface art, presets and scenes are loaded at startup from your own Bryce 3D install, the same approach OpenRCT2 and OpenMW use. Without an install, Bryce Reborn falls back to plain placeholder art and its built-in test scenes.
+- The interface art, presets and scenes are loaded at startup from your own Bryce 3D install, the same approach OpenRCT2 and OpenMW use. Without an install the program asks where it is; the renderer still draws its two built-in test scenes.
 - The pictures on this page are Bryce Reborn's own output, rendered from the sample scenes that came with Bryce 3D. Those scenes were made by their original artists.
 
 ## Project layout

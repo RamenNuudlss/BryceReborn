@@ -183,6 +183,22 @@ fn isqrt(v: i64) -> i64 {
     r
 }
 
+/// The moon phase's two angles after OK. The dialog holds them as a direction (0x4a5043) and takes
+/// them out of it again (0x49f28a..0x49f320) with 57.29577951 for the degrees in a radian, cut off
+/// to whole ones, so each OK takes one off both: 220 and -30 are saved as 219 and -29 (real/uc8).
+/// REBORN_MOON_KEEP: they stay.
+fn moon_again([a, b]: [i64; 2]) -> [i64; 2] {
+    let rad = 0.01745329251994; // 0x624598
+    let (a, b) = (a as f64 * rad, b as f64 * rad);
+    let (x, y, z) = (b.cos() * a.sin(), b.sin() * a.sin(), a.cos());
+    let mut turn = z.clamp(-1.0, 1.0).acos();
+    if x < 0.0 {
+        turn = std::f64::consts::TAU - turn;
+    }
+    let tilt = (y / turn.sin()).clamp(-1.0, 1.0).asin();
+    [(turn * 57.29577951) as i64, (tilt * 57.29577951) as i64]
+}
+
 /// The moon phase shadow over the Sun & Moon tab's moon picture, as real Bryce draws it
 /// (0x4a50a0, tables from 0x4a4b20, light from 0x4a5040; docs/ui.md "Moon phase"). For a control
 /// `h` pixels high (R = h / 2), angles `a`, `b` in degrees and softness `hard` (0..100), returns
@@ -424,9 +440,14 @@ impl SkyEdit {
         if pos.iter().any(|n| new(n).is_some()) {
             let at = |n: &str| self.fields.iter().find(|f| f.0 == n).map_or(0.0, |f| (f.1 as f64).clamp(-99.0, 99.0) * 0.01);
             let v = pos.map(at);
-            if v.iter().any(|v| *v != 0.0) {
-                p.sun = v;
+            // Made a unit at once: the palette's ball shows it so (real/uc8 s7, no pixel off).
+            let len = v.iter().map(|c| c * c).sum::<f64>().sqrt();
+            if len != 0.0 {
+                p.sun = v.map(|c| c / len);
             }
+        }
+        if !reborn_core::envflag::flag("REBORN_MOON_KEEP") {
+            p.moon = moon_again(p.moon);
         }
         let on = |n: &str| self.checks.iter().any(|c| c.0 == n && c.1);
         let was = |n: &str| checks.iter().any(|c| c.0 == n && c.1);
@@ -493,6 +514,12 @@ impl SkyEdit {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn moon_loses_a_degree() {
+        assert_eq!(super::moon_again([220, -30]), [219, -29]);
+        assert_eq!(super::moon_again([0, 0]), [0, 0]);
+    }
+
     #[test]
     fn trunc100_extended() {
         // Real dialog readings: oldcanyon -196, 10, duck 100, 25, 50, 20.

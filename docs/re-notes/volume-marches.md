@@ -133,7 +133,7 @@ Constants: 6.0 (0x62ca90), log2e 1.4426950408889634 (0x62ca98), −5.0 (0x62caa0
   "clouds' blobs come out finer than Bryce's".
 * **Port discrepancy 2 (colour):** Bryce uses S+4 (file 300 / diffuse texture); br3.rs:667 uses
   file 872 when non-black. File 872 is the interior filter (§1), not the emitted colour.
-* **Port discrepancy 3:** step ×= ray depth when depth > 1 (not ported). d is not clamped to 1 in
+* **Port discrepancy 3:** step ×= ray depth when depth > 1 (ported since). d is not clamped to 1 in
   Bryce (port clamps; only matters when v > 1 + c).
 
 ## 4. 0x5e8610 (flag 0x200): lit volume, normal from the density gradient [C]
@@ -238,6 +238,21 @@ its tracks — the pattern in these files is material, then Obj_e* tracks, then 
 Object association is by record order (heuristic, [I]); flags and values are read directly.
 Every 0x400 material also has 0x2000 (additive) and most belong to light objects: these are the
 visible-light glows/beams. 88 scenes scanned (`workdata/scenes/*.br3`).
+
+## Ported since
+* The step times the ray's depth (discrepancy 3), and the Full Shading march (0x5e8610), whose per-step
+  exponent is 40 and whose samples are lit like surface points.
+* Every shape marches the same way, each in its own coordinates (gdb at 0x5e8034, real/vfc): meshes as they
+  are; torus, cylinder, cone and infinite slab at twice our unit shapes; a terrain in its box of +-128.01 by
+  +-32767.51 by +-128.01. The depth weight is 1 except in spheres and slabs. REBORN_OTHERVOL_FITTED.
+* A shape without an inside (vtable +0x17c gives 0: planes, disks, squares, terrains without sides or lids) is
+  gone through unchanged, by light too (0x5e6b20 .. 0x5e6b3a), and the ray stays in the volume it was in
+  (real/ve1, ve2: the open skull standing in the sea).
+* An open mesh answers "closed": a ray that finds no far side marches to the limit of 200 units (real/vfc: its
+  segment is 478927 long). REBORN_VOLOPENMESH0.
+* A light's ray that has met a volume loses its limit (0x5e4823 .. 0x5e6ac0 passes [0x63c4c4]), so what stands
+  behind the light shades too (real/vfd, va6). REBORN_VOLLIGHTLIMIT. Not the lights' own bodies: the shadow ray's
+  list leaves out class 'lght' (0x5e74e7..0x5e7500), pendulum and skeletondream.
 
 ## Open
 * ctx+0xd8..0xe0 (multiplied by absorption and filter in the sky case).

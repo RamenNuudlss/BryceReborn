@@ -93,7 +93,7 @@ impl App {
     /// The keys of terrain `i` as its record has them, or those it was made with here.
     pub fn terrain_keys(&self, i: usize) -> Keys {
         let own = self.links.get(i).copied().flatten().and_then(|k| self.source.as_ref()?.1.get(k)?.as_ref().map(|s| s.block));
-        if let (Some(b), Some(w)) = (own, self.source.as_ref().and_then(|s| Writer::new(s.0.clone()))) {
+        if let (Some(b), Some(w)) = (own, self.writer()) {
             return Keys::read(&w, b);
         }
         match self.scene_data.as_ref().and_then(|s| s.objects.get(i)).map(|o| &o.shape) {

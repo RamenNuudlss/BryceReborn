@@ -9,6 +9,9 @@ use std::path::Path;
 
 /// Scale applied to raw 0..255 lattice values (Bryce stores the truncated decimal, not 1/255).
 const K255: f64 = 0.003921568627;
+/// The sine of 60 degrees and a third, as noise types 3 and 13 have them.
+const SIN60: f64 = 0.866025;
+const THIRD: f64 = 0.3333333333;
 /// Domain-warp constants used by noise type 10.
 const WARP_K: f64 = 0.001953125;
 const WARP_CY: f64 = -125.37;
@@ -439,7 +442,7 @@ fn c01(t: f64) -> f64 {
 
 /// Is a noise type implemented (verified) here?
 pub fn supported(t: u32) -> bool {
-    matches!(t, 0 | 1 | 2 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 14 | 15 | 16 | 17 | 19 | 18 | 20 | 21 | 22 | 23 | 24 | 25 | 26)
+    t <= 26 && !(matches!(t, 3 | 13) && (crate::envflag::flag("REBORN_TEX_APPROX") || crate::envflag::flag("REBORN_NOISE_NOTRI")))
 }
 
 /// Evaluate Bryce noise type `t` at (x, y, z) with dimension mode 0 (1D), 1 (2D) or 2 (3D).
@@ -499,7 +502,35 @@ pub fn noise(pm: &Perm, t: u32, x: f64, y: f64, z: f64, mode: i32) -> f64 {
             let v = m * 0.01176470586;
             1.0 - (-(v * v)).exp()
         }
+        // Bryce 0x5aabd0: stripes half a wave wide along three directions 60 degrees apart, the
+        // cells where one or all three are up: a tiling of triangles (Basic textures' second
+        // "Basic Sin", flat before; real/tx9 s12). REBORN_NOISE_NOTRI: 0, as before.
+        3 if !crate::envflag::flag("REBORN_NOISE_NOTRI") => {
+            let up = |v: f64| {
+                const TURN: f64 = 6.2831853072;
+                let part = |v: f64| {
+                    let t = v * 0.159_154_943_091_378_26;
+                    v - (t as i32 - (t < 0.0) as i32) as f64 * TURN
+                };
+                let w = if v > 0.0 { part(v) } else { TURN - part(-v) };
+                (w < std::f64::consts::PI) as i32
+            };
+            if mode == 0 {
+                return up(x) as f64;
+            }
+            let h = x * 0.5;
+            ((up(h + y * SIN60) + up(h - y * SIN60) + up(x)) & 1) as f64
+        }
         4 => cell_noise(pm, x, y, z, mode),
+        // Bryce 0x5aaed0: type 4's hashed stripes along the same three directions, averaged.
+        13 if !crate::envflag::flag("REBORN_NOISE_NOTRI") => {
+            let at = |v: f64| cell_noise(pm, v, 0.0, 0.0, 0);
+            if mode == 0 {
+                return at(x);
+            }
+            let h = x * 0.5;
+            (at(x) + at(h + y * SIN60) + at(h - y * SIN60)) * THIRD
+        }
         21 => noise21(pm, x, y, z, mode),
         22 => {
             // Bryce 0x5ae810: two value noises blended by a third (in 2D / 3D after two warps on
@@ -694,6 +725,17 @@ pub fn noise(pm: &Perm, t: u32, x: f64, y: f64, z: f64, mode: i32) -> f64 {
 /// Bryce octave accumulators (the digit above the octave count in a component's noise word).
 /// `buf` is scaled/rotated in place exactly like the original, which matters for turbulence.
 pub fn accumulate(pm: &Perm, t: u32, buf: &mut [f64; 3], mode: i32, n: u32, acc: u32) -> Option<f64> {
+    // 4, 5, 6 and 11 go through a copy of the point (0x5af8b0, 0x5af750, 0x5af520, 0x5b0280), as 9 and
+    // 10 do: what reads it afterwards (the next axis of a turbulence, blend mode 14, colour mode 7) has
+    // it as it was ("jupiter21", real/txd s24). REBORN_ACC_MOVES: left where the last octave was, as before.
+    if matches!(acc, 4 | 5 | 6 | 11) && !crate::envflag::flag("REBORN_ACC_MOVES") {
+        let mut own = *buf;
+        return accumulate_in(pm, t, &mut own, mode, n, acc);
+    }
+    accumulate_in(pm, t, buf, mode, n, acc)
+}
+
+fn accumulate_in(pm: &Perm, t: u32, buf: &mut [f64; 3], mode: i32, n: u32, acc: u32) -> Option<f64> {
     let nz = |b: &[f64; 3]| noise(pm, t, b[0], b[1], b[2], mode);
     let mut r = if matches!(acc, 4 | 9 | 10 | 11) { 0.0 } else { nz(buf) };
     match acc {
@@ -778,6 +820,26 @@ pub fn accumulate(pm: &Perm, t: u32, buf: &mut [f64; 3], mode: i32, n: u32, acc:
                 prev = t;
                 r += t;
                 wsum += k;
+            }
+            Some(r / wsum)
+        }
+        8 => {
+            // 0x5afa60: how much the noise changes over a step of 0.15 along the diagonal, times the
+            // octave count and 8, at most 1; octaves as accumulator 1, the shifted point halved by itself.
+            let k = (n + 8) as f64;
+            let mut q = buf.map(|v| v - -0.15);
+            let edge = |a: f64, q: &[f64; 3]| ((a - nz(q)) * k).abs().min(1.0);
+            r = edge(r, &q);
+            if n == 0 {
+                return Some(r);
+            }
+            let (mut amp, mut wsum) = (1.0, 1.0);
+            for _ in 0..n {
+                buf.iter_mut().for_each(|v| *v *= 0.5);
+                q.iter_mut().for_each(|v| *v *= 0.5);
+                amp *= 1.8;
+                r += edge(nz(buf), &q) * amp;
+                wsum += amp;
             }
             Some(r / wsum)
         }

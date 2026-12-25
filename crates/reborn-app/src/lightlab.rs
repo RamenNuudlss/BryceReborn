@@ -231,7 +231,7 @@ impl LightLab {
             (sc.sample_corner, sc.jitter_grid) = (false, false);
         }
         self.preview = Some(if matches!(self.hold, Some(Hold::View(..))) && !self.in_scene {
-            stage_wire(&sc, w, h, true)
+            stage_wire(&sc, w, h, true, &[])
         } else {
             let rs = reborn_core::render::RenderSettings { width: w, height: h, aa: 1, max_depth: 4 };
             let rgb = if plain { sc.adaptive_plain(&rs) } else { sc.adaptive_render(&rs) };
@@ -651,16 +651,7 @@ impl LightLab {
             Some(Hold::View(fx, fy)) if (x, y) != (*fx, *fy) => {
                 let (dx, dy) = ((x - *fx) as f64, (y - *fy) as f64);
                 (*fx, *fy) = (x, y);
-                if crate::numbox::SPACE.get() {
-                    self.view.3 .0 += dx as f32 * 0.001;
-                    self.view.3 .1 += dy as f32 * 0.001;
-                } else if crate::numbox::MODS.get().ctrl {
-                    self.view.2 += dy * 0.02;
-                    self.view.0 += dx * 0.01;
-                } else {
-                    self.view.0 += dx * 0.01;
-                    self.view.1 += dy * 0.01;
-                }
+                crate::matlab::turn_view(&mut self.view, dx, dy);
                 self.update_preview();
             }
             _ => return LabResult::None,

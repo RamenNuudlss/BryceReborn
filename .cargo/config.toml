@@ -1,0 +1,5 @@
+# The program runs on a Windows without the Visual C++ runtime: vcruntime140 is built in. The rest
+# of the C library stays Windows' own (ucrtbase), so that sin, pow and the like, and with them the
+# renders, are the ones checked by tools/verify.sh.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-Ctarget-feature=+crt-static", "-Clink-args=/DEFAULTLIB:ucrt.lib /DEFAULTLIB:libvcruntime.lib /NODEFAULTLIB:libucrt.lib"]

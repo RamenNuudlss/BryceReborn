@@ -208,3 +208,17 @@ render modes, and each one returns early:
 | 0x200 | `005e454f` | volume marcher 0x5e8610 |
 | 0x400 | `005e4592` | volume marcher 0x5e9f20 |
 | 0x2000 | `005e453b` and others | additive composite instead of lerp |
+
+## 4. Ported, and checked in the original
+
+`Scene::lit_air` (render.rs; REBORN_NOAIR leaves it out). gdb on real brycetitleart (real/viewray.sh, a
+watch on the ray's colour): the dome gives the plain (0.2, 0.2, 1), then 0x5e47c2 adds the march with no
+object round the ray. Its previews (real/op_brycetitleart): right view + (30, 22, 4) on every pixel, from
+four lights of intensity 20 some 500 units off; top view (33, 33, 38) more, from the night light, the
+linked sun being under the horizon there. Ours are the same to the pixel, 4800 of 4800 in both.
+
+* A light's colour counts as the record's times its material's, as on surfaces.
+* The night light needs no sky mode: with the atmosphere off it lights as well (REBORN_OFFNONIGHT),
+  while the plain sky colour stays as it is.
+* The primary ray's depth is 0 (0x5e3e2e), so reflected rays march with the same step and only deeper
+  ones with longer steps. A straight continuation goes on from the first ray's origin and distance.

@@ -70,7 +70,7 @@ fn swapped(v: &[u8], n: usize) -> Vec<u8> {
 }
 
 fn instance(w: &Writer, ptr: u32, is: impl Fn(&str) -> bool) -> Option<(String, Inst)> {
-    w.instances().into_iter().filter(|(c, _)| is(c)).find_map(|(c, v)| v.into_iter().find(|i| i.ptr == ptr).map(|i| (c, i)))
+    w.instances_owned().into_iter().filter(|(c, _)| is(c)).find_map(|(c, v)| v.into_iter().find(|i| i.ptr == ptr).map(|i| (c, i)))
 }
 
 /// The material of the object whose record is block `obj`.
@@ -177,7 +177,7 @@ fn named(w: &Writer, m: &[u8], le: bool) -> Vec<(String, Inst)> {
         }
     }
     let mut v: Vec<(String, Inst)> = Vec::new();
-    for (c, l) in w.instances().into_iter().filter(|(c, _)| c == "C3dTexture" || c == "CPictTexture") {
+    for (c, l) in w.instances_owned().into_iter().filter(|(c, _)| c == "C3dTexture" || c == "CPictTexture") {
         v.extend(l.into_iter().filter(|i| words.contains(&i.ptr)).map(|i| (c.clone(), i)));
     }
     v

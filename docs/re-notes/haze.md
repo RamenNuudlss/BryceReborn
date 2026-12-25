@@ -11,7 +11,7 @@ The routine is thiscall: `ecx` = sky object (`esi`). It takes two stack args, `[
 | ctx_after | 0.6783123 | 0.6722551 | 0.49108258 |
 
 That call takes these paths: flags `0x3621b1f9` → 0x80 set, 0x400/0x800 clear, ground fog active, 0x200000 set (fog sun tint), haze active, 0x2000 set (haze sun tint), 0x4000 clear (no rainbow).
-The rainbow tail (§4) is transcribed from the listing only. The dump does not exercise it, so it is **UNVERIFIED numerically**.
+The rainbow tail (§4) is transcribed from the listing only. The dump does not exercise it, checked since by whole renders (real/vb1, vb3: 0 pixels apart).
 
 ## Helpers
 
@@ -160,7 +160,7 @@ C = C + (hz - C) * F         (5686f0 diff, 597830 mul, 597510 add); 594eb6-594f1
 
 In the dump `t` equals `L` exactly (190.6367). The caller had already clamped `t`, so this clamp has no effect here.
 
-## 4. Rainbow tail (0x594f1b–0x59576e) — UNVERIFIED numerically
+## 4. Rainbow tail (0x594f1b–0x59576e), ported and checked (sky.rs `rainbow`)
 
 ### 4.1 Setup
 
@@ -221,7 +221,7 @@ i>5: output left unwritten
 
 **Uncertain or not verified:**
 
-* The rainbow tail and hls have not been checked numerically.
+* The rainbow tail and hls: checked by whole renders (real/vb1 .. vb3).
 * The field names (meanings) are inferred. The offsets and arithmetic come from the listing.
 
 ## Differences vs. the earlier partial model

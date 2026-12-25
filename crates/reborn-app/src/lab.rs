@@ -282,8 +282,9 @@ impl Lab {
     fn knob(&self, k: Knob, now: f64) -> (f64, i32, i32) {
         match k {
             Knob::Now => (now, 21, RULER.1),
-            Knob::Low => (self.range.0, 19, RULER.1 + 1),
-            Knob::High => (self.range.1, 19, RULER.1 + 1),
+            // In the knob's own row (real/lc1 s1 to the pixel). REBORN_LAB_KNOBTHIRD: one lower.
+            Knob::Low => (self.range.0, 19, RULER.1 + reborn_core::envflag::flag("REBORN_LAB_KNOBTHIRD") as i32),
+            Knob::High => (self.range.1, 19, RULER.1 + reborn_core::envflag::flag("REBORN_LAB_KNOBTHIRD") as i32),
         }
     }
 
@@ -484,10 +485,12 @@ impl Lab {
         for (k, n) in [(Knob::Low, "timescale arrow left"), (Knob::High, "timescale arrow right"), (Knob::Now, "timescale selection arrow")] {
             if let Some(x) = self.knob_x(k, now) {
                 let held = matches!(self.drag, Some(Drag::Knob { which, .. }) if which == k);
-                // Let through a third of what is under it while it is not held (la2 s11).
+                // Drawn at half strength while it is not held, all three (real/la8 s1, lc1 s1, lc8
+                // s7, lh5 s2 against pictures without it: 128 of 256 fits every pixel).
+                // REBORN_LAB_KNOBTHIRD: two thirds, as before.
                 let i = ui.images.get(&if !held { n.to_string() } else if k == Knob::Now { format!("{n} hl") } else { format!("{n} hilite") });
                 if let Some(i) = i {
-                    reborn_core::ui::blit_alpha(px, w, h, i, ox + x, oy + self.knob(k, now).2, if held { 256 } else { 171 });
+                    reborn_core::ui::blit_alpha(px, w, h, i, ox + x, oy + self.knob(k, now).2, if held { 256 } else if reborn_core::envflag::flag("REBORN_LAB_KNOBTHIRD") { 171 } else { 128 });
                 }
                 if k == Knob::Now {
                     fill(px, (x + 9, TOP, x + 11, TOP + 153), [255, 255, 255, 76]);
@@ -524,7 +527,9 @@ impl Lab {
                     let at = |q: (f64, f64)| ((q.0 * 28.0).clamp(1.0, 26.0) as f32, ((1.0 - q.1) * 20.0).clamp(1.0, 18.0) as f32);
                     let mut from = at((c[0].x, c[0].y));
                     let mut last = 0;
-                    p.dot((from.0 + 0.5) as i32, (from.1 + 0.5) as i32, dot);
+                    // Each point goes over the segment that leaves it (0x4633c8), so none is dimmed
+                    // by the next line; the first one's column is not rounded (0x463215).
+                    let mut point = (from.0 as i32, (from.1 + 0.5) as i32);
                     for j in 0..c.len() - 1 {
                         if (c[j + 1].x - c[last].x).hypot(c[j + 1].y - c[last].y) < 0.15 {
                             continue;
@@ -536,8 +541,10 @@ impl Lab {
                             p.line(from, to, CURVE_LINE, 0);
                             from = to;
                         }
-                        p.dot((from.0 + 0.5) as i32, (from.1 + 0.5) as i32, dot);
+                        p.dot(point.0, point.1, dot);
+                        point = ((from.0 + 0.5) as i32, (from.1 + 0.5) as i32);
                     }
+                    p.dot(point.0, point.1, dot);
                 }
             }
             p.show(px, w, h, ox + r.0, oy + r.1);
@@ -619,9 +626,8 @@ impl Lab {
         let at = |x: f64, y: f64| self.view.px(x, y);
         for t in &times {
             let y = at(0.0, (t - t0) / len).1.trunc();
-            // Twice, the second from a pixel on (real/la8 s4: the first dash's first pixel is fainter).
+            // Once for each key (0x4636b2..0x463742), so that two on one row are darker (real/la8 s5).
             p.line((0.0, y), (252.0, y), [95, 95, 95, 255], 4);
-            p.line((2.0, y), (252.0, y), [95, 95, 95, 255], 4);
         }
         let frac = (now - t0) / len;
         let shown = match &k.track.curve {
@@ -743,7 +749,9 @@ fn places(ui: &UiFile) -> std::collections::HashMap<String, (i32, i32, i32, i32)
 /// `ftext`: by the top of the ink.
 pub const BASE: u32 = 0x2000_0000;
 
-const CURVE_LINE: [u8; 4] = [64, 128, 255, 255];
+/// The curves' line, read by the original from the third pixel of a colour strip (0x458006); worked
+/// out here from real/la8 s5 and lc8 s1, where it leaves no pixel more than a level off.
+const CURVE_LINE: [u8; 4] = [66, 135, 254, 255];
 const POINT: [u8; 4] = [0xff, 0xf8, 0, 255];
 
 /// A track's curve once it is touched (0x51bb60): from corner to corner, both ends rounded.
@@ -1073,7 +1081,7 @@ impl App {
     /// The left button down at lab (x, y). False: not the lab's own, but one of the screen's
     /// buttons (`timeroom`).
     pub fn lab_press(&mut self, x: i32, y: i32) -> bool {
-        let (shift, ctrl, alt) = self.lab_mods();
+        let (_, ctrl, alt) = self.lab_mods();
         let (space, now) = (self.space, self.time);
         let Some(t) = &self.timeroom else { return false };
         let inside = |r: (i32, i32, i32, i32)| x >= r.0 && x < r.2 && y >= r.1 && y < r.3;

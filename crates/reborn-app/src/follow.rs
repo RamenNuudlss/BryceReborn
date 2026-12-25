@@ -24,6 +24,8 @@ pub struct Places {
     cam: Place,
     /// How far each path of the file was moved, by its pointer.
     path: std::collections::HashMap<u32, Vec3>,
+    /// Where the file's groups stand, by their pointers.
+    group: std::collections::HashMap<u32, Place>,
     aim: std::collections::HashMap<Link, (Link, u32)>,
 }
 
@@ -36,6 +38,15 @@ impl Places {
             _ => None,
         }
     }
+
+    /// Where a tracked thing is; the camera of syncrovelo tracks a group.
+    /// REBORN_TRACK_NOGROUP: only things that are no groups, as before.
+    fn target(&self, l: Link) -> Option<Place> {
+        match l {
+            Link::File(g) => self.group.get(&g).copied().filter(|_| !reborn_core::envflag::flag("REBORN_TRACK_NOGROUP")),
+            _ => self.get(l),
+        }
+    }
 }
 
 fn after(a: Place, b: Place) -> Place {
@@ -44,7 +55,7 @@ fn after(a: Place, b: Place) -> Place {
 
 fn undo(a: Place) -> Option<Place> {
     let m = a.0.inverse();
-    (a.0.determinant().abs() > 1e-12 && m.is_finite()).then(|| (m, -(m * a.1)))
+    (a.0.determinant().abs() > reborn_core::scene::tiny_det() && m.is_finite()).then(|| (m, -(m * a.1)))
 }
 
 fn same(a: Place, b: Place) -> bool {
@@ -68,7 +79,7 @@ impl App {
         }
     }
 
-    fn options(&self, l: Link) -> Option<&tabs::LinkAnim> {
+    pub fn options(&self, l: Link) -> Option<&tabs::LinkAnim> {
         match l {
             Link::Obj(i) => self.obj_la.get(&i),
             Link::Light(k) => self.light_la.get(&k),
@@ -172,10 +183,23 @@ impl App {
         Places {
             obj: s.objects.iter().map(|o| o.xform.map(|x| (x.to_local.inverse(), x.origin))).collect(),
             light: s.lights.iter().map(reborn_core::wire::light_record).collect(),
-            cam: camera_place(self.doc_camera.as_ref().unwrap_or(&s.camera)),
+            cam: camera_place(self.apart_cam().or(self.doc_camera.as_ref()).unwrap_or(&s.camera)),
             path: self.path_lines.iter().map(|p| (p.ptr, p.shift)).collect(),
+            group: self
+                .box_chains
+                .iter()
+                .zip(&s.wire_only[s.wire_only.len().saturating_sub(s.group_boxes)..])
+                .filter_map(|(c, b)| Some((*c.last()?, b.xform.map(|x| (x.to_local.inverse(), x.origin))?)))
+                .collect(),
             aim: Default::default(),
         }
+    }
+
+    /// The scene's camera while the Director's View is up: what tracks and carries is the camera's own,
+    /// the director stays (syncrovelo opens so, its camera on the Sphere).
+    /// REBORN_DIRECTOR_FOLLOWS: the director went instead, as before.
+    fn apart_cam(&self) -> Option<&reborn_core::scene::Camera> {
+        self.other_cam.as_ref().filter(|_| self.director && !reborn_core::envflag::flag("REBORN_DIRECTOR_FOLLOWS"))
     }
 
     /// The first matrix and offset of an object: what its record holds before its own turn, scale
@@ -195,13 +219,13 @@ impl App {
     pub fn origin_of(&self, i: usize, at: Place) -> Option<Vec3> {
         let rec = self.base_of(i).1;
         let block = self.links.get(i).copied().flatten().and_then(|k| self.source.as_ref()?.1.get(k)?.as_ref()).map(|s| s.block);
-        let track = block.and_then(|b| reborn_core::objkeys::offset_at(&reborn_core::br3write::Writer::new(self.source.as_ref()?.0.clone())?, b, self.time));
+        let track = block.and_then(|b| reborn_core::objkeys::offset_at(&self.writer()?, b, self.time));
         let off = track.unwrap_or(rec);
         (off != Vec3::ZERO && !reborn_core::envflag::flag("REBORN_ATTRS_NOORIGIN")).then(|| at.1 - off)
     }
 
     /// An object's own turn, scale and place in the world, without its first matrix.
-    fn own_frame(&self, i: usize, at: &Places) -> Option<Place> {
+    pub fn own_frame(&self, i: usize, at: &Places) -> Option<Place> {
         Some(after(at.get(Link::Obj(i))?, undo(self.base_of(i))?))
     }
 
@@ -265,7 +289,9 @@ impl App {
             }
             Link::Camera => {
                 let fov = self.camera_fov.take();
-                for c in self.doc_camera.iter_mut().chain((self.view == 0).then_some(&mut s.camera)) {
+                let apart = self.director && !reborn_core::envflag::flag("REBORN_DIRECTOR_FOLLOWS");
+                let shown = self.doc_camera.iter_mut().chain((self.view == 0).then_some(&mut s.camera)).filter(|_| !apart);
+                for c in self.other_cam.iter_mut().filter(|_| apart).chain(shown) {
                     let far = (c.target - c.position).length().max(1e-3);
                     let (x, z) = (to.0.x_axis.normalize_or(Vec3::X), to.0.z_axis.normalize_or(Vec3::Z));
                     c.position = to.1;
@@ -352,6 +378,7 @@ impl App {
             .collect();
         order.sort_by_key(|o| o.0);
         let mut was = first.clone();
+        let mut lags = false;
         let twice = !std::mem::take(&mut self.placed) && !reborn_core::envflag::flag("REBORN_LINK_ONCE");
         for _ in 0..3 {
             for &(_, l) in &order {
@@ -379,6 +406,11 @@ impl App {
                                 Xform::from_world(n.0, n.1)
                             });
                         }
+                        for c in self.box_chains.iter().filter(|c| c.contains(&g)) {
+                            if let Some(p) = c.last().and_then(|g| now.group.get_mut(g)) {
+                                *p = after(d, *p);
+                            }
+                        }
                     }
                     continue;
                 }
@@ -403,10 +435,25 @@ impl App {
             was = now.clone();
             let mut turned = false;
             for (l, aim) in &aims {
-                let (Some(me), Some(to)) = (now.get(*l), now.get(aim.0)) else { continue };
-                let still = first.aim.get(l) == Some(aim) && first.get(*l).is_some_and(|p| same(p, me)) && first.get(aim.0).is_some_and(|p| (p.1 - to.1).length() <= 1e-6 * (1.0 + to.1.length()));
+                let (Some(me), Some(to)) = (now.get(*l), now.target(aim.0)) else { continue };
+                let still = first.aim.get(l) == Some(aim) && first.get(*l).is_some_and(|p| same(p, me)) && first.target(aim.0).is_some_and(|p| (p.1 - to.1).length() <= 1e-6 * (1.0 + to.1.length()));
                 if still {
                     continue;
+                }
+                // The wireframe's camera is aimed at where it stood before (`refresh_doc`).
+                let from = if self.late && *l == Link::Camera && self.view == 0 && !self.director && !reborn_core::envflag::flag("REBORN_TRACK_PROMPT") {
+                    let at = first.get(Link::Camera).filter(|c| same(*c, me)).and_then(|_| self.aimed(*l, me, first.target(aim.0)?.1, aim.1, &now));
+                    at.map(|at| {
+                        (self.late, lags) = (false, true);
+                        at
+                    })
+                } else {
+                    None
+                };
+                if let Some(at) = from {
+                    self.put_place(*l, at, &mut now);
+                    self.cam_late = self.scene_data.as_ref().map(|s| (s.camera.clone(), s.camera.clone()));
+                    self.put_place(*l, me, &mut now);
                 }
                 if let Some(new) = self.aimed(*l, me, to.1, aim.1, &now).filter(|n| !same(*n, me)) {
                     if let Link::Obj(i) = l {
@@ -420,12 +467,46 @@ impl App {
                 break;
             }
         }
+        if let (Some(c), Some(s)) = (&mut self.cam_late, &self.scene_data) {
+            if lags {
+                c.1 = s.camera.clone();
+            }
+        }
         self.track_rest.retain(|i, _| aims.contains_key(&Link::Obj(*i)));
         now.aim = aims;
         self.motion_cache.borrow_mut().clear();
         self.light_paths.borrow_mut().clear();
         self.motion_keys.borrow_mut().clear();
         self.seen = Some(now);
+    }
+
+    /// How far what hangs on path `on` has yet to go with it (`links_follow`).
+    pub fn yet_to_go(&self, on: Link) -> Vec3 {
+        let Link::File(p) = on else { return Vec3::ZERO };
+        let was = self.seen.as_ref().and_then(|s| s.path.get(&p).copied());
+        let now = self.path_lines.iter().find(|l| l.ptr == p).map(|l| l.shift);
+        now.zip(was).map_or(Vec3::ZERO, |(n, w)| n - w)
+    }
+
+    /// Where what the camera tracks stands.
+    pub fn camera_target(&self) -> Option<Vec3> {
+        if old_links() || self.camera_la.track == Link::None {
+            return None;
+        }
+        self.places().target(self.camera_la.track).map(|p| p.1)
+    }
+
+    /// Turn the camera to what it tracks.
+    pub fn aim_camera(&mut self) {
+        if old_links() || self.scene_data.is_none() || self.camera_la.track == Link::None {
+            return;
+        }
+        let mut now = self.places();
+        let axis = self.camera_la.word() & (links::AXIS_X | links::AXIS_Y | links::AXIS_Z | links::AXIS_NEG);
+        let to = now.target(self.camera_la.track).and_then(|t| self.aimed(Link::Camera, now.cam, t.1, axis, &now));
+        if let Some(to) = to.filter(|t| !same(*t, now.cam)) {
+            self.put_place(Link::Camera, to, &mut now);
+        }
     }
 
     /// `l`, standing at `me`, turned to `to`.
@@ -561,6 +642,12 @@ impl App {
             let Some(c) = &now[k] else { continue };
             let edits: Vec<_> = self.cam_edits.iter().filter(|e| e.0 == k).collect();
             if edits.is_empty() && !all {
+                // One that tracked something when the file was opened has been aimed since, whatever
+                // the record says: drsaved's looks at its sphere, and goes on looking there when that
+                // is cut (real/ja2, ja3). REBORN_CAMAIM_LOST: the record's own, as before.
+                if k == 0 && self.file_camera_link.track != Link::None && !reborn_core::envflag::flag("REBORN_CAMAIM_LOST") {
+                    camsave::write_record(w, b, c);
+                }
                 continue;
             }
             camsave::write_record(w, b, c);
@@ -574,6 +661,17 @@ impl App {
         }
     }
 
+    /// The file `b` as if it had been saved at this time: every record but the cameras' and those
+    /// that track something as its tracks have it, and the document's time. As it is while the time
+    /// is the file's and nothing was woken. REBORN_WAKE_RECORDS: as it is, as before.
+    pub fn records_now(&self, b: &[u8]) -> Vec<u8> {
+        use reborn_core::{br3, br3write as bw};
+        let Some(w) = bw::Writer::new(b.to_vec()).filter(|_| self.timed && !reborn_core::envflag::flag("REBORN_WAKE_RECORDS")) else { return b.to_vec() };
+        let track = bw::tracks(&w);
+        let out = br3::pose_records(b.to_vec(), self.time, |o, _| o.class != "C3dBaseCamera" && !track.iter().any(|t| t.0 == o.ptr));
+        br3::put_time(out, self.time as f32)
+    }
+
     /// A document saved at another time than it was opened at has its records as its tracks have
     /// them there: real pendulum, Next Keyframe and saved, has the sky's, the sun's, a material's,
     /// a cylinder's and a light's values at 1.53 s (real/tm1, all 38 as `br3::pose_records` makes
@@ -583,15 +681,23 @@ impl App {
         use reborn_core::{br3, br3write as bw, camsave};
         let Some((bytes, _)) = self.source.as_ref().filter(|_| self.timed && !reborn_core::envflag::flag("REBORN_SAVE_OLDPOSES")) else { return };
         let Ok(comp) = br3::Composite::parse(bytes.clone()) else { return };
-        if comp.anim_settings().is_none_or(|a| (a[2] as f64 - self.time).abs() < 1e-6) {
+        // The same at the time it was saved at, when its records are not what its tracks have there
+        // (syncrovelo grouped at 13 s, real/gq2). REBORN_WAKE_RECORDS: the records, as before.
+        if comp.anim_settings().is_none_or(|a| (a[2] as f64 - self.time).abs() < 1e-6) && reborn_core::envflag::flag("REBORN_WAKE_RECORDS") {
             return;
         }
         let was: std::collections::HashMap<(String, u32), Vec<u8>> = comp.objects().into_iter().filter(|o| o.class.starts_with("C3d")).map(|o| ((o.class, o.ptr), o.data)).collect();
         let Some(w) = bw::Writer::new(out.clone()) else { return };
         let track = bw::tracks(&w);
+        // Whether it is selected does not count: brycetitleart's Group 1, deselected, was saved as it
+        // stood at the time the scene had been opened.
+        let bare = |d: &[u8], j: usize| (0x10c..0x114).contains(&j) && d.len() > 0x1dc;
+        let same = |a: &[u8], b: &[u8]| a.len() == b.len() && (0..a.len()).all(|j| a[j] == b[j] || bare(a, j));
         let tracks_something = |p: u32| track.iter().any(|t| t.0 == p);
-        *out = br3::pose_records(std::mem::take(out), self.time, |o| {
-            o.class != "C3dBaseCamera" && !tracks_something(o.ptr) && was.get(&(o.class.clone(), o.ptr)).is_some_and(|d| *d == o.data)
+        // One edited here that stands as its keys have it takes what else they say: the origin of
+        // torusballet's Torus 2, put into a group (5.2036 at 10.04 s, real/gq1).
+        *out = br3::pose_records(std::mem::take(out), self.time, |o, now| {
+            o.class != "C3dBaseCamera" && !tracks_something(o.ptr) && was.get(&(o.class.clone(), o.ptr)).is_some_and(|d| same(d, &o.data) || br3::stands_same(o, now))
         });
         let Some(mut w) = bw::Writer::new(out.clone()) else { return };
         // The cameras, by the pose they have here.
@@ -608,7 +714,13 @@ impl App {
         for (p, _) in &track {
             let Some(i) = self.source.as_ref().and_then(|(_, s)| s.iter().position(|s| s.as_ref().is_some_and(|s| bw::ptr_of(&w, s.block) == Some(*p)))) else { continue };
             let Some(x) = self.links.iter().position(|l| *l == Some(i)).and_then(|k| self.scene_data.as_ref()?.objects.get(k)?.xform) else { continue };
-            bw::stand(&mut w, *p, (x.to_local.inverse().as_dmat3(), x.origin.as_dvec3()));
+            // By its own turn and size: a sphere's record holds half of what it measures.
+            // REBORN_STAND_WHOLE: the whole of it, as before.
+            let k = self.links.iter().position(|l| *l == Some(i));
+            match k.filter(|_| !reborn_core::envflag::flag("REBORN_STAND_WHOLE")).and_then(|k| self.own_frame(k, &self.places())) {
+                Some((m, t)) => bw::stand_own(&mut w, *p, (m.as_dmat3(), t.as_dvec3())),
+                None => bw::stand(&mut w, *p, (x.to_local.inverse().as_dmat3(), x.origin.as_dvec3())),
+            }
         }
         *out = w.serialize();
     }
@@ -699,6 +811,23 @@ impl App {
         // REBORN_VOLUME_LINKS: both, as before (a copied light left its group).
         let own = |i: &usize| reborn_core::envflag::flag("REBORN_VOLUME_LINKS") || !sc.light_volumes.contains(i);
         let all: Vec<Link> = (0..sc.objects.len()).filter(own).map(Link::Obj).chain((0..sc.lights.len()).map(Link::Light)).collect();
+        // The families given to lights, paths, groups and the camera (`family_for_rest`).
+        if !reborn_core::envflag::flag("REBORN_FAMILY_OBJECTS") {
+            let first = sc.wire_only.len().saturating_sub(sc.group_boxes);
+            let lit = sc.lights.iter().enumerate().filter_map(|(k, l)| Some((block(Link::Light(k))?, l.wire?)));
+            let groups = self.box_chains.iter().enumerate().filter_map(|(k, c)| Some((bw::block_of(w, *c.last()?)?, sc.wire_only.get(first + k)?.wire?)));
+            let paths = self.path_lines.iter().filter_map(|p| Some((bw::block_of(w, p.ptr)?, p.colour?)));
+            let camera = self.file_camera_ptr.filter(|_| !fresh).and_then(|p| Some((bw::block_of(w, p)?, self.camera_colour?)));
+            let want: Vec<(u32, [u8; 3])> = lit.chain(groups).chain(paths).chain(camera).collect();
+            for (b, c) in want {
+                let mut d = w.block(b).to_vec();
+                if let (Some(le), Some(n)) = (bw::endian_at(w, b), self.family_of(c)) {
+                    if reborn_core::br3::put_family(&mut d, le, n, c) {
+                        w.put_block(b, &d);
+                    }
+                }
+            }
+        }
         let ids: std::collections::HashMap<Link, (u32, u32)> = all.iter().filter_map(|l| block(*l).and_then(|b| Some((*l, (b, bw::ptr_of(w, b)?))))).collect();
         let ptr = |l: Link| match l {
             Link::Camera => self.file_camera_ptr.filter(|_| !fresh),
@@ -739,7 +868,10 @@ impl App {
             // The options word, where it differs from the record's.
             let word = self.option_word(l);
             let same = v.is_none() && f.is_none_or(|f| (f.word ^ word) & links::ALL == 0);
-            if let Some(&(b, _)) = ids.get(&l).filter(|_| !same) {
+            // The camera's own record has the word too: Edit Camera's trajectory and Align options were
+            // lost on saving. REBORN_CAMWORD_LOST: so, as before.
+            let at = ids.get(&l).map(|i| i.0).or_else(|| if reborn_core::envflag::flag("REBORN_CAMWORD_LOST") { None } else { bw::block_of(w, me) });
+            if let Some(b) = at.filter(|_| !same) {
                 let mut d = w.block(b).to_vec();
                 if let Some(le) = reborn_core::br3write::endian_at(w, b) {
                     if links::word(&d, 0, le).is_some_and(|x| (x ^ word) & links::ALL != 0) {

@@ -77,6 +77,13 @@ folder holding Bryce 3D.exe and Data/. No Bryce art is stored in this repository
   changes. It keeps the document's vertical framing and shows more to the sides. The wireframe
   still shows the document's own 4:3 frame. REBORN_RENDER_DOCRES: the document-size render
   only. Snapshots, REBORN_SCREEN and the modern interface are unchanged.
+* What a press in the view selects is shown when the pointer moves or the button comes up: bouncingbal
+  opened with its ball selected, the ground pressed for two seconds, is as it was (real/bb2 s1, s2).
+  REBORN_PRESS_SHOWS: at once, as before. A dragged object is held at the depth of the surface under
+  the middle of the pressed pixel: the ground dragged up to the horizon had its nearest lines 10 px off
+  (9,914 px differing, now 6; gr1 212, now 0). REBORN_DRAG_PIXELCORNER: under its corner, as before.
+  The key goes down as the object moves, so its motion path and squares show all along (bb2 s3, s5).
+  REBORN_DRAG_KEYATEND: at the release, as before.
 * Dragging a group in the document moves its box with it (the boxes are wire-only objects from
   the file; they stayed behind while the members moved, user report). Checked on
   arrangingobjectscompleted's umbrella group. REBORN_DRAG_STATICBOX: left behind, as before. The
@@ -586,14 +593,17 @@ outside the repo).
   box drawn by 0x5ef749): the bounds of apex, axis end and the radius-1 circle at y -1 in the
   record frame. Ported in `wire::light_box` (REBORN_LIGHTBOX_OWN: the turned box); statue
   0.369 -> 0.283, its one handle at (837, 685) against real's (836, 685).
-* **Horizon rounding.** Real's horizon routine (0x5d4d60) works out each end from column 1 of
-  the view matrix: the left end is stored as a float, the right one kept in the FPU, both truncated.
-  For a level camera the residues decide the row (thelight: 144 on the left, 143 on the right).
-  Ported for level cameras (REBORN_WIRE_HORIZONOLD: the old ends); thelight 0.274 -> 0.264.
-  The right end is floor(base + dr) in doubles, so a dr under half a double's step at the
-  row rounds away: real tlfov (dr -1.08e-14) keeps both ends on 144 (gdb at 0x5e1490,
-  real/rasfov), where thelight (-3.21e-14) and tlzoom (-5.82e-14) step to 143. tlfov
-  against real: 68 pixels off -> 0. REBORN_WIRE_HORIZONSPLIT: the floor of the fraction plus dr.
+* **Horizon.** 0x5d4d60 takes the camera's world matrix (0x604cb0 on camera+0x168) and of its
+  three axes the height alone: A = right.y, B = up.y, C = forward.y. With hw, hh half the
+  document and d = hw / aspect / tan(0.4 fov) (no zoom in it) the left end is
+  trunc(f32(hh + (d C - hw A) / B) + pan), the right one trunc(hh + (d C + hw A) / B + pan),
+  the first kept as a float before the pan is added, the second in the FPU all along: that order
+  decides the row where the horizon lies on a whole one (thelight 144 and 143, its copies with
+  another field of view 144 and 144, with another zoom 144 and 143). With |B| at or under 1e-10
+  there is none. One formula for level, rolled and pitched cameras: thelight, tlfov, tlzoom,
+  oldcanyon (95 to 100), duck, dockworld4 (-96), discogateway and arrangingobjectscompleted all
+  give the original's rows (real/kp1, dm2, tz3). REBORN_WIRE_HORIZONCASES: a rule each for level,
+  rolled and pitched ones, as before; REBORN_WIRE_HORIZONOLD: the projected ends.
 * **Renders place objects by their tracks.** The view draws each object from its record (real
   statue's Sphere 1 on the wireframe's matrix stack), but real's renders place it by its tracks at
   the document's time: torusballet's tori sit between keys at the saved 10.04 s (fractions 0.986,
@@ -603,7 +613,8 @@ outside the repo).
   (`Scene::for_render`; REBORN_RENDER_OBJREC: records). Sample renders against real's: torusballet
   71 581 -> 28 pixels off, syncrovelo 341 -> 1, eteggs 103 -> 104, lightcompleted 79 -> 78, the
   rest unchanged; all ten compared opening wireframes stay at 0.
-* **A document opened on its last frame renders at its saved time.** Real statue's view opens with
+* **A document opened on its last frame renders at its saved time** (more exactly: opens as its
+  records have it and renders where its tracks put it). Real statue's view opens with
   the camera at 149/15 s (the last frame), but its renders start every camera ray at
   (6.429194132633919, 10.651033338396159, -2.424354835656749) (gdb at the tracer 0x5e3f40 for Ctrl+R,
   real/crays.sh, and Render to Disk, real/dtree_st.sh): the camera path's last node at 10 s, worked
@@ -717,6 +728,7 @@ outside the repo).
   whole frame (it looks 47 degrees down); ours is now -3.2560 .. 21.2995. The colour fields
   match real's (line 0x555555, shadow 0xb2b2b2, target 0xcacaca). Statue 0.098 -> 0.069,
   others unchanged. REBORN_WIRE_FADEHEADING / REBORN_WIRE_FADENOLIGHTS: the old box.
+  A light's lit volume does not count (real/op_movingsmoker s2). REBORN_WIRE_FADEVOLUMES.
 * **The selection box is drawn like any line.** Real draws its twelve edges (0x5d4350; adds
   0x5d44ed..0x5d45d6) through the line-list add, main pass only, in 0xb09090 (view +0x1cc
   at the add, gdb on real statue) depth-faded toward 0xcacaca. Statue's pinkish lines at the
@@ -789,7 +801,12 @@ outside the repo).
   evaluates the tracks). And statue is saved at the end of its animation (10 s of 10, 15 fps):
   real opens on the last frame, 149/15 s, where the camera's tracks put it (6.427417, 10.653380,
   -2.428382), to every printed digit; the lights stay at the saved time (REBORN_LASTFRAME_OFF:
-  the saved time). dockworld4, saved mid-animation, opens with its record's camera. Every plane
+  the saved time). That is what its camera record holds, and every file simply opens as its records
+  have it, whatever rides a path included: sulfurplanet put at its end (4 s) and saved (real/fx3), statue
+  nudged and saved in the original (real/fx13: 1243 pixels off -> 13) or by us (gz5: 2795 -> 978), the
+  ball of bouncingbal moved (9433 -> 174). REBORN_LASTFRAME_TRACKS: on the last frame, as before
+  (REBORN_LASTFRAME_ANYCAM: cameras off a path too). dockworld4, saved mid-animation, opens
+  with its record's camera. Every plane
   line now matches real's rasteriser input to 0.001 px; blurred difference statue 0.283 -> 0.178,
   the other scenes unchanged. A sphere's own segments also follow real's order: rows
   from the top pole down, at each vertex the ring edge from the previous vertex, then the
@@ -996,9 +1013,18 @@ Matched against real captures of duck with the Create palette's ellipsoid just c
     blue ring, not a solid square (Mesh 1's path lies 1.3 units under it: real shows two
     rings and no curve, ours drew a dark line across the view).
     REBORN_MOTION_UNDERGROUND: uncut and solid.
-  * A linked object that keeps its place on its parent has no motion curve or keys of its
-    own (Sphere 1, linked to Mesh 1, keyed at 0 and 10.08 s: real shows neither; ours drew
-    the curve its parent carries it along). REBORN_MOTION_WORLD: as before.
+  * A linked object that keeps its place on its parent has no motion curve of its own (Sphere 1,
+    linked to Mesh 1, keyed at 0 and 10.08 s; ours drew the curve its parent carries it along).
+    REBORN_MOTION_WORLD: as before. Its key square is there, though: discogateway's spheres on
+    Sphere 13 show theirs (real/dm2), Sphere 1's only lies off the view.
+    REBORN_MOTION_RIDEHIDE: none, as before.
+  * Which handle the chiclets stand by (0x5ef3b5..0x5ef46c): of fifteen, the six face centres
+    (-x +x -y +y -z +z), then the corners (lo lo lo, hi lo lo, lo lo hi, hi lo hi, lo hi lo,
+    hi hi lo, lo hi hi, hi hi hi) and one that is never placed and stays at 0, 0; the last one at
+    least as far right as all before it. Those less than 0.01 before the eye are left out. The
+    column stands 5 px right of it, kept 5 px inside the left edge and 20 inside the right, its
+    top 5 and 95 inside the top and bottom (real/tz1..tz5, hg2, tq5, mk8).
+    REBORN_CHIC_TOPMOST: the topmost of the rightmost, as before.
   * Keys that do not move still show, all on one spot, with no curve: real kairock's cube
     (position keys at 0 and 6.66 s in one place) selected has one pure blue 3 x 3 square on
     its centre, from the key-node handle class (vtable 0x62cfc8, draw 0x602290: colour 0xff)
@@ -1768,6 +1794,9 @@ is no switch for the earlier editor.
   grey), not the selection of before it was made; the redo selects the new object again. Ours
   carries the selection over an undo that removes objects and drops the ones that are gone.
   REBORN_UNDO_KEEPSEL: the earlier selection, as before.
+* A deleted light comes back selected like an object (real/un1 s5), a copy taken back leaves nothing
+  selected and done again is selected (s13, s15). REBORN_UNDO_LIGHTSEL: nothing, as before. What was
+  cut comes back not selected (real/un2 s13). REBORN_UNDO_CUTSEL: selected, as before.
 * A light made in the app is drawn in the wireframe where it comes in the order of making,
   like any object, and the Director's View camera goes over it. New document: a sphere then
   a radial light has the light's lines over the sphere's where they meet; a light then a
@@ -1818,22 +1847,29 @@ is no switch for the earlier editor.
   locked objects load locked: lighttut's Terrain 1, light house base, Cylinder 1 and Torus 1 are
   the faint ones in real's view (blurred difference 0.492 -> 0.226). Locked objects are left out of
   Select All. Toggling Locked is saved, for new objects too. `REBORN_WIRE_LOCKFULL`: full
-  strength; `REBORN_NOFILELOCK`: neither read nor written.
+  strength; a locked plane is pale too (renderanimate's, 2289 pixels off -> 0), REBORN_WIRE_PLANELOCKFULL; `REBORN_NOFILELOCK`: neither read nor written.
 * **Boolean roles.** The Attributes dialog's Neutral/Positive/Negative/Intersect radios set the object's boolean role. A role takes effect only when the object is grouped (Objects ▸ Group); ungrouped, it's kept but does nothing, as in Bryce. In-app group ids start at 1,000,000 so they never collide with group pointers from the file.
 * Checked: a positive sphere grouped with a negative cube renders with the cube's corner carved out.
 
 ## Export
 
-* File ▸ Export Image (`expt`) and Render to Disk (`drnd`) write "<scene>.png" next to the scene: 640×480 by default, with 2× antialiasing.
+* File ▸ Export Image (`expt`) writes the picture as it was last rendered, at 72 dpi (0x4274b0), and Render to Disk
+  (`drnd`) renders one of any size. Both ask where: see "Files written where the user says".
 * File ▸ Render Animation (`mrnd`) renders every frame of the document's duration at its frame rate (320×240 by default) into "<scene> frames/frameNNNN.png". animatetutorcompleted gives 74 frames of the bouncing ball.
 * Bryce wrote AVI/QuickTime movies; turning the frames into a movie is left to any encoder for now.
 
 ## Edit palette tools
 
-* **Align.** The nine buttons, laid out relative to the align tool, line the selection's world boxes up on X, Y or Z: min, centre or max against the box around the whole selection.
+* **Align.** The nine buttons, laid out relative to the align tool, bring every selected thing's box to that of the **first
+  selected** one on X, Y or Z: least, middle or greatest, the front being the least Z (0x6107b0; real/al2, al6, al7, al8).
+  Locked things stay; a group is one thing. One linked to another goes along with that and is then moved itself (the duck's
+  Sphere 1, real/al1 to al4). REBORN_ALIGN_ALLBOX: to the box round them all.
+  * The triangle's menu (editpalette.dat "align options"; REBORN_NOALIGNMENU: none): Snap To Grid puts each one's middle on
+    the nearest even coordinates (0x610ba0), Snap Together the middles on the first one's, Snap To World Center each middle on
+    the origin, Snap To Ground each bottom at y = 0, Snap To Land is Land.
 * **Randomize** jitters the selection's position, rotation and size.
 * **Convert** swaps the selection's shape for sphere, cube, cylinder, cone, torus or plane, keeping its placement and material.
-* **Land** (script `land`) drops each selected object onto whatever lies below it, or onto the ground at y = 0.
+* **Land** (script `land`) drops each selected thing onto whatever lies below it, or onto the ground at y = 0; see the last section.
 * All four are undoable.
 * **Materials Lab volume mode.**
   * Clicking the surface knob beside "SURFACE" (37×37, at (183, 126)) switches to volume mode. The knob then shows the "volume pre" art.
@@ -2768,8 +2804,8 @@ ticks, with widths within 2 px:
 - **Convert object** opens no menu in real.
 
 What the items do here:
-- **Views:** the From views and Camera View switch the view; Reset Views returns to the
-  camera.
+- **Views:** the From views and Camera View switch the view; Reset Views puts all eight cameras
+  back (see "Render modes and resets").
 - **AntiAliasing:** sets the render's supersampling (1, 2, 3). Document Setup's AntiAliasing
   check is on for Normal and Fine.
 - **Render presets** set the document size. Report Render Time toggles.
@@ -2785,9 +2821,10 @@ What the items do here:
   cloud layers on oldcanyon. Toggling them changes the flags, but the render keeps the layers
   it was loaded with. REBORN_SKYMENU_OPTS keeps the old session-only ticks.
 - **Edit Sky&Fog...** opens Environmental Attributes (see below).
-- **Ticked but inactive:** the space choice, the disperse mode, Spatial Optimization, the
-  render kind, the nano view, wireframe and Auto-Update are ticked and kept, but nothing uses
-  them yet.
+- **Auto Update** of Sky&Fog renders the picture again after every change of the sky (0x44a01c,
+  0x44b320 press "clear & render button"). REBORN_SKY_NOAUTO: a tick only.
+- **Spatial Optimization** is kept and saved, but only says how the original sorts its objects for
+  the renderer: nothing in the picture depends on it.
 - **Director's View** (real/dir1, duck): the file's "director" camera, which matches real's
   view; the view control shows its "view control 7" chair, the menu ticks Director's View and
   the nano preview follows. The document camera shows as dotted lines (one pixel on, one off)
@@ -3253,7 +3290,8 @@ the preview fit.
   the vertical pan, plus or minus half the width times the slope, truncated (0x5d4d60), not the projected
   horizon. Real oldcanyon passes the rasteriser rows 95 to 100 (rasall.sh: (238, 99.958) - (1, 95.021));
   the projection gave 96.13 to 100.93. oldcanyon wireframe: 360 pixels off by more than 3 (up to 85)
-  -> none (max 2); the other six scenes unchanged. REBORN_WIRE_HORIZONROLL: from the projection.
+  -> none (max 2); the other six scenes unchanged.
+  (Now one formula for all cameras: see Horizon above.)
 
 - Wireframe horizon colour 0x007fff, as real passes it to its rasteriser (rasall.sh on thelight and
   oldcanyon); the earlier (0, 126, 254) was fitted from screenshots before the rasteriser port. Pixels
@@ -3678,7 +3716,9 @@ Where the original has a fault, ours keeps the sensible behaviour:
   work there;
 - duplicating a path does not copy the camera that rides it, nor its lights;
 - unsaved scenes are kept for the next start after a crash (crash.rs);
-- a material with one key follows an edit made with Auto Key off.
+- a material with one key follows an edit made with Auto Key off;
+- the trackball is lit again as soon as the thing the camera followed is deleted; the original leaves it
+  grey until the view is switched, though it works (real/ja1, ja3).
 
 ### Preset files
 
@@ -3700,3 +3740,438 @@ Where the original has a fault, ours keeps the sensible behaviour:
 - Object presets can be exported (`presetfile::extract_objects`); the asset test exports and reads back
   each of the shipped ones. One added in Bryce Reborn cannot be yet, and a message says so.
 - With a library closed the counts are back in the status area (real/pi2, pi3).
+
+## Differences found by replaying every recording (2026-12-24)
+
+- **Motion Lab.** The time knob and the two markers of the working range are drawn at half strength
+  (128 of 256) and at full only while held, all three on one row (REBORN_LAB_KNOBTHIRD: two
+  thirds, the markers a pixel off). A preset's points go over the line that leaves them (0x4633c8),
+  the first at its column cut off. The curves' line is (66, 135, 254). A key's dashed line in the
+  curve panel is drawn once for each key, so two keys on one row make it darker (real/la8 s5).
+- **The curve panel keeps its curve.** In the original a click on a track's bar beside its markers
+  leaves the panel empty though the row stays lit (real/ld2 s12, s19): it forgets the track without
+  drawing the row again (0x46b6df). Ours goes on showing the curve. Deliberate.
+- **Sky mode and the other switches** (what only sets a flag of the sky) make no key, so the key
+  indicator stays dark (real/sg6). REBORN_SKY_MODEKEY: as before.
+- **Undo of a sky edit.** The original's undo leaves the cloud level at 36.13 and the wind's
+  turbulence at 0.8, the values of a freshly made sky (0x58ea70), so its cloud graph is another
+  one after Ctrl+Z (real/uu2 s5, uc1 s5). Ours brings back what was there. Deliberate.
+- **Edit Sky & Fog, OK.** Typed sun numbers are made a unit vector at once, so the palette's ball
+  shows the sun that is saved (real/uc8 s7). The moon phase's two angles are held as a direction and
+  read back with 57.29577951 degrees in a radian and cut off, so every OK takes one off both
+  (220, -30 are saved as 219, -29). REBORN_MOON_KEEP: they stay.
+- **The camera's dialog** opened by a double click on a camera control (real/lh8): the control is at
+  rest and its name stays in the status text while the dialog is up; after OK it lights up afresh and
+  the text is empty. REBORN_CANCEL_COUNTS: as before. A camera control clicked and not dragged keeps
+  its name in the text (REBORN_HELP_CAMCLICK: the counts).
+
+## Render modes and resets (2026-12-24)
+
+- **360° Panorama** (0x5d820f): from the camera's own place, with u and v from -0.5 to 0.5 across the
+  picture, the ray is sin(2πu) right + πv up + cos(2πu) forward. Field of view, zoom and pan do not
+  count. Exact on duck (real/rnk4).
+- **Mask** is white where a selected object is seen and black elsewhere (rnk3). **Distance** and
+  **Altitude** are greys between the nearest and the farthest corner of a box round all the objects:
+  of the depth in the camera's space, or of the height (0x5d9519..0x5d9886). The box starts at zero,
+  and the planes, which have no end, are not in it. Exact on duck (rnk1, rnk2), 3 pixels on oldcanyon
+  (rnk5, rnk6).
+- They are the document's: bits 0x400, 0x800 and 0x1000 of the settings block's flag word are Mask,
+  Distance and Altitude, and bit 0x10000 of word 0x110 of the camera and the director (0x4000 off) is
+  the panorama. Files saved with one of the first three were not known to have a settings block, so
+  their size, time and animation were lost. REBORN_KIND_NOLOAD, REBORN_RENDER_PERSPECTIVE.
+- **Reset Views** (0x413991, 0x4202b0) puts every camera back: the camera at (-10, 3, 10), the
+  director at (0, 3, -14.142), the sides 500 away, zoom 0.5, and shows the director's view.
+  REBORN_RESETVIEWS_CAMERA: the camera's view only.
+- **Reset to Defaults** (Ctrl+H, 0x43af10): the sky, the options, the views as above; the key icon
+  is dark after it (real/rd3). The original goes on showing the camera's icon and nano preview while
+  the view is the director's; ours shows the director's. **Reset Palettes** (Ctrl+Shift+H, 0x439830)
+  only takes the view out of Interface Max and puts the palettes back (real/rsp). REBORN_RESP_CREATE.
+- **The nano preview's menu** (real/np1..np4): full or sky only or wireframe or none, by itself or when clicked, and from
+  the camera, the top, the side or the front.
+- **Deep Texture Editor:** the round button by the combination opens the texture library (0x4790a0)
+  and what is chosen there takes the texture's place; "combination" has a menu of the library's
+  groups (0x478200), with Shift the library, with Ctrl nothing. The buttons 1, 2 and 3 say how many
+  components there are: a click on the last one lit takes it away (0x475213). A click on an empty
+  component brings it (0x476f7c). REBORN_DTE_ADDCOMP: the button adds a component.
+
+## Files written where the user says (2026-12-24)
+
+* **Save As, Export Image, Render to Disk.** Each puts up the file chooser with a name in it (files.rs). A name that is
+  there already is asked about first. The kind is added when it was left out: .br3, or .png for pictures; .bmp is
+  written when named so. A file is written whole under another name and then renamed, so a full disk leaves the old one.
+* **Save** (0x43ae4d..0x43ae9f) asks only for a document that has no name. A scene of the user's own is never written
+  over by Save: the copy "<scene> (Bryce Reborn).br3" is, until Save As has named a file. The original writes over it.
+* The chooser lists the drives above a drive's top folder.
+* REBORN_SAVE_NOASK: a fixed name beside the scene for all of them, as before.
+
+**Render to Disk's window** (exportrender.dat, 266 x 252 at 507,386; real/rte1..rte3):
+
+* It opens with the size of the render on the screen (duck, 640 x 480 at 1 : 0.50: 320 x 240) and 72 dpi, the width
+  selected. Pixels, inches and dpi follow one another while typing; the other side follows by the aspect ratio.
+* The last two lines give the aspect ratio and the size on disk, 4 bytes for each pixel (320 x 240: 307 Kilobytes).
+* Ticking "auto-rotate" leaves the box being typed in as it was. The picture is then turned 90 degrees
+  counterclockwise when written.
+* The digits in our boxes are Windows' MS Sans Serif, as in the other windows; the recordings show Wine's stand-in.
+
+## Texture editor and library together (2026-12-24)
+
+* The texture library opens from the Deep Texture Editor's arrows and what is picked goes into the texture being edited.
+  While it is up it has all clicks; they used to go to the editor beneath (real/ta2 s14, s22). REBORN_DTE_CLICKSFIRST.
+* The editor's bottom line shows its name until the pointer first meets something with a help line; from then on it is
+  empty where there is none (real/ta1 s6, s8). REBORN_DTE_NAMEBACK. Beneath the library the last line stays, and is
+  gone when the library closes (real/ta2 s12, s16).
+* Escape closes an open menu or library first, then the editor. REBORN_DTE_KEYSFIRST: the editor at once.
+* After a change of the outputs, the blend modes or the number of components the texture's combination is settled
+  anew. REBORN_DTE_NOSETTLE: the components go together as in the file whatever was changed.
+
+## Motion paths and the camera in the view (2026-12-24)
+
+* An opened object's path has squares at its position keys only; the keys of its size and turn had some too
+  (real/fx13, statue's Sphere 1 with its size keyed at 2.78 s). REBORN_MOTION_ALLKEYS.
+* The path goes through the keys' own places. A time curve on the track says when each is reached and moves neither the
+  path nor its squares (real/fx13, tq5). REBORN_MOTION_CURVED: where the curve puts the object at the keys' times.
+* The camera's body is cut at the ground like every line (real/xa_b3dboxanim_0). REBORN_WIRE_CAMBODYWHOLE.
+
+## Damaged files
+
+A list whose count says more than its record can hold is read as far as the record goes (a count of four billion took ten
+seconds). BMP pictures larger than their file are refused, and coordinates in OBJ and DXF files that are no numbers
+count 0. A scene that was cut short (blocks listed past the end of the file, which no whole scene has) is opened as far
+as it goes, with a message saying so. REBORN_OPEN_NOCHECK. Checked with 2,700 damaged scenes read, and 300 opened, edited, rendered and saved in the program.
+
+## Skew of stretched objects (2026-12-24)
+
+* An object or a group that was turned and is then sized along other axes than its own gets a skew. It is keyed in
+  Obj_eShear as the original does (objects real/sp2, groups real/gsk2) and is there after saving and opening; before,
+  objects lost it and a group lost the whole stretch. REBORN_KEYS_NOSHEAR.
+
+## Ways of the original kept on purpose
+
+* **Saving works the animation out at the current time.** All keyed objects are put where their keys have them at the
+  time shown, and that goes into the file (real/tp3, tp4, tq5, tq6). A scene saved untouched can so look a little
+  different when it is opened again, in both programs. On opening the places in the file are shown as they are.
+* **Duplicating a path with a camera on it** copies the camera and what is linked to that in the original, though only
+  the first camera counts from then on (statue, Select All and Duplicate: two "perspective" cameras). Ours does not
+  copy the camera.
+
+## Room for deep scenes
+
+The program's main thread has a 64 MB stack (build.rs): groups nested in groups are walked by functions that call themselves.
+
+## Replicate, copies and undo (2026-12-24)
+
+* **Replicate** (Alt+D, 0x4171b0) makes a copy and moves, turns and resizes it by the last move, turn and
+  resize made of the selection, each only the last one (real/rp1 to rp9). A plain Duplicate keeps those
+  steps for the copy, so Ctrl+D and then Alt+D goes on (real/rp9, rpa). REBORN_REPL_OLD: the step of the
+  Multi-Replicate dialog. What hangs on a copied object is copied with it but not selected.
+  REBORN_COPY_CHILDSEL: selected.
+* **Undo keeps the view** where it was: only a step that moved a camera puts the camera back (real/uv1,
+  uv3, uv5). REBORN_UNDO_VIEW: every step brings its view back, as before.
+* **Undo of Group** leaves what was linked to another object linked to nothing (real/un8).
+  REBORN_UNDO_GROUPLINK: linked again.
+* A click beside everything brings the counts back into the emptied status area (real/rpa s9),
+  REBORN_NUDGE_INFO; so does Escape out of a button's menu, and the button goes dark (real/uv4 s5),
+  REBORN_HELP_STAYS.
+* A **group without key tracks** that has a turn or size of its own gets all five tracks when it is moved.
+  The original writes only the position track then and opens the file with the group shrunk (real/xr1,
+  rf1, sg2). REBORN_GROUP_POSONLY: as the original writes it.
+* The **colour map menu** of the Deep Texture Editor (dteditors.dat menu 0x3ec) has RGB and HLS, a line and
+  the 17 modes; RGB or HLS and the mode are ticked. REBORN_DTE_COLOURSTEP: a click takes the next of
+  five modes, as before.
+* The texture and material libraries keep the last one picked on show when another category is opened (real/txc s28, lb2 s8).
+  REBORN_LIB_PREVBACK: back to the edited one.
+* Each **side view keeps its camera** as it was left, and Save writes its shift and size (real/sd1: the top view
+  dragged, 1.2 and 0.8 in the record). Undo puts back the camera of the view it was moved in (real/uv9).
+  REBORN_SIDE_RESET: as the file had them.
+* **Show as Box** and Show as Lattice are no undo steps and are not taken back with an earlier one, nor do they bring
+  back an emptied status text (real/un5). REBORN_UNDO_BOX, REBORN_BOX_INFO.
+* The G button goes by the links as they are now (real/un8 s5). REBORN_GROUP_FILELINK: as the file had them.
+* Ctrl and an arrow key in a side view makes the original stop with "An unexpected error has occurred (out of memory)"
+  (real/ky4 s12, ky5 s8). Ours does nothing.
+* The arrow under the **texture library's preview** opens its menu (0x4cb1d0): on a flat, a cube or a sphere, and with
+  the texture's bumps. REBORN_LIB_NOPREVMENU: no menu.
+* A **menu** takes the item the button is let go over, after a press on its arrow and a drag (all of them; real/tp1,
+  tp2). REBORN_POPUP_CLICKONLY: only a click on it. While one is open in the Deep Texture Editor, what it was opened
+  from stays lit and named (real/cm1 s9). REBORN_DTE_MENUHOVER: the editor follows the pointer.
+* The texture preview's **cube** gives the points along the front edge to the right face where B, kept in single
+  precision and rounded down (0x5b18ca), lost something (real/tp2 s19). REBORN_CUBE_TIES: all to the top.
+* A click on a palette's title brings the emptied status text back (real/rp3 s9); one on the control palette, between its
+  controls, does not (real/un11 s11).
+* **After Select All, Replicate does nothing**, nor is it an undo step (real/rpb, rpe, rpj, rpk to rpn); the same objects
+  picked with Shift are copied (real/rpf). REBORN_REPL_ALL: copied, as in the modern interface.
+* A press on a **selected group's box** keeps the selection, as one on its surfaces does (real/un11 s13, dk3 s8).
+  REBORN_PRESS_SURFACES: surfaces only. A click on what is selected brings the emptied status text back (real/dk1 s6).
+* The **role keys** (P, N, I, O) take the undo step away: Ctrl+Z then changes nothing (real/ud1 s8, ud2 s10, s14).
+  REBORN_ROLE_UNDO: the step before is taken back, and the role with it.
+* A **role is saved** in word 0x110 of the object's record: 0x8 positive, 0x10 negative, 0x20 intersect (real/ud1, ud2).
+  REBORN_NOFILEROLE: lost, as before.
+* With **a whole group selected** the role is the group's own, not its members': its record has the bit, its box and
+  the box's shadow are drawn dotted or dashed, the rest stays solid (real/rl2, rl5 s8). REBORN_ROLE_MEMBERS: all in it
+  get it; REBORN_WIRE_GROUPSOLID: the box stays solid.
+* The **corner triangles** of a group's box follow the roles as they are now: duck all Positive, then grouped, has them at
+  once (real/rl5 s6). REBORN_GROUPTICKS_FILE: after Save and opening again.
+* **Ungroup** takes the group out of the count in the status area too (real/un4 s13). REBORN_UNGROUP_COUNT: it stays counted.
+* The **materials library's preview** shows the material on the shape, sky and ground its menu says (menu 0xc8, 0x501ff0,
+  as in the Materials Lab; real/mm3 to mm5) and turns with a drag (0x5025f0): Ctrl for the distance, Space to slide, Alt and
+  a click to put it back. How it was set stays for the next time (real/mm3 s30). REBORN_MATLIB_BALL: always the ball, no
+  menu; REBORN_LIB_STILL: no turning; REBORN_LIB_LOOKNEW: the ball again each time.
+* The **objects library's** has Normal View, Up Close and Render With Neutral Sky (menu 0xc9). They redraw the stage with the
+  selection on it, so with nothing selected it is empty, also in place of a preset's picture (real/om2 s8).
+  REBORN_OBJLIB_STILL: a picture only.
+  While its preview is dragged the selection is drawn in red lines (real/pd2 s30). The **sky library's** preview does not
+  answer to a drag on the screen (real/pd3).
+* The original puts the pointer back where it was pressed after every step of such a drag (0x4f7fc0), so in recordings
+  each step counts from there (real/pd1 s10 is 20 and then 30 pixels). Ours follows the pointer.
+* **Alt** pressed during such a drag, in the labs too, puts the view back as it was (0x502706; real/pd5 s11).
+* The **description** in a library stands with its highest letter, of all its lines, at the top (real/pd2 s22).
+  REBORN_TEXT_FIRSTTOP: with the first line's.
+* **Undo of UnGroup** does not bring the group back: only the status text returns, and the file is saved without it
+  (real/un10 s6, un7 s5, un6 s7). REBORN_UNDO_UNGROUP: grouped again, as in the modern interface.
+* UnGroup takes the group out of the file at once, so what is copied next has no group (real/un11 s9).
+  REBORN_UNGROUP_LATE: with Save or the next Group. The keys of something that was linked to another object and goes
+  into a group are in the group's frame (real/gsk1: Sphere 1's position 10.955, -2.020, 0.150).
+* **Small objects** are no longer dropped: a placement is squashed flat only under a determinant of 1e-30.
+  sulfurplanet's "Mesh 1", 2048 units wide and scaled by 0.00005 (1e-13), was missing: 12 objects where the original
+  counts 13 (real/sg1 s2). REBORN_SMALL_GONE: under 1e-12, as before. All 88 scenes now import every placed record.
+* A **file name** with one of `: * ? " < > |` in it is refused when saving, exporting or rendering to disk: under Windows
+  "a:b" is a file on drive A, and what followed said "saved".
+* The **Materials Lab's preview** keeps its shape, distance, turn, sky and ground for the next time too, also after Escape
+  (real/mm7 s12); its library's are apart from it. REBORN_LAB_LOOKNEW: the selection each time.
+* **Edit** on a mesh opens **Edit Mesh** (editpoly.dat; real/me0), on a torus **Edit Torus** (edittori.dat; real/to0);
+  before, ours did nothing. REBORN_NOSHAPEED: nothing.
+  * Edit Mesh: the bar beside the first ball is an angle, 0 to 180 degrees, 85 at first and kept while the program runs.
+    Smooth and Unsmooth work at once on every selected mesh (0x49b850). Smooth gives every corner the average of its face's
+    normal and those of the faces at that vertex within the angle of it (0x5be340), Unsmooth marks the faces flat
+    (0x5bf110). "Solid When Boolean Rendering" is bit 0x2000000 of record word 0x110, written with OK.
+  * Edit Torus: the number is the tube's radius in 256ths of a record unit, 1 to 512; the ring's radius makes up the sum, 4 as a
+    torus is made (0x4ab2c0). Dragging the picture or the bead changes it by 1 a pixel; with Alt the ring stays as it is.
+    The picture is 16 sections of 16 seen along the axis, in a field of 48 degrees from 5.596 away.
+* A menu opened with the button held chooses the item the button is let go on. In recordings over the main window Wine
+  leaves such a menu's picture standing, and the next click goes through it (real/om1 s10, mm2 s38): not taken over.
+  * Undo after Edit Torus brings the radii back, but in the original the handles stay round the changed torus until something
+    moves (real/to1 s20). Not taken over: ours has them round the torus.
+  * With Auto-Key on, OK in Edit Torus sets keys on the two radii (tracks Tor_eMinorRad and Tor_eMajorRad, numbers 7 and 8;
+    real/to4), and the torus changes shape between them. REBORN_TORUS_NOKEYS: none.
+  * Escape closes Edit Torus, not Edit Mesh (real/me2 s18). The button beside the object has a white frame while its window is open.
+* **Land** takes all that is selected out of the way first, then moves each thing, a group being one, from the middle of its
+  box's bottom to the first surface, up when it is below the ground (0x4174a0). REBORN_LAND_ONEBYONE: each object down, also
+  onto the others that are selected.
+* The **menus' commands are grey** when they cannot be used, and their keys do nothing then (0x42b250; real/gm1): Cut, Copy,
+  Clear, the material and matrix commands, Duplicate, Replicate, Multi-Replicate, Deselect All, Invert Selection, Attributes,
+  Show As Box and As Lattice need something selected, Group two things, Ungroup a group, Revert a saved file that was changed,
+  and Edit Object that all are of one kind that can be edited (lights of any kind count as one): with the whole duck
+  selected Ctrl+E does nothing (real/ed1). REBORN_MENU_NOGREY: all can be chosen, as before.
+* **Return** on the picture goes back to the wireframe and empties the status text (real/me3 s12). REBORN_RETURN_STAYS.
+* **Create Path** with nothing selected makes a path of its own: four nodes up and down, 6 wide and 4 high, standing on the
+  ground in the middle of the scene (0x41cb30, 0x57ceb0; real/gm2, matched to the pixel). REBORN_NODEFPATH: nothing, as before.
+
+## Saving and grouping at the document's time (2026-12-24)
+
+* **Everything is saved where it stands at the document's time.** On save the original writes every
+  record (objects, groups, lights; the first offset too) at its tracks' pose for that time, not where
+  the file had it (real/gq1, gq2). REBORN_SAVE_ATZERO: at 0 s the records stay as opened.
+* **The first action wakes a document.** The objects go to their tracks' pose. That is no edit and
+  makes no key; moving the time to 0 and saving leaves every key as it was. REBORN_WAKE_RECORDS.
+* **Group order.** Members stand in the document's order, but what was selected first comes first
+  (real/gq5, gq1). REBORN_GROUP_DOCORDER.
+* **Group centre.** The middle of all the members' boxes; a plane counts five units each way
+  (real/gq1). REBORN_GROUP_CENTRE_PLANE1.
+* **Riding a path.** A thing taken off its path by grouping loses its Obj_ePathT track, stands where
+  it was and gets no position key (real/gq5). REBORN_PATHT_STAYS.
+* **What hangs on a member is no member.** Clicking heirspinner's Group 1 counts 2560 polygons, its
+  ten spheres; the chains of spheres hanging on them stay grey and go along once (real/hx1). With
+  Select All each of them is selected as well and the moves add up (real/hx2).
+  REBORN_CHAIN_HANGING.
+* **Copies of children.** Duplicating a parent and its child both selected makes a copy of the child
+  by itself and another that came along with the parent. The second keeps the selected mark in its
+  record and is drawn selected, but it is not in the selection and moves with its parent only
+  (real/gq3, rp4). REBORN_COPY_GROUPDEEP, REBORN_COPY_NOMARK.
+* **Replicate after Select All** does nothing (real/rpb), but the copies of a Select All can be
+  replicated (real/rp4, rp7). REBORN_REPL_COPIESALL.
+* **Groups in Mac files.** Many group records have no byte order tag at 0x114 (calypso, vlx,
+  heirspinner). Copied as the template of a new group they are read in the order their matrix
+  makes sense in. REBORN_TEMPLATE_TAGORDER: by the tag, which made no group at all there.
+* **Ungrouping** puts the keys of groups that were inside where they stood, not only their records.
+  REBORN_UNGROUP_FOLD.
+
+## Copy, Cut, Paste, marks and linked things (2026-12-24)
+
+* **Duplicate** copies each selected thing where it hangs, parents before children, in the document's
+  order but with what was selected first in front. A group that hangs on something comes after it:
+  calypso's Sphere 1 becomes Sphere 8 with Group 6 alone, then Group 9 is made beside that on
+  Sphere 1 (real/hy1). REBORN_COPY_GROUPSFIRST, REBORN_COPY_OLDGROUP.
+* **Copy and Cut** take the outermost selected things with everything below them. **Paste** puts them
+  down once, the trees they were: the outermost things get new numbers, what hangs on them keeps its
+  names, and all of it is selected (real/hy3, hy5, hi2). REBORN_PASTE_EACH.
+* **New things** have their first keys at the document's time (`objkeys::made_at`), not at 0.
+  REBORN_NEW_KEYSZERO.
+* **The mark** is bit 0 of record word 0x10c. Selected things have it. Copies that came along with a
+  parent keep it without being selected. A marked thing
+  * is drawn in the selection's colour with 16 wire steps (real/hz2 s4, hk5 s4; REBORN_WIRE_MARKFULL),
+  * shows its motion path (real/hk5; REBORN_MOTION_NOMARKS),
+  * counts in the family swatch (real/hz2 s8; REBORN_FAMILY_NOMARKS),
+  * is deselected by Invert Selection (real/hk5, hk6; REBORN_INVERT_MARKS),
+  * is saved with the bit, lights and paths too (real/ld2, al8, gm2, hj3; REBORN_NOPATHMARK).
+
+  Members of a selected or marked group never have it (real/hk3, gq1, hg5, hk6;
+  REBORN_LIGHTMARK_MEMBERS, REBORN_COPY_MARKMEMBERS). Bit 0x20 of the same word is a working bit of
+  the original's; it is not compared.
+* **Motion paths of groups and paths.** Selected as such they show their own (real/hk3, hk5, hz2).
+  REBORN_MOTION_NOGROUPS.
+* **Groups with only lights in them** are groups like the others: they go into a group, are deleted
+  and copied whole. Moved, the group gets the key and its lights keep theirs (real/hk3).
+  REBORN_LIGHTGROUP_LOOSE, REBORN_LIGHTGROUP_KEYSMEMBERS.
+* **Locked groups** are not ungrouped (real/hz5). REBORN_UNGROUP_LOCKED.
+* **Riders.** What hangs on a path that was moved goes with it and gets no key (real/hz2).
+  REBORN_PATH_KEYSRIDER.
+* **Creating something** deselects lights, paths and the camera too, but leaves marks (real/hz2 s8).
+  REBORN_NEW_KEEPSPATH.
+* **The land arrow** goes by the box of what was selected first (0x5ef519). After Duplicate that is
+  its copy until something is moved (real/hz2 s4, s6). REBORN_FIRST_STAYS.
+  A group selected first goes by its whole box, among other things too (real/op_eteggs s8).
+  REBORN_LAND_FIRSTMEMBER.
+* **A camera that tracks something** shows it one step late in the wireframe while that is moved
+  with the arrow keys. A move of something else, another view, a render and the saved file have it
+  right (real/hk1, hk2, hk4). REBORN_TRACK_PROMPT.
+* **The first action** moves the lights and the camera to where the document's time has them, besides
+  the objects. The view shows the camera so with the redraw after, and the nano preview waits for the
+  first edit (real/tq5, ld2). REBORN_WAKE_LIGHTSTAY, REBORN_WAKE_CAMSTAY.
+* **Lights on a camera** go along when the file is read at another time (real/ld2).
+  REBORN_CAMLIGHT_FRAMESTAY.
+* **What tracks something** is saved by its own turn and size: a sphere's record holds half of what
+  it measures. REBORN_STAND_WHOLE. A cube of a file is half a unit wide, a new one a whole unit.
+  REBORN_BOX_CUBE1.
+* **Saving twice gives the same bytes.** `br3write::Writer` keeps its blocks shared and its instances
+  in a sorted map, so big scenes (storm, a few hundred objects) save in seconds and always alike.
+* **Undo with a carried camera.** Statue's camera goes back with its path; the view shows it in its
+  place but still aimed from where it had been carried, until the next redraw (real/iq1).
+  REBORN_UNDO_CAMCARRIED.
+* **The icon beside the view control** ("perspective toggle") goes from the camera to the director's
+  view and back (real/iq2). In a side view it is not there, and a click on its place is one on the left
+  half of the view control: the view before (real/ir1, ir2). REBORN_PERSPTOGGLE_DEAD.
+* **Groups with lights, by the tools and keys.** A light in a selected group is stretched and turned
+  with the whole group, not by itself (channelmarker's; real/is5). REBORN_GROUPTOOL_LIGHTOWN.
+* **`=`** (0x571720) takes the turn away about the world's origin and then puts the middle on whole
+  units, not about the thing's own place (real/is4, is8). REBORN_UNIT_TURNHERE. The original sets no
+  key for it on animated things, unlike `*` and `/`; ours does, on purpose: the change would be gone
+  with the next change of time.
+* **The camera can track a group** (syncrovelo; real/is1). REBORN_TRACK_NOGROUP. Its lens line in the
+  wireframe goes as far as what it tracks (0x530b0e), and it can't be aimed by that line (0x40f729).
+  REBORN_TRACK_SHORTLENS.
+* **Files that open in the Director's View** have their camera's links as well, and it is the camera
+  that follows what it tracks, not the director (real/is1). REBORN_DIRECTOR_NOLINK,
+  REBORN_DIRECTOR_FOLLOWS. The first action puts it where the document's time has it (wetdune2's, in a
+  moving group; the save of real/gq4). REBORN_WAKE_DIRSTAY.
+* **What a camera tracks cut or deleted**: it goes on looking where that was, and is saved so, also
+  when its keys say otherwise (real/ja1, ja2, ja3). REBORN_CAMAIM_LOST. The trackball stays grey until
+  the next change of view in the original; ours is free at once.
+* **A copied group's box** stands where the document's time has it (syncrovelo's turning group
+  duplicated at 13 s: real/is9). REBORN_COPYBOX_RECORD.
+* **Edit Camera's trajectory and Align options** are in the camera's own record, in the word at 0x10c
+  like an object's. They were neither written nor read. REBORN_CAMWORD_LOST, REBORN_CAMWORD_STD.
+* **Page Up and Page Down** take the fine step with Alt like the arrow keys and do nothing with Control
+  (real/is10). In the recordings is6 and is7, with key and modifier in one stroke, the modifier was
+  lost for the page keys only.
+* **Edit Torus's number boxes**: Ctrl+A selects nothing in the original; ours selects all, as any
+  edit box today.
+* **Side views have no ground fog either**, in the preview and in renders: animatecamera's sea from the
+  top is (33, 66, 56), not the fog's (204, 213, 237) (real/op_animatecamera s2, s4: 0 pixels apart now).
+  REBORN_ORTHO_FOG.
+* **The preview after Animation Setup** is redrawn in ours when the time was stretched; the original
+  leaves the old one until something is edited (real/wr1 s14, wr4 s12). On purpose.
+
+* **Families are given to everything selected** (real/fd1 .. fd7, the saved records): lights, paths,
+  the camera when it is selected, and a selected group with all that is in it, objects and lights,
+  each getting the number at 0x1dc and the colour at 0x1e0. The dialog opens on the family the button
+  column's swatch shows, the default one when several are selected. The camera's body is drawn in its
+  family's colour. Ours before gave it to objects only (REBORN_FAMILY_OBJECTS). In the original the
+  swatch keeps the old colour until the column is next rebuilt; ours shows the new one at once, on
+  purpose.
+* A selected group of nothing but lights is an item of its own: the status line reads its name
+  ("Group 1", brycetitleart, real/fd1 s9; REBORN_INFO_LIGHTGROUP), its button column has A, the
+  family, link, target, M, U and land, no E or G (REBORN_CHIC_LIGHTGROUP), and lights of a group saved
+  selected open selected (REBORN_GROUPSEL_NOLIGHTS).
+* Switching the view (keys, the menu, the view control, the view dots, Reset Views) counts as a first
+  action in an opened document, after which everything stands where its keys have it at the time shown
+  (REBORN_VIEW_NOWAKE).
+* **The Darker sky's glow at night** is the sun's own second colour, not white. The original turns
+  (1, l, s) into a colour with a routine that writes nothing for a hue of exactly 1 (0x5cbd60), so what
+  was there stays (channelmarker's right view, real/vr_chm3 and op_channelmarker s4: 0 pixels apart).
+  REBORN_DARKNIGHTWHITE.
+* **Volumetric World** (Sky & Fog's Atmosphere page) lights the air in renders and previews; ours had the
+  boxes but no effect. docs/re-notes/sky-flag-800000.md. REBORN_NOAIR.
+* **Rainbow, Secondary Rainbow, Use Sun Color and the rainbow's limits** (Sky & Fog) are drawn: over the
+  sky, over surfaces farther off than the bow, and in what water and mirrors show. Real duck with a bow
+  (real/vb1, vb2, vb3): full renders 0 pixels apart. REBORN_NORAINBOW.
+  In a side view the bow shows on surfaces but not on open sky: the original turns the haze off there with
+  sky flag 0x400, which skips the sky's bow too (real/vfe). REBORN_SIDEBOW.
+* **Lamps behind volumes**: a shadow ray that meets a volume object goes on past the lamp to whatever lies
+  behind it, so a lamp standing in a halo over water leaves the air above it dark (dockworld4, real/vfd,
+  va6: 0 to 5 levels apart). Lamps' own lit bodies do not count: shadow rays leave them out (0x5e74e7).
+  REBORN_VOLLIGHTLIMIT.
+* **The moon's phase, Earthshine, its tilt and softness** shape the night's moon (real/vb4: 1 pixel).
+  REBORN_NOPHASE draws it full, as before.
+* **Link Clouds to View** starts the clouds at the camera instead of the origin (real/vb5).
+  REBORN_NOCLOUDLINK.
+* **Cast Shadows and Receive Shadows** (the Materials Lab's option menu) can be switched off for a
+  material. REBORN_ALLCAST, REBORN_ALLRECEIVE.
+* **Distance Blur** weakens a bump with the distance. REBORN_NODISTBLUR.
+* **Full Shading volumes** are lit point by point as surfaces are; ours drew them as solid objects.
+  REBORN_NOFULLVOL.
+
+* **Volume materials on any shape**: meshes, tori, terrains and the rest are filled by the original's own
+  march, not our fitted one. Flat shapes and terrains without sides cannot be seen with such a material, as in
+  the original (real/ve1, ve2: 0 and 68 pixels apart in the render). REBORN_OTHERVOL_FITTED.
+
+## Wireframes in doubles, members by themselves (2026-12-25)
+
+Found by comparing every shipped scene in every view with the original (real/op_*) and by reading the
+line ends the original draws with gdb (topras.sh). Each switch named puts back what was before.
+
+* **Line ends**: the wireframe is projected in doubles (REBORN_WIRE_SCREEN32), the lens numbers are
+  rounded to 1e-5 of the film's scale (0x52e150; record 0x2dc: 5 for the view from above, 1 otherwise;
+  REBORN_LENS_UNIT), and shadows and the camera's own view lines go the same way
+  (REBORN_WIRE_SHADOW32, REBORN_WIRE_CAMRAYS32). Side views keep their cameras' doubles
+  (REBORN_SIDECAM32) and a pan of any size (REBORN_SIDEPAN_SMALL). Pendulum, randomspheres and
+  lighttut: ends equal or within 3e-5 pixels.
+* **Infinite slabs** reach 1e7 units, so no ground shows under the horizon of a side view (REBORN_SLABEND).
+* **Motion paths** are drawn stretch by stretch: the key's square, the arms, then the curve (0x56fd32;
+  REBORN_MOTION_KEYSFIRST, REBORN_MOTION_ARMSLATE). A square stays a pixel inside the view
+  (REBORN_MOTION_KEYSEDGE). A selected light has its path too (REBORN_MOTION_NOLIGHTS), a path's shadow is
+  a darker shade of its colour (REBORN_MOTION_SHADOWTEAL), and a path in a group that moves stands where the
+  group is at the document's time (REBORN_MOTION_RECGROUP).
+* **Origin squares**: things selected with a whole group have none (REBORN_ORIGIN_MEMBERS).
+* **The button column** holds as many rows as the document's height less 95 allows and is cut off at its
+  lower edge (REBORN_CHIC_CLAMPMORE, REBORN_CHIC_SPILL); corners nearer than the cut count for its place
+  (REBORN_CHIC_NEARCUT). E shows when all that is selected is of one kind that can be edited, not for a
+  whole group (0x5f0db0; REBORN_EDIT_MESHES).
+* **Members of groups selected by themselves**: a file can hold a member selected without its group
+  (REBORN_FILESEL_WHOLE). It is moved, copied, deleted and coloured alone; a copy made beside it is taken
+  into the group's box (0x54fe32). Tab stops at members marked with word 0x110 & 4 as at things of their
+  own (REBORN_TAB_GROUPONLY); such a member keeps its colour while its group is selected (0x575ec0;
+  REBORN_OWNWAY_RED) and does not count for the group's box (0x54fc6e; REBORN_GROUPBOX_ALL). A copy of the
+  member by itself loses the mark, one in a copied group keeps it. A camera in a group counts by its body's
+  points (REBORN_GROUPBOX_NOCAMERA).
+* **Picking from inside a group's box**: its far side is what a click meets there, so a member before that
+  is selected by itself (real/vi2; REBORN_PICK_INSIDEGROUP). From outside, a light of a group gives the
+  group (REBORN_GROUPLIGHT_ALONE).
+* **Object Attributes**: a group's Origin and Position are where its tracks have it at the document's time
+  (REBORN_GROUPATTRS_RECORD). A thing without a name is given the next one of its kind when the dialog
+  opens (0x48a59c, 0x41d9b0), and keeps it when the dialog is cancelled (real/vi3 s8; REBORN_ATTRS_NONAME).
+* **Keys**: whether something changed is told against where its tracks have it, not its record
+  (REBORN_KEYS_FROMRECORD). What is turned by something it tracks has its size told less finely, so a
+  change of time and a save give it no key (storm's Cone 245; REBORN_KEYS_TRACKTIGHT).
+* **Tracking**: what the camera follows is what it follows now, not when the file was opened
+  (REBORN_TRACK_ASOPENED); undoing a move turns the camera back too (REBORN_UNDO_CAMTURNED).
+* **Nano preview**: with Auto-Update off it waits for a click (REBORN_NANO_ALWAYS); it looks through the
+  camera its menu names (REBORN_NANO_CURVIEW), Sky Only through one of its own (0x408a30;
+  REBORN_NANO_SKYCAM); Wireframe is a mode of it (REBORN_NANO_NOWIRE).
+* **Smaller things**: a dialog's typed box keeps its caret when a check is pressed
+  (REBORN_FORM_CHECKLETGO); a torus under a selected group is drawn with half the lines
+  (REBORN_TORUS_GROUPFULL); a light in a group is aligned with it only (REBORN_UNIT_LIGHTS); the status
+  text over the Edit icon shows the counts (REBORN_TEDIT_ICONQUIET); cubes and a square spotlight's beam
+  are filled by the original's own march (REBORN_CUBEVOL_FITTED).
+
+Known and left: the first switch of wetdune2 from the director to the camera shows a dotted shadow of the
+camera's frame in the original only, and not the second time; the camera frame's far edge at 45 degrees in
+duck's director view is a last-digit tie.

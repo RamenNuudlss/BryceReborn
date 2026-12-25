@@ -3,7 +3,7 @@
 use reborn_core::{br3, br3write::Writer};
 fn main() {
     let w = Writer::new(std::fs::read(std::env::args().nth(1).unwrap()).unwrap()).unwrap();
-    let mut all: Vec<_> = w.instances().into_iter().filter(|(c, _)| c.contains("_e")).flat_map(|(c, v)| v.into_iter().map(move |i| (i.ib, c.clone()))).collect();
+    let mut all: Vec<_> = w.instances_owned().into_iter().filter(|(c, _)| c.contains("_e")).flat_map(|(c, v)| v.into_iter().map(move |i| (i.ib, c.clone()))).collect();
     all.sort();
     for (ib, c) in all {
         let d = w.block(ib);

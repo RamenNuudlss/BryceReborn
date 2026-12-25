@@ -320,6 +320,50 @@ pub fn write_view(w: &mut Writer, ib: u32, own: bool, shown: Option<bool>, mode:
     }
 }
 
+/// The camera renders all round, in word 0x110; every other camera has `FLAT` there instead
+/// (0x4184d7..0x418524, on the camera and the director: real/rnk4).
+pub const PANORAMA: u32 = 0x10000;
+const FLAT: u32 = 0x4000;
+
+pub fn write_panorama(w: &mut Writer, ib: u32, on: bool) {
+    let mut d = w.block(ib).to_vec();
+    if d.len() < 0x30c {
+        return;
+    }
+    let le = br3::record_le("C3dBaseCamera", &d);
+    let was = word(&d, 0x110, le);
+    let v = was & !(PANORAMA | FLAT) | if on { PANORAMA } else { FLAT };
+    if v != was {
+        d[0x110..0x114].copy_from_slice(&if le { v.to_le_bytes() } else { v.to_be_bytes() });
+        w.put_block(ib, &d);
+    }
+}
+
+/// A side view's camera (top, right, front, ...) as it was left: only its shift and size change, and
+/// where it stands (real/sd1: the top view dragged and saved has the shift 1.2, 0.8 and nothing else).
+pub fn write_side(w: &mut Writer, ib: u32, cam: &Camera, was: &Camera) {
+    let mut d = w.block(ib).to_vec();
+    if d.len() < 0x30c {
+        return;
+    }
+    let le = br3::record_le("C3dBaseCamera", &d);
+    let n = |v: (f32, f32), o: (f32, f32)| (v != o).then_some([v.0 as f64, v.1 as f64]);
+    for (at, v) in [(0x2ec, n(cam.pan, was.pan)), (0x2fc, n(cam.zoom, was.zoom))] {
+        for (k, v) in v.into_iter().flatten().enumerate() {
+            put(&mut d, at + 8 * k, v, le);
+        }
+    }
+    let by = cam.position - was.position;
+    if by != crate::glam::Vec3::ZERO {
+        for (k, v) in by.to_array().into_iter().enumerate() {
+            let at = 0x1c4 + 8 * k;
+            let now = get(&d, at, le);
+            put(&mut d, at, now + v as f64, le);
+        }
+    }
+    w.put_block(ib, &d);
+}
+
 /// Held memories have this bit in word 0x110 (0x4137cc).
 const HELD: u32 = 0x80000;
 

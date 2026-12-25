@@ -43,11 +43,18 @@ pub const NOISE_MENU: [&str; 27] = ["Nothing", "Sine", "Square", "Triangle", "RN
 /// Its "Mode" menu, indexed by the accumulator (WAVE60 component 1: 4, "MultiFractal").
 pub const NMODE_MENU: [&str; 13] = ["Standard", "Irregular", "More Irregular", "Maximum", "MultiFractal", "With Rotation", "Minimum", "Multiply", "Difference", "Minimum90", "Maximum90", "Auto-phased", "Displaced Max"];
 
+/// A colour map's menu (dteditors.dat menu 0x3ec, opened at 0x479abd): the space the colours are in
+/// (0x479b9f: 0x40 for HLS), then the mode, the item's place after the line.
+pub const COLOUR_MENU: [&str; 20] = ["RGB", "HLS", "-", "None", "Red or Hue", "Green or Light", "Blue or Saturation", "Spline Interpol", "Linear Interpol2", "Linear Interpol3", "Randomized", "EarthMap", "Banded", "Perturbed", "Interferences", "Interpol+Interferences", "Altitude", "Spline with Snow", "Slope", "Orient"];
+
 pub const FILTER_MENU: [&str; 14] = ["None", "Quantize (Xa+b, c)", "SawWave(Xa+b)", "Sin(aX)+b", "Abs(aX+b)", "(X pwr a)+ b", "Gaussian(a(X+ b))", "Clip aX+b", "Xb+a(Altitude-Slope)", "X(a*Slope+b)", "X(a*Altitude+b)", "X(a*Orientation+b)", "Smooth Clip aX+b", "Snow Puddles"];
 
 pub struct Dte {
-    /// A menu the editor asks the app to open: (owner, items, ticked item).
-    pub menu: Option<(String, Vec<String>, usize)>,
+    /// A menu the editor asks the app to open: (owner, items, ticked items).
+    pub menu: Option<(String, Vec<String>, Vec<usize>)>,
+    /// The texture library's window was asked for.
+    pub wants_library: bool,
+    library: Option<crate::matlab::Library>,
     ui: UiFile,
     background: Image,
     pub tex: Texture,
@@ -74,6 +81,9 @@ pub struct Dte {
     /// Under the cursor: the element's help line (shown in the status line) and its prelite
     /// image with its place.
     hover: Option<(String, Option<(String, i32, i32)>)>,
+    /// A help line has been shown: from then on the status line is empty with none, the editor's
+    /// name no longer (real/ta1 s6 and s8, ta2 s18). REBORN_DTE_NAMEBACK: the name comes back.
+    helped: bool,
 }
 
 /// A plain component: 3D noise of type 12 (the widest-ranging of the exact types), 4 octaves,
@@ -95,7 +105,7 @@ pub fn default_component() -> Component {
         t_acc: 0,
         t: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
         filter: Filter { kind: 0, n: 0, gain: 0.5, bias: 0.5 },
-        colour: reborn_core::btexture::ColourMap { mode: 4, c: [[0, 0, 0], [128, 128, 128], [255, 255, 255]] },
+        colour: reborn_core::btexture::ColourMap { mode: 4, space: 0, c: [[0, 0, 0], [128, 128, 128], [255, 255, 255]] },
         np: [0, 0, 4, 4, 4],
         // phase_matrix of this is the identity `t` above.
         tp: [270, 0, 360, 360, 360],
@@ -118,7 +128,7 @@ pub fn new_texture() -> Texture {
         sel: 0,
         cops: [0, 0],
         gfilter: None,
-        colour: reborn_core::btexture::ColourMap { mode: 0, c: [[0, 0, 0], [128, 128, 128], [255, 255, 255]] },
+        colour: reborn_core::btexture::ColourMap { mode: 0, space: 0, c: [[0, 0, 0], [128, 128, 128], [255, 255, 255]] },
         stored_colour: [128, 128, 128],
         comps: vec![default_component()],
         mapping: reborn_core::btexture::Mapping { mode: 0, flags: 0, scale: [0.0; 3], offset: [0.0; 3], quat: [0.0; 4], picture: false },
@@ -138,7 +148,7 @@ impl Dte {
             tex.comps.push(default_component());
             tex.ncomp = 1;
         }
-        let mut d = Dte { menu: None, ui, background: bg, tex, perm, comp: 0, shape: 0, panel: 0, open: [reborn_core::envflag::flag("REBORN_DTE_OLD"), false, false], nedit: None, previews: Vec::new(), editing: None, colordlg: None, bryce: bryce.to_path_buf(), status: String::new(), hover: None };
+        let mut d = Dte { menu: None, wants_library: false, library: None, ui, background: bg, tex, perm, comp: 0, shape: 0, panel: 0, open: [reborn_core::envflag::flag("REBORN_DTE_OLD"), false, false], nedit: None, previews: Vec::new(), editing: None, colordlg: None, bryce: bryce.to_path_buf(), status: String::new(), hover: None, helped: false };
         d.update_previews();
         Some(d)
     }
@@ -187,6 +197,7 @@ impl Dte {
         let h = best.map(|(_, t, p)| (t, p));
         let changed = h != self.hover;
         self.hover = h;
+        self.helped |= self.hover.as_ref().is_some_and(|h| !h.0.is_empty()) && !reborn_core::envflag::flag("REBORN_DTE_NAMEBACK");
         changed
     }
 
@@ -231,65 +242,7 @@ impl Dte {
     /// inside r <= c the point is 0.2 times the normal, outside it is the origin; slope 1 - |ny|,
     /// orientation nx clamped to [0, 1], altitude 1 - y / n.
     fn render_flat(&self, t: &Texture, n: usize, sc: f64) -> Image {
-        let mut t = t.clone();
-        t.outputs |= 2;
-        let cs = &t.comps[..t.ncomp];
-        let colour = cs.iter().any(|c| c.flags & 2 != 0);
-        let alpha = cs.iter().any(|c| c.flags & 1 != 0);
-        let bump = cs.iter().any(|c| c.bump_on);
-        let mut px = vec![[0u8, 0, 0, 255]; n * n];
-        for row in 0..n {
-            let v = 1.0 - row as f64 / n as f64;
-            for col in 0..n {
-                let u = col as f64 / n as f64;
-                let c0 = (n / 2) as f64;
-                let (x, y) = (col as f64, row as f64);
-                let (p, nrm, g) = match self.shape {
-                    1 => {
-                        let a = (x - c0 - 12.0) / c0;
-                        let b = (c0 - 12.0 - y) / c0;
-                        let (p, nm) = if a < 0.0 && b < 0.0 {
-                            ([a * sc, b * sc, 0.0], [0.0, 0.0, 1.0])
-                        } else if a > b {
-                            ([0.0, (b - a) * sc, a * sc], [1.0, 0.0, 0.0])
-                        } else {
-                            ([(a - b) * sc, 0.0, b * sc], [0.0, 1.0, 0.0])
-                        };
-                        let sl = 1.0 - f64::abs(nm[1]);
-                        (p, nm, reborn_core::btexture::Globals { g358: sl, g500: 1.0 + 3.0 * p[1], g388: 1.0 - sl })
-                    }
-                    2 => {
-                        let (dx, dy) = (x - c0, c0 - y);
-                        let r = (dx * dx + dy * dy).sqrt();
-                        let dz = c0 - r;
-                        let l = (dx * dx + dy * dy + dz * dz).sqrt().max(1e-12);
-                        let nm = [dx / l, dy / l, dz / l];
-                        let p = if r <= c0 { [nm[0] * sc, nm[1] * sc, nm[2] * sc] } else { [0.0; 3] };
-                        (p, nm, reborn_core::btexture::Globals { g358: 1.0 - nm[1].abs(), g500: v, g388: nm[0].clamp(0.0, 1.0) })
-                    }
-                    _ => ([u * sc, v * sc, 0.0], [0.0, 0.0, 1.0], reborn_core::btexture::Globals { g358: u.abs(), g500: v, g388: 1.0 - u.abs() }),
-                };
-                let (val, bgr) = t.eval(&self.perm, p, &g);
-                let c = if colour {
-                    [bgr[2], bgr[1], bgr[0]]
-                } else if alpha {
-                    let a = ((val * 254.0) as i64 & 0xff) as u8;
-                    [a, a, a]
-                } else {
-                    [0x7f; 3]
-                };
-                let (ny, nz) = if bump {
-                    let b = t.bump(&self.perm, p, &g);
-                    (nrm[1] - 10.0 * b[1], nrm[2] - 10.0 * b[2])
-                } else {
-                    (nrm[1], nrm[2])
-                };
-                let s = ((nz + 1.0) * 0.5 + 0.8 * ny).clamp(0.0, 2.0);
-                let sh = |c: u8| ((c as f64 * s) as i64).clamp(0, 255) as u8;
-                px[row * n + col] = [sh(c[0]), sh(c[1]), sh(c[2]), 255];
-            }
-        }
-        Image { w: n, h: n, px }
+        shaped(t, &self.perm, self.shape, n, sc)
     }
 
     fn render(&self, t: &Texture, n: usize) -> Image {
@@ -349,6 +302,16 @@ impl Dte {
                 return;
             }
         }
+        if let (Some(k), Some(v)) = (owner.strip_prefix("dte colour ").and_then(|k| k.parse::<usize>().ok()), COLOUR_MENU.iter().position(|s| *s == item)) {
+            if let Some(map) = if k == 0 { Some(&mut self.tex.colour) } else { self.tex.comps.get_mut(k - 1).map(|c| &mut c.colour) } {
+                match v {
+                    0 | 1 => map.space = 0x40 * v as i32,
+                    _ => map.mode = v as i32 - 3,
+                }
+                self.settled();
+            }
+            return;
+        }
         if owner == "dte filter" {
             if let Some(v) = FILTER_MENU.iter().position(|s| *s == item) {
                 self.filter_mut().kind = v as i32;
@@ -359,9 +322,57 @@ impl Dte {
         if let (Some(k), Some(v)) = (owner.strip_prefix("dte blend ").and_then(|k| k.parse::<usize>().ok()), BLEND_MENU.iter().position(|s| *s == item)) {
             if k < 2 {
                 self.tex.blend[k] = v as i32;
-                self.update_previews();
+                self.settled();
             }
         }
+    }
+
+    /// How many components the texture has (0x478e30). The others keep their settings.
+    fn set_count(&mut self, n: usize) {
+        while self.tex.comps.len() < n {
+            self.tex.comps.push(default_component());
+        }
+        self.tex.ncomp = n;
+        if self.comp < 3 {
+            self.comp = self.comp.min(n - 1);
+        }
+        self.settled();
+    }
+
+    /// The texture's outputs, blend modes or number of components changed. REBORN_DTE_NOSETTLE:
+    /// the components went together as in the file whatever was changed.
+    fn settled(&mut self) {
+        if !reborn_core::envflag::flag("REBORN_DTE_NOSETTLE") {
+            self.tex.settle();
+        }
+        self.update_previews();
+    }
+
+    fn groups(&mut self) -> &crate::matlab::Library {
+        let b = &self.bryce;
+        self.library.get_or_insert_with(|| crate::matlab::texture_library(b))
+    }
+
+    /// The textures of the library's group shown as "name>".
+    pub fn submenu(&self, item: &str) -> Vec<String> {
+        let n = item.trim_end_matches('>');
+        self.library.iter().flatten().find(|g| g.0 == n).map_or(Vec::new(), |g| g.1.iter().map(|t| t.0.clone()).collect())
+    }
+
+    /// A texture out of the menu of the combination's name.
+    pub fn choose_texture(&mut self, item: &str, group: usize) {
+        if let Some(reborn_core::matrec::Tex::Proc(t)) = self.groups().get(group).and_then(|g| g.1.iter().find(|t| t.0 == item)).map(|t| t.1.clone()) {
+            self.take(&t);
+        }
+    }
+
+    /// The whole texture is another now (0x47833c..0x478692).
+    pub fn take(&mut self, t: &Texture) {
+        self.tex = t.clone();
+        if self.comp < 3 {
+            self.comp = self.comp.min(self.tex.ncomp.max(1) - 1);
+        }
+        self.update_previews();
     }
 
     pub fn perm(&self) -> &Perm {
@@ -609,6 +620,7 @@ impl Dte {
                     let (sx, sy) = std::env::var("REBORN_DTE_HELPSHIFT").ok().and_then(|v| v.split_once(',').map(|(a, b)| (a.parse().unwrap_or(0), b.parse().unwrap_or(0)))).unwrap_or((0, -1));
                     ftext(px, [ox + r.0 + sx, oy + r.1 + sy, ox + r.2, oy + r.3], line, &font, size, argb, 0)
                 }
+                None if self.helped => true,
                 None => ftext(px, [ox + r.0 - d, oy + r.1 - d, ox + r.2, oy + r.3], "Deep Texture Editor", &font, size, argb, 0),
             };
         }
@@ -909,12 +921,12 @@ impl Dte {
                 let c = &self.tex.comps[k.min(self.tex.ncomp - 1)];
                 if inside(self.el("nedit noise type")) {
                     let t = if phase { c.t_type } else { c.ntype };
-                    self.menu = Some(("dte ntype".into(), NOISE_MENU.iter().map(|s| s.to_string()).collect(), t as usize));
+                    self.menu = Some(("dte ntype".into(), NOISE_MENU.iter().map(|s| s.to_string()).collect(), vec![t as usize]));
                     return LabResult::Redraw;
                 }
                 if inside(self.el("nedit noise mode")) {
                     let t = if phase { c.t_acc } else { c.acc };
-                    self.menu = Some(("dte nmode".into(), NMODE_MENU.iter().map(|s| s.to_string()).collect(), t as usize));
+                    self.menu = Some(("dte nmode".into(), NMODE_MENU.iter().map(|s| s.to_string()).collect(), vec![t as usize]));
                     return LabResult::Redraw;
                 }
                 for (i, a) in ["XY", "YZ", "X", "Y", "Z"].iter().enumerate() {
@@ -1004,14 +1016,51 @@ impl Dte {
                 return LabResult::Redraw;
             }
         }
-        if inside(self.el("add texture")) && self.tex.ncomp < 3 {
-            self.tex.comps.push(default_component());
-            self.tex.ncomp = self.tex.comps.len();
-            self.update_previews();
+        let old = reborn_core::envflag::flag("REBORN_DTE_ADDCOMP");
+        // "add texture" (unlit, at the bottom of the combination) is the texture library
+        // (0x475128 -> 0x4790a0: the library's window, 0x4c2730 with "dte").
+        if !old && inside(self.el("add texture")) {
+            self.wants_library = true;
+            return LabResult::Redraw;
+        }
+        // The combination's name (0x4751af -> 0x478200): the menu of the library's groups, with
+        // Shift the library's window, with Ctrl nothing. The components' names have no handler
+        // (0x473f44: click routine 0).
+        if !old && inside(self.el("c0 name")) {
+            let mods = crate::numbox::MODS.get();
+            if mods.shift {
+                self.wants_library = true;
+            } else if !mods.ctrl {
+                let items = self.groups().iter().map(|g| format!("{}>", g.0)).collect();
+                self.menu = Some(("dte name".into(), items, vec![]));
+            }
+            return LabResult::Redraw;
+        }
+        // The buttons 1, 2 and 3 set how many components the texture has (0x475213..0x475353):
+        // 1; 2, or 1 when it has two; 3, or 2 when it has three. A click on a component that is not
+        // there brings it, and the one before it (0x476f7c). REBORN_DTE_ADDCOMP: they chose the component, and "add
+        // texture" added one, as before.
+        if !old {
+            let n = self.tex.ncomp;
+            for (k, b) in ["comp1 hilite", "comp2 hilite", "comp3 hilite"].iter().enumerate() {
+                if inside(self.el(b)) {
+                    self.set_count(if k > 0 && n == k + 1 { k } else { k + 1 });
+                    return LabResult::Redraw;
+                }
+            }
+            for k in n..3 {
+                if inside(self.el(&format!("c{k} activate area"))) {
+                    self.set_count(k + 1);
+                    return LabResult::Redraw;
+                }
+            }
+        }
+        if old && inside(self.el("add texture")) && self.tex.ncomp < 3 {
+            self.set_count(self.tex.ncomp + 1);
             return LabResult::Redraw;
         }
         // A component's title bar selects it for the panels (the combination: the result filter).
-        for k in 0..4usize {
+        for k in (0..4usize).filter(|_| old) {
             if inside(self.el(&format!("c{k} name"))) && (k == 0 || k <= self.tex.ncomp) {
                 self.comp = if k == 0 { 3 } else { k - 1 };
                 self.update_previews();
@@ -1019,14 +1068,14 @@ impl Dte {
             }
         }
         for (k, n) in ["comp1 hilite", "comp2 hilite", "comp3 hilite"].iter().enumerate() {
-            if inside(self.el(n)) && k < self.tex.ncomp {
+            if old && inside(self.el(n)) && k < self.tex.ncomp {
                 self.comp = k;
                 self.update_previews();
                 return LabResult::Redraw;
             }
         }
         for k in 0..2 {
-            if inside(self.el(&format!("c{} activate area", k + 1))) && k + 1 < self.tex.ncomp {
+            if old && inside(self.el(&format!("c{} activate area", k + 1))) && k + 1 < self.tex.ncomp {
                 self.comp = k + 1;
                 self.update_previews();
                 return LabResult::Redraw;
@@ -1037,11 +1086,11 @@ impl Dte {
                 // Real: the menu of blend modes at the click (REBORN_DTE_BLENDCYCLE: the old
                 // click-to-cycle).
                 if !reborn_core::envflag::flag("REBORN_DTE_BLENDCYCLE") {
-                    self.menu = Some((format!("dte blend {k}"), BLEND_MENU.iter().map(|s| s.to_string()).collect(), self.tex.blend[k].max(0) as usize));
+                    self.menu = Some((format!("dte blend {k}"), BLEND_MENU.iter().map(|s| s.to_string()).collect(), vec![self.tex.blend[k].max(0) as usize]));
                     return LabResult::Redraw;
                 }
                 self.tex.blend[k] = (self.tex.blend[k] + 1) % 8;
-                self.update_previews();
+                self.settled();
                 return LabResult::Redraw;
             }
         }
@@ -1060,7 +1109,14 @@ impl Dte {
                 }
             }
             if inside(self.el(&format!("c{k} color mode"))) {
+                let at = k;
                 let map = if k == 0 { &mut self.tex.colour } else { &mut self.tex.comps[k - 1].colour };
+                // REBORN_DTE_COLOURSTEP: a click takes the next of five modes, as before.
+                if !reborn_core::envflag::flag("REBORN_DTE_COLOURSTEP") {
+                    let ticks = vec![(map.space != 0) as usize, 3 + map.mode.max(0) as usize];
+                    self.menu = Some((format!("dte colour {at}"), COLOUR_MENU.iter().map(|s| s.to_string()).collect(), ticks));
+                    return LabResult::Redraw;
+                }
                 let k = COLOUR_MODES.iter().position(|&m| m == map.mode).unwrap_or(0);
                 map.mode = COLOUR_MODES[(k + 1) % COLOUR_MODES.len()];
                 self.update_previews();
@@ -1075,6 +1131,16 @@ impl Dte {
                     }
                 }
             } else {
+                // C, A and B: the component's own outputs (0x478d30).
+                for (bit, n) in [(2, "color"), (1, "alpha"), (4, "bump")] {
+                    if !reborn_core::envflag::flag("REBORN_DTE_NOSETTLE") && inside(self.el(&format!("c{k} {n}"))) {
+                        let c = &mut self.tex.comps[k - 1];
+                        c.flags ^= bit;
+                        (c.has_colour, c.bump_on) = (c.flags & 2 != 0, c.flags & 4 != 0);
+                        self.settled();
+                        return LabResult::Redraw;
+                    }
+                }
                 if inside(self.el(&format!("c{k} color"))) {
                     let c = &mut self.tex.comps[k - 1];
                     c.has_colour = !c.has_colour;
@@ -1105,12 +1171,12 @@ impl Dte {
             }
             if k > 0 && inside(self.el(&format!("c{k} reset"))) {
                 self.tex.comps[k - 1] = default_component();
-                self.update_previews();
+                self.settled();
                 return LabResult::Redraw;
             }
             if k == 0 && inside(self.el("c0 random")) {
                 self.tex.blend = [(self.tex.blend[0] + 3) % 8, (self.tex.blend[1] + 5) % 8];
-                self.update_previews();
+                self.settled();
                 return LabResult::Redraw;
             }
             for (p, n) in [(0, "noise"), (1, "filter"), (2, "phase")] {
@@ -1139,7 +1205,7 @@ impl Dte {
                 if inside(self.el("filter list")) && !reborn_core::envflag::flag("REBORN_DTE_BLENDCYCLE") {
                     // Real: the function menu at the click (REBORN_DTE_BLENDCYCLE: cycle).
                     let k = self.filter_val().kind.max(0) as usize;
-                    self.menu = Some(("dte filter".into(), FILTER_MENU.iter().map(|s| s.to_string()).collect(), k));
+                    self.menu = Some(("dte filter".into(), FILTER_MENU.iter().map(|s| s.to_string()).collect(), vec![k]));
                     return LabResult::Redraw;
                 }
                 if inside(self.el("filter list")) {
@@ -1352,4 +1418,78 @@ fn num4(v: f64) -> String {
     let s = format!("{v:.4}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
     if s == "-0" { "0".into() } else { s.to_string() }
+}
+
+/// The preview of a texture on a flat, a cube or a sphere (0x5b16e0): see `Dte::render_flat`; the
+/// texture library's too (0x4be91a).
+pub fn shaped(t: &Texture, perm: &reborn_core::bnoise::Perm, shape: usize, n: usize, sc: f64) -> Image {
+    let mut t = t.clone();
+    t.outputs |= 2;
+    let cs = &t.comps[..t.ncomp];
+    let colour = cs.iter().any(|c| c.flags & 2 != 0);
+    let alpha = cs.iter().any(|c| c.flags & 1 != 0);
+    let bump = cs.iter().any(|c| c.bump_on);
+    let mut px = vec![[0u8, 0, 0, 255]; n * n];
+    for row in 0..n {
+        let v = 1.0 - row as f64 / n as f64;
+        for col in 0..n {
+            let u = col as f64 / n as f64;
+            let c0 = (n / 2) as f64;
+            let (x, y) = (col as f64, row as f64);
+            let (p, nrm, g) = match shape {
+                1 => {
+                    let a = (x - c0 - 12.0) / c0;
+                    // B is kept in single precision, rounded down (0x5b18ca sets the rounding), and A is not:
+                    // along the edge the right face has the points where B lost something (real/tp2 s19).
+                    // REBORN_CUBE_TIES: the top face has them all, as before.
+                    let b = (c0 - 12.0 - y) / c0;
+                    let b = if reborn_core::envflag::flag("REBORN_CUBE_TIES") { b } else { down32(b) };
+                    let (p, nm) = if a < 0.0 && b < 0.0 {
+                        ([a * sc, b * sc, 0.0], [0.0, 0.0, 1.0])
+                    } else if a > b {
+                        ([0.0, (b - a) * sc, a * sc], [1.0, 0.0, 0.0])
+                    } else {
+                        ([(a - b) * sc, 0.0, b * sc], [0.0, 1.0, 0.0])
+                    };
+                    let sl = 1.0 - f64::abs(nm[1]);
+                    (p, nm, reborn_core::btexture::Globals { g358: sl, g500: 1.0 + 3.0 * p[1], g388: 1.0 - sl })
+                }
+                2 => {
+                    let (dx, dy) = (x - c0, c0 - y);
+                    let r = (dx * dx + dy * dy).sqrt();
+                    let dz = c0 - r;
+                    let l = (dx * dx + dy * dy + dz * dz).sqrt().max(1e-12);
+                    let nm = [dx / l, dy / l, dz / l];
+                    let p = if r <= c0 { [nm[0] * sc, nm[1] * sc, nm[2] * sc] } else { [0.0; 3] };
+                    (p, nm, reborn_core::btexture::Globals { g358: 1.0 - nm[1].abs(), g500: v, g388: nm[0].clamp(0.0, 1.0) })
+                }
+                _ => ([u * sc, v * sc, 0.0], [0.0, 0.0, 1.0], reborn_core::btexture::Globals { g358: u.abs(), g500: v, g388: 1.0 - u.abs() }),
+            };
+            let (val, bgr) = t.eval(perm, p, &g);
+            let c = if colour {
+                [bgr[2], bgr[1], bgr[0]]
+            } else if alpha {
+                let a = ((val * 254.0) as i64 & 0xff) as u8;
+                [a, a, a]
+            } else {
+                [0x7f; 3]
+            };
+            let (ny, nz) = if bump {
+                let b = t.bump(perm, p, &g);
+                (nrm[1] - 10.0 * b[1], nrm[2] - 10.0 * b[2])
+            } else {
+                (nrm[1], nrm[2])
+            };
+            let s = ((nz + 1.0) * 0.5 + 0.8 * ny).clamp(0.0, 2.0);
+            let sh = |c: u8| ((c as f64 * s) as i64).clamp(0, 255) as u8;
+            px[row * n + col] = [sh(c[0]), sh(c[1]), sh(c[2]), 255];
+        }
+    }
+    Image { w: n, h: n, px }
+}
+
+/// The largest single-precision number not above `v`.
+fn down32(v: f64) -> f64 {
+    let f = v as f32;
+    (if f as f64 > v { f.next_down() } else { f }) as f64
 }

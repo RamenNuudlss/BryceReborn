@@ -15,6 +15,8 @@ pub struct WireStyle {
     /// view's colour (+0x1d4, 0xcacaca at 0x5d222e), a flat background's own when it has one
     /// (0x40e340, real/bg1 s11 black, s23 white).
     pub fade_to: [u8; 3],
+    /// The camera's family colour, its body's.
+    pub camera_colour: [u8; 3],
     pub background: [u8; 4],
     pub object: [u8; 4],
     pub ground: [u8; 4],
@@ -45,6 +47,8 @@ pub struct WireStyle {
     /// The lights of a selection of several things (drawn like the selected light; the box and
     /// handles go round them and the selected objects together).
     pub more_lights: Vec<usize>,
+    /// Lights drawn in that colour without being selected.
+    pub marked_lights: Vec<usize>,
     /// Objects drawn at half the wire resolution, 16 steps: those made in this session. Real duck
     /// scene, blurred difference at 32 / 16 steps: new cylinder 2.48 / 1.50, new cone 2.01 / 1.58,
     /// new ellipsoid 4.42 / 2.28, while objects loaded from files keep 32 (calypso 1.459 / 1.642,
@@ -86,6 +90,8 @@ pub struct WireStyle {
     pub sel_cam: bool,
     /// Where the selected camera's lens line ends while it is dragged (0x40f739).
     pub aim: Option<Vec3>,
+    /// The place of what the camera tracks: its lens line reaches there (0x530b0e; real/is1 s14).
+    pub cam_tracks: Option<Vec3>,
     /// Its field of view is drawn (the camera dialog's Show FOV).
     pub camera_fov: bool,
     /// Motion paths of selected animated objects: the sampled curve and the key positions
@@ -114,7 +120,7 @@ impl WireStyle {
 
     /// Light `k` is selected, alone or among other things.
     fn light_sel(&self, k: usize) -> bool {
-        self.sel_light == Some(k) || self.more_lights.contains(&k)
+        self.sel_light == Some(k) || self.more_lights.contains(&k) || self.marked_lights.contains(&k)
     }
 }
 
@@ -126,7 +132,7 @@ impl Default for WireStyle {
         // 0xf22f2f (far), 255 + (202 - 255) t / 256 and 202 t / 256 for t 46..60. With (220, 30,
         // 30) the selected skull was 22,761 pixels off real's, 10,593 with this.
         // REBORN_WIRE_SELOLDRED: (220, 30, 30).
-        WireStyle { fade_to: [202; 3], own_box: None, res: [8, 32, 16], more_paths: Vec::new(), fade_cam: None, grouped: Vec::new(), grouped_lights: Vec::new(), grouped_paths: Vec::new(), more_lights: Vec::new(), paper_bg: None, background: [222, 222, 222, 255], object: [90, 90, 90, 255], ground: [210, 120, 210, 255], selected: if crate::envflag::flag("REBORN_WIRE_SELOLDRED") { [220, 30, 30, 255] } else { [255, 0, 0, 255] }, depth_cue: false, fade_amount: 0.5, plain: false, locked: Vec::new(), hidden: Vec::new(), origins: Vec::new(), near: 0.01, near_rel: 0.0, paper: false, sel_light: None, half_res: Vec::new(), hide_underground: true, link: None, dragging: false, rest: Vec::new(), shadow_alpha: 0.0, shadow_y: 0.0, camera_obj: None, no_handles: false, camera_size: None, sel_cam: false, aim: None, camera_fov: true, motion: Vec::new(), motion_of: Vec::new(), motion_look: Vec::new(), paths: Vec::new(), sel_path: None }
+        WireStyle { fade_to: [202; 3], camera_colour: [0, 11, 244], own_box: None, cam_tracks: None, res: [8, 32, 16], more_paths: Vec::new(), marked_lights: Vec::new(), fade_cam: None, grouped: Vec::new(), grouped_lights: Vec::new(), grouped_paths: Vec::new(), more_lights: Vec::new(), paper_bg: None, background: [222, 222, 222, 255], object: [90, 90, 90, 255], ground: [210, 120, 210, 255], selected: if crate::envflag::flag("REBORN_WIRE_SELOLDRED") { [220, 30, 30, 255] } else { [255, 0, 0, 255] }, depth_cue: false, fade_amount: 0.5, plain: false, locked: Vec::new(), hidden: Vec::new(), origins: Vec::new(), near: 0.01, near_rel: 0.0, paper: false, sel_light: None, half_res: Vec::new(), hide_underground: true, link: None, dragging: false, rest: Vec::new(), shadow_alpha: 0.0, shadow_y: 0.0, camera_obj: None, no_handles: false, camera_size: None, sel_cam: false, aim: None, camera_fov: true, motion: Vec::new(), motion_of: Vec::new(), motion_look: Vec::new(), paths: Vec::new(), sel_path: None }
     }
 }
 
@@ -146,6 +152,10 @@ pub struct Projector {
     /// The camera's rows in the file's doubles (right, up, forward, each with its translation),
     /// when the camera still carries them: see `point_hi`.
     hi: Option<[(glam::DVec3, f64); 3]>,
+    /// The view's own numbers for a camera with a horizontal field of view, each rounded to a single where
+    /// the original keeps one: focal length (+0x1e4), the inverse zooms (+0x388, +0x38c) and the pan in
+    /// pixels (+0x390, +0x394), from 0x52e150 and 0x5d2406..0x5d2733.
+    lens: Option<(f32, [f32; 2], [f32; 2])>,
 }
 
 impl Projector {
@@ -167,7 +177,25 @@ impl Projector {
             (t * aspect, t)
         };
         let (kx, ky) = crate::scene::pan_k();
+        let lens = (cam.fov_horizontal && cam.ortho.is_none() && !crate::envflag::flag("REBORN_FOVDIAG")).then(|| {
+            // The file's doubles, unless the app has changed the value since.
+            let or = |hi: Option<f64>, now: f32| hi.filter(|v| *v as f32 == now).unwrap_or(now as f64);
+            let fov = cam.hi.map(|h| h.fov).filter(|f| (f.to_degrees() as f32 - cam.fov_deg).abs() < 1e-4).unwrap_or((cam.fov_deg as f64).to_radians());
+            let (zx, zy) = (or(cam.hi.map(|h| h.zoom.0), cam.zoom.0), or(cam.hi.map(|h| h.zoom.1), cam.zoom.1));
+            let (px, py) = (or(cam.hi.map(|h| h.pan.0), cam.pan.0), or(cam.hi.map(|h| h.pan.1), cam.pan.1));
+            // On a film of so many hundred-thousandths (0x52e150; pendulum's grid from above, its line
+            // ends to the last bit: real/vgb). REBORN_LENS_UNIT: on one of 1, as before.
+            let film = if crate::envflag::flag("REBORN_LENS_UNIT") { 1.0 } else {
+                let v = cam.hi.map_or(if cam.fov_deg < 11.0 && fwd.y < -0.9999 { 5.0 } else { 1.0 }, |h| h.film);
+                1e-5 * if v.is_finite() && v > 0.0 { v } else { 1.0 }
+            };
+            let (sx, sy) = ((film * (w as f64 / h as f64)) as f32, film as f32);
+            let f = (sx as f64 * 0.5 / (fov * 0.8 * 0.5).tan()) as f32;
+            let inv = |z: f64| (1.0 / z as f32 as f64) as f32;
+            (f, [inv(zx * sx as f64), inv(zy * sy as f64)], [(px * w as f64) as f32, (py * h as f64) as f32])
+        });
         Projector {
+            lens,
             pos: cam.position,
             right,
             up,
@@ -235,8 +263,11 @@ impl Projector {
     }
 
     /// As `segment`, recording the clipped ends' camera depths for REBORN_WIRE_DEPTHDUMP.
-    fn segment_z(&self, a: Vec3, b: Vec3) -> Option<((f32, f32), (f32, f32))> {
-        let r = self.segment(a, b)?;
+    fn segment_z(&self, a: Vec3, b: Vec3, exact: Option<(glam::DVec3, glam::DVec3)>) -> Option<((f32, f32), (f32, f32))> {
+        let r = match exact {
+            Some((p, q)) => self.segment64(p, q)?,
+            None => self.segment(a, b)?,
+        };
         let (za, zb) = (self.cam(a).z.max(self.near), self.cam(b).z.max(self.near));
         DEPTH.with(|d| d.borrow_mut().1 = [r.0 .0, r.0 .1, r.1 .0, r.1 .1, za, zb]);
         Some(r)
@@ -254,8 +285,51 @@ impl Projector {
         (self.ortho.is_some() || c.z >= self.near).then(|| self.screen(c))
     }
 
+    /// `segment` as the original works it: in doubles to the end, then one rounding to singles
+    /// (0x5d3255..0x5d3587). It shows on lines of exactly 45 degrees, where a last digit makes the line
+    /// go by its rows or by its columns (0x5e14f4): the ground's in the side views (real/op_rendertut s2).
+    fn segment64(&self, a: glam::DVec3, b: glam::DVec3) -> Option<((f32, f32), (f32, f32))> {
+        use glam::DVec3;
+        let cam = |p: DVec3| match self.hi.as_ref().filter(|_| !crate::envflag::flag("REBORN_WIRE_CAMF32")) {
+            Some(m) => DVec3::from_array(m.map(|(a, t)| (p.x * a.x + p.y * a.y + p.z * a.z) + t)),
+            None => {
+                let d = p - self.pos.as_dvec3();
+                DVec3::new(d.dot(self.right.as_dvec3()), d.dot(self.up.as_dvec3()), d.dot(self.fwd.as_dvec3()))
+            }
+        };
+        let (w, h) = (self.w as f64, self.h as f64);
+        let screen = |c: DVec3| -> (f32, f32) {
+            if let Some((f, z, pan)) = self.lens {
+                let k = f as f64 / c.z;
+                let at = |v: f64, n: f64, z: f32| v * k * (n * z as f64);
+                return ((((w * 0.5) as f32 as f64 + at(c.x, w, z[0])) + pan[0] as f64) as f32, (((h * 0.5) as f32 as f64 - at(c.y, h, z[1])) + pan[1] as f64) as f32);
+            }
+            let (sx, sy) = match self.ortho {
+                Some(hh) => (c.x / (hh as f64 * w / h), c.y / hh as f64),
+                None => (c.x / c.z / self.hx as f64 - self.pan.0 as f64, c.y / c.z / self.hy as f64 - self.pan.1 as f64),
+            };
+            (((sx + 1.0) * 0.5 * w) as f32, ((1.0 - sy) * 0.5 * h) as f32)
+        };
+        let (mut ca, mut cb) = (cam(a), cam(b));
+        let near = self.near as f64;
+        if self.ortho.is_none() {
+            if ca.z < near && cb.z < near {
+                return None;
+            }
+            if ca.z < near {
+                ca += (cb - ca) * ((near - ca.z) / (cb.z - ca.z));
+            } else if cb.z < near {
+                cb += (ca - cb) * ((near - cb.z) / (ca.z - cb.z));
+            }
+        }
+        Some((screen(ca), screen(cb)))
+    }
+
     /// Project a world segment, clipped against the near plane.
     pub fn segment(&self, a: Vec3, b: Vec3) -> Option<((f32, f32), (f32, f32))> {
+        if !crate::envflag::flag("REBORN_WIRE_SCREEN32") {
+            return self.segment64(a.as_dvec3(), b.as_dvec3());
+        }
         let (mut ca, mut cb) = (self.cam(a), self.cam(b));
         if self.ortho.is_some() {
             return Some((self.screen(ca), self.screen(cb)));
@@ -382,6 +456,8 @@ fn clip2d(mut a: (f32, f32), mut b: (f32, f32), w: usize, h: usize) -> Option<((
         c |= if p.1 > ym { 8 } else if p.1 < 1.0 { 4 } else { 0 };
         c
     };
+    // One rounding at the end, as with the original's x87 stack (0x5e09c2..0x5e09d7).
+    let cut = |m: f32, a: f32, b: f32, p: f32, q: f32| ((q as f64 - p as f64) * (m as f64 - a as f64) / (b as f64 - a as f64) + p as f64) as f32;
     let (mut ca, mut cb) = (code(a), code(b));
     let mut n = 0;
     while ca | cb != 0 {
@@ -395,22 +471,22 @@ fn clip2d(mut a: (f32, f32), mut b: (f32, f32), w: usize, h: usize) -> Option<((
         }
         if ca & 2 != 0 {
             if b.0 != a.0 {
-                a.1 += (1.0 - a.0) * (b.1 - a.1) / (b.0 - a.0);
+                a.1 = cut(1.0, a.0, b.0, a.1, b.1);
             }
             a.0 = 1.0;
         } else if ca & 1 != 0 {
             if b.0 != a.0 {
-                a.1 += (xm - a.0) * (b.1 - a.1) / (b.0 - a.0);
+                a.1 = cut(xm, a.0, b.0, a.1, b.1);
             }
             a.0 = xm;
         } else if ca & 8 != 0 {
             if b.1 != a.1 {
-                a.0 += (ym - a.1) * (b.0 - a.0) / (b.1 - a.1);
+                a.0 = cut(ym, a.1, b.1, a.0, b.0);
             }
             a.1 = ym;
         } else if ca & 4 != 0 {
             if b.1 != a.1 {
-                a.0 += (1.0 - a.1) * (b.0 - a.0) / (b.1 - a.1);
+                a.0 = cut(1.0, a.1, b.1, a.0, b.0);
             }
             a.1 = 1.0;
         }
@@ -457,7 +533,7 @@ fn line(px: &mut [[u8; 4]], w: usize, h: usize, pen: Pen, a: (f32, f32), b: (f32
             std::mem::swap(&mut a, &mut b);
         }
         const S: f32 = 65536.0;
-        let slope = (((b.1 - a.1) / (b.0 - a.0)) * S) as i64;
+        let slope = (((b.1 - a.1) as f64 / (b.0 - a.0) as f64) * S as f64) as i64;
         let (x0, x1, mut yy) = ((a.0 * S) as i64, (b.0 * S) as i64, (a.1 * S) as i64);
         for k in 0..=(x1 - x0) >> 16 {
             let (m, n) = (((x0 >> 16) + k) as i32, (yy >> 16) as i32);
@@ -499,7 +575,7 @@ fn line(px: &mut [[u8; 4]], w: usize, h: usize, pen: Pen, a: (f32, f32), b: (f32
             return;
         }
         const S: f32 = 65536.0;
-        let slope = (((b.1 - a.1) / (b.0 - a.0)) * S) as i64;
+        let slope = (((b.1 - a.1) as f64 / (b.0 - a.0) as f64) * S as f64) as i64;
         let x0 = (a.0 * S) as i64;
         let x1 = (b.0 * S) as i64;
         let mut yy = (a.1 * S) as i64;
@@ -620,10 +696,10 @@ pub fn square_lights() -> bool {
 /// the identity; (-1, 1.25, -1) .. (1, 4.25, 1) square spotlight and parallel light, from twice it).
 pub fn light_record(l: &crate::scene::Light) -> (Mat3, Vec3) {
     let (mw, c) = l.mat_frame;
-    if (mw, c) != (Mat3::IDENTITY, Vec3::ZERO) && mw.is_finite() && mw.determinant().abs() > 1e-12 {
+    if (mw, c) != (Mat3::IDENTITY, Vec3::ZERO) && mw.is_finite() && mw.determinant().abs() > crate::scene::tiny_det() {
         return (mw, c);
     }
-    let rot = l.cone.map(|(to_local, _)| to_local).filter(|m| m.determinant().abs() > 1e-12).map_or(Mat3::IDENTITY, |m| m.inverse());
+    let rot = l.cone.map(|(to_local, _)| to_local).filter(|m| m.determinant().abs() > crate::scene::tiny_det()).map_or(Mat3::IDENTITY, |m| m.inverse());
     let big = square_lights() && matches!(l.kind, LightKind::SquareSpot | LightKind::Parallel);
     (if big { rot * 2.0 } else { rot }, l.position)
 }
@@ -1639,6 +1715,15 @@ fn outline_n(shape: &Shape, N: usize) -> Vec<(Vec3, Vec3)> {
     s
 }
 
+/// A locked object's colour: 0.6 of the way to the fade colour (0x5d3f02-0x5d3fa0).
+fn lock_pale(mut col: [u8; 4], style: &WireStyle) -> [u8; 4] {
+    for ch in 0..3 {
+        let v = col[ch] as f32 * (1.0 / 255.0);
+        col[ch] = ((v + (style.fade_to[ch] as f32 / 255.0 - v) * 0.6) * 255.0) as u8;
+    }
+    col
+}
+
 /// A motion curve's segments. Under the ground the curve is cut like any line and a key is a ring
 /// like a handle: real duck's Mesh 1 selected (real/tab s4; its path lies 1.3 units under the
 /// ground) shows no curve between its keys and the keys hollow, where ours drew a dark line across
@@ -1917,6 +2002,35 @@ pub fn camera_strokes(cam: &Camera, w: usize, h: usize, ground: f32) -> Vec<(Vec
         .collect()
 }
 
+/// `camera_strokes` in doubles, for a camera that still has its own: the corners as they are, and the
+/// four lines from one focal length behind the eye (gdb on the line add, real/vgb: from (0, 0,
+/// -1.49736e-5) to (9.725945, 7.294459, 21.844836)). The default camera looks along a diagonal, so
+/// from above its far edge lies at exactly 45 degrees and a last digit moves every other dot.
+/// REBORN_WIRE_CAMRAYS32: in singles from the eye, as before.
+fn camera_strokes_hi(cam: &Camera, w: usize, h: usize, ground: f32) -> Option<Vec<(glam::DVec3, glam::DVec3)>> {
+    if crate::envflag::flag("REBORN_WIRE_CAMRAYS32") || crate::envflag::flag("REBORN_WIRE_CAMOLD") || crate::envflag::flag("REBORN_WIRE_CAMLEN") || cam.ortho.is_some() {
+        return None;
+    }
+    let p = Projector::new(cam, w, h);
+    let (m, hi) = (p.hi?, cam.hi?);
+    let f = p.lens?.0 as f64;
+    let ((r, _), (u, _), (d, _)) = (m[0], m[1], m[2]);
+    let at = |sx: f64, sy: f64| hi.pos + (d + r * ((sx + p.pan.0 as f64) * p.hx as f64) + u * ((sy + p.pan.1 as f64) * p.hy as f64)).normalize() * 25.0;
+    let c = [at(-1.0, 1.0), at(1.0, 1.0), at(1.0, -1.0), at(-1.0, -1.0)];
+    let (eye, ground) = (hi.pos - d * f, ground as f64);
+    let all = (0..4).flat_map(|k| [(eye, c[k]), (c[k], c[(k + 1) % 4])]);
+    Some(all.filter_map(|(a, b)| {
+        let (a, b) = if a.y < b.y { (b, a) } else { (a, b) };
+        if a.y < ground {
+            None
+        } else if b.y >= ground {
+            Some((a, b))
+        } else {
+            Some((a, a.lerp(b, (a.y - ground) / (a.y - b.y))))
+        }
+    }).collect())
+}
+
 /// Draw the scene as a wireframe. `selected` objects are highlighted.
 pub fn draw(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected: &[usize]) -> Vec<[u8; 4]> {
     draw_with(scene, w, h, style, selected, &[], &[])
@@ -1956,44 +2070,45 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                 // arrangingobjectscompleted's horizon at 499.97 is on row 499. REBORN_WIRE_HORIZONF:
                 // fractional rows.
                 let (mut ya, mut yb) = if crate::envflag::flag("REBORN_WIRE_HORIZONF") { (y_at(0.0), y_at(w as f32)) } else { (y_at(0.0).trunc(), y_at(w as f32).trunc()) };
-                // Its ends in full (0x5d4e22 .. 0x5d4eb9): with (m1, m4, m7) column 1 of the view
-                // matrix (+0x148), F the focal length in pixels and (cx, cy) half the document, the
-                // left end is cy + (F m7 - cx m1) / m4 stored as a float (0x5d4e6a) and the right end
-                // cy + (F m7 + cx m1) / m4 kept in the FPU, each plus the vertical pan and truncated.
-                // For a level camera m1 and m7 are rounding residues, and they are our imported up's
-                // x and z (br3 takes the record's m.y_axis; real thelight: m1 4.58784e-17, m7
-                // -1.0694e-16 in both): its horizon steps from row 144 on the left to 143 on the
-                // right. Only level cameras (up and view direction level to rounding) take this; a
-                // turned camera's up is not that column. REBORN_WIRE_HORIZONOLD: both ends from the projection.
-                let exact = scene.camera.up.filter(|u| u.y > 0.5 && u.x.abs() < 1e-9 && u.z.abs() < 1e-9 && pr.fwd.y.abs() < 1e-6 && !crate::envflag::flag("REBORN_WIRE_HORIZONOLD") && !crate::envflag::flag("REBORN_WIRE_HORIZONF"));
-                if let Some(u) = exact {
-                    let (cx, cy) = ((w / 2) as f64, (h / 2) as f64);
+                // Its ends in full (0x5d4d60): with A, B and C the heights of the camera's right, up
+                // and forward (the middle column of its world matrix, 0x604cb0), hw and hh half the
+                // document and d the focal length in pixels, zoom and all (real sulfurplanet, row 375
+                // of 480, and channelmarker, row 85: real/fy4, fy5), the left end is
+                // hh + (d C - hw A) / B stored as a float (0x5d4e6a) and the right one
+                // hh + (d C + hw A) / B kept in the FPU's doubles, each plus the vertical pan and
+                // truncated. The order of the sums decides at a whole row: real thelight 144 on the
+                // left and 143 on the right (dr -3.9e-14), tlfov 144 on both (-1.6e-14, a tie once
+                // the pan is added; real/rasfov), discogateway 240 on both (C 1.15e-15, real/dm2),
+                // dockworld4 pitched by 0.1 (real/kp1), oldcanyon rolled 95 to 100 (rasall.sh).
+                // REBORN_WIRE_HORIZONCASES: from the up vector for a level camera, the slope of the
+                // projection for a rolled one and the projection for a pitched one.
+                // REBORN_WIRE_HORIZONOLD: both ends from the projection.
+                let old = crate::envflag::flag("REBORN_WIRE_HORIZONOLD") || crate::envflag::flag("REBORN_WIRE_HORIZONF");
+                let exact = scene.camera.up.filter(|u| u.y > 0.5 && u.x.abs() < 1e-9 && u.z.abs() < 1e-9 && pr.fwd.y.abs() < 1e-6);
+                let (cx, cy) = ((w / 2) as f64, (h / 2) as f64);
+                let pan = (pr.pan.1 * 0.5 * h as f32) as f64;
+                if old {
+                } else if !crate::envflag::flag("REBORN_WIRE_HORIZONCASES") {
+                    let (r, u, f) = match &pr.hi {
+                        Some(m) => (m[0].0.y, m[1].0.y, m[2].0.y),
+                        None => (pr.right.y as f64, pr.up.y as f64, pr.fwd.y as f64),
+                    };
+                    let d = h as f64 / (2.0 * pr.hy as f64);
+                    let (dl, dr) = ((d * f - cx * r) / u, (cx * r + d * f) / u);
+                    let l = ((cy + dl) as f32) as f64 + pan;
+                    let r = (cy + dr) + pan;
+                    if crate::envflag::flag("REBORN_WIRE_HORIZONDUMP") {
+                        eprintln!("horizon old {ya} {yb} now {l} {r} (dl {dl:e} dr {dr:e})");
+                    }
+                    (ya, yb) = (l.trunc() as f32, r.trunc() as f32);
+                } else if let Some(u) = exact {
                     let f = h as f64 / (2.0 * pr.hy as f64);
-                    let pan = (pr.pan.1 * 0.5 * h as f32) as f64;
                     let (m1, m4, m7) = (u.x as f64, u.y as f64, u.z as f64);
                     let dl = (f * m7 - cx * m1) / m4;
                     let dr = (f * m7 + cx * m1) / m4;
                     let l = ((cy + dl) as f32) as f64 + pan;
-                    let base = cy + pan;
-                    // The right end is the sum in doubles, then the floor: dr under half a double's
-                    // step at the row rounds away (real tlfov, dr -1.08e-14: both ends on 144,
-                    // gdb at 0x5e1490, real/rasfov; thelight -3.21e-14 and tlzoom -5.82e-14 step
-                    // to 143). REBORN_WIRE_HORIZONSPLIT: the floor of the fraction plus dr.
-                    let r = if crate::envflag::flag("REBORN_WIRE_HORIZONSPLIT") { base.floor() + (base - base.floor() + dr).floor() } else { (base + dr).floor() };
-                    let (nl, nr) = (l.trunc() as f32, r as f32);
-                    if crate::envflag::flag("REBORN_WIRE_HORIZONDUMP") {
-                        eprintln!("horizon old {ya} {yb} exact {nl} {nr} (y0 {} yw {} dl {dl:e} dr {dr:e})", y_at(0.0), y_at(w as f32));
-                    }
-                    (ya, yb) = (nl, nr);
-                } else if pr.fwd.y.abs() < 1e-6 && !crate::envflag::flag("REBORN_WIRE_HORIZONROLL") && !crate::envflag::flag("REBORN_WIRE_HORIZONOLD") && !crate::envflag::flag("REBORN_WIRE_HORIZONF") {
-                    // A rolled camera looking level: the same ends, with m7 = 0 (the view direction is
-                    // level) and m1 / m4 the horizon's slope. They sit about the document centre plus the
-                    // vertical pan, not on the projected horizon: real oldcanyon (camera up (-0.0115,
-                    // 0.9998, 0.0164), pan 0.092) passes 0x5e1490 the horizon clipped from rows 95 to
-                    // 100 ((238, 99.958) - (1, 95.021), rasall.sh), where the projection gives 96.13 to
-                    // 100.93 (our left end on row 96). REBORN_WIRE_HORIZONROLL: from the projection.
-                    let (cx, cy) = ((w / 2) as f64, (h / 2) as f64);
-                    let pan = (pr.pan.1 * 0.5 * h as f32) as f64;
+                    (ya, yb) = (l.trunc() as f32, (cy + pan + dr).floor() as f32);
+                } else if pr.fwd.y.abs() < 1e-6 {
                     let dr = cx * slope as f64;
                     let l = ((cy - dr) as f32) as f64 + pan;
                     let base = cy + pan;
@@ -2022,6 +2137,24 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
     let layered = style.paper && if bryce_raster() { blend == "layers" } else { blend != "over" };
     // Every object stroke in world space, so the ground shadows can go down first.
     let mut strokes: Vec<(Vec3, Vec3, [u8; 4], usize)> = Vec::new();
+    // The strokes' ends in the file's doubles, where the object still has them (see `segment64`).
+    let mut exact: Vec<Option<(glam::DVec3, glam::DVec3)>> = Vec::new();
+    let world_hi = |o: &crate::scene::Object, a: Vec3, b: Vec3, wa: Vec3, wb: Vec3| -> Option<(glam::DVec3, glam::DVec3)> {
+        let (inv, t) = o.xform.as_ref()?.hi?;
+        let m = inv.inverse();
+        let (mut p, mut q) = (m * a.as_dvec3() + t, m * b.as_dvec3() + t);
+        const Y0: f64 = -0.01;
+        if style.hide_underground {
+            if p.y < Y0 && q.y >= Y0 {
+                p = p.lerp(q, (Y0 - p.y) / (q.y - p.y));
+            } else if q.y < Y0 && p.y >= Y0 {
+                q = q.lerp(p, (Y0 - q.y) / (p.y - q.y));
+            }
+        }
+        // Only where it is the line just worked in singles (not cut otherwise, not moved since).
+        let near = |x: glam::DVec3, y: Vec3| (x - y.as_dvec3()).length() <= 1e-5 * (1.0 + y.length() as f64);
+        (near(p, wa) && near(q, wb) && !crate::envflag::flag("REBORN_WIRE_SCREEN32")).then_some((p, q))
+    };
     // Each stroke's colour before the depth fade (the shadow pass derives its own from it).
     let mut base: Vec<[u8; 4]> = Vec::new();
     // Bryce fades every object line toward (202, 202, 202) with its depth (view flag +0x1df, on by
@@ -2043,7 +2176,11 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             bl = bl.min(p);
             bh = bh.max(p);
         };
-        for o in scene.objects.iter().chain(scene.wire_only.iter()) {
+        // Not the lights' lit volumes, which are no items of that list: movingsmoker's fills 256 units
+        // and hid the fade of its top view (real/op_movingsmoker s2). REBORN_WIRE_FADEVOLUMES: them too.
+        let volumes = !crate::envflag::flag("REBORN_WIRE_FADEVOLUMES");
+        let listed = scene.objects.iter().enumerate().filter(|(i, _)| !(volumes && scene.light_volumes.contains(i))).map(|(_, o)| o);
+        for o in listed.chain(scene.wire_only.iter()) {
             let bx = if tight {
                 local_bounds(&o.shape)
             } else {
@@ -2292,7 +2429,15 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             };
             {
                 for (a, b) in lines {
-                    let c = if selected.contains(&i) { style.selected } else { fam.unwrap_or(style.ground) };
+                    // A locked plane is paler too (real/xa_renderanimate_0, whose Plane 1 is locked:
+                    // 2289 pixels off). REBORN_WIRE_PLANELOCKFULL: as an unlocked one, as before.
+                    let c = if selected.contains(&i) {
+                        style.selected
+                    } else if style.locked.contains(&i) && !crate::envflag::flag("REBORN_WIRE_LOCKFULL") && !crate::envflag::flag("REBORN_WIRE_PLANELOCKFULL") {
+                        lock_pale(fam.unwrap_or(style.ground), style)
+                    } else {
+                        fam.unwrap_or(style.ground)
+                    };
                     // Below the ground it is dropped or cut like any line (a mesh turned into a
                     // plane 2.1 under it shows its handles alone, real/cv2 s7).
                     // REBORN_WIRE_PLANEUNDER: drawn there too, as before.
@@ -2315,6 +2460,8 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                             fc[ch] = (fc[ch] as i32 + ((style.fade_to[ch] as i32 - fc[ch] as i32) * t >> 8)) as u8;
                         }
                     }
+                    exact.resize(strokes.len(), None);
+                    exact.push(world_hi(o, a, b, wa, wb));
                     strokes.push((wa, wb, fc, i));
                 }
             }
@@ -2351,10 +2498,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             if crate::envflag::flag("REBORN_WIRE_LOCKHALF") {
                 col[3] = (col[3] as f32 * 0.5).round() as u8;
             } else {
-                for ch in 0..3 {
-                    let v = col[ch] as f32 * (1.0 / 255.0);
-                    col[ch] = ((v + (style.fade_to[ch] as f32 / 255.0 - v) * 0.6) * 255.0) as u8;
-                }
+                col = lock_pale(col, style);
             }
         }
         // While a link or target drag is on, everything is drawn coarser. REBORN_WIRE_DRAGN=<steps>
@@ -2383,7 +2527,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         }
         // A moved origin's line, first, from the centre (Scene::origin_lines).
         if let Some(&(_, p)) = scene.origin_lines.iter().find(|(k, _)| *k == i) {
-            if m.determinant().abs() > 1e-12 && !as_box.contains(&i) {
+            if m.determinant().abs() > crate::scene::tiny_det() && !as_box.contains(&i) {
                 edges.insert(0, (Vec3::ZERO, p));
             }
         }
@@ -2442,6 +2586,8 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                 }
                 None => col,
             };
+            exact.resize(strokes.len(), None);
+            exact.push(world_hi(o, a, b, wa, wb));
             strokes.push((wa, wb, col, i));
         }
     }
@@ -2492,7 +2638,13 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         // 0x6a, 0x76, 0x75 they are drawn in. REBORN_WIRE_CAMOBJCOL: the object colour, as before.
         let cam_col = if crate::envflag::flag("REBORN_WIRE_CAMOBJCOL") { style.object } else { [0x44, 0x44, 0x44, 255] };
         let (cw, ch) = style.camera_size.unwrap_or((w, h));
-        for (a, b) in camera_strokes(cam, cw, ch, cam_cut).into_iter().filter(|_| style.camera_fov) {
+        let rays: Vec<(Vec3, Vec3, Option<(glam::DVec3, glam::DVec3)>)> = match camera_strokes_hi(cam, cw, ch, cam_cut) {
+            Some(v) => v.into_iter().map(|(a, b)| (a.as_vec3(), b.as_vec3(), Some((a, b)))).collect(),
+            None => camera_strokes(cam, cw, ch, cam_cut).into_iter().map(|(a, b)| (a, b, None)).collect(),
+        };
+        for (a, b, e) in rays.into_iter().filter(|_| style.camera_fov) {
+            exact.resize(strokes.len(), None);
+            exact.push(e);
             strokes.push((a, b, cfade(a, b, cam_col), CAMERA_STROKE));
             base.push(style.object);
         }
@@ -2512,7 +2664,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         for (n, (a, mut b)) in camera_body(cam, w, h).into_iter().enumerate() {
             // Dragged by its lens line, the camera has that line reach to the point it looks at
             // (0x52f7fb..0x52f883; real/sl1 s6).
-            if let (0, Some(p)) = (n, style.aim) {
+            if let (0, Some(p)) = (n, style.aim.or(style.cam_tracks)) {
                 b = p;
             }
             let c = if n == 0 && black_lens {
@@ -2522,10 +2674,17 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             } else if style.sel_cam {
                 cfade(a, b, style.selected)
             } else {
-                cfade(a, b, [0, 11, 244, 255])
+                let c = style.camera_colour;
+                cfade(a, b, [c[0], c[1], c[2], 255])
             };
-            strokes.push((a, b, c, CAMERA_BODY));
-            base.push(if body_old { [90, 96, 222, 255] } else { c });
+            // Cut at the ground like any line: b3dboxanim's camera, seen from the Director's place,
+            // reaches under it (real/xa_b3dboxanim_0: its four lower edges end there).
+            // REBORN_WIRE_CAMBODYWHOLE: whole, as before.
+            let parts = if crate::envflag::flag("REBORN_WIRE_CAMBODYWHOLE") { vec![(a, b)] } else { motion_segs(&[a, b], style) };
+            for (a, b) in parts {
+                strokes.push((a, b, c, CAMERA_BODY));
+                base.push(if body_old { [90, 96, 222, 255] } else { c });
+            }
         }
     }
     front.resize(strokes.len(), false);
@@ -2548,12 +2707,14 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         let sp = Pen { aa: pen.aa, alpha: style.shadow_alpha, max: false, dash: 0 };
         // A dotted or dashed object's shadow is dotted or dashed like it (real duck's skull after
         // the n and i keys, real/pk8 s2, s4). REBORN_WIRE_SHSOLID: solid, as before.
+        // So is that of a group's box (real/rl2 s6).
         let sh_dash = |i: usize| -> u8 {
-            if i >= scene.objects.len() || crate::envflag::flag("REBORN_WIRE_SHSOLID") {
+            if crate::envflag::flag("REBORN_WIRE_SHSOLID") {
                 return 0;
             }
             let grouped = crate::envflag::flag("REBORN_WIRE_ROLEGROUPED");
-            match scene.objects[i].csg {
+            let of_box = || scene.wire_only.get(i - scene.objects.len()).filter(|_| !crate::envflag::flag("REBORN_WIRE_GROUPSOLID"));
+            match scene.objects.get(i).or_else(of_box).and_then(|o| o.csg) {
                 Some((g, crate::scene::Role::Negative)) if (g != 0 || !grouped) && !crate::envflag::flag("REBORN_WIRE_NEGSOLID") => 2,
                 Some((g, crate::scene::Role::Intersect)) if g != 0 || !grouped => std::env::var("REBORN_WIRE_ISECTMASK").ok().and_then(|v| v.parse().ok()).filter(|m: &u8| *m >= 4 || *m == 0).unwrap_or(4),
                 _ => 0,
@@ -2595,6 +2756,9 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         };
         let mut sh_strokes = strokes.clone();
         let mut sh_base = base.clone();
+        // In doubles where the line is (a grid from above has its shadow's last digits too: real/vgb,
+        // vgc). REBORN_WIRE_SHADOW32: in singles, as before.
+        let mut sh_exact = if crate::envflag::flag("REBORN_WIRE_SHADOW32") { Vec::new() } else { exact.clone() };
         if bryce_shadow && light_shadows && style.paper {
             for (k, l) in scene.lights.iter().enumerate() {
                 if slotted.contains(&k) || (l.wire_hidden && !style.light_sel(k)) || (l.parallel.is_some() && !square_lights()) {
@@ -2606,16 +2770,22 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                 }
             }
         }
-        // A motion curve drops its shadow with its object's, in the shadow colour of the tangents'
-        // teal whether the object is selected or not (real animatetutorcompleted, rows 665 to 668:
-        // real/oa2 s0 selected, s17 not); a ribbon's rails and bars and the tangents drop theirs too
-        // (s10, s5). REBORN_MOTION_SHADOWRED: the plain curve's, in the selection's, as before;
+        // A motion curve drops its shadow before its object's (0x5d3d19 calls the path's drawing,
+        // +0x194, before the object's own colours are worked out at 0x5d3e4d), so in the shadow
+        // colour the thing drawn before left in the view (+0x1d0): the selection's in randomspheres
+        // with everything selected (real/op_randomspheres s8), the skeleton's blue in skeletondream
+        // (op_skeletondream s6), the ice cream cone's teal in animatetutorcompleted (real/oa2 s0, s17).
+        // A ribbon's rails and bars and the tangents drop theirs too (s10, s5).
+        // REBORN_MOTION_SHADOWTEAL: always the tangents' teal, as before;
+        // REBORN_MOTION_SHADOWRED: the plain curve's, in the selection's, as before that;
         // REBORN_MOTION_NOSHADOW: none.
         let path_shadow = [0u8, 0x77, 0x66, 255];
+        let left_over = !crate::envflag::flag("REBORN_MOTION_SHADOWTEAL") && !crate::envflag::flag("REBORN_MOTION_SHADOWRED");
+        let mut sh_path = vec![false; sh_strokes.len()];
         let shadow_red = crate::envflag::flag("REBORN_MOTION_SHADOWRED");
         if bryce_shadow && !crate::envflag::flag("REBORN_MOTION_NOSHADOW") && !crate::envflag::flag("REBORN_MOTION_CURVELATE") {
             for (m, (curve, _)) in style.motion.iter().enumerate() {
-                let Some(&i) = style.motion_of.get(m).filter(|i| **i < nobj || **i >= LIGHT_STROKE) else { continue };
+                let Some(&i) = style.motion_of.get(m).filter(|i| **i < nobj + scene.wire_only.len() || **i >= LIGHT_STROKE - 1) else { continue };
                 let at = sh_strokes.iter().position(|s| s.3 == i).unwrap_or(sh_strokes.len());
                 let mut segs = motion_segs(curve, style);
                 if let Some(look) = style.motion_look.get(m).filter(|_| !shadow_red) {
@@ -2626,10 +2796,15 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                 }
                 let c = if shadow_red { style.selected } else { path_shadow };
                 sh_base.splice(at..at, segs.iter().map(|_| c));
+                sh_exact.resize(sh_strokes.len(), None);
+                sh_exact.splice(at..at, segs.iter().map(|_| None));
+                sh_path.splice(at..at, segs.iter().map(|_| left_over));
                 sh_strokes.splice(at..at, segs.into_iter().map(|(a, b)| (a, b, c, i)));
             }
         }
         let (strokes, base) = (&sh_strokes, &sh_base);
+        // The shadow colour last set, before its fading; a new view's is 0xb0b0b0 (0x5d2242).
+        let mut last_shadow = [0xb0u8, 0xb0, 0xb0, 255];
         // The camera's rays cast their shadow like any line: 0xa1a3d2 depth-faded at the flattened
         // ends' depths (gdb at the fade, 0x5d328b, real arrangingobjectscompleted: depths 3.897,
         // 5.527, 11.309, 10.637, t 62, 70, 96, 93, drawn in 0xaaacd0, 0xacadcf, 0xb0b1cf, 0xafb1cf,
@@ -2645,7 +2820,9 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                 layer.next(*i, &mut px);
                 let (fa, fb) = (Vec3::new(a.x, g, a.z), Vec3::new(b.x, g, b.z));
                 let c0 = if (LIGHT_STROKE..CAMERA_STROKE).contains(i) { light_base(i - LIGHT_STROKE) } else { base[si] };
-                let mut sc = if *i == CAMERA_STROKE {
+                let mut sc = if sh_path[si] {
+                    last_shadow
+                } else if *i == CAMERA_STROKE {
                     [0xa1, 0xa3, 0xd2, 255]
                 // A selected light's shadow is the selection's too: under a new radial light
                 // in real duck the paper drops by (13, 22.5, 23) (real/sp14 s1), where the
@@ -2664,6 +2841,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                     }
                     o
                 };
+                last_shadow = sc;
                 // The camera body's shadow is not faded: real arrangingobjectscompleted's body and
                 // lens shadows reach the rasteriser as 0xb2b3ce .. 0xb3b4ce (rasarr.sh), the body
                 // blue's shadow colour 0xb3b4ce itself. REBORN_WIRE_CAMBODYSHFADE: faded.
@@ -2675,7 +2853,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                         sc[ch] = (sc[ch] as i32 + ((style.fade_to[ch] as i32 - sc[ch] as i32) * t >> 8)) as u8;
                     }
                 }
-                if let Some((sa, sb)) = pr.segment_z(fa, fb) {
+                if let Some((sa, sb)) = pr.segment_z(fa, fb, sh_exact.get(si).copied().flatten().map(|(p, q)| (glam::DVec3::new(p.x, g as f64, p.z), glam::DVec3::new(q.x, g as f64, q.z)))) {
                     layer.line(&mut px, Pen { alpha: pen.alpha * sc[3] as f32 / 255.0, dash: if *i == CAMERA_STROKE { 1 } else { sh_dash(*i) }, ..pen }, sa, sb, [sc[0], sc[1], sc[2], 255]);
                 }
                 continue;
@@ -2742,9 +2920,9 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
     let curve_late = crate::envflag::flag("REBORN_MOTION_CURVELATE");
     let plain = crate::links::MotionLook::default();
     let look = |m: usize| style.motion_look.get(m).unwrap_or(&plain);
-    let draw_curves = |px: &mut [[u8; 4]], from: usize, of: &[(Vec<Vec3>, Vec<Vec3>)]| {
+    let draw_curves = |px: &mut [[u8; 4]], from: usize, of: &[(Vec<Vec3>, Vec<Vec3>)], part: Option<&crate::links::MotionLook>| {
         for (k, (curve, _)) in of.iter().enumerate() {
-            let look = look(from + k);
+            let look = part.unwrap_or_else(|| look(from + k));
             // Show As Ribbon: two rails and the bars between (0x570369); Show Tangents: the
             // curve's arms in their own colour (0x5701e4).
             let arms = look.tangents.iter().flat_map(|(a, b)| motion_segs(&[*a, *b], style)).map(|s| (s, [0u8, 0x77, 0x66, 255]));
@@ -2752,7 +2930,11 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             // curve (real/hg4 s1); Cylinder 1's beside it is grey like it.
             let pen_of = look.colour.map_or([85u8, 85, 85, 255], |c| [c[0], c[1], c[2], 255]);
             let body = if look.ribbon.is_empty() { motion_segs(curve, style) } else { look.ribbon.iter().flat_map(|(a, b)| motion_segs(&[*a, *b], style)).collect() };
-            for ((wa, wb), pen_col) in body.into_iter().map(|s| (s, pen_of)).chain(arms) {
+            // The arms of a stretch before it (0x5702f4, 0x570358). REBORN_MOTION_ARMSLATE: after it.
+            let late = crate::envflag::flag("REBORN_MOTION_ARMSLATE");
+            let arms: Vec<_> = arms.collect();
+            let (first, last) = if late { (Vec::new(), arms) } else { (arms, Vec::new()) };
+            for ((wa, wb), pen_col) in first.into_iter().chain(body.into_iter().map(|s| (s, pen_of))).chain(last) {
                 if let Some((a, b)) = pr.segment(wa, wb) {
                     let mut col = pen_col;
                     if let Some((near, k)) = fade.filter(|_| !curve_late) {
@@ -2769,8 +2951,14 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
     };
     let draw_keys = |px: &mut [[u8; 4]], from: usize, of: &[(Vec<Vec3>, Vec<Vec3>)]| {
         let cut = style.hide_underground && !crate::envflag::flag("REBORN_MOTION_UNDERGROUND");
+        // They stay a pixel inside the view like the lines (`clip2d`): storm's, all round (real/op_storm
+        // s8). REBORN_MOTION_KEYSEDGE: up to its edge, as before.
+        let edge = if crate::envflag::flag("REBORN_MOTION_KEYSEDGE") { 0 } else { 1 };
         for (_, keys) in of.iter().enumerate().filter(|(k, _)| !look(from + k).no_keys).map(|(_, m)| m) {
             for k in keys {
+                if crate::envflag::flag("REBORN_WIRE_KEYDUMP") {
+                    eprintln!("key {k:?} at {:?}", key_px(*k));
+                }
                 if let Some((x, y)) = key_px(*k) {
                     let ring = cut && k.y < -1e-4;
                     for yy in y - 1..=y + 1 {
@@ -2778,7 +2966,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                             if ring && xx == x && yy == y {
                                 continue;
                             }
-                            if xx >= 0 && yy >= 0 && (xx as usize) < w && (yy as usize) < h {
+                            if xx >= edge && yy >= edge && xx < w as i32 - edge && yy < h as i32 - edge {
                                 px[yy as usize * w + xx as usize] = [0, 0, 255, 255];
                             }
                         }
@@ -2796,10 +2984,33 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
             let now = i.is_none_or(|i| style.motion_of.get(m) == Some(&i));
             if now {
                 let of = std::slice::from_ref(&style.motion[m]);
-                if !keys_late {
-                    draw_keys(px, m, of);
+                // Stretch by stretch (0x56fd32..0x57087f): the square of its first key, of its second
+                // too if it is the last stretch, and then its line, so the next square covers where
+                // it comes in (storm's cones, real/op_storm s8). REBORN_MOTION_KEYSFIRST: all the
+                // squares and then the curve, as before.
+                const N: usize = 20;
+                let (curve, keys) = &style.motion[m];
+                let segs = curve.len().saturating_sub(1) / N;
+                if keys_late || segs == 0 || curve.len() != segs * N + 1 || keys.len() < segs || crate::envflag::flag("REBORN_MOTION_KEYSFIRST") {
+                    if !keys_late {
+                        draw_keys(px, m, of);
+                    }
+                    draw_curves(px, m, of, None);
+                } else {
+                    let all = look(m);
+                    for s in 0..segs {
+                        let upto = if s + 1 == segs { keys.len() } else { s + 1 };
+                        draw_keys(px, m, &[(Vec::new(), keys[s..upto].to_vec())]);
+                        let bars = N * 5 / 2;
+                        let part = crate::links::MotionLook {
+                            colour: all.colour,
+                            no_keys: all.no_keys,
+                            tangents: all.tangents.iter().skip(2 * s).take(2).copied().collect(),
+                            ribbon: all.ribbon.iter().skip(bars * s).take(if s + 1 == segs { usize::MAX } else { bars }).copied().collect(),
+                        };
+                        draw_curves(px, m, &[(curve[s * N..=(s + 1) * N].to_vec(), Vec::new())], Some(&part));
+                    }
                 }
-                draw_curves(px, m, of);
             }
             !now
         });
@@ -2812,14 +3023,18 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
     // after the n key and dashed after i (real/pk3 s2, pk2 s10); a file's ungrouped object
     // too (real/duckneg). REBORN_WIRE_ROLEGROUPED: only in a group, as before.
     let grouped_only = crate::envflag::flag("REBORN_WIRE_ROLEGROUPED");
-    let negative = |i: usize| neg_dash && i < nobj && scene.objects[i].csg.is_some_and(|(g, r)| (g != 0 || !grouped_only) && r == crate::scene::Role::Negative);
+    // A group's role shows in its box, what is in it stays as it was (real/rl2: all of duck grouped,
+    // then n). REBORN_WIRE_GROUPSOLID: solid, as before.
+    let nbox = if crate::envflag::flag("REBORN_WIRE_GROUPSOLID") { 0 } else { scene.wire_only.len() };
+    let csg = |i: usize| if i < nobj { scene.objects[i].csg } else { scene.wire_only.get(i - nobj).filter(|_| i - nobj < nbox).and_then(|o| o.csg) };
+    let negative = |i: usize| neg_dash && csg(i).is_some_and(|(g, r)| (g != 0 || !grouped_only) && r == crate::scene::Role::Negative);
     // Intersect members (word 0x110 bit 0x20) are dashed by the rasteriser's mask: real thelight's
     // Sphere 2 (0x10000060) leaves its body pixels out wherever the count still to go has bit 2
     // set, four on and four off from each segment's end. Mask 4 against none / 2 / 8 / 16 on that
     // capture: blurred 0.269 against 0.423 / 0.330 / 0.364 / 0.419, pixels off by over 20 421
     // against 4126 / 5808 / 4783 / 4199. REBORN_WIRE_ISECTMASK=<mask> tries another (0: solid).
     let isect_mask: u8 = std::env::var("REBORN_WIRE_ISECTMASK").ok().and_then(|v| v.parse().ok()).unwrap_or(4);
-    let intersect = |i: usize| isect_mask >= 4 && i < nobj && scene.objects[i].csg.is_some_and(|(g, r)| (g != 0 || !grouped_only) && r == crate::scene::Role::Intersect);
+    let intersect = |i: usize| isect_mask >= 4 && csg(i).is_some_and(|(g, r)| (g != 0 || !grouped_only) && r == crate::scene::Role::Intersect);
     if crate::envflag::flag("REBORN_WIRE_ORDERDUMP") {
         let mut seq: Vec<(usize, usize)> = Vec::new();
         for s in &strokes {
@@ -2857,7 +3072,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
                     layer.cur = usize::MAX - 1;
                 }
                 layer.next(i, &mut px);
-                if let Some((sa, sb)) = pr.segment_z(*a, *b) {
+                if let Some((sa, sb)) = pr.segment_z(*a, *b, exact.get(end - chunk.len() + k).copied().flatten()) {
                     layer.line(&mut px, Pen { alpha: pen.alpha * c[3] as f32 / 255.0, dash: if i == CAMERA_STROKE { 1 } else if negative(i) { 2 } else if intersect(i) { isect_mask } else { 0 }, ..pen }, sa, sb, [c[0], c[1], c[2], 255]);
                 }
             }
@@ -3036,7 +3251,7 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
         }
     }
     if curve_late {
-        draw_curves(&mut px, 0, &style.motion);
+        draw_curves(&mut px, 0, &style.motion, None);
     }
     if keys_late {
         draw_keys(&mut px, 0, &style.motion);
@@ -3100,9 +3315,12 @@ pub fn draw_with(scene: &Scene, w: usize, h: usize, style: &WireStyle, selected:
     // origin, over the motion keys' blue ones; one not selected has none (real pendulum with bit
     // 0x1000 put in Cylinder 1's record, real/og1, og3, og4; torusballet's Torus 2, real/tp2).
     // Like the handles it is gone while the object is dragged (real/rc1 s7).
+    // Those selected with a whole group have none, single ones each their own (Select All in real
+    // rendertut, animatemat and materials1 against storm, op_* s8). REBORN_ORIGIN_MEMBERS: there too.
     // REBORN_NOORIGINSQUARE: none, as before.
     if style.paper && !style.dragging && !style.no_handles && !crate::envflag::flag("REBORN_NOORIGINSQUARE") {
-        for p in style.origins.iter().filter(|i| selected.contains(i)).filter_map(|&i| scene.origin_of(i)) {
+        let member = |i: &usize| style.grouped.contains(i) && !crate::envflag::flag("REBORN_ORIGIN_MEMBERS");
+        for p in style.origins.iter().filter(|i| selected.contains(i) && !member(i)).filter_map(|&i| scene.origin_of(i)) {
             let Some((x, y)) = pr.point(p) else { continue };
             if crate::envflag::flag("REBORN_ORIGIN_LOG") {
                 eprintln!("origin square at {x} {y}");

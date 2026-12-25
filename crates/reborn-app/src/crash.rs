@@ -45,7 +45,8 @@ pub fn watch() {
         std::fs::create_dir_all(crate::texio::settings_dir()).ok();
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log_path()) {
             use std::io::Write;
-            writeln!(f, "--- {secs} version {}\n{line}\n{}", env!("CARGO_PKG_VERSION"), std::backtrace::Backtrace::force_capture()).ok();
+            // The address is for the .pdb kept by tools/package.sh, which the package goes without.
+            writeln!(f, "--- {secs} version {}, watch at {:p}\n{line}\n{:#}", env!("CARGO_PKG_VERSION"), watch as fn(), std::backtrace::Backtrace::force_capture()).ok();
         }
         old(p);
     }));
@@ -124,10 +125,11 @@ fn hold(p: &std::path::Path) -> Option<std::fs::File> {
 
 /// A scene left by a program that did not end in good order: the file and what it was called.
 pub fn left() -> Option<(PathBuf, String)> {
-    if off() {
-        return None;
-    }
-    let mut v: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(folder())
+    if off() { None } else { left_in(&folder()) }
+}
+
+fn left_in(folder: &std::path::Path) -> Option<(PathBuf, String)> {
+    let mut v: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(folder)
         .ok()?
         .flatten()
         .map(|e| e.path())
@@ -143,7 +145,7 @@ pub fn left() -> Option<(PathBuf, String)> {
     let name = std::fs::read_to_string(p.with_extension("txt")).unwrap_or_default();
     let stem = std::path::Path::new(&name).file_stem().map_or_else(|| "scene".into(), |s| s.to_string_lossy().into_owned());
     // Under a name of its own, so that it is asked about once only.
-    let to = free(&stem);
+    let to = free(folder, &stem);
     std::fs::rename(&p, &to).ok()?;
     for (_, q) in v {
         clear(&q);
@@ -153,8 +155,8 @@ pub fn left() -> Option<(PathBuf, String)> {
 }
 
 /// `<folder>/<stem> (recovered).br3`, or with a number when there is one.
-fn free(stem: &str) -> PathBuf {
-    let f = |k: usize| folder().join(if k == 0 { format!("{stem} (recovered).br3") } else { format!("{stem} (recovered {k}).br3") });
+fn free(folder: &std::path::Path, stem: &str) -> PathBuf {
+    let f = |k: usize| folder.join(if k == 0 { format!("{stem} (recovered).br3") } else { format!("{stem} (recovered {k}).br3") });
     (0..).map(f).find(|p| !p.exists()).unwrap()
 }
 
@@ -163,7 +165,7 @@ pub fn rescue(scene: Option<(String, Vec<u8>)>) -> String {
     let what = LAST.lock().map(|l| l.clone()).unwrap_or_default();
     let kept = scene.and_then(|(name, bytes)| {
         std::fs::create_dir_all(folder()).ok();
-        let to = free(&std::path::Path::new(&name).file_stem()?.to_string_lossy());
+        let to = free(&folder(), &std::path::Path::new(&name).file_stem()?.to_string_lossy());
         std::fs::write(&to, bytes).ok()?;
         Some(to)
     });
@@ -180,6 +182,36 @@ mod tests {
         let mut a = Aside::default();
         assert!(a.again());
         assert!(!a.again());
+    }
+
+    /// The newest copy of a program that went down is found once, under the scene's own name, the
+    /// older ones go, and the one of a program still running is left alone.
+    #[test]
+    fn a_kept_scene_is_found_once() {
+        let dir = std::env::temp_dir().join(format!("reborn-crash-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let put = |k: u32, text: &str| {
+            let f = dir.join(format!("autosave-{k}.br3"));
+            std::fs::write(f.with_extension("txt"), "C:/scenes/My Island.br3").unwrap();
+            std::fs::write(&f, text).unwrap();
+            f
+        };
+        let old = put(1, "old");
+        std::thread::sleep(Duration::from_millis(30));
+        let new = put(2, "new");
+        std::fs::write(new.with_extension("lock"), "").unwrap();
+        let running = put(3, "running");
+        let lock = hold(&running.with_extension("lock"));
+        let got = left_in(&dir);
+        if cfg!(windows) {
+            let (p, name) = got.unwrap();
+            assert_eq!((p.file_name().unwrap().to_str(), name.as_str()), (Some("My Island (recovered).br3"), "C:/scenes/My Island.br3"));
+            assert_eq!(std::fs::read_to_string(p).unwrap(), "new");
+            assert!(!old.exists() && !new.exists() && running.exists());
+            assert_eq!(left_in(&dir), None);
+        }
+        drop(lock);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

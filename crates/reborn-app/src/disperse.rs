@@ -124,9 +124,9 @@ impl App {
         let one = reborn_core::envflag::flag("REBORN_DISPERSE_ONERAND");
         let bryce = self.bryce.clone();
         let flying = self.modifiers.control_key() && self.modifiers.shift_key();
-        let mut draw = |objs: Vec<usize>, boxes: Vec<usize>, lights: Vec<usize>, m: Mat3, at: Vec3| {
+        let draw = |objs: Vec<usize>, boxes: Vec<usize>, lights: Vec<usize>, m: Mat3, at: Vec3| {
             // 0x610290, in its order.
-            let mut r = || msvc_rand() as f32 / 32767.0;
+            let r = || msvc_rand() as f32 / 32767.0;
             let factor = r() * 0.1 + 0.95;
             let mut dir = Vec3::new(r() - 0.5, r() - 0.5, r() - 0.5);
             if flying {
@@ -134,7 +134,7 @@ impl App {
             }
             // 0x514b80, from the other generator (Axiom's CMath::gs).
             // REBORN_DISPERSE_ONERAND: the same one.
-            let mut r = || (!one).then(|| crate::session_unit(&bryce)).flatten().unwrap_or_else(|| msvc_rand() as f32 / 32767.0);
+            let r = || (!one).then(|| crate::session_unit(&bryce)).flatten().unwrap_or_else(|| msvc_rand() as f32 / 32767.0);
             let (z, a, h) = (r(), r() * std::f32::consts::TAU, r() * std::f32::consts::PI);
             let w = (1.0 - z * z).max(0.0).sqrt();
             let to = Quat::from_xyzw(w * a.cos() * h.sin(), w * a.sin() * h.sin(), z * h.sin(), h.cos());

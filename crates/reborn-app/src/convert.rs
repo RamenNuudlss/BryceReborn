@@ -210,7 +210,7 @@ impl App {
         // Undone, the old ones are back and nothing is selected (real/cv2 s9, s15).
         let steps = self.undo.len();
         if let Some(s) = self.undo.last_mut() {
-            (s.selected, s.also) = (None, Vec::new());
+            (s.selected, s.also, s.lit) = (None, Vec::new(), (None, Vec::new()));
             s.unselects = true;
         }
         // The original goes through its list from the last to the first.

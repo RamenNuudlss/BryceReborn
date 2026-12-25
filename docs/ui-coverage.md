@@ -439,10 +439,10 @@ Element names are Bryce's own internal identifiers.
 | dteditors | nedit background | noise editor body and live preview | script: dteclick:noise edit |
 | dteditors | blend mode 0 | how components combine (cycles the renderer's blend kinds) | script: dteclick:blend mode 0 |
 | dteditors | blend mode 1 | how components combine (cycles the renderer's blend kinds) | script: dteclick:blend mode 0 |
-| dteditors | c0 color mode | colour map mode: off, gradient, linear, smooth, jittered | script: dteclick:c1 color mode |
-| dteditors | c1 color mode | colour map mode: off, gradient, linear, smooth, jittered | script: dteclick:c1 color mode |
-| dteditors | c2 color mode | colour map mode: off, gradient, linear, smooth, jittered | script: dteclick:c1 color mode |
-| dteditors | c3 color mode | colour map mode: off, gradient, linear, smooth, jittered | script: dteclick:c1 color mode |
+| dteditors | c0 color mode | colour map menu: RGB or HLS and the 17 modes | script: dteclick:c1 color mode |
+| dteditors | c1 color mode | colour map menu: RGB or HLS and the 17 modes | script: dteclick:c1 color mode |
+| dteditors | c2 color mode | colour map menu: RGB or HLS and the 17 modes | script: dteclick:c1 color mode |
+| dteditors | c3 color mode | colour map menu: RGB or HLS and the 17 modes | script: dteclick:c1 color mode |
 | dteditors | c0 name | select the component the panels edit (title bar of the combination = result filter) | script: dteclick:comp2 hilite |
 | dteditors | c1 name | select the component the panels edit (title bar of the combination = result filter) | script: dteclick:comp2 hilite |
 | dteditors | c2 name | select the component the panels edit (title bar of the combination = result filter) | script: dteclick:comp2 hilite |

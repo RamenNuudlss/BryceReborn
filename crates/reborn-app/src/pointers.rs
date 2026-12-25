@@ -200,7 +200,6 @@ impl App {
     /// the mouse moves; only the depth cue's is up while it is held (real/cu5). Space and the
     /// keys with it change it at once.
     pub fn pointer_after(&mut self, ev: &WindowEvent) {
-        let (x, y) = self.ws_cursor();
         match ev {
             WindowEvent::CursorMoved { .. } if self.left_down && !self.space => {}
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } if !self.space => {
@@ -260,6 +259,7 @@ impl App {
                 };
                 if matches!(self.space_tool, Some(SpaceTool::Hand(..) | SpaceTool::Turn(..))) && !self.rendered {
                     self.checkpoint();
+                    self.step_moves_cam();
                     self.cam_held = true;
                 }
                 true
@@ -378,6 +378,7 @@ impl App {
             return;
         }
         self.checkpoint();
+        self.step_moves_cam();
         if let Some(c) = self.scene_data.as_mut().map(|s| &mut s.camera) {
             let pan = (-cx / z, -cy / z);
             c.zoom = (z as f32, z as f32);
@@ -421,7 +422,8 @@ impl App {
 
     /// A press by the selected camera's line takes hold of its far end (0x40f739).
     pub fn aim_press(&mut self, x: i32, y: i32) -> bool {
-        if !self.on_sight_line(x, y) {
+        // Not when it tracks something (0x40f729). REBORN_TRACK_SHORTLENS: also then.
+        if !self.on_sight_line(x, y) || self.camera_target().is_some() && !reborn_core::envflag::flag("REBORN_TRACK_SHORTLENS") {
             return false;
         }
         self.aim = self.picked_camera().map(|c| c.position + (c.target - c.position).normalize_or_zero() * 2.0);

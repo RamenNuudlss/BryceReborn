@@ -369,7 +369,7 @@ impl PictEdit {
             put(px, w, h, &show(&|i| [f.px[i][0], f.px[i][1], f.px[i][2]]), x, y);
             // The alpha shows white where the picture is clear (0x4cdfe0).
             let al = |i: usize| self.alpha_shown.unwrap_or(255 - f.px[i][3]);
-            let (n, x, y) = side("alpha preview");
+            let (_, x, y) = side("alpha preview");
             put(px, w, h, &show(&|i| [al(i); 3]), x, y);
             // The result over a checkerboard of 8 px squares, 192 and 255, dark first (0x4cde20):
             // (p * (255 - a) + c * a + 255) >> 8 with a the alpha's brightness. Measured on the

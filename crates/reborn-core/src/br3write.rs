@@ -10,7 +10,8 @@
 //! after a 12-byte header whose third word is the entry count.
 
 use glam::{DMat3, DVec3};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 
 const FIRST_TABLE: usize = 0x290;
 const REGISTRY_BLOCK: u32 = 17;
@@ -30,8 +31,8 @@ fn le32(d: &[u8], o: usize) -> u32 {
 pub struct Writer {
     header: Vec<u8>,
     /// Block payloads by id (absent = never allocated); `used` marks allocated ids (flag 1).
-    blocks: HashMap<u32, Vec<u8>>,
-    used: std::collections::HashSet<u32>,
+    blocks: HashMap<u32, Arc<Vec<u8>>>,
+    used: BTreeSet<u32>,
     /// Layout order: Ok(table index) or Err(block id).
     order: Vec<Result<usize, u32>>,
     ntables: usize,
@@ -40,11 +41,30 @@ pub struct Writer {
     pub(crate) anchor: Option<u32>,
     /// Highest id allocated by this writer (the header's "last id" field must cover it).
     allocated: u32,
+    /// `instances` as it was last made, while no class list or the registry has changed.
+    index: Mutex<Option<Arc<Index>>>,
+}
+
+/// In a fixed order, so that the same steps give the same file each time.
+type Instances = BTreeMap<String, Vec<Inst>>;
+
+#[derive(Clone)]
+struct Index {
+    all: Arc<Instances>,
+    /// The class lists' classes.
+    lists: HashMap<u32, String>,
+}
+
+/// A copy to read from while the first is written to; the blocks are shared.
+impl Clone for Writer {
+    fn clone(&self) -> Writer {
+        Writer { header: self.header.clone(), blocks: self.blocks.clone(), used: self.used.clone(), order: self.order.clone(), ntables: self.ntables, anchor: None, allocated: 0, index: Mutex::new(self.index.lock().unwrap().clone()) }
+    }
 }
 
 /// One class instance: runtime pointer, header block id, record block id, and where its entry sits
 /// in the class list (list block id, byte offset).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Inst {
     pub ptr: u32,
     pub ia: u32,
@@ -79,7 +99,7 @@ impl Writer {
             t = be32(&data, t + 8) as usize;
         }
         let mut blocks = HashMap::new();
-        let mut used = std::collections::HashSet::new();
+        let mut used = BTreeSet::new();
         let mut chunks: Vec<(usize, Result<usize, u32>)> = tables.iter().enumerate().map(|(i, t)| (t.0, Ok(i))).collect();
         for (ti, &(_, from, n)) in tables.iter().enumerate() {
             for j in 0..n {
@@ -90,13 +110,18 @@ impl Writer {
                     used.insert(id);
                 }
                 if sz > 0 && off + 12 + sz <= data.len() {
-                    blocks.insert(id, chained_payload(&data, off, sz));
+                    blocks.insert(id, Arc::new(chained_payload(&data, off, sz)));
                     chunks.push((off, Err(id)));
                 }
             }
         }
         chunks.sort_by_key(|c| c.0);
-        Some(Writer { header: data[..FIRST_TABLE].to_vec(), blocks, used, order: chunks.into_iter().map(|c| c.1).collect(), ntables: tables.len(), allocated: 0, anchor: None })
+        Some(Writer { header: data[..FIRST_TABLE].to_vec(), blocks, used, order: chunks.into_iter().map(|c| c.1).collect(), ntables: tables.len(), allocated: 0, anchor: None, index: Mutex::new(None) })
+    }
+
+    /// The ids of the blocks in the order they lie in the file.
+    pub fn layout(&self) -> Vec<u32> {
+        self.order.iter().filter_map(|o| o.err()).collect()
     }
 
     /// The ids of the blocks there are.
@@ -111,13 +136,14 @@ impl Writer {
     /// Replace (or create) a block's payload; new blocks go at the end of the file.
     pub fn put_block(&mut self, id: u32, payload: &[u8]) {
         self.used.insert(id);
+        self.touch(id, payload);
         if payload.is_empty() {
             if self.blocks.remove(&id).is_some() {
                 self.order.retain(|c| *c != Err(id));
             }
             return;
         }
-        if self.blocks.insert(id, payload.to_vec()).is_none() {
+        if self.blocks.insert(id, Arc::new(payload.to_vec())).is_none() {
             match self.anchor.and_then(|a| self.order.iter().position(|c| *c == Err(a))) {
                 Some(at) => self.order.insert(at, Err(id)),
                 None => self.order.push(Err(id)),
@@ -127,6 +153,7 @@ impl Writer {
 
     /// Give block `old`'s layout slot to block `new` (new id, same place in the file).
     pub fn move_id(&mut self, old: u32, new: u32) {
+        *self.index.lock().unwrap() = None;
         if let Some(b) = self.blocks.remove(&old) {
             if let Some(pos) = self.order.iter().position(|c| *c == Err(old)) {
                 self.order[pos] = Err(new);
@@ -138,7 +165,7 @@ impl Writer {
 
     /// A fresh block id above every id in use (adding a table when the last one is full).
     pub fn alloc_id(&mut self) -> u32 {
-        let id = self.used.iter().copied().max().unwrap_or(0) + 1;
+        let id = self.used.last().copied().unwrap_or(0) + 1;
         while id as usize > self.ntables * 128 {
             self.order.push(Ok(self.ntables));
             self.ntables += 1;
@@ -160,7 +187,7 @@ impl Writer {
         if crate::envflag::flag("REBORN_DOCMOVE") && !crate::envflag::flag("REBORN_NODOCMOVE") {
             let last = be32(&self.header, 0x264);
             if self.allocated > last && self.blocks.contains_key(&last) {
-                let mut w2 = Writer { header: self.header.clone(), blocks: self.blocks.clone(), used: self.used.clone(), order: self.order.clone(), ntables: self.ntables, allocated: self.allocated, anchor: None };
+                let mut w2 = Writer { allocated: self.allocated, ..self.clone() };
                 let top = w2.alloc_id();
                 w2.move_id(last, top);
                 // The old slot stays allocated but empty, like Bryce's own unused ids.
@@ -230,17 +257,48 @@ impl Writer {
     }
 
     /// Every live instance, by class.
-    pub fn instances(&self) -> HashMap<String, Vec<Inst>> {
-        let mut out: HashMap<String, Vec<Inst>> = HashMap::new();
+    /// Made once and kept: storm's 440 objects duplicated asked for it a hundred thousand times.
+    pub fn instances(&self) -> Arc<Instances> {
+        let mut index = self.index.lock().unwrap();
+        if let Some(i) = &*index {
+            debug_assert!(*i.all == self.read_instances().0, "the kept instances are not the file's");
+            return i.all.clone();
+        }
+        let (out, lists) = self.read_instances();
+        let all = Arc::new(out);
+        *index = Some(Arc::new(Index { all: all.clone(), lists }));
+        all
+    }
+
+    fn read_instances(&self) -> (Instances, HashMap<u32, String>) {
+        let mut out = Instances::new();
+        let mut lists = HashMap::new();
         for (class, list) in self.classes() {
+            lists.insert(list, class.clone());
             let lb = self.block(list);
-            for (k, e) in lb.chunks_exact(60).enumerate() {
-                if be32(e, 0) != 0 {
-                    out.entry(class.clone()).or_default().push(Inst { ptr: be32(e, 0), ia: be32(e, 4), ib: be32(e, 8), list, at: 60 * k });
-                }
+            let live: Vec<Inst> = lb.chunks_exact(60).enumerate().filter(|(_, e)| be32(e, 0) != 0).map(|(k, e)| Inst { ptr: be32(e, 0), ia: be32(e, 4), ib: be32(e, 8), list, at: 60 * k }).collect();
+            if !live.is_empty() {
+                out.entry(class).or_default().extend(live);
             }
         }
-        out
+        (out, lists)
+    }
+
+    pub fn instances_owned(&self) -> Instances {
+        (*self.instances()).clone()
+    }
+
+    /// Block `id` is about to be `new`: what is known of the instances holds unless it is the
+    /// registry or a class list with other entries.
+    fn touch(&mut self, id: u32, new: &[u8]) {
+        let old = self.blocks.get(&id).cloned();
+        let index = self.index.get_mut().unwrap();
+        let Some(i) = index else { return };
+        let entry = |d: &[u8], k: usize| d.get(60 * k..60 * k + 12).map_or([0; 12], |e| <[u8; 12]>::try_from(e).unwrap());
+        let changed = |old: &[u8]| (0..old.len().max(new.len()) / 60).any(|k| entry(old, k) != entry(new, k));
+        if id == REGISTRY_BLOCK || i.lists.contains_key(&id) && old.is_none_or(|o| changed(&o)) {
+            *index = None;
+        }
     }
 
     /// Add a class-list entry (copying `template`'s entry), growing the list by 32 slots if full.
@@ -266,7 +324,20 @@ impl Writer {
             }
         };
         lb[at..at + 60].copy_from_slice(&e);
+        // The one new entry is put into what is known, where it stands in the list.
+        let known = self.index.get_mut().unwrap().take();
         self.put_block(template.list, &lb);
+        if let Some(mut k) = known.filter(|k| k.lists.contains_key(&template.list) && ptr != 0) {
+            let class = k.lists[&template.list].clone();
+            let i = Inst { ptr, ia, ib, list: template.list, at };
+            let all = &mut Arc::make_mut(&mut k).all;
+            let v = Arc::make_mut(all).entry(class).or_default();
+            // Two lists of one class: in the registry's order, so from scratch.
+            if v.iter().all(|x| x.list == template.list) {
+                v.insert(v.partition_point(|x| x.at < at), i);
+                *self.index.get_mut().unwrap() = Some(k);
+            }
+        }
     }
 
     /// Lay block `ib` out just before `at`, with its instance's empty header block.
@@ -628,7 +699,7 @@ fn add_object_inner(w: &mut Writer, library: Option<&[Writer]>, class: &str, nam
     let own = !lib_only && w.instances().contains_key(class);
     let src_owned;
     let src: &Writer = if own {
-        src_owned = Writer { header: w.header.clone(), blocks: w.blocks.clone(), used: w.used.clone(), order: w.order.clone(), ntables: w.ntables, allocated: 0, anchor: None };
+        src_owned = w.clone();
         &src_owned
     } else {
         // A template in the file's own byte order first. The duck is a Mac file, its records
@@ -687,7 +758,9 @@ fn add_object_inner(w: &mut Writer, library: Option<&[Writer]>, class: &str, nam
     // Pointers inside records and object-list entries are in the record's byte order: a Mac file
     // (duck.br3, "base" tags) holds them big-endian, so new objects in it were not saved (the root
     // list entry was never found, after the copies were already written).
-    let be = crate::br3::record_endian(&rec) == Some(false);
+    // A group's record may have no tag: with calypso's, heirspinner's or vlx's own as the template,
+    // Mac files, no new group could be made (real/hx4). REBORN_TEMPLATE_TAGORDER: the tag only.
+    let be = if crate::envflag::flag("REBORN_TEMPLATE_TAGORDER") { crate::br3::record_endian(&rec) } else { endian_at(src, template.ib) } == Some(false);
     let r32 = |d: &[u8], o: usize| if be { be32(d, o) } else { le32(d, o) };
     let w32 = |d: &mut [u8], o: usize, v: u32| d[o..o + 4].copy_from_slice(&if be { v.to_be_bytes() } else { v.to_le_bytes() });
     // Pointers are opaque handles; new ones just have to be unique in the target file.
@@ -743,6 +816,8 @@ fn add_object_inner(w: &mut Writer, library: Option<&[Writer]>, class: &str, nam
                     if !crate::envflag::flag("REBORN_NEWREC_SHEAR") {
                         data.truncate(192 + vlen);
                         data[8..12].copy_from_slice(&if le { 1u32.to_le_bytes() } else { 1u32.to_be_bytes() });
+                        // Nor its time map, whose length is in word 4, or its play mode.
+                        data[16..24].fill(0);
                         if k >= 3 {
                             data[192..192 + vlen.min(24)].fill(0);
                         }
@@ -1165,7 +1240,7 @@ pub fn copy_from(w: &mut Writer, from: Option<&Writer>, ib: u32, name: Option<&s
     let src = match from {
         Some(f) => f,
         None => {
-            own = Writer { header: w.header.clone(), blocks: w.blocks.clone(), used: w.used.clone(), order: w.order.clone(), ntables: w.ntables, allocated: 0, anchor: None };
+            own = w.clone();
             &own
         }
     };
@@ -1174,7 +1249,7 @@ pub fn copy_from(w: &mut Writer, from: Option<&Writer>, ib: u32, name: Option<&s
     let mut by: HashMap<u32, Vec<(String, Inst)>> = HashMap::new();
     let mut lists: HashMap<u32, Inst> = HashMap::new();
     let inside = |i: &Inst| range.is_none_or(|(lo, hi)| (lo..=hi).contains(&i.ib));
-    let mut all: Vec<(String, Inst)> = src.instances().into_iter().flat_map(|(c, v)| v.into_iter().map(move |i| (c.clone(), i))).collect();
+    let mut all: Vec<(String, Inst)> = src.instances_owned().into_iter().flat_map(|(c, v)| v.into_iter().map(move |i| (c.clone(), i))).collect();
     // A pointer names the record inside the range first.
     all.sort_by_key(|(_, i)| (inside(i), i.ib));
     let mut entries: Vec<[u32; 4]> = Vec::new();
@@ -1429,6 +1504,22 @@ pub fn words_of(w: &Writer, ib: u32) -> Option<[u32; 2]> {
     Some([at(0x10c)?, at(0x110)?])
 }
 
+/// Take the mark of a member that is a thing of its own (word 0x110 & 4, see `Import::own_way`) from
+/// record `ib`, unless it is a group's.
+pub fn clear_own_way(w: &mut Writer, ib: u32) {
+    if crate::propkeys::class_of(w, ib).is_none_or(|c| c == "C3dGroupType") {
+        return;
+    }
+    let (Some(le), Some([_, v])) = (endian_at(w, ib), words_of(w, ib)) else { return };
+    if v & 4 == 0 {
+        return;
+    }
+    let mut d = w.block(ib).to_vec();
+    let v = v & !4;
+    d[0x110..0x114].copy_from_slice(&if le { v.to_le_bytes() } else { v.to_be_bytes() });
+    w.put_block(ib, &d);
+}
+
 /// Give record `ib` this name (32 bytes at 8, ended by a nought) and these words.
 pub fn put_name_words(w: &mut Writer, ib: u32, name: &str, words: [u32; 2]) -> bool {
     let Some(le) = endian_at(w, ib) else { return false };
@@ -1442,6 +1533,18 @@ pub fn put_name_words(w: &mut Writer, ib: u32, name: &str, words: [u32; 2]) -> b
     for (o, v) in [(0x10c, words[0]), (0x110, words[1])] {
         d[o..o + 4].copy_from_slice(&if le { v.to_le_bytes() } else { v.to_be_bytes() });
     }
+    w.put_block(ib, &d);
+    true
+}
+
+/// Give record `ib` this boolean role. False when it has it already, or no such word.
+pub fn put_role(w: &mut Writer, ib: u32, role: Option<crate::scene::Role>) -> bool {
+    let (Some(le), Some([_, v])) = (endian_at(w, ib), words_of(w, ib)) else { return false };
+    if crate::br3::role_bits(v) == role {
+        return false;
+    }
+    let mut d = w.block(ib).to_vec();
+    crate::br3::put_role_bits(&mut d, 0, le, role);
     w.put_block(ib, &d);
     true
 }
@@ -1473,7 +1576,7 @@ pub fn frame_of(w: &Writer, child: u32) -> Frame {
 /// tracks are put into the new frame, so that it stays where it was in the world at all times.
 pub fn rebase(w: &mut Writer, child: u32, old: Frame) {
     let new = frame_of(w, child);
-    let Some(ib) = record_at(w, child).filter(|_| new.0.determinant().abs() > 1e-12) else { return };
+    let Some(ib) = record_at(w, child).filter(|_| new.0.determinant().abs() > crate::scene::tiny_det() as f64) else { return };
     let (d, v) = (new.0.inverse() * old.0, new.0.inverse() * (old.1 - new.1));
     let turned = !d.abs_diff_eq(DMat3::IDENTITY, 1e-12);
     if !turned && v.length() < 1e-12 {
@@ -1531,10 +1634,22 @@ pub fn rebase(w: &mut Writer, child: u32, old: Frame) {
     }
 }
 
+/// The record of `child` with `at` for its own turn, size and place in the world (its second matrix,
+/// without the first one and the size its kind is made at), its keys left alone.
+pub fn stand_own(w: &mut Writer, child: u32, at: Frame) {
+    let f = frame_of(w, child);
+    let Some(ib) = record_at(w, child).filter(|_| f.0.determinant().abs() > crate::scene::tiny_det() as f64) else { return };
+    let mut rec = w.block(ib).to_vec();
+    let Some(le) = endian_at(w, ib).filter(|_| rec.len() >= 0x1dc) else { return };
+    let inv = f.0.inverse();
+    put_pose(&mut rec, 0x17c, le, &(inv * at.0, inv * (at.1 - f.1)));
+    w.put_block(ib, &rec);
+}
+
 /// The record of `child` placed so that it stands at `at` in the world, its keys left alone.
 pub fn stand(w: &mut Writer, child: u32, at: Frame) {
     let f = frame_of(w, child);
-    let Some(ib) = record_at(w, child).filter(|_| f.0.determinant().abs() > 1e-12) else { return };
+    let Some(ib) = record_at(w, child).filter(|_| f.0.determinant().abs() > crate::scene::tiny_det() as f64) else { return };
     let mut rec = w.block(ib).to_vec();
     let Some(le) = endian_at(w, ib).filter(|_| rec.len() >= 0x1dc) else { return };
     // The record's place is that of its frame's origin: the offset (0x164) goes on top of it.
@@ -1600,7 +1715,7 @@ pub fn block_of(w: &Writer, ptr: u32) -> Option<u32> {
 
 /// The track records (Obj_e, Cam_e) of record `ib`, by class: a record's tracks stand just before it.
 pub fn tracks_of(w: &Writer, ib: u32) -> HashMap<String, u32> {
-    let mut all: Vec<(u32, String)> = w.instances().into_iter().flat_map(|(c, v)| v.into_iter().map(move |i| (i.ib, c.clone()))).filter(|i| i.0 < ib).collect();
+    let mut all: Vec<(u32, String)> = w.instances_owned().into_iter().flat_map(|(c, v)| v.into_iter().map(move |i| (i.ib, c.clone()))).filter(|i| i.0 < ib).collect();
     all.sort_by(|a, b| b.0.cmp(&a.0));
     all.into_iter().take_while(|(_, c)| !c.starts_with("C3d")).filter(|(_, c)| c.starts_with("Obj_e") || c.starts_with("Cam_e")).map(|(i, c)| (c, i)).collect()
 }
@@ -1608,7 +1723,7 @@ pub fn tracks_of(w: &Writer, ib: u32) -> HashMap<String, u32> {
 /// Multiply the times of every track's keys by `r`. Returns how many tracks with several keys were
 /// not understood.
 pub fn stretch_times(w: &mut Writer, r: f64) -> usize {
-    let ids: Vec<u32> = w.instances().into_iter().filter(|(c, _)| c.contains("_e")).flat_map(|(_, v)| v.into_iter().map(|i| i.ib)).collect();
+    let ids: Vec<u32> = w.instances_owned().into_iter().filter(|(c, _)| c.contains("_e")).flat_map(|(_, v)| v.into_iter().map(|i| i.ib)).collect();
     let mut left = 0;
     for id in ids {
         let mut d = w.block(id).to_vec();
@@ -1717,6 +1832,15 @@ pub fn relink(w: &mut Writer, library: Option<&[Writer]>, child: u32, parent: Op
             let v = if le { le32(&d, 0x110) } else { be32(&d, 0x110) };
             let v = if hangs { v | 4 } else { v & !4 };
             d[0x110..0x114].copy_from_slice(&if le { v.to_le_bytes() } else { v.to_be_bytes() });
+            // Off its path it has no place along one any more: real bouncingbal's ball, put into a
+            // group, has no Obj_ePathT (real/gq5). REBORN_PATHT_STAYS: it keeps it, as before.
+            let path = |p: Option<u32>| p.is_some_and(|p| inst.get("C3dPath").into_iter().flatten().any(|g| g.ptr == p));
+            if path(from) && !path(parent) && d.len() >= 492 && !crate::envflag::flag("REBORN_PATHT_STAYS") {
+                let v = if le { le32(&d, 488) } else { be32(&d, 488) };
+                if inst.get("Obj_ePathT").into_iter().flatten().any(|t| t.ptr == v) {
+                    d[488..492].fill(0);
+                }
+            }
             w.put_block(i.ib, &d);
         }
     }
@@ -1776,6 +1900,10 @@ pub fn tracks(w: &Writer) -> Vec<(u32, u32)> {
 /// are groups get its placement folded into theirs. Object members are re-placed by
 /// `br3::save_edits` once the file is read again. False when the group is not found.
 pub fn ungroup(w: &mut Writer, gptr: u32) -> bool {
+    take_apart(w, gptr, true)
+}
+
+fn take_apart(w: &mut Writer, gptr: u32, fold: bool) -> bool {
     let inst = w.instances();
     let Some(own) = inst.get("C3dObjList").and_then(|v| v.iter().find(|i| i.ptr == gptr)).copied() else { return false };
     let Some(grec) = inst.get("C3dGroupType").and_then(|v| v.iter().find(|i| i.ptr == gptr)).copied() else { return false };
@@ -1790,7 +1918,7 @@ pub fn ungroup(w: &mut Writer, gptr: u32) -> bool {
     put_list(w, &l, &d, &out);
     put_list(w, &own, &ol, &[]);
     let parent = w.block(grec.ib).to_vec();
-    for c in inst.get("C3dGroupType").into_iter().flatten().filter(|i| ptrs.contains(&i.ptr)) {
+    for c in inst.get("C3dGroupType").into_iter().flatten().filter(|i| fold && ptrs.contains(&i.ptr)) {
         let mut d = w.block(c.ib).to_vec();
         if crate::br3::fold_group_placement(&mut d, &parent) {
             w.put_block(c.ib, &d);
@@ -1799,13 +1927,16 @@ pub fn ungroup(w: &mut Writer, gptr: u32) -> bool {
     true
 }
 
-/// `ungroup`, the members that are not groups put where they stood, keys and all.
+/// `ungroup`, the members put where they stood, keys and all; so are the groups among them (vlx, all
+/// grouped and ungrouped: Group 5's keys stayed as they were in the group, and it was lower as soon
+/// as anything was done in the saved file). REBORN_UNGROUP_FOLD: those by their records alone, as before.
 pub fn ungroup_in_place(w: &mut Writer, gptr: u32) -> bool {
     let inst = w.instances();
     let Some(own) = inst.get("C3dObjList").and_then(|v| v.iter().find(|i| i.ptr == gptr)).copied() else { return false };
+    let fold = crate::envflag::flag("REBORN_UNGROUP_FOLD");
     let groups: Vec<u32> = inst.get("C3dGroupType").into_iter().flatten().map(|i| i.ptr).collect();
-    let was: Vec<(u32, Frame)> = list_entries(w.block(own.ib)).iter().map(|e| e[2]).filter(|p| !groups.contains(p)).map(|p| (p, frame_of(w, p))).collect();
-    if !ungroup(w, gptr) {
+    let was: Vec<(u32, Frame)> = list_entries(w.block(own.ib)).iter().map(|e| e[2]).filter(|p| !fold || !groups.contains(p)).map(|p| (p, frame_of(w, p))).collect();
+    if !take_apart(w, gptr, fold) {
         return false;
     }
     for (p, f) in was {
@@ -1831,12 +1962,29 @@ pub fn put_offsets(w: &mut Writer, ib: u32, t1: glam::Vec3, t2: glam::Vec3) -> b
 /// A new path called `name` through `nodes` (in the world), as Create Path makes it: real duck's
 /// skull, with position keys at 0, 7.85 and 20.05 s (real/mk8), gives a C3dPath record of
 /// 0x2bc + 100 bytes a node: not turned, in the middle of the curve's box (which reaches past its
-/// lowest nodes there), which is at 0x28c and 0x2a4; 1, the last node's number and the count at 0x280; words 0x08000040 and 0x00400000 (not
+/// lowest nodes there), which is at 0x28c and 0x2a4; 1, 2 and the count at 0x280 (the 2 whatever the count, real/re3, gm2); words 0x08000040 and 0x00400000 (not
 /// rendered); each node's place from that middle, its tension, continuity and bias nought.
 pub fn new_path(w: &mut Writer, library: Option<&[Writer]>, name: &str, nodes: &[DVec3]) -> Option<u32> {
     if nodes.len() < 2 {
         return None;
     }
+    let curve = crate::br3::path_points(&nodes.iter().map(|p| p.as_vec3()).collect::<Vec<_>>(), &vec![[0.0; 3]; nodes.len()]);
+    let (lo, hi) = nodes.iter().copied().chain(curve.iter().map(|p| p.as_dvec3())).fold((DVec3::MAX, DVec3::MIN), |a, p| (a.0.min(p), a.1.max(p)));
+    let mid = (lo + hi) * 0.5;
+    let own: Vec<DVec3> = nodes.iter().map(|p| *p - mid).collect();
+    path_record(w, library, name, &own, (lo - mid, hi - mid), DVec3::ONE, mid)
+}
+
+/// The path Create Path makes with nothing selected (0x41cb30, 0x57ceb0; real/gm2): four nodes, down
+/// and up in turn, twice as large and standing on the ground in the middle of the scene; its box is
+/// that of the nodes alone.
+pub fn new_default_path(w: &mut Writer, library: Option<&[Writer]>, name: &str) -> Option<u32> {
+    let nodes = [-1.5, -0.5, 0.5, 1.5].map(|x: f64| DVec3::new(x, if x == -1.5 || x == 0.5 { -1.0 } else { 1.0 }, 0.0));
+    path_record(w, library, name, &nodes, (nodes[0], nodes[3]), DVec3::new(2.0, 2.0, 1.0), DVec3::new(0.0, 2.0, 0.0))
+}
+
+/// The record of a path through `nodes` round `mid`, `size` times as large.
+fn path_record(w: &mut Writer, library: Option<&[Writer]>, name: &str, nodes: &[DVec3], (lo, hi): (DVec3, DVec3), size: DVec3, mid: DVec3) -> Option<u32> {
     let ib = add_object_from(w, library, "C3dPath", name)?;
     let mut d = w.block(ib).to_vec();
     let le = endian_at(w, ib)?;
@@ -1844,22 +1992,19 @@ pub fn new_path(w: &mut Writer, library: Option<&[Writer]>, name: &str, nodes: &
     let was = u32_at(&d, 0x288) as usize;
     let one = d.get(0x2bc..0x2bc + 100)?.to_vec();
     let tail = d.get(0x2bc + 100 * was..).unwrap_or(&[]).to_vec();
-    let curve = crate::br3::path_points(&nodes.iter().map(|p| p.as_vec3()).collect::<Vec<_>>(), &vec![[0.0; 3]; nodes.len()]);
-    let (lo, hi) = nodes.iter().copied().chain(curve.iter().map(|p| p.as_dvec3())).fold((DVec3::MAX, DVec3::MIN), |a, p| (a.0.min(p), a.1.max(p)));
-    let mid = (lo + hi) * 0.5;
     d.truncate(0x2bc);
-    put_pose(&mut d, 0x11c, le, &(DMat3::IDENTITY, DVec3::ZERO));
+    put_pose(&mut d, 0x11c, le, &(DMat3::from_diagonal(size), DVec3::ZERO));
     put_pose(&mut d, 0x17c, le, &(DMat3::IDENTITY, mid));
-    for (o, v) in [(0x280, 1), (0x284, nodes.len() as u32 - 1), (0x288, nodes.len() as u32)] {
+    for (o, v) in [(0x280, 1), (0x284, 2), (0x288, nodes.len() as u32)] {
         d[o..o + 4].copy_from_slice(&if le { v.to_le_bytes() } else { v.to_be_bytes() });
     }
-    for (o, v) in [(0x28c, lo - mid), (0x2a4, hi - mid)] {
+    for (o, v) in [(0x28c, lo), (0x2a4, hi)] {
         v.to_array().iter().enumerate().for_each(|(j, x)| put64(&mut d, o + 8 * j, *x, le));
     }
     for p in nodes {
         let mut n = one.clone();
         n[..36].fill(0);
-        (*p - mid).to_array().iter().enumerate().for_each(|(j, x)| put64(&mut n, 8 * j, *x, le));
+        p.to_array().iter().enumerate().for_each(|(j, x)| put64(&mut n, 8 * j, *x, le));
         d.extend(n);
     }
     d.extend(tail);
@@ -1875,6 +2020,15 @@ pub fn new_path(w: &mut Writer, library: Option<&[Writer]>, name: &str, nodes: &
         }
     }
     Some(ib)
+}
+
+/// Set or clear the saved-selection bit of the object whose record is block `ib`.
+pub fn set_selected(w: &mut Writer, ib: u32, on: bool) {
+    let mut d = w.block(ib).to_vec();
+    if let Some(le) = endian_at(w, ib).filter(|_| d.len() >= 0x1dc) {
+        crate::br3::put_selected_bit(&mut d, 0, le, on);
+        w.put_block(ib, &d);
+    }
 }
 
 /// Set the saved-selection bit of every group record: on for the groups in `sel`, off for the
@@ -2088,7 +2242,8 @@ pub fn start_document(w: &mut Writer) {
             rd(56) & !0x6000 == 0x3bf && (16..=8192).contains(&rd(0)) && (16..=8192).contains(&rd(4))
         }).map(|le| (id, le, d.clone()))
     });
-    if let Some((id, le, mut d)) = doc {
+    if let Some((id, le, d)) = doc {
+        let mut d = d.to_vec();
         for (k, v) in [(0usize, 480u32), (1, 360), (2, 480), (3, 360), (6, 360), (7, 480), (14, 0x23bf), (20, 1), (22, 1)] {
             d[4 * k..4 * k + 4].copy_from_slice(&if le { v.to_le_bytes() } else { v.to_be_bytes() });
         }

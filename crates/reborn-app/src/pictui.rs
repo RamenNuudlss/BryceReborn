@@ -211,6 +211,7 @@ impl App {
             if let Some(mut w) = reborn_core::br3write::Writer::new(b.clone()) {
                 if changed.iter().filter(|c| reborn_core::br3write::change_picture(&mut w, &c.0, &c.1)).count() > 0 {
                     *b = w.serialize();
+                    *self.parsed.borrow_mut() = None;
                 }
             }
         }

@@ -41,6 +41,7 @@ pub struct Base {
     group_names: HashMap<u32, String>,
     groups: GroupTables,
     file_info: (i64, i64),
+    own_way: Vec<usize>,
 }
 
 /// An object taken up to be put down again: what the session holds of it.
@@ -85,6 +86,11 @@ pub struct Clip {
     /// The file they came from.
     bytes: Option<Arc<Vec<u8>>>,
     doc: u32,
+    /// Made by Cut or Copy: what hangs on another thing taken goes with it alone.
+    pub once: bool,
+    /// What hangs on them without being selected, as it was then.
+    below: Vec<Lifted>,
+    below_lights: Vec<LiftedLight>,
 }
 
 pub fn file_info(imp: &Import) -> (i64, i64) {
@@ -102,7 +108,7 @@ pub fn volume_of(imp: &Import, b: u32) -> Option<usize> {
 /// document wakes: the key of Torus 2 on it goes by that turn, real/tp2). REBORN_KEYS_FROMRECORD:
 /// by the records.
 pub fn move_in(w: &mut Writer, b: u32, t: f64, v: Vec3, on: Option<(Mat3, Vec3)>, all: bool) -> bool {
-    let Some((g, _)) = on.filter(|g| g.0.determinant().abs() > 1e-12 && !reborn_core::envflag::flag("REBORN_KEYS_FROMRECORD")) else { return move_light(w, b, t, Mat3::IDENTITY, v, all) };
+    let Some((g, _)) = on.filter(|g| g.0.determinant().abs() > reborn_core::scene::tiny_det() && !reborn_core::envflag::flag("REBORN_KEYS_FROMRECORD")) else { return move_light(w, b, t, Mat3::IDENTITY, v, all) };
     let t0 = reborn_core::br3::Composite::parse(w.serialize()).ok().and_then(|c| c.anim_settings()).map_or(0.0, |a| a[2] as f64);
     reborn_core::objkeys::move_group(w, b, t, t0, (reborn_core::glam::DMat3::IDENTITY, g.as_dmat3().inverse() * v.as_dvec3()), all)
 }
@@ -134,6 +140,18 @@ impl App {
     pub fn light_group_member(&self, b: u32) -> Option<usize> {
         let reborn_core::links::Link::File(p) = self.file_light_links.get(&b)?.parent else { return None };
         self.file_chains.iter().position(|c| c.contains(&p))
+    }
+
+    /// The open file's records, to read or change. They are taken apart once per file: Select All
+    /// did so for each of storm's 441 cones, three seconds.
+    pub fn writer(&self) -> Option<Writer> {
+        let b = &self.source.as_ref()?.0;
+        let key = (b.as_ptr() as usize, b.len(), self.loaded_at);
+        let mut kept = self.parsed.borrow_mut();
+        if kept.as_ref().is_none_or(|k| k.0 != key) {
+            *kept = Some((key, Writer::new(b.clone())?));
+        }
+        kept.as_ref().map(|k| k.1.clone())
     }
 
     /// Put `bytes`, the open file with records added or moved (none taken away), in its place.
@@ -195,12 +213,14 @@ impl App {
                 lights: imp.light_chains.clone(),
             }),
             file_info: std::mem::replace(&mut self.file_info, file_info(&imp)),
+            own_way: std::mem::replace(&mut self.own_way, imp.own_way.clone()),
         };
         self.keep_base(base);
         self.source = Some((bytes, imp.sources.clone()));
         let to = |k: usize| map.get(k).copied().flatten();
         self.links.iter_mut().for_each(|l| *l = l.and_then(to));
         self.mat_edited = self.mat_edited.iter().filter_map(|k| to(*k)).collect();
+        self.marked = self.marked.iter().filter_map(|k| to(*k)).collect();
         self.terrain_edited = self.terrain_edited.iter().filter_map(|k| to(*k)).collect();
         self.file_pose = None;
         self.motion_cache.borrow_mut().clear();
@@ -212,6 +232,61 @@ impl App {
             k.0 .4 = self.loaded_at;
         }
         Some(imp)
+    }
+
+    /// Give the groups `gs` this boolean role: it is their records', what is in them keeps its own
+    /// (real/rl2: Group 1 has 0x50000010, its members 0).
+    pub fn set_group_roles(&mut self, gs: &[u32], role: Option<reborn_core::scene::Role>) {
+        let Some(mut w) = self.writer() else { return };
+        for g in gs {
+            let (Some(ib), Some(name)) = (br3write::block_of(&w, *g), self.group_names.get(g)) else { continue };
+            if let Some([a, v]) = br3write::words_of(&w, ib) {
+                br3write::put_name_words(&mut w, ib, name, [a, reborn_core::br3::with_role(v, role)]);
+            }
+        }
+        if let Some(imp) = self.rebase_source(w.serialize()) {
+            self.group_roles_shown(gs, &imp);
+        }
+    }
+
+    /// The boolean roles given to objects here go into their records, for what goes by them there: the
+    /// corner triangles of a group's box (real/rl5 s6: duck all Positive, then grouped, has them).
+    /// REBORN_GROUPTICKS_FILE: with Save only, as before.
+    pub fn commit_roles(&mut self) {
+        if off() || reborn_core::envflag::flag("REBORN_GROUPTICKS_FILE") {
+            return;
+        }
+        let (Some((bytes, recs)), Some(sc)) = (&self.source, &self.scene_data) else { return };
+        let Some(mut w) = Writer::new(bytes.clone()) else { return };
+        let mut changed = false;
+        for (i, o) in sc.objects.iter().enumerate() {
+            if let Some(s) = self.links.get(i).copied().flatten().and_then(|k| recs.get(k)?.as_ref()) {
+                changed |= br3write::put_role(&mut w, s.block, o.csg.map(|c| c.1));
+            }
+        }
+        if changed {
+            if let Some(imp) = self.rebase_source(w.serialize()) {
+                self.group_roles_shown(&[], &imp);
+            }
+        }
+    }
+
+    /// The groups' roles as file `imp` has them, in the scene: their boxes' lines, and the groups in
+    /// others that are solids there.
+    pub fn group_roles_shown(&mut self, gs: &[u32], imp: &Import) {
+        let Some(sc) = self.scene_data.as_mut() else { return };
+        let first = sc.wire_only.len().saturating_sub(sc.group_boxes);
+        for (b, g) in sc.wire_only[first..].iter_mut().zip(&self.box_chains).filter_map(|(b, c)| Some((b, c.last().filter(|g| gs.contains(g))?))) {
+            b.csg = imp.group_words.get(g).and_then(|w| reborn_core::br3::role_bits(w[1])).map(|r| (0, r));
+        }
+        sc.group_ticks.resize(sc.group_boxes, false);
+        for (t, c) in sc.group_ticks.iter_mut().zip(&self.box_chains) {
+            if let Some(j) = imp.box_chains.iter().position(|b| b.last() == c.last()) {
+                *t = imp.scene.group_ticks.get(j).copied().unwrap_or(false);
+            }
+        }
+        sc.csg_sub.retain(|s| !gs.contains(&s.0));
+        sc.csg_sub.extend(imp.scene.csg_sub.iter().filter(|s| gs.contains(&s.0)));
     }
 
     /// The undo and redo steps that go by the file as it was get it to hold.
@@ -248,6 +323,7 @@ impl App {
             group_names: base.group_names.clone(),
             groups: base.groups.clone(),
             file_info: base.file_info,
+            own_way: base.own_way.clone(),
         };
         // An empty one stands for a document without a file (`give_records`).
         let source = self.source.take().unwrap_or_default();
@@ -264,6 +340,7 @@ impl App {
             group_names: std::mem::replace(&mut self.group_names, b.group_names),
             groups: self.swap_groups(b.groups),
             file_info: std::mem::replace(&mut self.file_info, b.file_info),
+            own_way: std::mem::replace(&mut self.own_way, b.own_way),
         };
         self.keep_base(now);
         self.source = Some(b.source).filter(|s| !s.0.is_empty());
@@ -315,7 +392,7 @@ impl App {
             if !m.is_finite() || !v.is_finite() || (m == Mat3::IDENTITY && v.length() <= 1e-4) {
                 continue;
             }
-            let Some(mut w) = self.source.as_ref().and_then(|(b, _)| Writer::new(b.clone())) else { return };
+            let Some(mut w) = self.writer() else { return };
             let hung: Vec<u32> = on.iter().filter(|h| h.1 == i).map(|h| h.0).collect();
             let was: Vec<_> = hung.iter().map(|&g| br3write::frame_of(&w, g)).collect();
             let done = match self.keys.get(&i) {
@@ -383,9 +460,30 @@ impl App {
             let (m, v) = l.moved?;
             Some((k, self.light_file.get(k).copied().flatten()?, m, v))
         }).filter(|(_, _, m, v)| m.is_finite() && v.is_finite()).collect();
-        let Some(mut w) = self.source.as_ref().filter(|_| !moved.is_empty()).and_then(|(b, _)| Writer::new(b.clone())) else { return };
+        let Some(mut w) = Some(()).filter(|_| !moved.is_empty()).and_then(|_| self.writer()) else { return };
         let mut done = Vec::new();
+        // A group with nothing but lights in it that went as one is what gets the key, and its
+        // lights keep theirs: discorock's Group 1, moved with everything (real/hk3).
+        // REBORN_LIGHTGROUP_KEYSMEMBERS: each light, as before.
+        let tops: std::collections::BTreeSet<u32> = moved.iter().filter_map(|m| self.light_top(m.0)).collect();
+        for g in tops.into_iter().filter(|_| !reborn_core::envflag::flag("REBORN_LIGHTGROUP_KEYSMEMBERS")) {
+            let of = |k: usize| self.light_top(k) == Some(g);
+            let ours: Vec<_> = moved.iter().filter(|m| of(m.0)).collect();
+            let (m, v) = (ours[0].2, ours[0].3);
+            let whole = (0..self.light_file.len()).filter(|&k| of(k)).count() == ours.len()
+                && ours.iter().all(|o| o.2.abs_diff_eq(m, 1e-5) && o.3.abs_diff_eq(v, 1e-4 * (1.0 + v.length())))
+                && (0..self.path_lines.len()).all(|k| self.path_top(k) != Some(g))
+                && self.file_chains.iter().enumerate().all(|(i, c)| c.first() != Some(&g) || self.is_glow(i));
+            let Some(b) = br3write::block_of(&w, g).filter(|_| whole) else { continue };
+            if move_light(&mut w, b, self.time, m, v, self.fresh.contains(&b)) {
+                self.fresh.remove(&b);
+                done.extend(ours.iter().map(|o| o.0));
+            }
+        }
         for (k, b, m, v) in moved {
+            if done.contains(&k) {
+                continue;
+            }
             if move_light(&mut w, b, self.time, m, v, self.fresh.contains(&b)) {
                 self.fresh.remove(&b);
                 done.push(k);
@@ -473,7 +571,7 @@ impl App {
         if moved.is_empty() {
             return;
         }
-        let Some(mut w) = self.source.as_ref().and_then(|(b, _)| Writer::new(b.clone())) else { return };
+        let Some(mut w) = self.writer() else { return };
         let t0 = reborn_core::br3::Composite::parse(self.source.as_ref().unwrap().0.clone()).ok().and_then(|c| c.anim_settings()).map_or(0.0, |a| a[2] as f64);
         let mut done: Vec<(u32, Mat3, Vec3)> = Vec::new();
         for (g, m, v) in moved {
@@ -572,7 +670,7 @@ impl App {
     /// The selection, to be copied.
     pub fn lift_selected(&mut self) -> Clip {
         self.commit_groups();
-        let w = self.source.as_ref().and_then(|(b, _)| Writer::new(b.clone()));
+        let w = self.writer();
         let tops = if off() { Vec::new() } else { self.selected_file_groups() };
         let sel = self.sel_all();
         let mut items: Vec<Lifted> = sel.iter().filter_map(|&i| self.lift(i)).collect();
@@ -592,9 +690,21 @@ impl App {
             }
             at += 1;
         }
+        let lit = self.lights_edited();
+        let whose: Vec<reborn_core::links::Link> = {
+            use reborn_core::links::Link;
+            who.iter().map(|&i| Link::Obj(i)).chain(tops.iter().map(|&g| Link::File(g))).chain(lit.iter().map(|&k| Link::Light(k))).chain(self.paths_selected().into_iter().map(|k| Link::File(self.path_lines[k].ptr))).collect()
+        };
+        let (n, nl) = self.scene_data.as_ref().map_or((0, 0), |s| (s.objects.len(), s.lights.len()));
+        let hangs = |l: reborn_core::links::Link| !off() && whose.iter().any(|w| self.hangs_on(l, *w));
+        let below = (0..n).filter(|i| !who.contains(i) && !self.is_glow(*i) && hangs(reborn_core::links::Link::Obj(*i))).filter_map(|i| self.lift(i)).collect();
+        let below_lights = (0..nl).filter(|k| !lit.contains(k) && hangs(reborn_core::links::Link::Light(*k))).filter_map(|k| self.lift_light(k)).collect();
         Clip {
+            once: false,
+            below,
+            below_lights,
             items,
-            lights: self.lights_edited().into_iter().filter_map(|k| self.lift_light(k)).collect(),
+            lights: lit.iter().filter_map(|&k| self.lift_light(k)).collect(),
             paths: self.paths_selected().into_iter().filter(|_| !off()).map(|k| (self.path_lines[k].clone(), self.merged_paths.iter().find(|m| m.0 == k).map(|m| (m.1.clone(), m.2)))).collect(),
             groups: tops.iter().filter_map(|g| Some((br3write::block_of(w.as_ref()?, *g)?, self.group_names.get(g)?.clone()))).collect(),
             bytes: self.source.as_ref().map(|(b, _)| Arc::new(b.clone())),
@@ -696,38 +806,90 @@ impl App {
         let mut names: Vec<Option<String>> = clip.items.iter().map(|_| None).collect();
         // Records to copy: the groups, then what is not in one, in the file's order as they stand.
         let mut units: Vec<(u32, Option<String>)> = Vec::new();
-        for (b, name) in &clip.groups {
+        let own;
+        let w = match &from {
+            Some(w) => Some(w),
+            None => {
+                own = self.writer();
+                own.as_ref()
+            }
+        };
+        // Paste puts everything down once, whatever hangs on it as it was and under its old name:
+        // heirspinner and calypso, all cut and pasted, are the trees they were, the outermost things
+        // numbered (real/hy3, hy5), and heirspinner copied has one more of it beside (real/hi2).
+        // REBORN_PASTE_EACH: each thing selected by itself besides, as before.
+        let under: HashSet<u32> = w.filter(|_| clip.once && !reborn_core::envflag::flag("REBORN_PASTE_EACH")).map_or_else(HashSet::new, |w| {
+            let blocks: Vec<u32> = clip.groups.iter().map(|g| g.0).chain(clip.items.iter().filter_map(|o| o.block)).chain(clip.lights.iter().filter_map(|l| l.block)).chain(clip.paths.iter().filter(|p| p.1.is_none()).map(|p| p.0.id)).collect();
+            let ptrs: HashSet<u32> = blocks.iter().filter_map(|b| br3write::ptr_of(w, *b)).collect();
+            let below = |b: &u32| {
+                let (mut p, mut n) = (br3write::ptr_of(w, *b).and_then(|p| br3write::parent_of(w, p)), 0);
+                while let Some(q) = p.filter(|_| n < 64) {
+                    if ptrs.contains(&q) {
+                        return true;
+                    }
+                    (p, n) = (br3write::parent_of(w, q), n + 1);
+                }
+                false
+            };
+            blocks.iter().copied().filter(below).collect()
+        });
+        // The names that come back with one: calypso's Sphere 5, pasted after Sphere 2 with its Sphere
+        // 6, is Sphere 7 (real/hy5).
+        let mut with: HashMap<u32, Vec<String>> = HashMap::new();
+        if let Some(w) = w.filter(|_| !under.is_empty()) {
+            let tops: HashMap<u32, u32> = clip.groups.iter().map(|g| g.0).chain(clip.items.iter().filter_map(|o| o.block)).filter(|b| !under.contains(b)).filter_map(|b| Some((br3write::ptr_of(w, b)?, b))).collect();
+            let all = clip.groups.iter().map(|g| (g.0, &g.1)).chain(clip.items.iter().chain(&clip.below).filter_map(|o| Some((o.block?, &o.object.name)))).chain(clip.lights.iter().chain(&clip.below_lights).filter_map(|l| Some((l.block?, &l.light.name))));
+            for (b, name) in all {
+                let (mut p, mut n) = (br3write::ptr_of(w, b).and_then(|p| br3write::parent_of(w, p)), 0);
+                while let Some(q) = p.filter(|_| n < 64) {
+                    if let Some(t) = tops.get(&q) {
+                        with.entry(*t).or_default().push(name.clone());
+                    }
+                    (p, n) = (br3write::parent_of(w, q), n + 1);
+                }
+            }
+        }
+        let give = |b: u32| GIVEN.with(|g| g.borrow_mut().extend(with.get(&b).into_iter().flatten().cloned()));
+        for (b, name) in clip.groups.iter().filter(|g| !under.contains(&g.0)) {
             let n = rename.then(|| self.copy_name(name));
+            give(*b);
             units.push((*b, n));
         }
-        let inner: HashSet<u32> = {
-            let own;
-            let w = match &from {
-                Some(w) => Some(w),
-                None => {
-                    own = self.source.as_ref().and_then(|(b, _)| Writer::new(b.clone()));
-                    own.as_ref()
-                }
-            };
-            w.map_or_else(HashSet::new, |w| {
-                let tops: Vec<u32> = clip.groups.iter().filter_map(|(b, _)| br3write::ptr_of(w, *b)).collect();
+        let ng = units.len();
+        // The members of the groups, each with the record of its group.
+        let inner: HashMap<u32, u32> = {
+            w.map_or_else(HashMap::new, |w| {
+                let tops: Vec<(u32, u32)> = clip.groups.iter().filter_map(|(b, _)| Some((*b, br3write::ptr_of(w, *b)?))).collect();
                 let blocks = clip.items.iter().filter_map(|o| o.block).chain(clip.lights.iter().filter_map(|l| l.block));
-                blocks.filter(|b| br3write::ptr_of(w, *b).is_some_and(|p| tops.iter().any(|g| br3write::is_inside(w, p, *g)))).collect()
+                // What hangs on a member is no member: heirspinner, all copied, has each selected
+                // sphere of its chains copied once more where it hangs (Sphere 16 to 65) beside the
+                // chains of Group 2 (real/gq3). REBORN_COPY_GROUPDEEP: not, as before.
+                let deep = reborn_core::envflag::flag("REBORN_COPY_GROUPDEEP");
+                let groups: HashSet<u32> = w.instances().get("C3dGroupType").into_iter().flatten().map(|g| g.ptr).collect();
+                let member = |p: u32, g: u32| {
+                    let mut q = br3write::parent_of(w, p);
+                    while let Some(x) = q.filter(|x| *x != g && groups.contains(x)) {
+                        q = br3write::parent_of(w, x);
+                    }
+                    q == Some(g)
+                };
+                blocks.filter_map(|b| br3write::ptr_of(w, b).and_then(|p| tops.iter().find(|g| if deep { br3write::is_inside(w, p, g.1) } else { member(p, g.1) })).map(|g| (b, g.0))).collect()
             })
         };
         for (i, l) in clip.items.iter().enumerate() {
-            if l.block.is_some_and(|b| inner.contains(&b)) {
+            if l.block.is_some_and(|b| inner.contains_key(&b) || under.contains(&b)) {
                 continue;
             }
             let n = (rename && l.hung.is_none()).then(|| self.copy_name(&l.object.name));
             names[i] = n.clone();
             if let Some(b) = l.block {
+                give(b);
                 units.push((b, n));
             }
         }
         let mut light_names: Vec<Option<String>> = Vec::new();
         for LiftedLight { light: l, block: b, .. } in &clip.lights {
-            let n = b.is_none_or(|b| !inner.contains(&b)).then(|| self.copy_name(&l.name));
+            let n = b.is_none_or(|b| !inner.contains_key(&b) && !under.contains(&b)).then(|| self.copy_name(&l.name));
             light_names.push(n.clone());
             if let (Some(b), true) = (b, n.is_some()) {
                 units.push((*b, n));
@@ -736,26 +898,48 @@ impl App {
         // Real statue's path, copied with everything else, is "Path 2" (real/tq6).
         let path_names: Vec<String> = clip.paths.iter().map(|(p, _)| self.copy_name(&p.name)).collect();
         for ((p, merged), n) in clip.paths.iter().zip(&path_names) {
-            if merged.is_none() {
+            if merged.is_none() && !under.contains(&p.id) {
                 units.push((p.id, Some(n.clone())));
             }
         }
-        // In the document's order, what was selected first before the rest (`first_selected`).
+        // In the document's order, what was selected first before the rest (`first_selected`); a group
+        // that hangs on something after it: Sphere 1 of calypso duplicated is Sphere 8 with Group 6
+        // alone, then Group 9 is made beside that on Sphere 1 (real/hy1).
+        // REBORN_COPY_GROUPSFIRST: the groups before everything, as before.
+        let mut turn: Vec<usize> = (0..units.len()).collect();
         if let (true, Some((b, _)), false) = (same, &self.source, reborn_core::envflag::flag("REBORN_COPY_BYKIND")) {
             if let Some(w) = Writer::new(b.clone()) {
                 let order = br3write::blocks_in_order(&w);
-                let at = |b: u32| if Some(b) == clip.first { 0 } else { order.iter().position(|o| *o == b).map_or(usize::MAX, |k| k + 1) };
-                units[clip.groups.len()..].sort_by_key(|u| at(u.0));
+                // A member of a group stands for that: brycetitleart opens with its Group 1 selected,
+                // which is pasted before the rest (real/hi8).
+                let first = clip.first.map(|b| {
+                    let (mut p, mut n) = (br3write::ptr_of(&w, b), 0);
+                    while let Some(q) = p.filter(|_| n < 64) {
+                        if let Some(u) = units.iter().find(|u| br3write::ptr_of(&w, u.0) == Some(q)) {
+                            return u.0;
+                        }
+                        (p, n) = (br3write::parent_of(&w, q), n + 1);
+                    }
+                    b
+                });
+                let at = |b: u32| if Some(b) == first { 0 } else { order.iter().position(|o| *o == b).map_or(usize::MAX, |k| k + 1) };
+                units[ng..].sort_by_key(|u| at(u.0));
+                if !reborn_core::envflag::flag("REBORN_COPY_GROUPSFIRST") {
+                    turn.sort_by_key(|&u| at(units[u].0));
+                }
             }
         }
-        let made = if units.is_empty() { None } else { self.adopt(from.as_ref(), &units, None) };
+        let made = if units.is_empty() { None } else { self.adopt(from.as_ref(), &turn.iter().map(|&u| units[u].clone()).collect::<Vec<_>>(), None) };
         // Which copy is whose: one with a unit of its own is that unit's first, one in a group is in
         // the group's; the rest came along with what they hang on.
-        let pairs: Vec<Vec<(u32, u32)>> = made.as_ref().map(|m| m.1.clone()).unwrap_or_default();
+        let mut pairs: Vec<Vec<(u32, u32)>> = vec![Vec::new(); if made.is_some() { units.len() } else { 0 }];
+        for (p, &u) in made.iter().flat_map(|m| &m.1).zip(&turn) {
+            pairs[u] = p.clone();
+        }
         let new_block = |b: u32| -> Option<u32> {
-            match units.iter().skip(clip.groups.len()).position(|u| u.0 == b) {
-                Some(u) => pairs.get(u + clip.groups.len())?.first().map(|p| p.1),
-                None => pairs.iter().take(clip.groups.len()).flatten().find(|p| p.0 == b).map(|p| p.1),
+            match units.iter().skip(ng).position(|u| u.0 == b) {
+                Some(u) => pairs.get(u + ng)?.first().map(|p| p.1),
+                None => pairs.iter().take(if under.contains(&b) { pairs.len() } else { ng }).flatten().find(|p| p.0 == b).map(|p| p.1),
             }
         };
         // Copies get a key in every track when they are first moved (`ObjKeys::key_all`).
@@ -826,23 +1010,30 @@ impl App {
                 self.obj_la.entry(i).or_insert_with(|| tabs::LinkAnim::from_file(&Default::default())).parent = reborn_core::links::Link::Obj(p);
             }
         }
-        // What hangs on them in the file was copied along with them.
-        if let (Some(imp), true) = (&imp, same) {
-            let taken: HashSet<u32> = clip.items.iter().filter_map(|l| l.block).collect();
+        // What hangs on them in the file was copied along with them, also when it is gone from the
+        // document since (cut with them) or was never in this one.
+        if let Some(imp) = &imp {
+            // A copy just made of one is selected when what it hangs on is copied after it: both balls
+            // on bouncingbal's copied path keep the mark (real/hz2).
+            let own = clip.items.iter().filter_map(|l| l.block);
+            let taken: HashSet<u32> = own.clone().chain(own.filter_map(&new_block)).collect();
             let rest: Vec<(u32, u32)> = pairs.iter().flatten().filter(|p| !used.contains(&p.1)).copied().collect();
             for (k, s) in imp.sources.iter().enumerate().filter(|(k, _)| !imp.scene.light_volumes.contains(k)) {
                 let Some((b, new)) = s.as_ref().and_then(|s| rest.iter().find(|p| p.1 == s.block)) else { continue };
                 let of = imp.sources.iter().position(|s| s.as_ref().is_some_and(|s| s.block == *b));
-                let Some(j) = of.and_then(|o| self.links.iter().position(|l| *l == Some(o))) else {
-                    // Deleted here since.
+                let here = of.filter(|_| same).and_then(|o| self.links.iter().position(|l| *l == Some(o)));
+                let kept = clip.below.iter().find(|l| l.block == Some(*b));
+                let l = match here {
+                    Some(j) if self.moved_link(j) => None,
+                    Some(j) => self.lift(j),
+                    None => kept.cloned(),
+                };
+                let Some(mut l) = l else {
                     self.deleted.push(*new);
                     continue;
                 };
-                if self.moved_link(j) {
-                    self.deleted.push(*new);
-                    continue;
-                }
-                let (Some(l), Some(sc)) = (self.lift(j), self.scene_data.as_mut()) else { continue };
+                l.la = l.la.filter(|_| same);
+                let Some(sc) = self.scene_data.as_mut() else { continue };
                 let i = sc.objects.len();
                 sc.push_object(l.object);
                 sc.origin_lines.extend(l.origin.map(|p| (i, p)));
@@ -860,14 +1051,28 @@ impl App {
                     self.terrain_edited.insert(k);
                 }
                 if let Some(mut la) = l.la {
-                    let p = imp.links.get(k).and_then(|f| if let reborn_core::links::Link::Obj(q) = f.parent { self.links.iter().position(|x| *x == Some(q)) } else { None });
-                    if let Some(p) = p {
-                        la.parent = reborn_core::links::Link::Obj(p);
+                    let f = imp.links.get(k).map_or(reborn_core::links::Link::None, |f| f.parent);
+                    if let reborn_core::links::Link::Obj(q) = f {
+                        if let Some(p) = self.links.iter().position(|x| *x == Some(q)) {
+                            la.parent = reborn_core::links::Link::Obj(p);
+                        }
+                    }
+                    // A member of the copied group is in the copy (it went back into the first one:
+                    // calypso's Sphere 6, all duplicated). REBORN_COPY_OLDGROUP: so, as before.
+                    if matches!(f, reborn_core::links::Link::File(_)) && !reborn_core::envflag::flag("REBORN_COPY_OLDGROUP") {
+                        la.parent = f;
                     }
                     self.obj_la.insert(i, la);
                 }
-                // Selected when what it was copied from was (real/du4: Select All, Duplicate).
-                if taken.contains(b) { &mut picked } else { &mut along }.push(i);
+                // It is not selected, even when what it was copied from was: only the copies made for
+                // the selection themselves are (0x5d0448). Real duck, all copied and nudged right
+                // twice: the Sphere 1 on Mesh 3 went one unit with it, not two, and the next
+                // Replicate makes no copy of its own of it (real/rp4). REBORN_COPY_CHILDSEL: selected.
+                // Its record keeps the mark (`wire_drawn`). REBORN_COPY_NOMARK: not, as before.
+                if (taken.contains(b) || of.is_some_and(|o| self.marked.contains(&o))) && !reborn_core::envflag::flag("REBORN_COPY_NOMARK") {
+                    self.marked.insert(k);
+                }
+                if taken.contains(b) && reborn_core::envflag::flag("REBORN_COPY_CHILDSEL") { &mut picked } else { &mut along }.push(i);
             }
         }
         let (mut lit, mut glows) = (Vec::new(), Vec::new());
@@ -901,12 +1106,18 @@ impl App {
             self.push_glow(k, o.clone(), own);
         }
         // Lights that hang on them in the file, too.
-        if let (Some(imp), true) = (&imp, same) {
+        if let Some(imp) = &imp {
+            let taken: HashSet<u32> = clip.lights.iter().filter_map(|l| l.block).collect();
             for &(b, new) in pairs.iter().flatten().filter(|p| !used.contains(&p.1)) {
                 if !imp.light_blocks.contains(&new) {
                     continue;
                 }
-                let Some(l) = self.light_file.iter().position(|f| *f == Some(b)).and_then(|j| self.lift_light(j)) else {
+                if !clip.once && (taken.contains(&b) || self.marked_lights.contains(&b)) && !reborn_core::envflag::flag("REBORN_COPY_NOMARK") {
+                    self.marked_lights.insert(new);
+                }
+                let here = self.light_file.iter().position(|f| *f == Some(b)).filter(|_| same).and_then(|j| self.lift_light(j));
+                let kept = || clip.below_lights.iter().find(|l| l.block == Some(b));
+                let Some(l) = here.or_else(|| kept().map(|l| LiftedLight { light: l.light.clone(), block: l.block, glow: l.glow.clone(), la: l.la.clone().filter(|_| same) })) else {
                     self.deleted.push(new);
                     continue;
                 };
@@ -933,7 +1144,40 @@ impl App {
             let all: Vec<usize> = objs.iter().chain(&along).chain(&picked).chain(&glows).copied().collect();
             self.settle(imp, &all);
         }
+        // The links of what came with something are to the things pasted now. All that was selected is
+        // again, so a move adds up along the chains (real/hi2, hi3), unlike a duplicate's.
+        for (l, &i) in clip.items.iter().zip(&objs) {
+            use reborn_core::links::Link;
+            if !l.block.is_some_and(|b| under.contains(&b)) {
+                continue;
+            }
+            let Some(k) = self.links.get(i).copied().flatten() else { continue };
+            let p = match self.file_links.get(k).map_or(Link::None, |f| f.parent) {
+                Link::Obj(q) => self.links.iter().position(|x| *x == Some(q)).map_or(Link::None, Link::Obj),
+                p => p,
+            };
+            if let Some(la) = self.obj_la.get_mut(&i) {
+                la.parent = p;
+            }
+        }
         objs.extend(picked);
+        // So do groups that came along (Group 6 on calypso's Sphere 8, real/hy1).
+        if !clip.once && !reborn_core::envflag::flag("REBORN_COPY_NOMARK") {
+            let tops: Vec<u32> = units[..ng].iter().zip(&pairs).filter_map(|(_, p)| p.first()).map(|p| p.1).collect();
+            let old = |b: u32| clip.groups.iter().any(|g| g.0 == b) || self.group_blocks.iter().any(|(g, x)| *x == b && self.marked_groups.contains(g));
+            let new: Vec<u32> = pairs.iter().flatten().filter(|p| !tops.contains(&p.1) && old(p.0)).map(|p| p.1).collect();
+            let ptrs: Vec<u32> = self.group_blocks.iter().filter(|(_, b)| new.contains(b)).map(|(g, _)| *g).collect();
+            self.marked_groups.extend(ptrs);
+            // What is in such a group has no mark of its own, as a selected group's members have none:
+            // calypso's dishes keep their 32 wire steps, everything duplicated (real/hk6 s4; the bit
+            // is clear in real/hy1's file). REBORN_COPY_MARKMEMBERS: marked too, as before.
+            if !reborn_core::envflag::flag("REBORN_COPY_MARKMEMBERS") {
+                let on = |c: &Vec<u32>| c.iter().any(|g| self.marked_groups.contains(g));
+                let inside: Vec<usize> = self.links.iter().zip(&self.file_chains).filter(|(_, c)| on(c)).filter_map(|(l, _)| *l).collect();
+                self.marked.retain(|k| !inside.contains(k));
+                self.marked_lights.retain(|b| !self.light_chains.get(b).is_some_and(on));
+            }
+        }
         // Paths with a record come before the merged ones.
         let mut paths = Vec::new();
         for ((p, merged), n) in clip.paths.iter().zip(path_names) {
@@ -960,11 +1204,19 @@ impl App {
     /// Copy the records `units` (block, new name) into the open file: the file as it is then, and
     /// for each which block became which, itself first.
     fn adopt(&mut self, from: Option<&Writer>, units: &[(u32, Option<String>)], range: Option<(u32, u32)>) -> Option<(Import, Vec<Vec<(u32, u32)>>)> {
-        let mut w = Writer::new(self.source.as_ref()?.0.clone())?;
+        let mut w = self.writer()?;
         let mut pairs = Vec::new();
         for (b, n) in units {
             match br3write::copy_from(&mut w, from, *b, n.as_deref(), range) {
-                Some(p) => pairs.push(p),
+                Some(p) => {
+                    // Copied by itself, a member that was a thing of its own is an ordinary one: the
+                    // box of wetdune2's group takes the copy of its sphere in (real/vi2 s4). In a
+                    // copied group it stays one (real/vi3).
+                    if let Some(new) = p.first() {
+                        br3write::clear_own_way(&mut w, new.1);
+                    }
+                    pairs.push(p);
+                }
                 None => {
                     eprintln!("bryce-reborn: record {b} could not be copied");
                     pairs.push(Vec::new());
@@ -1031,13 +1283,25 @@ impl App {
             };
             groups.extend(self.file_chains[i].iter().filter(|g| imp.group_names.contains_key(g)));
         }
+        // Groups with nothing but lights in them have boxes too.
+        if !reborn_core::envflag::flag("REBORN_LIGHTGROUP_LOOSE") {
+            let here = self.light_file.iter().flatten().filter_map(|b| imp.light_chains.get(b)).flatten();
+            let missing: Vec<u32> = here.filter(|g| imp.group_names.contains_key(g) && !self.ungrouped.contains(g) && !self.box_chains.iter().any(|c| c.last() == Some(g))).copied().collect();
+            groups.extend(missing);
+        }
+        // The boxes stand where the document's time has them, like the things in them: syncrovelo's
+        // turning group duplicated at 13 s has its copy's box on its own (real/is9 s12).
+        // REBORN_COPYBOX_RECORD: as the records have them, as before.
+        let posed = self.source.as_ref().filter(|_| self.timed && !groups.is_empty() && !reborn_core::envflag::flag("REBORN_COPYBOX_RECORD"));
+        let posed = posed.and_then(|(b, _)| self.import_here(b.clone()).ok()).filter(|h| h.box_chains == imp.box_chains && h.scene.wire_only.len() == imp.scene.wire_only.len());
+        let stand = posed.as_ref().map_or(&imp.scene.wire_only, |h| &h.scene.wire_only);
         let Some(sc) = self.scene_data.as_mut() else { return };
         let was = sc.objects.len() + sc.wire_only.len();
         let ordered = sc.wire_order.len() == was;
         let from = imp.scene.wire_only.len().saturating_sub(imp.scene.group_boxes);
         let mut boxes: HashMap<usize, usize> = HashMap::new();
         for (j, c) in imp.box_chains.iter().enumerate().filter(|(_, c)| c.last().is_some_and(|g| groups.contains(g))) {
-            let Some(b) = imp.scene.wire_only.get(from + j) else { continue };
+            let Some(b) = stand.get(from + j) else { continue };
             boxes.insert(imp.scene.objects.len() + from + j, sc.objects.len() + sc.wire_only.len());
             sc.wire_only.push(b.clone());
             sc.group_ticks.resize(sc.group_boxes, false);
@@ -1179,6 +1443,23 @@ impl App {
             let Some(k) = to.get(&b).and_then(|b| imp.sources.iter().position(|s| s.as_ref().is_some_and(|s| s.block == *b))) else { return false };
             self.links[i] = Some(k);
             had.push(i);
+            // A cube, pyramid or torus made here has other units than its record, the placement
+            // making up for it. From now on it has its record's, or Save would write this
+            // placement for that shape: a cube half as large, a torus four times.
+            if let (Some(o), Some(src)) = (self.scene_data.as_mut().and_then(|s| s.objects.get_mut(i)), imp.scene.objects.get(k)) {
+                use reborn_core::scene::Shape;
+                let kind = |s: &Shape| match s {
+                    Shape::Cube { .. } => 1,
+                    Shape::Torus { .. } => 2,
+                    Shape::Mesh(m) if m.primitive == Some("C3dPyramid") => 3,
+                    _ => 0,
+                };
+                let ((a, b), (c, d)) = (Self::world_box(o), Self::world_box(src));
+                let near = 1e-3 * (b - a).length().max(1e-6);
+                if kind(&o.shape) != 0 && kind(&o.shape) == kind(&src.shape) && a.distance(c) < near && b.distance(d) < near {
+                    (o.shape, o.xform) = (src.shape.clone(), src.xform);
+                }
+            }
         }
         let glows: Vec<Option<usize>> = (0..self.light_file.len().max(lights.len())).map(|k| self.light_volume(k)).collect();
         for &(k, b) in lights.iter().filter(|a| new || lit.contains(&a.0)) {
@@ -1199,12 +1480,16 @@ impl App {
     pub fn commit_objects(&mut self, who: &[usize]) {
         self.read_file_pose();
         let (Some(sc), Some(pose)) = (&self.scene_data, &self.file_pose) else { return };
-        let Some(mut w) = self.source.as_ref().and_then(|(b, _)| Writer::new(b.clone())) else { return };
+        let Some(mut w) = self.writer() else { return };
         let mut done: Vec<(usize, u32)> = Vec::new();
         for &i in who {
             let Some(k) = self.links.get(i).copied().flatten() else { continue };
             let (Some(x), Some(f)) = (sc.objects.get(i).and_then(|o| o.xform), pose.1.get(k).copied().flatten()) else { continue };
             let Some(b) = self.source.as_ref().and_then(|s| s.1.get(k)?.as_ref()).map(|s| s.block) else { continue };
+            // Woken, it stands where its tracks have it, which is no change made here (`set_time`):
+            // torusballet's Torus 2 got a second key at 10.04 s with Group, the original's has three
+            // (real/gq1). REBORN_KEYS_FROMRECORD: against the record, as before.
+            let f = if self.awake && !reborn_core::envflag::flag("REBORN_KEYS_FROMRECORD") { sc.track_pose(i, &f).unwrap_or(f) } else { f };
             let m = x.to_local.inverse() * f.to_local;
             let m = if m.abs_diff_eq(Mat3::IDENTITY, 1e-5) { Mat3::IDENTITY } else { m };
             let v = x.origin - m * f.origin;
@@ -1243,7 +1528,7 @@ impl App {
         let t = self.time;
         let group = self.group_of(i);
         let Some(info) = self.links.get(i).copied().flatten().and_then(|k| self.source.as_ref()?.1.get(k)?.clone()) else { return false };
-        let Some(mut w) = self.source.as_ref().and_then(|(b, _)| Writer::new(b.clone())) else { return false };
+        let Some(mut w) = self.writer() else { return false };
         let Some(mut ks) = self.keys.get(&i).cloned().or_else(|| reborn_core::objkeys::ObjKeys::from_file(&w, &info)) else { return false };
         if !ks.shift_origin(t, o, p, group) || !ks.write(&mut w, info.block, None) {
             return false;
@@ -1270,7 +1555,7 @@ impl App {
         if off() {
             return;
         }
-        let Some(mut w) = self.source.as_ref().and_then(|(b, _)| Writer::new(b.clone())) else { return };
+        let Some(mut w) = self.writer() else { return };
         let mut done = Vec::new();
         for &(i, d) in by {
             let group = self.group_of(i);
@@ -1301,7 +1586,7 @@ impl App {
         if off() || reborn_core::envflag::flag("REBORN_MREP_LIGHTTRAIL") {
             return;
         }
-        let Some(mut w) = self.source.as_ref().and_then(|(b, _)| Writer::new(b.clone())) else { return };
+        let Some(mut w) = self.writer() else { return };
         let done: Vec<(usize, Vec3)> = by
             .iter()
             .copied()
@@ -1325,7 +1610,7 @@ impl App {
         if off() || !self.auto_key {
             return;
         }
-        let Some(w) = self.source.as_ref().and_then(|(b, _)| Writer::new(b.clone())) else { return };
+        let Some(w) = self.writer() else { return };
         for &i in who {
             let Some(x) = self.scene_data.as_ref().and_then(|s| s.objects.get(i)?.xform) else { continue };
             let group = self.group_of(i);
@@ -1345,7 +1630,8 @@ impl App {
     /// is then selected instead of it (real/mk8: "Path 1", the skull no longer selected, no status
     /// text). False when no path was made.
     pub fn new_paths(&mut self) -> bool {
-        if off() || self.source.is_none() {
+        let none = self.sel_all().is_empty();
+        if off() || self.source.is_none() && !(none && self.give_records(&[], &[])) {
             return false;
         }
         // Of several objects only the first makes one: real duck, Select All, Create Path: one path,
@@ -1354,9 +1640,13 @@ impl App {
         if !reborn_core::envflag::flag("REBORN_PATH_EACH") {
             who.truncate(1);
         }
-        let Some(mut w) = self.source.as_ref().and_then(|(b, _)| Writer::new(b.clone())) else { return false };
+        let Some(mut w) = self.writer() else { return false };
         let library = br3write::library(&self.bryce);
         let mut made = Vec::new();
+        if none {
+            let name = self.new_name("Path");
+            made.extend(br3write::new_default_path(&mut w, Some(&library), &name));
+        }
         for i in who {
             let file = || {
                 let (b, s) = self.source.as_ref()?;
@@ -1391,11 +1681,11 @@ impl App {
     }
 
     /// Groups ungrouped here leave the file's lists now, their members where they stood.
-    fn commit_ungrouped(&mut self) {
+    pub fn commit_ungrouped(&mut self) {
         if self.ungrouped.is_empty() {
             return;
         }
-        let Some(mut w) = self.source.as_ref().and_then(|(b, _)| Writer::new(b.clone())) else { return };
+        let Some(mut w) = self.writer() else { return };
         let gone = std::mem::take(&mut self.ungrouped);
         for &g in &gone {
             br3write::ungroup_in_place(&mut w, g);
@@ -1405,7 +1695,14 @@ impl App {
                 la.parent = reborn_core::links::Link::None;
             }
         }
-        self.rebase_source(w.serialize());
+        // The group is not counted any more: duck grouped, ungrouped and all of it deleted leaves
+        // "1 objects", the camera (real/un4 s13). REBORN_UNGROUP_COUNT: it still is, as before.
+        let was = self.file_info;
+        if self.rebase_source(w.serialize()).is_some() && !reborn_core::envflag::flag("REBORN_UNGROUP_COUNT") {
+            if let Some((n, p)) = &mut self.info_base {
+                (*n, *p) = (*n + self.file_info.0 - was.0, *p + self.file_info.1 - was.1);
+            }
+        }
     }
 
     /// Group the objects `sel`, with the lights and paths selected, as a record of the file: the
@@ -1427,11 +1724,14 @@ impl App {
         if !self.give_records(&sel, &lit) {
             return false;
         }
+        self.commit_roles();
         let tops = self.selected_file_groups();
         let own: Vec<usize> = sel.iter().copied().filter(|&i| !self.file_chains.get(i).and_then(|c| c.first()).is_some_and(|g| tops.contains(g))).collect();
         self.commit_objects(&own);
         let block = |s: &Self, i: usize| s.source.as_ref()?.1.get(s.links.get(i).copied().flatten()?)?.as_ref().map(|s| s.block);
-        let Some(mut w) = self.source.as_ref().and_then(|(b, _)| Writer::new(b.clone())) else { return false };
+        // The records as they are at this time: a member that hung on another comes out of its frame
+        // there (real/gq1: Torus 2's keys go by Torus 1's turn at 10.04 s, not its record's).
+        let Some(mut w) = self.source.as_ref().and_then(|(b, _)| Writer::new(self.records_now(b))) else { return false };
         let mut blocks: Vec<u32> = tops.iter().filter_map(|&g| br3write::block_of(&w, g)).collect();
         for &i in &own {
             let Some(b) = block(self, i) else { return false };
@@ -1445,6 +1745,17 @@ impl App {
         let order = br3write::blocks_in_order(&w);
         blocks.sort_by_key(|b| order.iter().position(|o| o == b));
         blocks.dedup();
+        // What was selected first is the group's first: bouncingbal's ball and torusballet's Torus 2,
+        // selected as the scenes open, stand before the plane (real/gq5, gq1).
+        // REBORN_GROUP_DOCORDER: all in the document's order, as before.
+        let lead = self.first_selected().filter(|_| !reborn_core::envflag::flag("REBORN_GROUP_DOCORDER")).and_then(|l| match l {
+            Link::Obj(i) => block(self, i),
+            Link::Light(k) => self.light_file.get(k).copied().flatten(),
+            _ => None,
+        });
+        if let Some(k) = lead.and_then(|b| blocks.iter().position(|x| *x == b)) {
+            blocks[..=k].rotate_right(1);
+        }
         if blocks.len() < 2 {
             return false;
         }
@@ -1470,13 +1781,37 @@ impl App {
             let p = reborn_core::wire::Projector::new(&sc.camera, 640, 480);
             cube(Mat3::from_cols(p.right, p.up, p.fwd), p.pos)
         });
-        let boxes = sel.iter().chain(&hung).filter_map(|&i| sc.objects.get(i)).map(|o| Self::world_box_of(o, true)).chain(camera);
+        // A plane by the corners it is drawn with, as in the group's box (`nested_box`): torusballet's
+        // group stands at (0, 4.7056, 0) (real/gq1), its ground reaching past the tori on every side.
+        // REBORN_GROUP_CENTRE_PLANE1: half a unit each way, as before.
+        let wide = |o: &reborn_core::scene::Object| match (&o.shape, &o.xform) {
+            (reborn_core::scene::Shape::Plane { y }, Some(x)) if !reborn_core::envflag::flag("REBORN_GROUP_CENTRE_PLANE1") => {
+                let m = x.to_local.inverse();
+                corners(std::array::from_fn(|c| m * Vec3::new(if c & 1 == 0 { -5.0 } else { 5.0 }, *y, if c & 2 == 0 { -5.0 } else { 5.0 }) + x.origin))
+            }
+            _ => Self::world_box_of(o, true),
+        };
+        let boxes = sel.iter().chain(&hung).filter_map(|&i| sc.objects.get(i)).map(wide).chain(camera);
         let more = lit.iter().chain(&shone).filter_map(|&k| sc.lights.get(k)).map(light);
         let lines = paths.iter().filter_map(|&k| reborn_core::wire::path_box(&self.path_lines[k])).map(corners);
         let centre = boxes.chain(more).chain(lines).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))).map(|(a, b)| ((a + b) * 0.5).as_dvec3().to_array());
         let library = br3write::library(&self.bryce);
         let name = self.new_name("Group");
+        // What rode a path stays where it stands here, in its record alone (real/gq5: no key made).
+        let rode: Vec<(u32, Mat3, Vec3)> = own
+            .iter()
+            .filter_map(|&i| {
+                let p = br3write::ptr_of(&w, block(self, i)?)?;
+                let q = br3write::parent_of(&w, p)?;
+                let on = w.instances().get("C3dPath")?.iter().any(|g| g.ptr == q);
+                let x = self.own_frame(i, &self.places())?;
+                (on && !reborn_core::envflag::flag("REBORN_PATHT_STAYS")).then_some((p, x.0, x.1))
+            })
+            .collect();
         let Some(gib) = br3write::make_group(&mut w, Some(&library), &name, &blocks, centre) else { return false };
+        for (p, m, t) in rode {
+            br3write::stand_own(&mut w, p, (m.as_dmat3(), t.as_dvec3()));
+        }
         let Some(g) = br3write::ptr_of(&w, gib) else { return false };
         let was = self.file_info;
         let frames: Vec<(usize, Option<(Mat3, Vec3)>)> = own.iter().filter(|i| self.keys.contains_key(i)).map(|&i| (i, self.group_of(i))).collect();
@@ -1516,8 +1851,12 @@ impl App {
         for (i, f) in frames {
             self.keys_relink(i, f);
         }
-        // The boxes: those of the groups that went in, and its own.
+        // The boxes: those of the groups that went in, and its own, round its things where they
+        // stand at this time (animatetutorcompleted's at 0.9 s had the ball where it was opened).
         let from = imp.scene.wire_only.len().saturating_sub(imp.scene.group_boxes);
+        let here = self.source.as_ref().filter(|_| self.timed).and_then(|s| self.import_here(s.0.clone()).ok());
+        let here = here.filter(|h| h.box_chains == imp.box_chains && h.scene.wire_only.len() == imp.scene.wire_only.len());
+        let boxes = here.as_ref().map_or(&imp.scene.wire_only, |h| &h.scene.wire_only);
         for k in 0..self.box_chains.len().min(self.box_groups.len()) {
             if let Some(c) = imp.box_chains.iter().find(|c| c.last() == self.box_chains[k].last() && c.first() == Some(&g)) {
                 self.box_chains[k] = c.clone();
@@ -1526,7 +1865,7 @@ impl App {
         }
         let Some(sc) = self.scene_data.as_mut() else { return true };
         let ordered = sc.wire_order.len() == sc.objects.len() + sc.wire_only.len();
-        if let Some((j, b)) = imp.box_chains.iter().position(|c| c.last() == Some(&g)).and_then(|j| Some((j, imp.scene.wire_only.get(from + j)?.clone()))) {
+        if let Some((j, b)) = imp.box_chains.iter().position(|c| c.last() == Some(&g)).and_then(|j| Some((j, boxes.get(from + j)?.clone()))) {
             sc.group_ticks.resize(sc.group_boxes, false);
             sc.group_ticks.push(imp.scene.group_ticks.get(j).copied().unwrap_or(false));
             sc.wire_only.push(b);

@@ -91,7 +91,11 @@ pub struct Form {
     pub sizes: Vec<(usize, usize)>,
     /// The row whose frame number was typed last, and the time it made.
     pub numbered: Option<(String, [f32; 4])>,
+    /// Render to Disk: the aspect ratio its sizes keep.
+    pub disk: Option<[f32; 2]>,
     rate: (Option<String>, f64),
+    /// Edit Mesh or Edit Torus: its controls.
+    pub shape: Option<crate::shapeed::ShapeEd>,
 }
 
 /// A time as the setup dialogs show it: hours, minutes, seconds, frames, and the whole number of
@@ -253,11 +257,13 @@ impl Form {
             editing: None,
             kept: Default::default(),
             sizes: Vec::new(),
+            disk: None,
             marking: false,
             last_press: None,
             ties: Vec::new(),
             numbered: None,
             rate: (None, 15.0),
+            shape: None,
             text_left: Vec::new(),
             faint: Vec::new(),
             styled: Vec::new(),
@@ -412,11 +418,7 @@ impl Form {
         }
     }
 
-    pub fn draw(&self, px: &mut [[u8; 4]], w: usize, h: usize, ox: i32, oy: i32, text: &dyn Fn(&mut [[u8; 4]], i32, i32, &str, [u8; 4])) {
-        self.draw_with(px, w, h, ox, oy, text, None);
-    }
-
-    /// As `draw`; with `ft` (outline-font text: rect, string, font, size, argb, flags) the fields
+    /// With `ft` (outline-font text: rect, string, font, size, argb, flags) the fields
     /// and checks take the original's look: the background art already holds the white field
     /// boxes and grey radio balls, so values are drawn into them in helvetica 8, centred, black
     /// (real Animation Setup capture: digits 6 px tall from the box top + 1), "text mode" in its
@@ -497,6 +499,9 @@ impl Form {
                     px[y as usize * w + x as usize] = *c;
                 }
             }
+        }
+        if let Some(s) = &self.shape {
+            s.draw(px, w, h, ox, oy, ft);
         }
         for (n, i) in &self.pictures {
             if let Some(r) = self.rect(n) {
@@ -805,6 +810,9 @@ impl Form {
         if let Some((t, _)) = self.kept.get(&i).filter(|(_, w)| w == v) {
             return t.clone();
         }
+        if self.disk.is_some() {
+            return crate::numbox::written(*v as f64);
+        }
         if v.fract() == 0.0 { whole(n, *v) } else { format!("{v:.2}") }
     }
 
@@ -924,7 +932,35 @@ impl Form {
         LabResult::Redraw
     }
 
+    /// The pointer moved over Edit Mesh or Edit Torus.
+    pub fn shape_motion(&mut self, x: i32, y: i32) -> bool {
+        let Some(s) = &mut self.shape else { return false };
+        if s.motion(x, y) == crate::shapeed::Ask::Nothing {
+            return false;
+        }
+        if let Some(t) = s.tube() {
+            self.editing = None;
+            self.kept.clear();
+            self.set("text radius", t as f32);
+        }
+        true
+    }
+
+    /// Edit Torus's number as it is typed is the tube's radius, 1 .. 512 (0x4abf24).
+    fn typed_radius(&mut self) {
+        let (Some(s), Some((_, b))) = (&mut self.shape, &mut self.editing) else { return };
+        s.set_tube(b.number(), true);
+        if let Some(t) = s.tube().filter(|t| *t != b.number()) {
+            // Selected, so that the next digit replaces it (real/to2 s17, s18).
+            b.put(&numbox::written(t));
+            b.select_all();
+        }
+    }
+
     pub fn release(&mut self) {
+        if let Some(s) = &mut self.shape {
+            s.release();
+        }
         self.marking = false;
     }
 
@@ -963,6 +999,9 @@ impl Form {
                     return;
                 }
                 // Document Setup's was counted as it was typed (`resize`).
+                if self.disk.is_some() {
+                    return;
+                }
                 if !t.text().trim().is_empty() && self.sizes.is_empty() {
                     self.fields[k].1 = t.number() as f32;
                 }
@@ -992,12 +1031,24 @@ impl Form {
             let p = self.place(*k).r;
             inside(Some((p[0], p[1], p[2], p[3])))
         });
+        let was = self.editing.clone();
         self.commit();
         if inside(self.rect(&self.ok)) {
             return LabResult::Ok;
         }
         if inside(self.rect(&self.cancel)) {
             return LabResult::Cancel;
+        }
+        if let Some(s) = &mut self.shape {
+            use crate::shapeed::Ask;
+            match s.press(x, y) {
+                Ask::Nothing => {}
+                Ask::Redraw => return LabResult::Redraw,
+                Ask::Smooth(a) => {
+                    self.fired = Some(a.map_or("unsmooth".into(), |a| format!("smooth {a}")));
+                    return LabResult::Redraw;
+                }
+            }
         }
         if let Some(t) = &mut self.tabs {
             if t.press(&self.ui, x, y) {
@@ -1042,6 +1093,11 @@ impl Form {
                     }
                 }
                 self.set_check(&n, radio || !on);
+                // The box being typed in keeps its caret (real/rte2 s16, Render to Disk's one check).
+                // REBORN_FORM_CHECKLETGO: it lets go of it.
+                if !reborn_core::envflag::flag("REBORN_FORM_CHECKLETGO") {
+                    self.editing = was;
+                }
                 return LabResult::Redraw;
             }
         }
@@ -1110,6 +1166,68 @@ impl Form {
             }
         }
         self.list_sizes();
+    }
+
+    /// A number typed in Render to Disk (0x4ad520): the sizes in points and in inches, and the dots
+    /// per inch between them, follow one another at once, the aspect ratio kept; a number past its
+    /// limits is put right in its box and selected (real/rte2, rte3).
+    fn disk_sizes(&mut self, k: usize) {
+        let Some([ax, ay]) = self.disk else { return };
+        let Some(typed) = self.editing.as_ref().map(|e| e.1.number() as f32) else { return };
+        let whole = |v: f32, most: f32| v.trunc().clamp(1.0, most);
+        let most = if k < 2 { 65535.0 } else { 9999.0 };
+        let mut put = typed < 1.0 || typed > most;
+        let v = if put || k < 3 { whole(typed, most) } else { typed };
+        self.fields[k].1 = v;
+        if k < 2 {
+            // The other size; one past its limits is put right and this one made from it.
+            let (own, other) = if k == 0 { (ax, ay) } else { (ay, ax) };
+            let n = (other / own * v).trunc();
+            self.fields[1 - k].1 = whole(n, 65535.0);
+            if !(1.0..=65535.0).contains(&n) {
+                let back = (own / other * self.fields[1 - k].1).trunc();
+                self.fields[k].1 = back;
+                put |= back > own;
+            }
+        } else if k > 2 {
+            self.fields[7 - k].1 = if k == 3 { ay / ax * v } else { ax / ay * v };
+        }
+        let dpi = self.fields[2].1;
+        for i in 0..2 {
+            if k < 3 {
+                self.fields[3 + i].1 = self.fields[i].1 / dpi;
+            } else {
+                self.fields[i].1 = whole(self.fields[3 + i].1 * dpi, 65535.0);
+            }
+        }
+        if put {
+            let s = self.shown(k);
+            if let Some((_, b)) = &mut self.editing {
+                b.put(&s);
+                b.select_all();
+            }
+        }
+        self.disk_text();
+    }
+
+    /// The two lines under them (0x4aead0).
+    pub fn disk_text(&mut self) {
+        let Some([ax, ay]) = self.disk else { return };
+        let n = self.fields[0].1 as f64 * self.fields[1].1 as f64 * 4.0;
+        let size = if n > 1e9 {
+            format!("{:.2} Gigabytes", n * 1e-9)
+        } else if n > 1e6 {
+            format!("{:.2} Megabytes", n * 1e-6)
+        } else if n > 10000.0 {
+            format!("{} Kilobytes", (n * 0.001) as u64)
+        } else {
+            format!("{n} Bytes")
+        };
+        let ratio = if (ay - ay.trunc()).abs() > 0.001 { format!("{}:", ax as i64) } else { format!("{}:{}", ax as i64, ay as i64) };
+        for (e, s) in [("info text 1", format!("Aspect ratio constrained at {ratio}")), ("info text 2", format!("Estimated size on disk:  {size}"))] {
+            self.labels.retain(|l| l.0 != e);
+            self.labels.push((e.into(), s));
+        }
     }
 
     /// The list of render sizes for the document's size, 1 : 1.00 chosen; one more than 4000 wide
@@ -1184,7 +1302,10 @@ impl Form {
             Did::Nothing => LabResult::None,
             Did::Moved => LabResult::Redraw,
             Did::Changed => {
+                self.typed_radius();
+                let Some((k, _)) = self.editing.as_ref().map(|e| (e.0, ())) else { return LabResult::Redraw };
                 self.retie(k);
+                self.disk_sizes(k);
                 LabResult::Redraw
             }
         }

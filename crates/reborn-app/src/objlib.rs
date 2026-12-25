@@ -83,6 +83,12 @@ pub struct Preset {
     pub thumb: Image,
 }
 
+/// How the previews of the materials and the objects library were last set, kept while the program runs.
+static LOOKS: [std::sync::Mutex<Option<crate::matlab::Look>>; 2] = [const { std::sync::Mutex::new(None) }; 2];
+
+/// The menu of the objects library's preview (0xc9).
+const OBJECT_MENU: [&str; 4] = ["Normal View", "Up Close", "-", "Render With Neutral Sky"];
+
 pub struct ObjLib {
     pub kind: Kind,
     pub files: Vec<String>,
@@ -102,9 +108,28 @@ pub struct ObjLib {
     /// The tray the texture is for, and the record of the one in it (Add Preset's).
     pub tray: (usize, Vec<u8>),
     bryce: std::path::PathBuf,
+    /// The texture library's preview: what it shows, on a flat, a cube or a sphere, with its bumps
+    /// or without (its window's +0x1b0c and +0x1b08).
+    shown: Option<reborn_core::btexture::Texture>,
+    shape: usize,
+    bumps: bool,
+    /// The materials library's: how its preview shows a material, and the last one it did.
+    look: crate::matlab::Look,
+    pub own: crate::matlab::Own,
+    /// The selection, for the objects library's preview: its objects and lights.
+    pub things: (Vec<reborn_core::scene::Object>, Vec<reborn_core::scene::Light>),
+    terrain: Option<reborn_core::scene::Shape>,
+    wearing: Option<reborn_core::material::Material>,
 }
 
+/// The menu of the texture library's preview (0x4cb1d0; objmatpresets.dat's menu 0x1bc).
+pub const TEXTURE_MENU: [&str; 5] = ["Flat Preview", "Cube Preview", "Sphere Preview", "-", "Show Bump"];
+
 pub const CELLS: usize = 29;
+
+fn matlib_ball() -> bool {
+    reborn_core::envflag::flag("REBORN_MATLIB_BALL")
+}
 
 pub fn enabled() -> bool {
     !reborn_core::envflag::flag("REBORN_OBJLIB_OFF")
@@ -330,10 +355,28 @@ pub fn preset_texture(file: &str, p: &Preset) -> Option<reborn_core::btexture::T
     Some(t)
 }
 
-/// Its preview: the colours it gives, as in a tray.
+/// Its preview: the colours it gives, as in a tray. The library prepares the chosen texture with its
+/// bumps off (0x4c27de..0x4c27e3 passes 0 to 0x5a5600, which then clears the three bump words at
+/// 0x5a566e), so the turbulence of the whole texture runs the plain way (word 0x420 is their sum).
+/// REBORN_LIBBUMP keeps them.
 pub fn texture_preview(t: &reborn_core::btexture::Texture) -> Option<Image> {
-    let [px, ..] = reborn_core::labthumbs::thumbnails_sized(t, reborn_core::bnoise::Perm::shared()?, 96);
+    let mut t = t.clone();
+    t.gturb_fresh &= reborn_core::envflag::flag("REBORN_LIBBUMP");
+    let [px, ..] = reborn_core::labthumbs::thumbnails_sized(&t, reborn_core::bnoise::Perm::shared()?, 96);
     Some(Image { w: 96, h: 96, px })
+}
+
+/// The same on another shape, or with its bumps.
+fn texture_preview_as(t: &reborn_core::btexture::Texture, shape: usize, bumps: bool) -> Option<Image> {
+    if shape == 0 && !bumps {
+        return texture_preview(t);
+    }
+    let mut t = t.clone();
+    if !bumps {
+        t.gturb_fresh = false;
+        t.comps.iter_mut().for_each(|c| c.bump_on = false);
+    }
+    Some(crate::dte::shaped(&t, reborn_core::bnoise::Perm::shared()?, shape, 96, 0.2))
 }
 
 /// The scene objects of preset `p` in the open category's file, and the bytes they were read from.
@@ -376,12 +419,144 @@ impl ObjLib {
     pub fn load(bryce: &std::path::Path, kind: Kind) -> Option<ObjLib> {
         let dat = std::fs::read(bryce.join("Data").join("objmatpresets.dat")).ok()?;
         let files = file_list(&dat, kind.ext());
-        let mut l = ObjLib { kind, files, cat: 0, presets: Vec::new(), top: 0, sel: None, framed: true, marks: Default::default(), current: None, worn: None, tray: (0, Vec::new()), bryce: bryce.to_path_buf() };
+        let mut l = ObjLib { kind, files, cat: 0, presets: Vec::new(), top: 0, sel: None, framed: true, marks: Default::default(), current: None, worn: None, tray: (0, Vec::new()), bryce: bryce.to_path_buf(), shown: None, shape: 0, bumps: false, look: LOOKS[(kind == Kind::Objects) as usize].lock().ok().filter(|_| !reborn_core::envflag::flag("REBORN_LIB_LOOKNEW")).and_then(|l| l.clone()).unwrap_or_else(|| crate::matlab::Look::new(3)), own: Default::default(), things: Default::default(), terrain: None, wearing: None };
         l.read_category();
         if reborn_core::envflag::flag("REBORN_OBJLIB_DEBUG") {
             eprintln!("objlib files {:?} presets {}", l.files, l.presets.len());
         }
         Some(l)
+    }
+
+    /// Show texture `t` in the preview.
+    pub fn show_texture(&mut self, t: Option<reborn_core::btexture::Texture>) -> Option<Image> {
+        self.shown = t;
+        texture_preview_as(self.shown.as_ref()?, self.shape, self.bumps)
+    }
+
+    /// The preview with material `m` on it, as its menu has it set.
+    /// REBORN_MATLIB_BALL: always the ball, and no menu, as before.
+    pub fn show_material(&mut self, m: &reborn_core::material::Material) -> Image {
+        self.wearing = Some(m.clone());
+        if matlib_ball() {
+            return material_preview(m);
+        }
+        render96(&self.look.stage(m.clone(), &self.own, &mut self.terrain))
+    }
+
+    /// What the preview has in it now: the material on its shape, or the objects (`things`) by the
+    /// camera of the lab.
+    fn staged(&mut self) -> reborn_core::scene::Scene {
+        let m = self.wearing.clone().unwrap_or_else(crate::matlab::MatLab::lab_default);
+        let mut sc = self.look.stage(m, &self.own, &mut self.terrain);
+        if self.kind == Kind::Objects {
+            sc.objects.truncate(1);
+            sc.lights.clear();
+            for o in &self.things.0 {
+                sc.push_object(o.clone());
+            }
+            sc.lights.extend(self.things.1.iter().cloned());
+        }
+        sc
+    }
+
+    /// The objects library's preview as it opens.
+    pub fn opening(&mut self) -> Option<Image> {
+        self.stage_menu().then(|| render96(&self.staged()))
+    }
+
+    fn show(&mut self, img: Option<Image>) {
+        // Also over a preset's own picture (real/om2 s8: the empty stage).
+        if self.worn.is_some() || self.kind == Kind::Objects && self.sel.is_some() {
+            self.worn = img.clone();
+        }
+        self.current = img;
+    }
+
+    /// A drag in the preview by so much, `live` while the button is down; None: back as it was.
+    pub fn turn(&mut self, by: Option<(i32, i32)>, live: bool) {
+        match by {
+            Some((dx, dy)) => crate::matlab::turn_view(&mut self.look.view, dx as f64, dy as f64),
+            None => self.look.straight(),
+        }
+        self.keep_look();
+        let sc = self.staged();
+        // The selection's things in its red (real/pd2 s30 to s34).
+        let sel: Vec<usize> = if self.kind == Kind::Objects { (1..sc.objects.len()).collect() } else { Vec::new() };
+        self.show(Some(if live { crate::matlab::stage_wire(&sc, 96, 96, false, &sel) } else { render96(&sc) }));
+    }
+
+    /// The next time it opens it shows things the same way (real/mm3 s30: the cone on its ground).
+    /// REBORN_LIB_LOOKNEW: the ball again, as before.
+    fn keep_look(&self) {
+        if let Ok(mut l) = LOOKS[(self.kind == Kind::Objects) as usize].lock() {
+            *l = Some(self.look.clone());
+        }
+    }
+
+    /// Whether a drag in the preview turns it (0x4c144a). REBORN_LIB_STILL: never, as before.
+    pub fn turns(&self) -> bool {
+        (self.kind == Kind::Materials && !matlib_ball() || self.stage_menu()) && !reborn_core::envflag::flag("REBORN_LIB_STILL")
+    }
+
+    /// Whether the objects' preview has the lab's menu and camera (menu 0xc9, 0x4c12f9; real/om2).
+    /// REBORN_OBJLIB_STILL: a picture only, as before.
+    fn stage_menu(&self) -> bool {
+        self.kind == Kind::Objects && !reborn_core::envflag::flag("REBORN_OBJLIB_STILL")
+    }
+
+    /// The preview's menu.
+    pub fn preview_items(&self) -> Vec<String> {
+        if self.kind == Kind::Objects {
+            return OBJECT_MENU.map(String::from).to_vec();
+        }
+        if self.kind == Kind::Materials { crate::matlab::PREVIEW_MENU.map(String::from).to_vec() } else { TEXTURE_MENU.map(String::from).to_vec() }
+    }
+
+    /// The ticks of the preview's menu.
+    pub fn preview_ticks(&self) -> Vec<usize> {
+        if self.kind == Kind::Materials {
+            return self.look.ticks();
+        }
+        if self.kind == Kind::Objects {
+            return self.look.neutral[0].then_some(3).into_iter().collect();
+        }
+        let mut t = vec![self.shape];
+        t.extend(self.bumps.then_some(4));
+        t
+    }
+
+    /// An item of the preview's menu.
+    pub fn preview_pick(&mut self, item: &str) {
+        if self.kind == Kind::Objects {
+            self.look.pick(item);
+            self.keep_look();
+            let sc = self.staged();
+            self.show(Some(render96(&sc)));
+            return;
+        }
+        if self.kind == Kind::Materials {
+            self.look.pick(item);
+            self.keep_look();
+            let m = self.wearing.clone().unwrap_or_else(crate::matlab::MatLab::lab_default);
+            let img = Some(self.show_material(&m));
+            if self.worn.is_some() {
+                self.worn = img.clone();
+            }
+            self.current = img;
+            return;
+        }
+        match TEXTURE_MENU.iter().position(|s| *s == item) {
+            Some(4) => self.bumps ^= true,
+            Some(k) => self.shape = k,
+            None => return,
+        }
+        let img = self.shown.as_ref().and_then(|t| texture_preview_as(t, self.shape, self.bumps));
+        if img.is_some() {
+            if self.worn.is_some() {
+                self.worn = img.clone();
+            }
+            self.current = img;
+        }
     }
 
     /// Open category `k` (the asset test walks every category).
@@ -489,6 +664,9 @@ impl ObjLib {
             }
         }
         f.actions.push("preset grid".into());
+        if (self.kind == Kind::Textures || self.stage_menu() || self.kind == Kind::Materials && !matlib_ball()) && !reborn_core::envflag::flag("REBORN_LIB_NOPREVMENU") {
+            f.actions.push("preview options".into());
+        }
         for k in self.marks.iter().filter(|&&s| self.framed && s >= self.top && s < self.top + CELLS).map(|s| s - self.top) {
             if let Some((l, t, r, b)) = f.elem_rect(&format!("grid{k}")) {
                 f.boxes.push(((l - 1, t - 1, r, b), [255, 0, 0, 255]));

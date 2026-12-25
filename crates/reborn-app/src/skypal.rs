@@ -237,7 +237,11 @@ impl App {
         }
         self.sky_state.bead = None;
         let t = self.auto_key.then_some(self.time);
-        let out = self.source.as_ref().and_then(|s| skyrec::write(s.0.clone(), &new.since(&old), t));
+        let edit = new.since(&old);
+        // The sky mode and the other ticks have no track, so choosing one makes no key and leaves
+        // the key icon alone (real/sg6 s3, s9). REBORN_SKY_MODEKEY: lit all the same, as before.
+        let keyed = !edit.sky.is_empty() || !edit.sun.is_empty() || reborn_core::envflag::flag("REBORN_SKY_MODEKEY");
+        let out = self.source.as_ref().and_then(|s| skyrec::write(s.0.clone(), &edit, t));
         let Some(imp) = out.and_then(|b| self.rebase_source(b)) else {
             eprintln!("bryce-reborn: the sky could not be changed");
             self.sky_state.pal = Some(old);
@@ -253,8 +257,13 @@ impl App {
         self.show_sky_palette();
         self.rendered = false;
         // A key was made now (real/uc2: the key icon dark after a drag on the last frame).
-        self.key_keep = self.auto_key.then_some(true);
+        self.key_keep = (self.auto_key && keyed).then_some(true);
         self.refresh();
+        // Auto Update presses "clear & render button" after every change (0x44a01c, 0x44b320).
+        // REBORN_SKY_NOAUTO: only its tick, as before.
+        if self.opts.sky_auto && !reborn_core::envflag::flag("REBORN_SKY_NOAUTO") {
+            self.command_core("rndr");
+        }
     }
 
     /// The scene's sky from the document's records.

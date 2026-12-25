@@ -7,7 +7,7 @@ fn main() {
     let cb = br3::Composite::parse(real.clone()).unwrap();
     let t = cb.anim_settings().unwrap()[2] as f64;
     println!("time {t}");
-    let ours = br3::pose_records(src.clone(), t, |_| true);
+    let ours = br3::pose_records(src.clone(), t, |_, _| true);
     if let Some(p) = a.get(3) {
         std::fs::write(p, &ours).unwrap();
     }
@@ -39,7 +39,7 @@ fn main() {
             c if c.ends_with("Light") => (644..656).step_by(4).collect(),
             _ => vec![],
         };
-        let mut show = |at: usize, f: &dyn Fn(&br3::RawObject, usize) -> Option<f64>| {
+        let show = |at: usize, f: &dyn Fn(&br3::RawObject, usize) -> Option<f64>| {
             if let (Some(p), Some(q), Some(r)) = (f(&o, at), f(&x, at), f(v, at)) {
                 let far = |a: f64, b: f64| (a - b).abs() > 1e-4 * (1.0 + a.abs()) && a.is_finite() && b.is_finite();
                 if far(q, r) || far(p, r) {

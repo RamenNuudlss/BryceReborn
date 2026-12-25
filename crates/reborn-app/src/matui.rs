@@ -63,7 +63,7 @@ impl App {
             self.put_material(i, m.mat.clone());
         }
         let made = self.give_records(who, &[]).then(|| {
-            let mut w = br3write::Writer::new(self.source.as_ref()?.0.clone())?;
+            let mut w = self.writer()?;
             let src = br3write::Writer::new(bytes.to_vec())?;
             let mut done = Vec::new();
             for &i in who {
@@ -77,6 +77,18 @@ impl App {
             Some((w, done)) => self.adopt_materials(w, done),
             None => self.put_materials(who, &m.mat, None),
         }
+    }
+
+    /// The sun as the camera sees it, when it is linked to the view.
+    pub(crate) fn view_sun(&self) -> Option<Vec3> {
+        let sc = self.scene_data.as_ref()?;
+        if sc.sky.flags & 0x200 == 0 || reborn_core::envflag::flag("REBORN_SUNLINK_WORLD") {
+            return None;
+        }
+        let f = (sc.camera.target - sc.camera.position).normalize();
+        let r = sc.camera.up.unwrap_or(Vec3::Y).cross(f).normalize();
+        let s = sc.sky.sun_dir;
+        Some(Vec3::new(s.dot(r), s.dot(f.cross(r)), s.dot(f))).filter(|v| v.is_finite())
     }
 
     /// Objects ▸ Edit Material…: open the Materials Lab on the selected object.
@@ -105,19 +117,13 @@ impl App {
         };
         let Some(mut l) = matlab::MatLab::open(&self.bryce, &mat) else { return };
         l.own_sky = Some(sc.sky.clone());
-        if sc.sky.flags & 0x200 != 0 && !reborn_core::envflag::flag("REBORN_SUNLINK_WORLD") {
-            let f = (sc.camera.target - sc.camera.position).normalize();
-            let r = sc.camera.up.unwrap_or(Vec3::Y).cross(f).normalize();
-            let s = sc.sky.sun_dir;
-            l.own_sun = Some(Vec3::new(s.dot(r), s.dot(f.cross(r)), s.dot(f))).filter(|v| v.is_finite());
-        }
+        l.own_sun = self.view_sun();
         if let Some(o) = o.filter(|_| !reborn_core::envflag::flag("REBORN_LAB_SPHEREPREVIEW")) {
             l.sel_shape = Some(o.shape.clone());
             if let Some(x) = &o.xform {
                 let w = x.to_local.inverse();
                 l.sel_size = Vec3::new(w.x_axis.length(), w.y_axis.length(), w.z_axis.length());
             }
-            l.preview_shape = 3;
             l.update_preview();
         }
         // The status line is for where the pointer is, without its moving (real/li2 s1).
@@ -125,7 +131,7 @@ impl App {
         l.motion(cx - lab_x(), cy - lab_y());
         l.at_time = self.time;
         l.key_times = on.and_then(|i| self.record_of(i)).and_then(|b| {
-            let w = br3write::Writer::new(self.source.as_ref()?.0.clone())?;
+            let w = self.writer()?;
             matsave::key_times(&w, b)
         }).unwrap_or_default();
         l.pictures = self.lab_pictures();
@@ -181,7 +187,7 @@ impl App {
             return None;
         }
         let b = self.record_of(i)?;
-        let mut w = br3write::Writer::new(self.source.as_ref()?.0.clone())?;
+        let mut w = self.writer()?;
         matsave::write(&mut w, b, steps)?;
         Some((w.serialize(), b))
     }
@@ -258,13 +264,7 @@ impl App {
             }
             Ask::Textures(k) => {
                 if let Some(Tex::Proc(t)) = self.matlab.as_ref().and_then(|l| l.tray(k).cloned()) {
-                    if let Some(mut l) = objlib::ObjLib::load(&self.bryce, objlib::Kind::Textures) {
-                        l.current = objlib::texture_preview(&t);
-                        l.tray = (k, matsave::texture_record(&Tex::Proc(t)).map_or(Vec::new(), |r| r.0));
-                        let fonts = &self.ws.fonts;
-                        self.form = l.open(&self.bryce, &|f, s, z| objlib::measure(fonts, f, s, z)).map(|f| ("texlib".to_string(), f));
-                        self.objlib = Some(l);
-                    }
+                    self.open_textures(k, &t);
                 }
             }
             Ask::Time(n) => {
@@ -294,6 +294,17 @@ impl App {
         }
         if let Some(w) = &self.window {
             w.request_redraw();
+        }
+    }
+
+    /// The texture library's window on the texture `t` of tray `k` (or of the Deep Texture Editor).
+    pub(crate) fn open_textures(&mut self, k: usize, t: &std::sync::Arc<reborn_core::btexture::Texture>) {
+        if let Some(mut l) = objlib::ObjLib::load(&self.bryce, objlib::Kind::Textures) {
+            l.current = l.show_texture(Some((**t).clone()));
+            l.tray = (k, matsave::texture_record(&Tex::Proc(t.clone())).map_or(Vec::new(), |r| r.0));
+            let fonts = &self.ws.fonts;
+            self.form = l.open(&self.bryce, &|f, s, z| objlib::measure(fonts, f, s, z)).map(|f| ("texlib".to_string(), f));
+            self.objlib = Some(l);
         }
     }
 
@@ -385,7 +396,7 @@ impl App {
         if !self.give_records(&ids, &[]) {
             return;
         }
-        let Some(mut w) = self.source.as_ref().and_then(|(b, _)| br3write::Writer::new(b.clone())) else { return };
+        let Some(mut w) = self.writer() else { return };
         let mut done = Vec::new();
         for (i, old) in was {
             let one = [Step { time: self.time, old, new: new.clone(), key: self.auto_key, all: false, drop: false, still: false }];
