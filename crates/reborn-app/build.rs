@@ -90,6 +90,7 @@ fn version(v: [u16; 4]) -> Vec<u8> {
     let texts = [
         ("FileDescription", "Bryce Reborn"),
         ("ProductName", "Bryce Reborn"),
+        ("LegalCopyright", "Copyright \u{a9} 2026 Landon Musgrave. All rights reserved."),
         ("OriginalFilename", "bryce-reborn.exe"),
         ("InternalName", "bryce-reborn"),
         ("Comments", "An unofficial fan project, not affiliated with or endorsed by Daz 3D."),

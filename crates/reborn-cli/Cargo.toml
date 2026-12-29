@@ -2,6 +2,11 @@
 name = "reborn-cli"
 version = "0.1.0"
 edition = "2024"
+description = "Renders Bryce 3D scenes from the command line"
+authors = ["Landon Musgrave"]
+repository = "https://github.com/RamenNuudlss/BryceReborn"
+license-file = "../../LICENSE"
+publish = false
 
 [dependencies]
 reborn-core = { version = "0.1.0", path = "../reborn-core" }

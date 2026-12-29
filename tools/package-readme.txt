@@ -32,5 +32,14 @@ RENDERING WITHOUT THE WINDOW
   set REBORN_BRYCE=C:\Program Files\Bryce 3D
   reborn-render.exe "scene.br3" picture.png 640 480 1
 
+LICENCE
+
+  Copyright (c) 2026 Landon Musgrave (RamenNuudlss). All rights reserved. You may use these programs
+  free of charge for any purpose, and what you make with them is yours. You may not change, copy or
+  sell them. The full text is in LICENSE.txt; the open-source libraries inside have their own, in
+  THIRD-PARTY-NOTICES.txt.
+
+News, new versions and a place to report faults: https://github.com/RamenNuudlss/BryceReborn
+
 Bryce Reborn is an unofficial fan project, not affiliated with or endorsed by Daz 3D. Bryce is a
 trademark of Daz 3D.

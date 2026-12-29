@@ -1,0 +1,38 @@
+# Builds everything and runs the tests that need none of Bryce 3D's files. The comparison with the
+# original (tools/verify.sh) needs a copy of Bryce 3D and runs on the author's computer only.
+name: Build
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release --locked --bins
+      - name: Test
+        run: cargo test --release --locked --lib --bins
+      - name: Render the built-in test scene
+        shell: bash
+        run: |
+          ./target/release/reborn-render checker checker.png 160 120 1
+          test -s checker.png

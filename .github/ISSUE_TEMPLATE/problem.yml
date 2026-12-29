@@ -1,0 +1,37 @@
+name: Something is wrong
+description: A fault, a crash, or a difference from the original Bryce 3D
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Please do not attach files from Bryce 3D itself. They belong to Daz 3D.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, step by step, and what you saw. A picture helps.
+    validations:
+      required: true
+  - type: textarea
+    id: original
+    attributes:
+      label: What does the original Bryce 3D do?
+      description: Leave this empty if you do not know.
+  - type: input
+    id: version
+    attributes:
+      label: Version of Bryce Reborn
+      placeholder: 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Your system
+      placeholder: Windows 11, 2560 x 1440
+  - type: textarea
+    id: log
+    attributes:
+      label: crash.log
+      description: If the program went down, the text of %APPDATA%\Bryce Reborn\crash.log. Take out folder names you want to keep private.
+      render: text

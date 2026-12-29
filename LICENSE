@@ -1,0 +1,36 @@
+Bryce Reborn
+Copyright (c) 2026 Landon Musgrave (RamenNuudlss). All rights reserved.
+
+This is not an open-source licence. The source code is published so that it can
+be read.
+
+You may, free of charge:
+
+  1. download the released programs and run them, for any purpose;
+  2. read the source code, and build it unmodified to run it yourself;
+  3. do whatever you like with the scenes, pictures and films you make with the
+     programs. They are yours.
+
+Without written permission from the copyright holder you may not copy, modify,
+publish, distribute, sublicense, sell or rent the programs or the source code,
+in whole or in part, or make works based on them. Rights that the law or the
+terms of the site hosting this code give you anyway, such as viewing and forking
+it on GitHub, are not affected.
+
+What is not covered:
+
+  * Libraries by others inside the programs keep their own licences: see
+    THIRD-PARTY-NOTICES.txt. tools/blast.py is based on zlib's blast.c and has
+    the notice of its author in it.
+  * Bryce, Bryce 3D and their files belong to Daz 3D. No right to them is given
+    here, and none of the original's programs, artwork, presets or scenes are
+    included. The pictures in docs/images were rendered from scenes that came
+    with Bryce 3D; those scenes belong to their makers. Bryce Reborn is an
+    unofficial fan project, not affiliated with or endorsed by Daz 3D.
+
+THE PROGRAMS AND THE SOURCE CODE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO
+EVENT SHALL THE COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT
+OF OR IN CONNECTION WITH THE PROGRAMS OR THE SOURCE CODE OR THEIR USE.

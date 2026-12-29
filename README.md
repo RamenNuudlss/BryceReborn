@@ -4,17 +4,23 @@
 
 # Bryce Reborn
 
-**A from-scratch, cross-platform reimplementation of Bryce 3D (MetaCreations, 1997), written in Rust.**
+**A from-scratch reimplementation of Bryce 3D (MetaCreations, 1997) for today's Windows, written in Rust.**
 
-It opens original `.br3` scenes and renders them the way Bryce does, pixel for pixel.
+It opens original `.br3` scenes and renders them the way Bryce does: 99.6 % of the pixels are identical.
+
+### [⬇ Download for Windows](https://github.com/RamenNuudlss/BryceReborn/releases/latest)
+
+<sub>64-bit Windows 10 or later. You need your own copy of Bryce 3D.</sub>
 
 ![Scenes matched](https://img.shields.io/badge/scenes_matched-54%2F54-2ea44f)
-![Pixels within 1 level](https://img.shields.io/badge/pixels_within_1_level-99.9%25-2ea44f)
-![Pixels identical](https://img.shields.io/badge/pixels_identical-98.9%25-2ea44f)
+![Pixels within 1 level](https://img.shields.io/badge/pixels_within_1_level-99.97%25-2ea44f)
+![Pixels identical](https://img.shields.io/badge/pixels_identical-99.6%25-2ea44f)
 ![Rust 2024](https://img.shields.io/badge/rust-2024_edition-b7410e?logo=rust)
-![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-555)
+![Platform](https://img.shields.io/badge/platform-Windows-0078d4)
+[![Build](https://github.com/RamenNuudlss/BryceReborn/actions/workflows/build.yml/badge.svg)](https://github.com/RamenNuudlss/BryceReborn/actions/workflows/build.yml)
+[![Licence](https://img.shields.io/badge/licence-all_rights_reserved-lightgrey)](LICENSE)
 
-[Gallery](#gallery) · [How close is it?](#how-close-is-it) · [Build & run](#build--run) · [How it was made](#how-it-was-made) · [Fidelity table](docs/FIDELITY.md) · [File format notes](docs/br3-format.md)
+[Install](#install) · [Gallery](#gallery) · [How close is it?](#how-close-is-it) · [Build it yourself](#build-it-yourself) · [How it was made](#how-it-was-made) · [Fidelity table](docs/FIDELITY.md) · [File format notes](docs/br3-format.md) · [Changelog](CHANGELOG.md) · [Licence](#licence)
 
 <sub>Every picture on this page is a real render by Bryce Reborn's own raytracer, from the sample and tutorial scenes that shipped with Bryce 3D.</sub>
 
@@ -26,14 +32,33 @@ It opens original `.br3` scenes and renders them the way Bryce does, pixel for p
 
 Bryce 3D was the landscape renderer of the late '90s: fractal terrains, procedural skies, glass spheres over glowing water. It only runs on old Windows and classic Mac OS today.
 
-Bryce Reborn brings it back as a native program for modern Windows, macOS and Linux:
+Bryce Reborn brings it back as a native program for modern Windows:
 
-- **A renderer that matches the original.** All 54 calibration scenes come out of Bryce Reborn with 99.9 % of pixels within one colour level of Bryce's own render, and 98.9 % identical.
+- **A renderer that matches the original.** All 54 calibration scenes come out of Bryce Reborn with 99.97 % of pixels within one colour level of Bryce's own render, and 99.6 % identical.
 - **The original file format.** It reads and writes `.br3` scenes, and the real Bryce opens what Bryce Reborn saves. An unedited scene saves back byte for byte.
 - **The original workspace.** Palettes, menus, Materials Lab, Terrain Editor, Sky & Fog, Light Lab and the Time Room are all there. They are drawn with the interface art from *your own* Bryce install.
 
 > [!NOTE]
 > Bryce Reborn is an unofficial fan project. Bryce is a trademark of Daz 3D; the name is used only to say which program this recreates. This project is not affiliated with or endorsed by Daz 3D.
+
+## Install
+
+You need 64-bit Windows 10 or later and your own copy of Bryce 3D. None of Bryce's files are in the download.
+
+1. Download `BryceReborn-0.1.0-windows-x64.zip` from the [latest release](https://github.com/RamenNuudlss/BryceReborn/releases/latest) and unzip it anywhere.
+2. Start `bryce-reborn.exe`.
+3. If it asks, choose your Bryce 3D folder, the one with `Bryce 3D.exe` and `Data` in it. It remembers your choice and never writes into that folder.
+
+The program is not signed, so Windows may warn about it the first time: choose **More info**, then **Run anyway**. The release page has the SHA-256 checksum of the zip if you want to check your download. There is nothing to install; to remove Bryce Reborn, delete its folder and `%APPDATA%\Bryce Reborn`. It does not use the internet.
+
+### Known differences from the original
+
+- The digits in number boxes and some menu text have a slightly different font.
+- Print, Page Setup and Help are stand-ins.
+- Velocity presets of your own are not kept between sessions.
+- It has been tested on Windows 11. macOS and Linux are untested, and there is no download for them.
+
+Found something else? [Open an issue](https://github.com/RamenNuudlss/BryceReborn/issues/new/choose) and say what the original does, if you can.
 
 ## Gallery
 
@@ -82,10 +107,10 @@ Each of the 54 sample and tutorial scenes that came with Bryce 3D is rendered tw
 
 | | identical | within 1 level | within 4 levels | visibly off (>16) |
 |---|---:|---:|---:|---:|
-| **mean of all 54 scenes** | **98.9 %** | **99.9 %** | **100.0 %** | **0.006 %** |
+| **mean of all 54 scenes** | **99.63 %** | **99.97 %** | **99.99 %** | **0.001 %** |
 | scenes passing the bar (≥ 99 % within 1, ≤ 0.05 % off by >16) | | **54 / 54** | | |
 
-"Within 1 level" means no red, green or blue value differs by more than 1 out of 255. That is the size of a rounding difference in the last bit. 18 scenes match to 100.00 % within one level. The full per-scene table is in **[docs/FIDELITY.md](docs/FIDELITY.md)**.
+"Within 1 level" means no red, green or blue value differs by more than 1 out of 255. That is the size of a rounding difference in the last bit. 22 scenes match to 100.00 % within one level. The full per-scene table is in **[docs/FIDELITY.md](docs/FIDELITY.md)**.
 
 These numbers are checked automatically: `tools/calib/fullres.py` and `tools/calib/fidelity.py` exit with a failure if any scene drops below the bar.
 
@@ -122,9 +147,9 @@ These numbers are checked automatically: `tools/calib/fullres.py` and `tools/cal
 </td></tr>
 </table>
 
-## Build & run
+## Build it yourself
 
-You need [Rust](https://rustup.rs) (stable, 2024 edition) and, for the authentic look, your own copy of Bryce 3D. Bryce Reborn ships none of Bryce's files. It reads the interface art, presets and scenes from your install when it starts.
+The [licence](LICENSE) lets you build the unmodified source for your own use. You need [Rust](https://rustup.rs) (stable, 2024 edition) and, to run it, your own copy of Bryce 3D. Bryce Reborn ships none of Bryce's files. It reads the interface art, presets and scenes from your install when it starts.
 
 ```powershell
 git clone https://github.com/RamenNuudlss/BryceReborn.git
@@ -181,7 +206,7 @@ The decoded format and every rule are written up in [docs/br3-format.md](docs/br
 
 ### What is not in here
 
-- None of the original program's code, art, presets or sample scenes are in this repository, nor in its history.
+- None of the original program's code, art, presets or sample scenes are in this repository, nor in its history. One table was read out of a file the original saved: the settings of a new, empty document ([`newdoc_table.rs`](crates/reborn-core/src/newdoc_table.rs)), so that new scenes start with the same values.
 - The interface art, presets and scenes are loaded at startup from your own Bryce 3D install, the same approach OpenRCT2 and OpenMW use. Without an install the program asks where it is; the renderer still draws its two built-in test scenes.
 - The pictures on this page are Bryce Reborn's own output, rendered from the sample scenes that came with Bryce 3D. Those scenes were made by their original artists.
 
@@ -223,8 +248,18 @@ tools/
 - [x] Interface from the user's own Bryce art: palettes, menus, labs and dialogs
 - [x] Terrains, primitives, stones, symmetrical lattices, 2D disks, faces and pictures, mesh import
 - [x] Lights: radial, spot, square, parallel; softness, falloff, gels
-- [x] Animation: keys, auto-key, Time Room, motion paths, playback modes, frame export
+- [x] Animation: keys, auto-key, Time Room, motion paths, playback modes, AVI films
 - [x] Render output matching the original at full resolution on all 54 scenes
 - [ ] The last edge pixels in `thelight` and `citydesertdusklanding` (see [docs/FIDELITY.md](docs/FIDELITY.md))
-- [ ] Video export (frames are written as PNG today)
-- [ ] Web build (WASM)
+- [ ] Testing on macOS and Linux
+- [ ] A signed program
+
+## Licence
+
+Copyright © 2026 Landon Musgrave (RamenNuudlss). **All rights reserved.**
+
+You may use the released programs free of charge for any purpose, read the source, and build it unmodified for yourself. What you make with Bryce Reborn is yours. You may not copy, change, redistribute or sell the programs or the code without written permission. The full text is in [LICENSE](LICENSE).
+
+The open-source libraries inside the programs keep their own licences: [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
+
+Bryce is a trademark of Daz 3D. Bryce Reborn is an unofficial fan project, not affiliated with or endorsed by Daz 3D.

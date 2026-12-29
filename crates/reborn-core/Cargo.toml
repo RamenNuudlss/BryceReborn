@@ -2,6 +2,11 @@
 name = "reborn-core"
 version = "0.1.0"
 edition = "2024"
+description = "Bryce Reborn's scene model, .br3 reader and writer, and raytracer"
+authors = ["Landon Musgrave"]
+repository = "https://github.com/RamenNuudlss/BryceReborn"
+license-file = "../../LICENSE"
+publish = false
 
 [dependencies]
 glam = "0.34.3"

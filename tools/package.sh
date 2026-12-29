@@ -23,7 +23,9 @@ rm -f "dist/$name/bryce_reborn.pdb"
 cp target/release/bryce_reborn.pdb "dist/symbols/$name.pdb"
 if grep -lq "$(basename "$HOME")" "dist/$name"/*.exe; then echo "a program names this computer's user folder" >&2; exit 1; fi
 cp tools/package-readme.txt "dist/$name/README.txt"
-[ -f LICENSE ] && cp LICENSE "dist/$name/LICENSE.txt"
+sed 's/$/\r/' LICENSE > "dist/$name/LICENSE.txt"
+python tools/notices.py
+sed 's/$/\r/' THIRD-PARTY-NOTICES.txt > "dist/$name/THIRD-PARTY-NOTICES.txt"
 python - "$name" <<'PY'
 import os, sys, zipfile
 n = sys.argv[1]
